@@ -539,7 +539,7 @@ describe('the tip bar with the first tip on', () => {
       })
       await wait()
       expect(host.querySelectorAll('input')).toHaveLength(0)
-      expect(link().textContent).toBe('Tip Tomás $1')
+      expect(link().textContent).toBe('Tip this line $1')
       act(() => link().click())
       expect(ready.press.mock.calls[0]![0].amount.cents).toBe(100)
     })
@@ -555,7 +555,7 @@ describe('the tip bar with the first tip on', () => {
       const words = 'No account was made. Nothing was sent.'
       expect(who()).toBe(words)
       expect(host.querySelector('.qt-read__said')!.textContent).toBe(words)
-      expect(link().textContent).toBe('Tip Tomás $1')
+      expect(link().textContent).toBe('Tip this line $1')
       expect(link().hasAttribute('aria-busy')).toBe(false)
       expect(opened.calls).toBe(0)
       // Those words are that line's.
@@ -594,7 +594,7 @@ describe('the tip bar with the first tip on', () => {
         ),
       })
       await wait()
-      expect(link().textContent!.trim()).toBe('Tip Tomás')
+      expect(link().textContent!.trim()).toBe('Tip this line')
       act(() => link().click())
       await flush()
       expect(ready.press).not.toHaveBeenCalled()
@@ -624,7 +624,6 @@ describe('the tip bar with the first tip on', () => {
         'Practice money on Stellar testnet, no cash value. A passkey makes your account, on these Terms.'
       )
       expect(note.querySelector('a')!.getAttribute('href')).toBe('/terms')
-      expect(link().getAttribute('aria-describedby')).toBe(note.id)
       const account = host.querySelector('.qt-read__cold-act')!
       expect(account.textContent).toBe('I have an account')
       expect(account.getAttribute('href')).toContain(
@@ -635,6 +634,35 @@ describe('the tip bar with the first tip on', () => {
         'Tomás Reyes wrote this article.'
       )
       expect(host.querySelector('.qt-read__cold')).not.toBeNull()
+    })
+
+    it('is heard with who wrote the line, what the press agrees to and the line itself: another line changes it, no line leaves it out', async () => {
+      const heard = () =>
+        link()
+          .getAttribute('aria-describedby')!
+          .split(' ')
+          .map((id) => host.querySelector(`#${id}`)!.textContent)
+      const fine =
+        'Practice money on Stellar testnet, no cash value. A passkey makes your account, on these Terms.'
+      const wrote = 'Tomás Reyes wrote this line.'
+      render({ passage: LINE })
+      expect(link().textContent).toBe('Tip this line $1')
+      expect(heard()).toEqual([wrote, fine, 'A line.'])
+      const other = {
+        ...LINE,
+        text: 'Another.',
+        startOffset: 40,
+        endOffset: 48,
+      }
+      render({ passage: other })
+      expect(link().textContent).toBe('Tip this line $1')
+      expect(heard()).toEqual([wrote, fine, 'Another.'])
+      // Heard only: nothing of it is drawn, or read again on its own.
+      expect(host.querySelectorAll('#read-chosen[hidden]')).toHaveLength(1)
+      render({ passage: null })
+      expect(link().textContent).toBe('Tip Tomás $1')
+      expect(heard()).toEqual(['Tomás Reyes wrote this article.', fine])
+      expect(host.querySelector('#read-chosen')).toBeNull()
     })
 
     it('pressed before it is ready: the same tap waits, then is the passkey for that line', async () => {

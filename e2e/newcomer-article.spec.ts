@@ -263,6 +263,9 @@ const LINE = 'Tomás Reyes wrote this line.'
  * more at 200% page zoom. */
 const LONGER = 'For thirty years she wrote'
 const WHOLE = 'Tomás Reyes wrote this article.'
+/** What a signed-out press agrees to. */
+const FINE =
+  'Practice money on Stellar testnet, no cash value. A passkey makes your account, on these Terms.'
 const NOT_MADE = 'No account was made. Nothing was sent.'
 const receipt = (page: Page) => bar(page).locator('.qt-receipt')
 const answer = (page: Page, how: 'make' | 'cancelled') =>
@@ -370,7 +373,7 @@ async function cold(
   await loaded?.(page)
   await tapPesos(page)
   await expect(who(page)).toHaveText(LINE)
-  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
   await expect
     .poll(() =>
       page.evaluate(
@@ -388,9 +391,9 @@ test('a signed-out press on a line asks for the passkey inside the tap, and ends
   page,
 }, info) => {
   await cold(page, runOf(info))
-  // What the press agrees to is read before it.
+  // What the press agrees to is read before it, and which line it is for.
   await expect(tip(page)).toHaveAccessibleDescription(
-    'Practice money on Stellar testnet, no cash value. A passkey makes your account, on these Terms.'
+    `${LINE} ${FINE} ${PESOS}`
   )
   const height = (await bar(page).boundingBox())!.height
   await tip(page).tap()
@@ -534,7 +537,7 @@ for (const place of ['the resting row', 'the button’s place'] as const)
         // Seen once, then the line is let go and the bar rests again.
         await page.touchscreen.tap(line.x, line.y)
         target = tip(page)
-        await expect(target).toHaveAccessibleName('Tip Tomás $1')
+        await expect(target).toHaveAccessibleName('Tip this line $1')
       }
       await page.waitForTimeout(400)
       const { x, y, width, height } = (await target.boundingBox())!
@@ -646,6 +649,7 @@ test('signed out, the bar rests as one row until the reader reaches for it', asy
   await expect(bar(page)).not.toHaveAttribute('data-capped')
   await expect(tip(page)).toBeFocused()
   await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(tip(page)).toHaveAccessibleDescription(`${WHOLE} ${FINE}`)
   expect((await asks(page)).prepared).toBe(0)
   // Reading on puts it away again, and the focus it held is on its link.
   await page.mouse.wheel(0, 240)
@@ -663,6 +667,116 @@ test('signed out, the bar rests as one row until the reader reaches for it', asy
   await expect(tip(page)).toBeVisible()
   await expect(who(page)).toHaveText(LINE)
 })
+
+// With a line chosen the button names the line, so who wrote it stands above.
+// In larger text that is beside Keep and Share, in room those have anyway.
+for (const [name, width, height, scale] of [
+  ['a small phone at 200% text', 320, 568, 200],
+  ['a phone at 200% text', 390, 664, 200],
+  ['a phone at 150% text', 390, 664, 150],
+  ['a phone at 200% page zoom', 195, 422, 100],
+] as const)
+  for (const [font, wide] of FONTS)
+    test(`${name}, ${width} by ${height}, in ${font}: the button names the line, who wrote it stands beside Keep and Share, and the bar is no taller for it`, async ({
+      page,
+    }, info) => {
+      test.skip(!info.project.name.endsWith('-390'), 'Its own view')
+      await page.setViewportSize({ width, height })
+      await page.addInitScript(
+        (scale) =>
+          addEventListener('DOMContentLoaded', () => {
+            document.documentElement.style.fontSize = `${scale}%`
+          }),
+        scale
+      )
+      if (wide) await wideFromTheStart(page)
+      for (const [writer, shown] of [
+        ['', 'Tomás Reyes'],
+        // Fifty letters: cut after two rows, never over a button.
+        ['fifty', 'Wolf'],
+      ] as const) {
+        await page.goto(
+          `${ARTICLE_PATH}?run=${runOf(info)}&pay=signed-out&offer=high&cold=1&writer=${writer}`
+        )
+        await expect(
+          page.getByRole('heading', { level: 1, name: TITLE })
+        ).toBeVisible()
+        await networkQuiet(page)
+        await tapPesos(page)
+        await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
+        await expect(tip(page)).toHaveAccessibleDescription(
+          /^\S.* wrote this line\. Practice money on Stellar testnet, no cash value\./
+        )
+        await expect.poll(() => placedByRule(page)).toBe('by the rule')
+        // The price, on the button, and what a press agrees to.
+        for (const part of [
+          tip(page),
+          bar(page).getByRole('link', { name: 'Terms' }),
+        ])
+          if (width >= 320) await expect(part).toBeInViewport({ ratio: 1 })
+        const seen = await bar(page).evaluate((el, shown) => {
+          const bar = el as HTMLElement
+          const box = (part: Element | Range) => part.getBoundingClientRect()
+          const who = bar.querySelector<HTMLElement>('.qt-read__who')!
+          const letters = document.createRange()
+          const text = document
+            .createTreeWalker(who, NodeFilter.SHOW_TEXT)
+            .nextNode()!
+          letters.setStart(text, 0)
+          letters.setEnd(text, shown.length)
+          const row = box(who)
+          const apart = (part: string) => {
+            const other = box(bar.querySelector(part)!)
+            return (
+              row.right <= other.left + 0.5 || row.bottom <= other.top + 0.5
+            )
+          }
+          const label = bar.querySelector('.qt-read__control .qt-tip__button')!
+          const open = bar.scrollHeight
+          const look = getComputedStyle(who)
+          const seen = {
+            said: letters.toString(),
+            // The letters are drawn, in the row, with nothing over them.
+            readable:
+              letters.getClientRects().length > 0 &&
+              [...letters.getClientRects()].every(
+                ({ left, right, top, bottom }) =>
+                  left >= row.left - 0.5 &&
+                  right <= row.right + 0.5 &&
+                  bottom <= row.bottom + 1 &&
+                  !!document
+                    .elementFromPoint((left + right) / 2, (top + bottom) / 2)
+                    ?.closest('.qt-read__who')
+              ),
+            size: parseFloat(look.fontSize) >= 12,
+            rows: Math.round(row.height / parseFloat(look.lineHeight)) <= 2,
+            beside: apart('.qt-read__acts'),
+            above: apart('.qt-read__control .qt-tip__button'),
+            // The whole label is on the button.
+            whole: [label, ...label.querySelectorAll('*')].every(
+              (part) =>
+                part.scrollWidth <= part.clientWidth + 1 ||
+                getComputedStyle(part).overflowX === 'visible'
+            ),
+            taller: 0,
+          }
+          who.style.setProperty('display', 'none', 'important')
+          seen.taller = open - bar.scrollHeight
+          who.style.removeProperty('display')
+          return seen
+        }, shown)
+        expect(seen).toEqual({
+          said: shown,
+          readable: true,
+          size: true,
+          rows: true,
+          beside: true,
+          above: true,
+          whole: true,
+          taller: 0,
+        })
+      }
+    })
 
 // A tip on a text of the Quilltip Library does not go to its author. A reader
 // whom a shared line brought into the middle of the text has not passed the
@@ -1009,7 +1123,7 @@ test('a passkey the reader closes sends nothing, says so in the bar, and the sam
   await expect.poll(async () => (await passkey(page)).asked).toBe(1)
   await answer(page, 'cancelled')
   await expect(who(page)).toHaveText(NOT_MADE)
-  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
   await expect(tip(page)).not.toHaveAttribute('aria-busy')
   await expect(ink(page)).toHaveCount(0)
   await expect(receipt(page)).toHaveCount(0)
@@ -1232,7 +1346,7 @@ test('a passkey nobody answers: the sheet comes with where to look and a way out
   // The sheet goes, and the bar says it; nothing was sent.
   await expect(sheet).toHaveCount(0)
   await expect(who(page)).toHaveText(NOT_MADE)
-  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
   await expect(tip(page)).not.toHaveAttribute('aria-busy')
   expect(await sent(page, runOf(info))).toEqual({ requests: 0, accepted: [] })
 })
@@ -1665,7 +1779,7 @@ for (const [name, width, height, phrase, kept, style, wide] of [
 
     await tapLine(page, phrase)
     await expect(who(page)).toHaveText(LINE)
-    await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+    await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
     // Once the page has brought the line over the bar.
     await heldStill(page)
     // Open: more of the view than at rest (half or more in a narrow one),
@@ -1830,7 +1944,7 @@ for (const [width, height] of [
         // in view and the sentence's start under the header.
         await tapLine(page, phrase)
         await expect(who(page)).toHaveText(LINE)
-        await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+        await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
         await heldStill(page)
         await expect(bar(page)).not.toHaveAttribute('data-in-flow')
         await expect.poll(() => placedByRule(page)).toBe('by the rule')
@@ -1893,7 +2007,7 @@ for (const [width, height] of [
         expect(names).toEqual([
           'Keep this line',
           'Share',
-          'Tip Tomás $1',
+          'Tip this line $1',
           'Terms',
           'I have an account',
           'Use a wallet',
@@ -1933,12 +2047,12 @@ test('a short view, 320 by 256: every control reached by Tab in the capped bar i
   await signedOut(page, runOf(info), '', { resting: true })
   await tapLine(page, LINES.pesos)
   await expect(who(page)).toHaveText(LINE)
-  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
   await heldStill(page)
   await expect(bar(page)).toHaveAttribute('data-capped')
   await expect(bar(page)).not.toHaveAttribute('data-in-flow')
   const names = await controls(page)
-  expect(names).toContain('Tip Tomás $1')
+  expect(names).toContain('Tip this line $1')
   const pageAt = await page.evaluate(() => {
     document.querySelector('.qt-read__dock')!.scrollTop = 0
     const at = scrollY
@@ -2668,6 +2782,49 @@ test('after a double tap and a closed passkey, the next tip is for what the bar 
   await expect(
     receipt(page).getByRole('button', { name: 'Share article' })
   ).toBeVisible()
+})
+
+test('another line, then none, then a line again: the button, its description and what a press tips change together, and choosing sends nothing', async ({
+  page,
+}, info) => {
+  const GATE = 'You cannot write a person next to a tap at a gate.'
+  await signedOut(page, runOf(info))
+  const says = async (name: string, description: string) => {
+    await expect(tip(page)).toHaveAccessibleName(name)
+    await expect(tip(page)).toHaveAccessibleDescription(description)
+  }
+  await tapLine(page, PESOS)
+  await says('Tip this line $1', `${LINE} ${FINE} ${PESOS}`)
+  await tapLine(page, GATE)
+  await says('Tip this line $1', `${LINE} ${FINE} ${GATE}`)
+  await page.keyboard.press('Escape')
+  await expect(who(page)).toHaveText(WHOLE)
+  // With no line the bar rests as the reader reads on. Its link opens it.
+  await page.evaluate(() => scrollBy({ top: 200, behavior: 'instant' }))
+  await expect(rest(page)).toBeVisible()
+  await openBar(page)
+  await says('Tip Tomás $1', `${WHOLE} ${FINE}`)
+  await tapLine(page, PESOS)
+  await says('Tip this line $1', `${LINE} ${FINE} ${PESOS}`)
+  await tapLine(page, GATE)
+  await says('Tip this line $1', `${LINE} ${FINE} ${GATE}`)
+  await page.waitForTimeout(600)
+  expect((await asks(page)).active).toEqual([])
+  expect((await sent(page, runOf(info))).requests).toBe(0)
+
+  // The press is for the line that the button spoke of last.
+  await tip(page).tap()
+  await expect.poll(async () => (await asks(page)).active).toEqual([true])
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toHaveText(
+    'Sent $1 to Tomás Reyes',
+    { timeout: 15_000 }
+  )
+  const { requests, accepted } = await sent(page, runOf(info))
+  expect(requests).toBe(1)
+  expect(accepted).toMatchObject([
+    { cents: 100, target: { kind: 'passage', passage: { text: GATE } } },
+  ])
 })
 
 test('many lines chosen, one challenge asked for', async ({ page }, info) => {

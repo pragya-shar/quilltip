@@ -39,7 +39,7 @@ import type { LineKeep } from './LineActs'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
 import { tipStops } from './tipStops'
-import { READ_FINE_ID } from './readIds'
+import { READ_CHOSEN_ID, READ_FINE_ID, READ_WHO_ID } from './readIds'
 import type { SelectionActivation } from '@/hooks/read/usePassageSelection'
 import type { ChosenLine } from './LineEngine'
 import type { BandHold } from './bandHold'
@@ -1090,9 +1090,7 @@ export function TipBar({
   // Who takes the tip is on the button where it is not who wrote the text.
   const target = passage && !article.credit ? 'passage' : 'article'
   const label =
-    target === 'passage' && cold !== 'on'
-      ? 'Tip this line'
-      : `Tip ${article.writer.firstName}`
+    target === 'passage' ? 'Tip this line' : `Tip ${article.writer.firstName}`
   const toAccount = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey) return
     event.preventDefault()
@@ -1101,8 +1099,13 @@ export function TipBar({
   const signInLink = (
     <a
       className="qt-tip__button qt-read__signin"
-      aria-describedby={cold ? READ_FINE_ID : undefined}
+      aria-describedby={
+        cold
+          ? `${READ_WHO_ID} ${READ_FINE_ID}${passage ? ` ${READ_CHOSEN_ID}` : ''}`
+          : undefined
+      }
       href={signInAddress(returnTo)}
+      data-target={target === 'passage' ? target : undefined}
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey) return
         // With a script: the sheet, or the sign-in page with the intent
@@ -1978,7 +1981,11 @@ export function TipBar({
       <div className="qt-read__top">
         <div className="qt-read__note">
           {cold ? (
-            <p className="qt-read__who" data-said={firstRow ? '' : undefined}>
+            <p
+              id={READ_WHO_ID}
+              className="qt-read__who"
+              data-said={firstRow ? '' : undefined}
+            >
               {firstRow || <WhoWrote article={article} line={!!passage} />}
             </p>
           ) : null}
@@ -2093,6 +2100,14 @@ export function TipBar({
         </div>
       ) : null}
       {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
+      {/* Which line it is, for who hears the button and sees no mark. After
+          the terms: a long line does not push them out of hearing. Gone with
+          the button: a tip on its way may be for another line. */}
+      {cold && passage && !newcomerOpening ? (
+        <p id={READ_CHOSEN_ID} hidden>
+          {passage.text}
+        </p>
+      ) : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
         {said}
       </p>
