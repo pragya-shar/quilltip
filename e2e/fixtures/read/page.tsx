@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import '../../../system/system.css'
@@ -14,11 +15,13 @@ import type { SharedLanding } from '../../../lib/share/landing'
 import { drawSharedLine } from '../../../lib/share/drawSharedLine'
 import { SHARED_LINE_PLACE_SCRIPT } from '../../../lib/share/sharedLinePlace'
 import { nextLibraryText } from '../../../lib/library/nextText'
+import { VisiblePair } from '../../../lib/auth/privateView'
 import { LIBRARY_TEXTS, sourceNameOf } from '../../../lib/library/texts'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
 import { ARTICLE, LINES } from './article'
+import { useFixtureSession } from './convex-react'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
 import { RouteBoundary, UnguardedRead } from './routeBoundary'
@@ -354,6 +357,13 @@ function writerView() {
   )
 }
 
+/** Whose session this browser holds, as the app's provider gives it. */
+const Session = ({ children }: { children: ReactNode }) => (
+  <VisiblePair.Provider value={useFixtureSession()}>
+    {children}
+  </VisiblePair.Provider>
+)
+
 const root = createRoot(document.getElementById('root')!)
 const page = (
   <BalanceSourceContext.Provider value={useFakeBalanceReading}>
@@ -370,7 +380,7 @@ const page = (
           {/* `?route=unguarded`: inside the stand-in for Next's boundary,
               with a live read that has none of its own (routeBoundary). */}
           {query.get('page') === 'writer' ? (
-            writerView()
+            <Session>{writerView()}</Session>
           ) : query.get('route') === 'unguarded' ? (
             <RouteBoundary>
               <UnguardedRead />
