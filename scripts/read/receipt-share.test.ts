@@ -66,7 +66,8 @@ beforeEach(() => {
   ends = []
   copied.length = 0
   copy = async () => true
-  // A case has an article of its own.
+  // What the server said of an article is known for as long as the page is
+  // open, which is this whole file: a case has an article of its own.
   receipt.article.id = `a${++articles}` as Props['article']['id']
   for (const { id } of toastStore.get()) dismissToast(id)
   native(true)
@@ -322,6 +323,34 @@ describe('a receipt that copies, and an answer that comes after the wait', () =>
       await answer()
       expect(toasts()).toEqual(['Link copied', said])
       expect(copied).toHaveLength(1)
+    })
+
+    it(`${code}: drawn again, it does not go back to the old words, until the line stands again`, async () => {
+      await pressed()
+      await ended(true)
+      await answer()
+      const again = async () => {
+        act(() => root.render(null))
+        for (const { id } of toastStore.get()) dismissToast(id)
+        copied.length = 0
+        copy = async () => true
+        open()
+        press()
+        await waitOver()
+      }
+      await again()
+      expect(created).toHaveLength(2)
+      expect(copied).toEqual(link() ? [link()] : [])
+      expect(toasts()).toContain(said)
+      // The slow answer wins when it comes.
+      created[1]!.resolve({ code: 'abcd2345' })
+      await settle()
+      expect(button().textContent).toContain('Share this line')
+      press()
+      await settle()
+      expect(copied.at(-1)).toBe(`${location.origin}/p/abcd2345`)
+      await again()
+      expect(copied).toEqual([withWords()])
     })
   }
 })

@@ -21,6 +21,17 @@ function repeatedHere(words: string): boolean {
  * then the article's alone, and no share quotes the old words. */
 export type LineAddress = { url: string; changed: boolean }
 
+/** What a line's address is made from. */
+type Place = { path: string | null; changed: boolean }
+
+/** What the server has said for certain while this page is open, for every
+ * sheet and receipt on it: articles that are not public any more, and lines
+ * that do not stand at their place. A new press still asks, and a newer
+ * answer wins; until it comes, this stands in the place of the fallback with
+ * the old words. In memory only: a reload forgets it. */
+const gone = new Set<string>()
+const moved = new Set<string>()
+
 /**
  * A line's own address, made on the reader's first Share or Copy link
  * press (opening the sheet makes no share row), once per opening. A failure
@@ -56,9 +67,11 @@ export function useLineAddress(
   }, [])
   const make = () => {
     if (!props) return Promise.resolve(null)
-    const { passage, articleHref } = props
+    const { articleId, contentVersion, passage, articleHref } = props
+    const { startOffset, endOffset, text } = passage
+    const line = [articleId, contentVersion, startOffset, endOffset].join(':')
     /** The address from now on, for this press and the next ones. */
-    const use = (path: string | null, changed: boolean) => {
+    const use = ({ path, changed }: Place) => {
       const origin = window.location.origin
       const url =
         path === null
@@ -73,46 +86,53 @@ export function useLineAddress(
       }
       return answer
     }
-    made.current ??= new Promise<{ path: string | null; changed: boolean }>(
-      (resolve) => {
-        // The first answer wins: the code, or the fallback after the wait.
-        const repeated = repeatedHere(passage.text)
-        const fallback = repeated
-          ? articleHref
-          : wordsHref(articleHref, passage.text)
-        const timer = setTimeout(
-          () => resolve({ path: fallback, changed: false }),
-          SHARE_CODE_WAIT_MS
-        )
-        const answer = (path: string | null, changed = false) => {
-          clearTimeout(timer)
-          resolve({ path, changed })
-        }
-        create({
-          articleId: props.articleId as Id<'articles'>,
-          passage: {
-            startOffset: passage.startOffset,
-            endOffset: passage.endOffset,
-          },
-          text: passage.text,
-          contentVersion: props.contentVersion,
-          repeated,
-        }).then(
-          ({ code }) => answer(isShareCode(code) ? sharePath(code) : fallback),
-          (error: { data?: { code?: unknown } } | null) => {
-            const code = error?.data?.code
-            if (code !== 'LINE_CHANGED' && code !== 'NOT_FOUND')
-              return answer(fallback)
-            const changed = code === 'LINE_CHANGED'
-            const path = changed ? articleHref : null
-            answer(path, changed)
-            // After the wait, the fallback with the old words in it is in
-            // use: from now on it is this one.
-            made.current = made.current!.then(() => use(path, changed))
-          }
-        )
+    made.current ??= new Promise<Place>((resolve) => {
+      // The first answer wins: the code, or the fallback after the wait.
+      const repeated = repeatedHere(text)
+      const fallback = (): Place =>
+        gone.has(articleId)
+          ? { path: null, changed: false }
+          : moved.has(line)
+            ? { path: articleHref, changed: true }
+            : {
+                path: repeated ? articleHref : wordsHref(articleHref, text),
+                changed: false,
+              }
+      const timer = setTimeout(() => resolve(fallback()), SHARE_CODE_WAIT_MS)
+      const answer = (place: Place) => {
+        clearTimeout(timer)
+        resolve(place)
       }
-    ).then(({ path, changed }) => use(path, changed))
+      /** An answer that also replaces the fallback in use after the wait. */
+      const replace = (place: Place) => {
+        answer(place)
+        made.current = made.current!.then(() => use(place))
+      }
+      create({
+        articleId: articleId as Id<'articles'>,
+        passage: { startOffset, endOffset },
+        text,
+        contentVersion,
+        repeated,
+      }).then(
+        ({ code }) => {
+          if (!isShareCode(code)) return answer(fallback())
+          const place = { path: sharePath(code), changed: false }
+          // The line stands again: what was known is over.
+          const back = [gone.delete(articleId), moved.delete(line)]
+          return back.includes(true) ? replace(place) : answer(place)
+        },
+        (error: { data?: { code?: unknown } } | null) => {
+          const code = error?.data?.code
+          if (code === 'NOT_FOUND') gone.add(articleId)
+          else if (code === 'LINE_CHANGED') {
+            gone.delete(articleId)
+            moved.add(line)
+          } else return answer(fallback())
+          replace(fallback())
+        }
+      )
+    }).then(use)
     return made.current
   }
   /** The last answer, also before it is drawn: for a press that has waited

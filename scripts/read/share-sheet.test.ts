@@ -57,7 +57,8 @@ let root: Root
 let host: HTMLDivElement
 let shared: ShareData[]
 let articles = 0
-/** A case has an article of its own. */
+/** What the server said of an article is known for as long as the page is
+ * open, which is this whole file: a case has an article of its own. */
 const anotherArticle = () => (props.articleId = `a${++articles}`)
 
 function setShare(present: boolean) {
@@ -582,6 +583,40 @@ describe('an answer that comes after the wait, beside a copy', () => {
       expect(inSheet()).toMatchObject({ said: '', marked: true })
       await answer()
       expect(inSheet()).toEqual({ ...says(), field: null, focus: 'Copy link' })
+    })
+
+    it(`${code}: the sheet opened again does not go back to the old words, until the line stands again`, async () => {
+      const again = async () => {
+        act(() => root.render(null))
+        open()
+        copied.length = 0
+        act(() => button('Copy link').click())
+      }
+      copy = async () => false
+      await pressed()
+      await answer()
+      // It asks again, and that answer is slow.
+      await again()
+      expect(created).toHaveLength(2)
+      await waitOver()
+      expect(inSheet()).toMatchObject(says())
+      expect(copied).toEqual(link() ? [link()] : [])
+      // The answer wins when it comes: the line has its own link, and Share
+      // takes a press.
+      created[1]!.resolve({ code: 'abcd2345' })
+      await settle()
+      await settle()
+      expect(inSheet()).toMatchObject({
+        field: link() ? pathOf('abcd2345') : null,
+        said: '',
+      })
+      act(() => button('Share').click())
+      const text = shareLineText(props.passage.text, props.writerName)
+      expect(shared).toEqual([{ url: pathOf('abcd2345'), text }])
+      // And with nothing known, a slow answer gives the words' link again.
+      await again()
+      await waitOver()
+      expect(inSheet()).toMatchObject({ field: fallback(), said: '' })
     })
   }
 })
