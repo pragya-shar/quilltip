@@ -274,7 +274,7 @@ export const COLLECT = {
   collected: 'Collected across all your wallets',
   collect: (amount: string) => `Collect ${amount}`,
   nothing: 'Nothing to collect yet. Settled tips show here.',
-  none: 'No tab tips yet for this wallet.',
+  none: 'No tab tips to you on this wallet yet.',
   // No count of readers in either note: the server counts a reader's key
   // with this writer, and one reader can hold several keys. A tip that
   // closed unpaid may be paid in part, and that part is in the totals
@@ -285,7 +285,7 @@ export const COLLECT = {
   shortfall: (amount: string) =>
     `${amount} of what is waiting is from tabs that ran short. Each of those tips can settle only after its reader adds funds.`,
   feeExplainer:
-    'These settled tips are for the current wallet and contract on Stellar testnet.',
+    'These are settled tips to you, on the current wallet and contract on Stellar testnet.',
 } as const
 
 /**

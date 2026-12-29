@@ -78,14 +78,12 @@ it('separates two authors on one verified wallet before and after settlement', a
   const second = () =>
     as(t, s.otherAuthorId).query(api.tabActivity.getMyTabEarnings, {})
   await tip(t, s, { cents: 100 })
-  expect
-    .soft(await second())
-    .toMatchObject({
-      writerAddress: WRITER,
-      pairs: 0,
-      pendingNet: '0',
-      oldestUnsettledAt: null,
-    })
+  expect.soft(await second()).toMatchObject({
+    writerAddress: WRITER,
+    pairs: 0,
+    pendingNet: '0',
+    oldestUnsettledAt: null,
+  })
   await declareKey(t)
   await ingest(t, ev.keyRegistered(READER, 1))
   await tip(t, s, { articleId: s.otherArticleId, cents: 50, keyId: 1 })
@@ -106,24 +104,20 @@ it('separates two authors on one verified wallet before and after settlement', a
       fee: paid / BigInt(40),
     })
   )
-  expect
-    .soft(await first())
-    .toMatchObject({
-      pairs: 1,
-      pendingNet: '9750000',
-      settledGross: '0',
-      fee: '0',
-      earnedNet: '0',
-    })
-  expect
-    .soft(await second())
-    .toMatchObject({
-      pairs: 1,
-      pendingNet: '0',
-      settledGross: '5000000',
-      fee: '125000',
-      earnedNet: '4875000',
-    })
+  expect.soft(await first()).toMatchObject({
+    pairs: 1,
+    pendingNet: '9750000',
+    settledGross: '0',
+    fee: '0',
+    earnedNet: '0',
+  })
+  expect.soft(await second()).toMatchObject({
+    pairs: 1,
+    pendingNet: '0',
+    settledGross: '5000000',
+    fee: '125000',
+    earnedNet: '4875000',
+  })
 })
 
 it('does not transfer a writer’s pending history to the next account linking their old wallet', async () => {
