@@ -269,6 +269,14 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  // The hook notes presses for the whole page: end what a case left under
+  // way.
+  for (const pointerId of [0, 1, 2]) {
+    const event = new Event('pointercancel')
+    Object.defineProperty(event, 'pointerId', { value: pointerId })
+    window.dispatchEvent(event)
+  }
+  window.dispatchEvent(new Event('blur'))
   act(() => root.unmount())
   host.remove()
   vi.unstubAllGlobals()
@@ -565,6 +573,206 @@ describe('a money button that takes the place of a button with no guard', () => 
     expect(cancelled).toBe(0)
 
     press(205_050 + 700)
+    expect(sent).toBe(1)
+  })
+})
+
+describe('a press that began before the money button took the element under it', () => {
+  const render = (step: 'checking' | 'review', at: number) => {
+    clock = at
+    return act(() => root.render(createElement(AfterClose, { step })))
+  }
+  /** The wait with its Close, long after the press that opened the sheet.
+   * Returns Close's element. */
+  const waiting = async (opened: number) => {
+    pressBefore(opened)
+    await render('checking', opened + 20)
+    frame(opened + 20)
+    return host.querySelector('button')!
+  }
+  /** The review's money button takes Close's element at `at`. */
+  const reviewed = async (at: number, close: Element) => {
+    await render('review', at)
+    frame(at)
+    expect(host.querySelector('button')).toBe(close)
+  }
+  /** One event of a finger's press, with the finger's own id: on the
+   * button, or beside it on the page. `carries: false`: an engine whose
+   * click names no pointer. */
+  const finger = (
+    type: string,
+    at: number,
+    pointerId: number,
+    { on = 'button', carries = true } = {}
+  ) => {
+    clock = at
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      detail: type === 'click' ? 1 : 0,
+    })
+    Object.defineProperties(event, {
+      timeStamp: { value: at },
+      pointerType: { value: 'touch' },
+      ...(carries ? { pointerId: { value: pointerId } } : {}),
+    })
+    ;(on === 'page'
+      ? document.body
+      : host.querySelector('button')!
+    ).dispatchEvent(event)
+  }
+  /** Enter or Space goes down or comes up on the button. */
+  const key = (
+    type: 'keydown' | 'keyup',
+    at: number,
+    name: 'Enter' | ' ',
+    repeat = false
+  ) => {
+    clock = at
+    host
+      .querySelector('button')!
+      .dispatchEvent(
+        new KeyboardEvent(type, { key: name, bubbles: true, repeat })
+      )
+  }
+  /** The browser's task ends. */
+  const later = () => new Promise<void>((done) => setTimeout(done, 0))
+
+  const others = [
+    { other: 'no other finger', carries: true },
+    { other: 'a second finger beside it', carries: true },
+    { other: 'a second finger that the browser cancels', carries: true },
+    { other: 'a second finger that comes up just after it', carries: true },
+    { other: 'no other finger', carries: false },
+    { other: 'a second finger beside it', carries: false },
+    { other: 'a second finger that the browser cancels', carries: false },
+  ]
+  it.each(others)(
+    'sends nothing for a finger that went down on Close and comes up on the money button: $other (the click names its pointer: $carries)',
+    async ({ other, carries }) => {
+      const close = await waiting(300_000)
+      finger('pointerdown', 305_000, 1)
+      await reviewed(305_050, close)
+      if (other !== 'no other finger')
+        finger('pointerdown', 305_520, 2, { on: 'page' })
+      if (other.endsWith('cancels'))
+        finger('pointercancel', 305_550, 2, { on: 'page' })
+      finger('pointerup', 305_600, 1)
+      if (other.endsWith('after it'))
+        finger('pointerup', 305_600, 2, { on: 'page' })
+      finger('click', 305_601, 1, { carries })
+      expect(sent).toBe(0)
+      expect(cancelled).toBe(0)
+
+      press(305_050 + 700)
+      expect(sent).toBe(1)
+    }
+  )
+
+  it.each([true, false])(
+    'takes a later press by another finger while one rests on the page since before the review (the click names its pointer: %s)',
+    async (carries) => {
+      const close = await waiting(310_000)
+      finger('pointerdown', 315_000, 1, { on: 'page' })
+      await reviewed(315_050, close)
+      finger('pointerdown', 315_500, 2)
+      finger('pointerup', 315_560, 2)
+      finger('click', 315_561, 2, { carries })
+      expect(sent).toBe(1)
+    }
+  )
+
+  it('sends nothing for Space that went down on Close and comes up on the money button', async () => {
+    const close = await waiting(320_000)
+    key('keydown', 325_000, ' ')
+    await reviewed(325_050, close)
+    key('keyup', 325_600, ' ')
+    send('click', 325_601, 'money', 0)
+    expect(sent).toBe(0)
+
+    // The next press of the key is its own.
+    await later()
+    key('keydown', 326_000, ' ')
+    key('keyup', 326_080, ' ')
+    send('click', 326_080, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  it('sends nothing for Enter that went down on Close and repeats on the money button', async () => {
+    const close = await waiting(330_000)
+    key('keydown', 335_000, 'Enter')
+    send('click', 335_000, 'cancel', 0)
+    expect(cancelled).toBe(1)
+    await reviewed(335_050, close)
+    key('keydown', 335_500, 'Enter', true)
+    send('click', 335_500, 'money', 0)
+    key('keydown', 335_533, 'Enter', true)
+    send('click', 335_533, 'money', 0)
+    expect(sent).toBe(0)
+
+    key('keyup', 335_600, 'Enter')
+    await later()
+    key('keydown', 335_700, 'Enter')
+    send('click', 335_700, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  it('sends nothing for a key that repeats on the money button and went down before the page noted keys', async () => {
+    const close = await waiting(340_000)
+    await reviewed(345_050, close)
+    key('keydown', 345_500, 'Enter', true)
+    send('click', 345_500, 'money', 0)
+    expect(sent).toBe(0)
+  })
+
+  it('takes Space at once when it went down on the money button', async () => {
+    const close = await waiting(350_000)
+    await reviewed(355_050, close)
+    key('keydown', 355_050, ' ')
+    key('keyup', 355_130, ' ')
+    send('click', 355_130, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  it('takes Space that went down once the review was in the page, before the frame that draws it', async () => {
+    const close = await waiting(380_000)
+    await render('review', 385_050)
+    expect(host.querySelector('button')).toBe(close)
+    key('keydown', 385_100, ' ')
+    frame(385_150)
+    key('keyup', 385_200, ' ')
+    send('click', 385_200, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  it('holds Enter on the money button too while Space that went down on Close is still down', async () => {
+    const close = await waiting(390_000)
+    key('keydown', 395_000, ' ')
+    await reviewed(395_050, close)
+    key('keydown', 395_300, 'Enter')
+    send('click', 395_300, 'money', 0)
+    key('keyup', 395_380, 'Enter')
+    key('keyup', 395_600, ' ')
+    send('click', 395_601, 'money', 0)
+    expect(sent).toBe(0)
+  })
+
+  it('takes an assistive click at once after a Space press that ended with no click', async () => {
+    const close = await waiting(360_000)
+    key('keydown', 365_000, ' ')
+    await reviewed(365_050, close)
+    // Focus had moved: the key comes up and clicks nothing.
+    key('keyup', 365_100, ' ')
+    await later()
+    send('click', 365_101, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  it('takes an assistive click at once after the window lost a key that was down', async () => {
+    const close = await waiting(370_000)
+    key('keydown', 375_000, ' ')
+    await reviewed(375_050, close)
+    window.dispatchEvent(new Event('blur'))
+    send('click', 375_101, 'money', 0)
     expect(sent).toBe(1)
   })
 })

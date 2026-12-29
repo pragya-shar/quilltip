@@ -25,10 +25,10 @@ export const FRESH_MS = 400
  * hold. No later change ends a hold early.
  *
  * Only this button: the sheet's Cancel, its Close and its scrim are not held
- * here. A keyboard or assistive click always passes (the shell's own test of
- * a pointer click, `isPointerClick`), and so does every press after
- * `FRESH_MS`. The sheet's longer holds stay as they are; the later end
- * counts.
+ * here. A key's press that began on this button as it now is, and an
+ * assistive click, pass at once (the shell's own test of a pointer click,
+ * `isPointerClick`), and so does every pointer's press after `FRESH_MS`. The
+ * sheet's longer holds stay as they are; the later end counts.
  *
  * The frame: the hold starts as the content is put in the page, and starts
  * again in the first frame after that, which a slow phone draws later. With
@@ -41,23 +41,28 @@ export const FRESH_MS = 400
  * that other button: React can keep the same element for both, and the
  * browser then clicks this one. The page's presses are noted from this
  * module's load, not from the button's own start, so a button that comes
- * while a finger is down knows that press. The cost: a long press that began
- * in the hold is lost, and so is one click with no pointer down of its own
- * that follows a press which made no click the page saw. A lost press is
- * safe.
+ * while a finger is down knows that press. Each pointer has its own press: a
+ * second finger on the page, or one the browser cancels, changes nothing for
+ * the finger that makes the click. The cost: a long press that began in the
+ * hold is lost, and so is one click with no pointer down of its own that
+ * follows a press which made no click the page saw. A lost press is safe.
+ *
+ * The keys: Enter and Space count from the moment the key went down, too.
+ * Space clicks as it comes up, and Enter clicks again while it is held: a
+ * key that went down before what this button asks was put in the page chose
+ * what was there then, and its click does nothing. While such a key is down,
+ * no key's click passes: a click does not name its key. A click with no key
+ * down and no pointer (a screen reader, switch control) passes at once.
  */
 export function useFreshAction<T extends HTMLElement>(
   shown: string | null
 ): RefObject<T | null> {
   const ref = useRef<T>(null)
-  const until = useRef(0)
+  const hold = useRef({ from: 0, until: 0 })
 
   // Before paint, so no press lands between the change and the hold.
   useLayoutEffect(() => {
-    const guard: Guard = {
-      button: () => ref.current,
-      until: () => until.current,
-    }
+    const guard: Guard = { button: () => ref.current, hold: () => hold.current }
     guards.add(guard)
     return () => {
       guards.delete(guard)
@@ -65,7 +70,11 @@ export function useFreshAction<T extends HTMLElement>(
   }, [])
   useLayoutEffect(() => {
     if (shown === null) return
-    const start = () => (until.current = performance.now() + FRESH_MS)
+    // A key counts from the content, a pointer from the frame that draws it.
+    const from = performance.now()
+    const start = () => {
+      hold.current = { from, until: performance.now() + FRESH_MS }
+    }
     start()
     if (typeof requestAnimationFrame !== 'function') return
     const frame = requestAnimationFrame(start)
@@ -75,23 +84,57 @@ export function useFreshAction<T extends HTMLElement>(
   return ref
 }
 
-/** A guarded button now in the page, and the end of its hold. */
-type Guard = { button: () => HTMLElement | null; until: () => number }
+/** A guarded button now in the page, and its hold: from the moment what it
+ * now asks was put in the page, until a pointer's press counts. */
+type Guard = {
+  button: () => HTMLElement | null
+  hold: () => { from: number; until: number }
+}
 const guards = new Set<Guard>()
-/** When the press now under way began, anywhere on the page. */
-let beganAt: number | null = null
+
+/** A press under way: when it went down, and whether it has come up. */
+type Press = { at: number; up: boolean }
+/** The pointers now down, or up with no click yet, by their ids. */
+const pointers = new Map<number, Press>()
+/** The pointer that came up last, and the one that went down last. */
+let lastUp: number | null = null
+let lastDown: number | null = null
+/** Enter and Space now down, or up in the task still running: Space clicks
+ * as it comes up, in that same task. */
+const keys = new Map<string, Press>()
+
+const idOf = (event: Event) => {
+  const id = (event as Partial<PointerEvent>).pointerId
+  return typeof id === 'number' ? id : 0
+}
+
+/** When the pointer that made `click` went down: the one the click names,
+ * or, where an engine's click names none, the one that came up last. `null`
+ * when the page saw no such press. The click ends that press, and every
+ * press whose pointer is up. */
+function pointerBegan(click: MouseEvent): number | null {
+  const id = (click as Partial<PointerEvent>).pointerId
+  const made =
+    typeof id === 'number' && pointers.has(id) ? id : (lastUp ?? lastDown)
+  const began = made === null ? null : (pointers.get(made)?.at ?? null)
+  if (made !== null) pointers.delete(made)
+  for (const [other, press] of pointers) if (press.up) pointers.delete(other)
+  lastUp = null
+  if (lastDown !== null && !pointers.has(lastDown)) lastDown = null
+  return began
+}
+
+/** When the key that made a click went down: the earliest of the keys under
+ * way, as a click does not name its key. `null` with no key under way. */
+function keyBegan(): number | null {
+  let began: number | null = null
+  for (const press of keys.values())
+    began = Math.min(began ?? press.at, press.at)
+  return began
+}
 
 function swallow(event: MouseEvent) {
-  // Any click ends the press, also one made elsewhere.
-  const began = beganAt
-  beganAt = null
   const { target } = event
-  if (!(target instanceof Node)) return
-  let end: number | null = null
-  for (const guard of guards)
-    if (guard.button()?.contains(target))
-      end = Math.max(end ?? 0, guard.until())
-  if (end === null) return
   // The press's own time: a busy page can handle it after the hold.
   const clicked = pressedAt(event)
   const pointer = isPointerClick(
@@ -102,14 +145,28 @@ function swallow(event: MouseEvent) {
     },
     clicked
   )
-  if (!pointer) return
-  // With no pointer down of its own, the click's own time: the last
-  // pointer up on the page was another press's.
-  const at =
-    began === null
-      ? pressedAt({ timeStamp: event.timeStamp })
-      : Math.min(began, clicked)
-  if (at >= end) return
+  // A pointer's click ends its press, also one made elsewhere.
+  const began = pointer ? pointerBegan(event) : keyBegan()
+  if (!(target instanceof Node)) return
+  let hold: { from: number; until: number } | null = null
+  for (const guard of guards)
+    if (guard.button()?.contains(target)) {
+      const { from, until } = guard.hold()
+      hold = {
+        from: Math.max(hold?.from ?? 0, from),
+        until: Math.max(hold?.until ?? 0, until),
+      }
+    }
+  if (hold === null) return
+  if (pointer) {
+    // With no pointer down of its own, the click's own time: the last
+    // pointer up on the page was another press's.
+    const at =
+      began === null
+        ? pressedAt({ timeStamp: event.timeStamp })
+        : Math.min(began, clicked)
+    if (at >= hold.until) return
+  } else if (began === null || began >= hold.from) return
   event.preventDefault()
   event.stopImmediatePropagation()
 }
@@ -119,16 +176,59 @@ if (typeof window !== 'undefined') {
   window.addEventListener(
     'pointerdown',
     (event) => {
-      beganAt = pressedAt(event)
+      lastDown = idOf(event)
+      pointers.set(lastDown, { at: pressedAt(event), up: false })
+    },
+    true
+  )
+  window.addEventListener(
+    'pointerup',
+    (event) => {
+      lastUp = idOf(event)
+      const press = pointers.get(lastUp)
+      if (press) press.up = true
     },
     true
   )
   window.addEventListener(
     'pointercancel',
-    () => {
-      beganAt = null
+    (event) => {
+      const id = idOf(event)
+      pointers.delete(id)
+      if (lastUp === id) lastUp = null
+      if (lastDown === id) lastDown = null
     },
     true
   )
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      const { key } = event
+      if (key !== 'Enter' && key !== ' ') return
+      // A repeat keeps the time its key went down. One whose start the page
+      // did not see began before every button now on it.
+      if (!event.repeat) keys.set(key, { at: pressedAt(event), up: false })
+      else if (!keys.has(key)) keys.set(key, { at: 0, up: false })
+    },
+    true
+  )
+  window.addEventListener(
+    'keyup',
+    (event) => {
+      const { key } = event
+      const press = keys.get(key)
+      if (!press) return
+      press.up = true
+      // After this task the press is over, with or without a click.
+      setTimeout(() => {
+        if (keys.get(key) === press) keys.delete(key)
+      }, 0)
+    },
+    true
+  )
+  // A key that is down when the window loses focus comes up unseen.
+  window.addEventListener('blur', (event) => {
+    if (event.target === event.currentTarget) keys.clear()
+  })
   window.addEventListener('click', swallow, true)
 }
