@@ -27,7 +27,8 @@ const hooks = () =>
     },
   })
 /** What the editor takes back once the auth phase is signed in. */
-const resume = (at = PAGE) => takeIntentWithOrigin('publish', at)
+const resume = (at = PAGE, account: string | null = 'u1') =>
+  takeIntentWithOrigin('publish', at, account)
 
 beforeEach(() => {
   clearIntent()
@@ -39,10 +40,11 @@ describe('the passkey that made the account', () => {
   it('marks the kept press created, so the name and link follow', () => {
     const h = hooks()
     h.keep(typed)
-    h.made()
+    h.made('u1')
     expect(closed).toBe(1)
     const taken = resume()
     expect(taken?.created).toBe(true)
+    expect(taken?.account).toBe('u1')
     expect(taken?.intent.draftId).toBe('k1')
     expect(keptFields(taken)).toEqual(typed)
     // Taken once.
@@ -52,7 +54,7 @@ describe('the passkey that made the account', () => {
   it('is taken back only on the page it was kept on', () => {
     const h = hooks()
     h.keep(typed)
-    h.made()
+    h.made('u1')
     expect(resume('/write/l-other')).toBeNull()
   })
 })
@@ -64,7 +66,7 @@ describe('a press that made no account', () => {
     h.drop()
     expect(readIntent()).toBeNull()
     // A later sign-in in this tab finds nothing to publish.
-    markIntentSignedIn(undefined, { created: true })
+    markIntentSignedIn('u1', undefined, { created: true })
     expect(resume()).toBeNull()
     expect(closed).toBe(0)
   })
@@ -81,7 +83,7 @@ describe('an account this tab did not make', () => {
   it('a sign-in that only signs in takes the press without the fields', () => {
     const h = hooks()
     h.keep(typed)
-    markIntentSignedIn(undefined, { created: false })
+    markIntentSignedIn('u1', undefined, { created: false })
     const taken = resume()
     expect(taken?.created).toBe(false)
     expect(keptFields(taken)).toBeUndefined()
@@ -90,7 +92,7 @@ describe('an account this tab did not make', () => {
   it('a sign-in in another tab after the passkey voids the created mark', () => {
     const h = hooks()
     h.keep(typed)
-    h.made()
+    h.made('u1')
     window.dispatchEvent(
       new StorageEvent('storage', { key: '__convexAuthJWT_example' })
     )

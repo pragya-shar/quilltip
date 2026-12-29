@@ -35,6 +35,10 @@ vi.mock('@/shell/signIn', () => ({
 }))
 vi.mock('@/hooks/auth/useResumedIntent', () => ({
   useResumedIntent: () => world.resumed,
+  useResumedIntentWithOrigin: () =>
+    world.resumed
+      ? { intent: world.resumed, created: false, account: 'u1' }
+      : null,
 }))
 
 let host: HTMLElement
@@ -82,7 +86,9 @@ it('signed in, one tap follows and Today holds a row for it; the next stops', as
   await draw()
   expect(label()).toBe('Follow Tomás Reyes')
   await tap()
-  expect(world.asked).toEqual([{ writerId: WRITER, on: true }])
+  expect(world.asked).toEqual([
+    { writerId: WRITER, on: true, forAccount: 'u1' },
+  ])
   expect(readRowsMemory(localStorage)).toMatchObject({
     account: 'u1',
     followed: expect.any(Number),
@@ -91,7 +97,11 @@ it('signed in, one tap follows and Today holds a row for it; the next stops', as
   await draw()
   expect(label()).toBe('Following Tomás Reyes. Stop following')
   await tap()
-  expect(world.asked.at(-1)).toEqual({ writerId: WRITER, on: false })
+  expect(world.asked.at(-1)).toEqual({
+    writerId: WRITER,
+    on: false,
+    forAccount: 'u1',
+  })
   expect(readRowsMemory(localStorage).followed).toBeNull()
 })
 
@@ -122,7 +132,9 @@ it('after that sign-in the writer is followed, once', async () => {
   world.resumed = { kind: 'follow', writerId: WRITER }
   await draw()
   await draw()
-  expect(world.asked).toEqual([{ writerId: WRITER, on: true }])
+  expect(world.asked).toEqual([
+    { writerId: WRITER, on: true, forAccount: 'u1' },
+  ])
 })
 
 it('a sign-in for another writer’s follow does nothing here', async () => {

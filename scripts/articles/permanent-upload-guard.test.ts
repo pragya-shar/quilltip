@@ -38,6 +38,7 @@
  * cases cover the public publish paths, with storage on: no upload without
  * `permanentCopy: true`.
  */
+import { getFunctionName } from 'convex/server'
 import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -491,7 +492,23 @@ async function setup() {
       updatedAt: 1,
     })
   )
-  const author = testReader(t, authorId)
+  const raw = testReader(t, authorId)
+  const mutate = raw.mutation as (
+    fn: unknown,
+    args: unknown
+  ) => Promise<unknown>
+  const author = {
+    ...raw,
+    mutation: ((fn: unknown, args: Record<string, unknown>) => {
+      const name = getFunctionName(fn as never)
+      return mutate(
+        fn,
+        name === 'write:saveDraft' || name === 'write:publish'
+          ? { forAccount: authorId, ...args }
+          : args
+      )
+    }) as typeof raw.mutation,
+  }
   const scheduledArweaveJobs = () =>
     t.run(async (ctx) =>
       (await ctx.db.system.query('_scheduled_functions').collect()).filter(

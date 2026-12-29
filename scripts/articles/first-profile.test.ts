@@ -45,7 +45,7 @@ async function account(username: string, name?: string) {
   )
   const me = testReader(t, id)
   const row = () => t.run((ctx) => ctx.db.get(id))
-  return { t, me, row }
+  return { t, id, me, row }
 }
 const GENERATED = 'q6da1413b91a046bf95c'
 const READER = 'reader_k7m2p'
@@ -55,12 +55,13 @@ test('the window is ten minutes', () => {
 })
 
 test('a fresh account with a generated handle: kept, once', async () => {
-  const { me, row } = await account(GENERATED)
+  const { id, me, row } = await account(GENERATED)
   vi.setSystemTime(START + 2 * MINUTE)
   expect(
     await me.mutation(api.handles.keepFirstProfile, {
       name: ' Noor Haddad ',
       handle: 'noor_haddad',
+      forAccount: id,
     })
   ).toEqual({ kept: true, username: 'noor_haddad' })
   expect(await row()).toMatchObject({
@@ -72,6 +73,7 @@ test('a fresh account with a generated handle: kept, once', async () => {
     await me.mutation(api.handles.keepFirstProfile, {
       name: 'Someone Else',
       handle: 'someone_else',
+      forAccount: id,
     })
   ).toEqual({ kept: false, reason: 'has-link' })
   expect(await row()).toMatchObject({
@@ -81,22 +83,24 @@ test('a fresh account with a generated handle: kept, once', async () => {
 })
 
 test("a passkey account's generated handle counts as generated", async () => {
-  const { me } = await account(READER)
+  const { id, me } = await account(READER)
   expect(
     await me.mutation(api.handles.keepFirstProfile, {
       name: 'Noor',
       handle: 'noor',
+      forAccount: id,
     })
   ).toEqual({ kept: true, username: 'noor' })
 })
 
 test('an account 11 minutes old: refused, nothing saved', async () => {
-  const { me, row } = await account(GENERATED)
+  const { id, me, row } = await account(GENERATED)
   vi.setSystemTime(START + 11 * MINUTE)
   expect(
     await me.mutation(api.handles.keepFirstProfile, {
       name: 'Noor Haddad',
       handle: 'noor_haddad',
+      forAccount: id,
     })
   ).toEqual({ kept: false, reason: 'not-new' })
   const after = await row()
@@ -105,11 +109,12 @@ test('an account 11 minutes old: refused, nothing saved', async () => {
 })
 
 test('an account with a chosen link: refused, nothing saved, however new', async () => {
-  const { me, row } = await account('old_link', 'Old Public Name')
+  const { id, me, row } = await account('old_link', 'Old Public Name')
   expect(
     await me.mutation(api.handles.keepFirstProfile, {
       name: 'Noor Haddad',
       handle: 'noor_haddad',
+      forAccount: id,
     })
   ).toEqual({ kept: false, reason: 'has-link' })
   expect(await row()).toMatchObject({
@@ -119,7 +124,7 @@ test('an account with a chosen link: refused, nothing saved, however new', async
 })
 
 test('a taken link, a bad link or a name of controls only: refused, nothing saved', async () => {
-  const { me, row } = await account(GENERATED)
+  const { id, me, row } = await account(GENERATED)
   for (const [args, reason] of [
     [{ name: 'Noor', handle: 'Kim' }, 'taken'],
     [{ name: 'Noor', handle: 'no spaces' }, 'link'],
@@ -127,7 +132,10 @@ test('a taken link, a bad link or a name of controls only: refused, nothing save
     [{ name: '‮⁦‬', handle: 'noor' }, 'name'],
   ] as const)
     expect(
-      await me.mutation(api.handles.keepFirstProfile, args),
+      await me.mutation(api.handles.keepFirstProfile, {
+        ...args,
+        forAccount: id,
+      }),
       JSON.stringify(args)
     ).toEqual({ kept: false, reason })
   const after = await row()

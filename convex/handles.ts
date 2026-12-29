@@ -10,6 +10,7 @@ import {
 import type { Doc, Id } from './_generated/dataModel'
 import { internal } from './_generated/api'
 import { getAuthUserId } from './lib/liveSession'
+import { forAccountArg, requireForAccount } from './lib/forAccount'
 import {
   MAX_RETIRED_HANDLES,
   handleBaseFromName,
@@ -208,7 +209,11 @@ export const changeHandle = mutation({
  * error: the writer then presses Publish.
  */
 export const keepFirstProfile = mutation({
-  args: { name: v.string(), handle: v.string() },
+  args: {
+    name: v.string(),
+    handle: v.string(),
+    forAccount: forAccountArg,
+  },
   returns: v.union(
     v.object({ kept: v.literal(true), username: v.string() }),
     v.object({
@@ -225,6 +230,7 @@ export const keepFirstProfile = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
+    requireForAccount(userId, args.forAccount)
     const user = await ctx.db.get(userId)
     if (!user) throw new Error('User not found')
     const refuse = (

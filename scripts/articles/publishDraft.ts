@@ -22,6 +22,7 @@ export async function publishDraft(
     id,
     baseUpdatedAt: draft.updatedAt,
     shown: shownExtras(draft),
+    forAccount: draft.authorId,
     ...options,
   })
 }

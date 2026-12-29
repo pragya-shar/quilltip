@@ -6,8 +6,20 @@
  * an intent back always validates it in full (`takeIntent`), so a flag on a
  * damaged record gives nothing back.
  */
+import { tokenAccount } from './tokenSubject'
+
 export const INTENT_KEY = 'quilltip:sign-in-intent'
 export const INTENT_TTL_MS = 30 * 60_000
+
+const AUTH_TOKEN_PREFIX = '__convexAuthJWT_'
+
+/** This deployment's Convex Auth token key, or null with no URL configured.
+ * Used only by the secondary `storage` listener, never to establish ownership. */
+export function intentTokenKey(
+  url: string | undefined = process.env.NEXT_PUBLIC_CONVEX_URL
+): string | null {
+  return url ? `${AUTH_TOKEN_PREFIX}${url.replace(/[^a-zA-Z0-9]/g, '')}` : null
+}
 
 export function intentStorage(): Storage | null {
   try {
@@ -60,16 +72,64 @@ const AUTH_KEY_PREFIX = '__convexAuth'
 /**
  * A `storage` event (fired only for another tab's change) on Convex Auth's
  * keys: the session here changed with no form here, so this page's create
- * no longer belongs to whoever is signed in.
+ * no longer belongs to whoever is signed in. Clearing storage (`key === null`)
+ * or any change of this deployment's token account (`old !== new`, including
+ * signed-out <-> signed-in) also drops the kept intent as an extra guard;
+ * ownership itself comes from the `auth:signIn` answer and server `forAccount`.
  */
-export function onStorageChange(event: Pick<StorageEvent, 'key'>) {
-  if (event.key === null || event.key.startsWith(AUTH_KEY_PREFIX))
-    forgetCreateAttempt()
+export function onStorageChange(
+  event: Pick<StorageEvent, 'key'> &
+    Partial<Pick<StorageEvent, 'oldValue' | 'newValue'>>
+) {
+  if (event.key !== null && !event.key.startsWith(AUTH_KEY_PREFIX)) return
+  forgetCreateAttempt()
+  if (event.key === null) {
+    clearIntent()
+    return
+  }
+  const key = intentTokenKey()
+  if (key && event.key === key) {
+    if (tokenAccount(event.oldValue) !== tokenAccount(event.newValue)) {
+      clearIntent()
+      return
+    }
+    const record = storedRecord()
+    if (record?.signedIn) {
+      let current: string | null = null
+      try {
+        current = tokenAccount(window.localStorage.getItem(key))
+      } catch {
+        current = null
+      }
+      if (!current || record.account !== current) clearIntent()
+    }
+  }
 }
 if (typeof window !== 'undefined')
   window.addEventListener('storage', onStorageChange)
 
-type Flags = { signedIn?: true; handedOver?: true; createdBy?: string }
+type Flags = {
+  signedIn?: true
+  account?: string
+  handedOver?: true
+  createdBy?: string
+}
+
+/** The kept record as stored, without checking expiry against `Date.now()`. */
+function storedRecord(): (Record<string, unknown> & Flags) | null {
+  const store = intentStorage()
+  try {
+    const text = store?.getItem(INTENT_KEY)
+    if (!text) return null
+    const stored = JSON.parse(text) as unknown
+    if (typeof stored === 'object' && stored !== null)
+      return stored as Record<string, unknown> & Flags
+  } catch {
+    // Unreadable: dropped below.
+  }
+  clearIntent()
+  return null
+}
 
 /** The kept record, when it is fresh; anything else is dropped. */
 function freshRecord(now: number): (Record<string, unknown> & Flags) | null {
@@ -108,8 +168,10 @@ function write(record: Record<string, unknown>) {
 
 /**
  * Marks the kept intent as followed by a sign-in that has just succeeded in
- * this tab: the only intent `takeIntent` gives back. An expired or
- * unreadable record is dropped instead.
+ * this tab, bound to the authoritative `account` user id returned by that
+ * `auth:signIn` server answer (never read from `localStorage`). An expired or
+ * unreadable record, or a missing/empty `account` (no answer or overlapping
+ * sign-ins), drops the intent instead of leaving an unbound mark behind.
  *
  * `created` says this call made the account (the create form's own
  * success, nothing else): only then may a surface apply what a newcomer
@@ -117,6 +179,7 @@ function write(record: Record<string, unknown>) {
  * create's mark never passes to a later sign-in.
  */
 export function markIntentSignedIn(
+  account: string | null,
   now = Date.now(),
   { created = false }: { created?: boolean } = {}
 ) {
@@ -125,11 +188,15 @@ export function markIntentSignedIn(
   // Only a mark on a kept intent is an attempt: with none, there is nothing
   // for it to belong to.
   if (!record) return
-  const { createdBy: _earlier, ...rest } = record
+  if (typeof account !== 'string' || account.length === 0) {
+    clearIntent()
+    return
+  }
+  const { createdBy: _earlier, account: _prev, ...rest } = record
   if (created) {
     createAttempt = newToken()
-    write({ ...rest, signedIn: true, createdBy: createAttempt })
-  } else write({ ...rest, signedIn: true })
+    write({ ...rest, signedIn: true, account, createdBy: createAttempt })
+  } else write({ ...rest, signedIn: true, account })
 }
 
 /**

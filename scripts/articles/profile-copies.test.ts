@@ -135,8 +135,14 @@ const creators = [
   },
   {
     label: 'write.saveDraft',
-    save: async ({ writer }: Fixture, extra = {}) =>
-      (await writer.mutation(api.write.saveDraft, { ...words, ...extra })).id,
+    save: async ({ userId, writer }: Fixture, extra = {}) =>
+      (
+        await writer.mutation(api.write.saveDraft, {
+          ...words,
+          forAccount: userId,
+          ...extra,
+        })
+      ).id,
   },
 ]
 
@@ -186,11 +192,12 @@ const rewrites = [
   },
   {
     label: 'write.publish',
-    save: ({ writer }: Fixture, id: Id<'articles'>, extra = {}) =>
+    save: ({ userId, writer }: Fixture, id: Id<'articles'>, extra = {}) =>
       writer.mutation(api.write.publish, {
         id,
         baseUpdatedAt: 1,
         shown: { cover: null, tags: [] },
+        forAccount: userId,
         ...extra,
       }),
   },
@@ -629,6 +636,7 @@ describe('highlight snapshots', () => {
       const id = await f.writer.mutation(api.highlights.createHighlight, {
         articleId,
         ...selection,
+        forAccount: f.userId,
       })
       const row = await f.t.run((ctx) => ctx.db.get(id))
       expect(row?.articleAuthor).toBe(expected.source.handle)
@@ -640,7 +648,7 @@ describe('highlight snapshots', () => {
   test('rejects an over-ceiling article link and refuses a request carrying a link', async () => {
     const f = await fixture(overCeiling)
     const articleId = await seedArticle(f, overCeiling, true)
-    const args = { articleId, ...selection }
+    const args = { articleId, ...selection, forAccount: f.userId }
     await expect(
       f.writer.mutation(api.highlights.createHighlight, args)
     ).rejects.toMatchObject(tooLong)

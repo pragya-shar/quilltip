@@ -7,6 +7,7 @@ import {
 import { v } from 'convex/values'
 import { query, mutation } from './_generated/server'
 import { getAuthUserId } from './lib/liveSession'
+import { forAccountArg, requireForAccount } from './lib/forAccount'
 import { generateHighlightIdServer } from './lib/highlightHash'
 import { getPublishedArticle } from './lib/publishedArticle'
 import type { MutationCtx, QueryCtx } from './_generated/server'
@@ -235,11 +236,13 @@ export const createHighlight = mutation({
     color: v.optional(v.string()),
     note: v.optional(v.string()),
     isPublic: v.optional(v.boolean()),
+    forAccount: forAccountArg,
   },
   returns: v.id('highlights'),
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) throw new Error('Not authenticated')
+    requireForAccount(userId, args.forAccount)
 
     const user = await ctx.db.get(userId)
     if (!user) throw new Error('User not found')

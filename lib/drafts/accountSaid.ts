@@ -38,15 +38,20 @@ function holds(stored: DraftRecord, mine: DraftRecord, version: Version) {
 }
 
 /** The account's draft is this one: true of every version of it that is the
- * same writer's. */
+ * same writer's, or of an unowned device draft whose first create the account
+ * just confirmed (`claimOwner`, writing ownerId and serverId together so no
+ * unownedAccountCopy can exist). */
 function withArticle(
   stored: DraftRecord,
   mine: DraftRecord,
-  id: string
+  id: string,
+  claimOwner?: string | null
 ): DraftRecord {
-  return stored.serverId === null && stored.ownerId === mine.ownerId
-    ? { ...stored, serverId: id }
-    : stored
+  if (stored.serverId !== null) return stored
+  if (stored.ownerId === mine.ownerId) return { ...stored, serverId: id }
+  if (claimOwner && stored.ownerId === null && mine.ownerId === claimOwner)
+    return { ...stored, ownerId: claimOwner, serverId: id }
+  return stored
 }
 
 /** `words` are the account's copy at `updatedAt`, which this version's
@@ -80,9 +85,10 @@ export function createdIn(
   mine: DraftRecord,
   sending: Version,
   id: string,
-  sent: string[]
+  sent: string[],
+  claimOwner?: string | null
 ): DraftRecord {
-  const out = withArticle(stored, mine, id)
+  const out = withArticle(stored, mine, id, claimOwner)
   return holds(stored, mine, sending)
     ? { ...out, baseUpdatedAt: null, sentFingerprints: sent }
     : out
@@ -93,9 +99,10 @@ export function savedIn(
   stored: DraftRecord,
   mine: DraftRecord,
   version: Version,
-  row: { id: string; updatedAt: number }
+  row: { id: string; updatedAt: number },
+  claimOwner?: string | null
 ): DraftRecord {
-  const out = withArticle(stored, mine, row.id)
+  const out = withArticle(stored, mine, row.id, claimOwner)
   if (holds(stored, mine, version))
     return {
       ...withBase(out, version.words, row.updatedAt),

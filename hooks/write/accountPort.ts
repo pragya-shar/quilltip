@@ -17,6 +17,7 @@ import {
   DraftRefusedError,
   SaveFaultError,
   SignedOutError,
+  WrongAccountError,
   type AccountPort,
   type AccountRow,
 } from '@/lib/drafts/accountErrors'
@@ -90,6 +91,8 @@ export function accountRefusal(error: unknown): unknown {
       )
     case 'not-signed-in':
       return new SignedOutError()
+    case 'WRONG_ACCOUNT':
+      return new WrongAccountError()
     case 'base-required':
     case 'invalid-client-id':
       return new SaveFaultError(refusal.code)
@@ -158,6 +161,10 @@ export function makeAccountPort(
       if (request.id && request.baseUpdatedAt === null)
         throw new Error('An update needs the account revision it started from')
       try {
+        const guard =
+          request.forAccount !== undefined
+            ? { forAccount: request.forAccount }
+            : {}
         return await convex.mutation(
           api.write.saveDraft,
           request.id
@@ -166,11 +173,13 @@ export function makeAccountPort(
                 baseUpdatedAt: request.baseUpdatedAt!,
                 title: request.title,
                 content: request.content,
+                ...guard,
               }
             : {
                 ...(request.clientId ? { clientId: request.clientId } : {}),
                 title: request.title,
                 content: request.content,
+                ...guard,
               }
         )
       } catch (error) {

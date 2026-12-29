@@ -15,6 +15,9 @@ const mutations = vi.hoisted(() => ({
 vi.mock('@/hooks/passages/usePassageActions', () => ({
   usePassageActions: () => mutations,
 }))
+vi.mock('@/hooks/auth/useBoundAccount', () => ({
+  useBoundAccount: () => 'u1',
+}))
 
 import { LineActs, type LineKeep } from '@/components/read/LineActs'
 import type { ChosenLine } from '@/components/read/LineEngine'
@@ -76,12 +79,13 @@ afterEach(() => {
 
 describe("a chosen line's Keep, drawn alone", () => {
   it('carries out a keep resumed after sign-in once, under strict mode and through a redraw', async () => {
-    const keep = state({ resumed: LINE })
+    const keep = state({ resumed: { line: LINE, forAccount: 'u1' } })
     await draw(keep)
     expect(mutations.keep).toHaveBeenCalledTimes(1)
     expect(mutations.keep).toHaveBeenCalledWith(
       'k17a8bcd9efgh0jkmnpqrstvwxyz12345',
-      LINE
+      LINE,
+      { forAccount: 'u1', quietOnWrongAccount: true }
     )
     expect(keep.setResumed).toHaveBeenCalledWith(null)
     // Drawn again with the same waiting line, before the island's update
@@ -95,7 +99,7 @@ describe("a chosen line's Keep, drawn alone", () => {
     mutations.keep.mockImplementation(() => new Promise(() => {}))
     // The island has not set pending, and its waiting keep is not cleared
     // yet: the line's Keep is busy all the same.
-    await draw(state({ resumed: LINE }))
+    await draw(state({ resumed: { line: LINE, forAccount: 'u1' } }))
     const keep = host.querySelector('.qt-keep')!
     expect(keep.getAttribute('aria-busy')).toBe('true')
     expect(keep.getAttribute('aria-disabled')).toBe('true')
@@ -103,7 +107,9 @@ describe("a chosen line's Keep, drawn alone", () => {
 
   it('a keep resumed for another line waits: this line is not kept, and the keep is not dropped', async () => {
     const other = { ...LINE, text: 'Another line.', startOffset: 40 }
-    const keep = state({ resumed: other as ChosenLine })
+    const keep = state({
+      resumed: { line: other as ChosenLine, forAccount: 'u1' },
+    })
     await draw(keep)
     expect(mutations.keep).not.toHaveBeenCalled()
     expect(keep.setResumed).not.toHaveBeenCalled()
@@ -114,7 +120,8 @@ describe("a chosen line's Keep, drawn alone", () => {
     expect(mutations.keep).toHaveBeenCalledTimes(1)
     expect(mutations.keep).toHaveBeenCalledWith(
       'k17a8bcd9efgh0jkmnpqrstvwxyz12345',
-      other
+      other,
+      { forAccount: 'u1', quietOnWrongAccount: true }
     )
     expect(keep.setResumed).toHaveBeenCalledWith(null)
   })

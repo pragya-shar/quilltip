@@ -48,11 +48,13 @@ async function publishWithoutAddress(t: T) {
   const d = await writer.mutation(api.write.saveDraft, {
     title: 'First words',
     content: doc('The first article, before any wallet.'),
+    forAccount: writerId,
   })
   const published = await writer.mutation(api.write.publish, {
     shown: { cover: null, tags: [] },
     id: d.id,
     baseUpdatedAt: d.updatedAt,
+    forAccount: writerId,
   })
   return { writerId, articleId: d.id as Id<'articles'>, slug: published.slug }
 }
@@ -222,11 +224,13 @@ describe('an article published without a receiving address', () => {
     const draft = await writer.mutation(api.write.saveDraft, {
       title,
       content: doc('Notes about a lighthouse and its keepers.'),
+      forAccount: s.authorId,
     })
     const published = await writer.mutation(api.write.publish, {
       id: draft.id,
       baseUpdatedAt: draft.updatedAt,
       shown: { cover: null, tags: [] },
+      forAccount: s.authorId,
     })
     const { article, discovery } = await t.run(async (ctx) => ({
       article: await ctx.db.get(draft.id),

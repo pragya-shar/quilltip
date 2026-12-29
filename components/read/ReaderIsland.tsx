@@ -223,7 +223,14 @@ export function ReaderIsland({
   // (also through a failed load, so Try again still keeps the line); it
   // ends when carried out or when the page is left.
   const [keepPending, setKeepPending] = useState(false)
-  const [resumed, setResumed] = useState<ChosenLine | null>(null)
+  const [resumed, setResumed] = useState<{
+    line: ChosenLine
+    forAccount: string
+  } | null>(null)
+  const onResumedKeep = useCallback(
+    (line: ChosenLine, forAccount: string) => setResumed({ line, forAccount }),
+    []
+  )
   // Their code did not come after its retries: with a line chosen, the
   // reader is told once per failed load (the row keeps its room, empty);
   // choosing a line again, or Try again, asks again.
@@ -295,7 +302,7 @@ export function ReaderIsland({
           tippedHere={tippedHere}
           tippedBefore={live?.tippedLines ?? tippedBefore.lines}
           onPassage={setPassage}
-          onKeep={setResumed}
+          onKeep={onResumedKeep}
           onResumeCeiling={setResumeCeiling}
           onArrival={setArrivalArmed}
           landing={landing}

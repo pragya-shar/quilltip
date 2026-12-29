@@ -35,6 +35,7 @@ import { TipsStep } from './TipsStep'
 import { usePasskeyPublish } from '@/hooks/write/usePasskeyPublish'
 import { PASSKEY_PUBLISH_WORDS } from '@/lib/drafts/passkeyPublish'
 import { permanentCopyWords } from '@/lib/drafts/permanentCopy'
+import { focusDestination } from '@/system/inputModality'
 
 /** The tags shown before "and N more". */
 const TAGS_SHOWN = 6
@@ -64,6 +65,11 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   const [linkTyped, setLinkTyped] = useState(false)
   const [tried, setTried] = useState(false)
   const linkField = useRef<HTMLInputElement>(null)
+  const failureNotice = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (publish.wrongAccount && publish.failure)
+      focusDestination(failureNotice.current)
+  }, [publish.wrongAccount, publish.failure])
 
   // Back from signing up with the name and link typed before it, on an
   // account this sign-in made (no name or chosen link yet): the same press
@@ -130,13 +136,22 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     // minutes ago with no chosen link; only then does Publish follow with
     // no press. Any refusal leaves them filled in, for the writer's press.
     void publish
-      .keepFirstProfile({ name: cleanProfileText(name), handle: handle.handle })
+      .keepFirstProfile(
+        { name: cleanProfileText(name), handle: handle.handle },
+        publish.forAccount
+      )
       .then((answer) => {
         if (!answer) return
         if (answer.kept)
-          void publish.publish({
-            saved: { name: cleanProfileText(name), username: answer.username },
-          })
+          void publish.publish(
+            {
+              saved: {
+                name: cleanProfileText(name),
+                username: answer.username,
+              },
+            },
+            publish.forAccount
+          )
         else if (answer.reason === 'taken') taken()
       })
   }, [kept, carried, handle, name, publish, convex])
@@ -234,7 +249,8 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
       return
     }
     void publish.publish(
-      form ? { name: cleanProfileText(name), saveHandle: handle.save } : null
+      form ? { name: cleanProfileText(name), saveHandle: handle.save } : null,
+      publish.forAccount
     )
   }
   // From the tap itself: the system sheet opens with nothing awaited.
@@ -411,21 +427,26 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
         </Notice>
       ) : null}
       {publish.failure ? (
-        <Notice
-          tone={publish.alreadyLive ? 'info' : 'failure'}
-          live
-          action={
-            publish.alreadyLive ? (
-              <Button variant="secondary" href={publish.alreadyLive}>
-                Go to your article
-              </Button>
-            ) : undefined
-          }
+        <div
+          ref={publish.wrongAccount ? failureNotice : undefined}
+          tabIndex={publish.wrongAccount ? -1 : undefined}
         >
-          {publish.failure}
-        </Notice>
+          <Notice
+            tone={publish.alreadyLive ? 'info' : 'failure'}
+            live={!publish.wrongAccount}
+            action={
+              publish.alreadyLive ? (
+                <Button variant="secondary" href={publish.alreadyLive}>
+                  Go to your article
+                </Button>
+              ) : undefined
+            }
+          >
+            {publish.failure}
+          </Notice>
+        </div>
       ) : null}
-      {blocked || publish.alreadyLive ? null : (
+      {blocked || publish.alreadyLive || publish.wrongAccount ? null : (
         <>
           {/* The passkey leads only once the switch answers open; until
               then, and anywhere passkeys cannot be made, the sheet is the

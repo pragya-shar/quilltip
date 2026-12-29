@@ -478,6 +478,7 @@ describe('what a save sends', () => {
       'baseUpdatedAt',
       'clientId',
       'content',
+      'forAccount',
       'id',
       'localId',
       'title',

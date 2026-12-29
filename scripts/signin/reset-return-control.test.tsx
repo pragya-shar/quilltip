@@ -49,6 +49,11 @@ const { SignInPage } = await import('@/components/signin/SignInPage')
 vi.unstubAllEnvs()
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const key = '__convexAuthJWT_httpsfixturetest'
+const tokenFor = (account: string) =>
+  `x.${btoa(JSON.stringify({ sub: `${account}|session` }))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')}.y`
 const marker = 'inert-fixture-marker'
 const stopped = 'This page is out of date. Your password was not sent.'
 it.each([
@@ -248,7 +253,8 @@ it.each(['confirmed', 'lost', 'dismissed'] as const)(
           finish = resolve
         })
         if (outcome === 'lost') throw new TypeError('connection lost')
-        return { signingIn: true }
+        localStorage.setItem(key, tokenFor('u1'))
+        return { signingIn: true, signedInAccount: 'u1' }
       })
     try {
       await act(async () => draw())
@@ -268,7 +274,7 @@ it.each(['confirmed', 'lost', 'dismissed'] as const)(
         expect(host.textContent).toContain('Checking your sign-in…')
         h.phase = 'signed-in'
         await act(async () => draw())
-        expect(h.mark.mock.calls).toEqual([[]])
+        expect(h.mark.mock.calls).toEqual([['u1']])
         expect(h.back).toHaveBeenCalledExactlyOnceWith('push')
       } else {
         expect(h.mark).not.toHaveBeenCalled()
@@ -285,6 +291,7 @@ it.each(['confirmed', 'lost', 'dismissed'] as const)(
       expect(h.send).toHaveBeenCalledTimes(3)
     } finally {
       h.phase = 'signed-out'
+      localStorage.clear()
       act(() => root.unmount())
     }
   }

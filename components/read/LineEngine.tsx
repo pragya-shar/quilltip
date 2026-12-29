@@ -43,7 +43,10 @@ import {
 } from '@/hooks/read/usePassageSelection'
 import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import type { ReadingPosition } from '@/lib/articles/readingProgress'
-import { useResumedIntent } from '@/hooks/read/useResumedIntent'
+import {
+  useResumedIntent,
+  useResumedIntentWithAccount,
+} from '@/hooks/read/useResumedIntent'
 import { noteVisit } from '@/hooks/read/visit'
 import { takeLiveArrival } from './liveArrival'
 import { holdBandIn, loadMotion, type BandHold } from './bandHold'
@@ -437,8 +440,8 @@ export function LineEngine({
   tippedHere: PaintedSpan[]
   tippedBefore: TippedLine[]
   onPassage: (line: ChosenLine | null) => void
-  /** A keep resumed after sign-in, for its line. */
-  onKeep: (line: ChosenLine) => void
+  /** A keep resumed after sign-in, for its line and the account that signed in. */
+  onKeep: (line: ChosenLine, forAccount: string) => void
   onResumeCeiling: (cents: number) => void
   onArrival: (armed: boolean) => void
   /**
@@ -874,7 +877,8 @@ export function LineEngine({
   // reads the same. A tip's amount is set within its ceiling (the tip bar);
   // nothing is sent. A keep is kept, since keeping is not money.
   const resumedTip = useResumedIntent('tip', article.href)
-  const resumedKeep = useResumedIntent('keep', article.href)
+  const resumedKeepEntry = useResumedIntentWithAccount('keep', article.href)
+  const resumedKeep = resumedKeepEntry?.intent ?? null
   // While a tip is taken or sending the line it captured stays: a resumed
   // intent waits until the bar lets lines change.
   const lockedNow = useRef(locked)
@@ -938,14 +942,15 @@ export function LineEngine({
   }, [landing, locked, chooseLine, resumedTip, resumedKeep, article.id])
   const keepResumed = useRef<unknown>(null)
   useEffect(() => {
-    if (!resumedKeep || resumedKeep.articleId !== article.id) return
-    if (locked || keepResumed.current === resumedKeep) return
-    keepResumed.current = resumedKeep
-    const chosen = chooseLine(resumedKeep.passage)
-    if (chosen) onKeep(lineOf(chosen))
+    if (!resumedKeepEntry || resumedKeepEntry.intent.articleId !== article.id)
+      return
+    if (locked || keepResumed.current === resumedKeepEntry.intent) return
+    keepResumed.current = resumedKeepEntry.intent
+    const chosen = chooseLine(resumedKeepEntry.intent.passage)
+    if (chosen) onKeep(lineOf(chosen), resumedKeepEntry.account)
     // Once per resumed intent, once lines may change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resumedKeep, article.id, chooseLine, locked])
+  }, [resumedKeepEntry, article.id, chooseLine, locked])
 
   return (
     <>

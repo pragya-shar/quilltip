@@ -124,6 +124,7 @@ Object.assign(window, {
       recentTips = { userId: meNow._id, outcomes: [], more: false }
       session = `${meNow._id}|fixture-session`
       settleStore()
+      authListeners.forEach((listener) => listener())
       answerRecent()
     },
     // One article update after a refresh and submit on the other device.
@@ -267,6 +268,7 @@ Object.assign(window, {
     signOut: () => {
       session = null
       settleStore()
+      authListeners.forEach((listener) => listener())
     },
   },
 })
@@ -556,6 +558,15 @@ export const useConvexAuth = () =>
     subscribeAuth,
     () => (authAnswered ? AUTH : LOADING),
     () => LOADING
+  )
+
+/** The fixture's bound session pair (`<userId>|fixture-session`), or null
+ * when signed out / still loading. Provided via `VisiblePair` in page.tsx. */
+export const useFixturePair = () =>
+  useSyncExternalStore(
+    subscribeAuth,
+    () => (authAnswered ? session : null),
+    () => null
   )
 
 /**

@@ -7,6 +7,7 @@ import {
   useArticleHighlightsQuery,
   useUserHighlightsQuery,
 } from '@/hooks/convex'
+import { useBoundAccount } from '@/hooks/auth/useBoundAccount'
 import { SelectionManager } from '@/lib/highlights/SelectionManager'
 import { HighlightSerializer } from '@/lib/highlights/HighlightSerializer'
 import {
@@ -57,6 +58,7 @@ export function useHighlights({
   const highlights = useArticleHighlightsQuery(articleId, enabled)
 
   // Mutations
+  const boundAccount = useBoundAccount()
   const createHighlight = useMutation(api.highlights.createHighlight)
   const updateHighlight = useMutation(api.highlights.updateHighlight)
   const deleteHighlight = useMutation(api.highlights.deleteHighlight)
@@ -163,6 +165,7 @@ export function useHighlights({
           color,
           note,
           isPublic,
+          ...(boundAccount !== null ? { forAccount: boundAccount } : {}),
         })
 
         onHighlightCreated?.(highlightId)
@@ -182,6 +185,7 @@ export function useHighlights({
       selection,
       isCreating,
       articleId,
+      boundAccount,
       createHighlight,
       onHighlightCreated,
       clearSelection,
