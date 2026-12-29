@@ -59,6 +59,11 @@ const ALLOWED_IN_SHARED_COPY: Record<string, string[]> = {
     'Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.',
   ],
   'a withdrawal’s wait, once its estimated day has passed': ['Unlocks soon'],
+  // The upload starts when the picture is chosen, not when the article is
+  // published. Nothing here is about money.
+  'when a picture chosen for an article is uploaded': [
+    'When you’re signed in, we upload pictures you choose for an article right away. Anyone with the picture’s link can open it, even while the article is a draft. The file can stay available after you remove the picture or delete the draft.',
+  ],
   // Written before this rule, about something other than the balance.
   'an earlier sentence': [
     'Stellar testnet confirmed the mint. The token and its owner show here in a moment.',
