@@ -13,6 +13,12 @@ vi.hoisted(() => {
   process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'
   process.env.NEXT_PUBLIC_WALLET_TIP = 'on'
 })
+// The page has been in front of the reader a while: no press here comes
+// with it. That rule has its own cases (tip-bar-with-page.test.ts).
+vi.mock('@/components/read/pageShown', () => ({
+  cameWithPage: () => false,
+  showingArticle: () => {},
+}))
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
   useRouter: () => ({ push: () => {} }),

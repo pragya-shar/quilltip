@@ -27,6 +27,7 @@ import { useBalanceReading } from '@/shell/balance'
 import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
 import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
 import { takeEarlyTip } from '@/shell/earlyTip'
+import { cameWithPage, showingArticle } from './pageShown'
 // The store only (a first load may hold it): the session a press is made in.
 import { labelAmount } from '@/system/money/tip'
 import { paymentsStore } from '@/lib/payments/store'
@@ -595,9 +596,17 @@ export function TipBar({
           }
     )
   }
+  // When the click now being handled was made, on the page's clock (the
+  // bar's capture, below): a busy page can get to a click late.
+  const madeAt = useRef<number | null>(null)
+  // When a kept press was made, on the page's clock; null for one the
+  // shell held (it has the wall clock only).
+  const keptMadeAt = useRef<number | null>(null)
   /** A press on the tip button, with the amount the button stated. */
   const press = (stated: { cents: number }) => {
     const now = Date.now()
+    const made = madeAt.current ?? performance.now()
+    madeAt.current = null
     // A press already taken waits; a second one does nothing.
     if (early.pending) return
     // Nothing new while the article's state is unknown (a "Try again"
@@ -610,8 +619,28 @@ export function TipBar({
       // Taken now, for this line and this amount; sent once the controller
       // is ready for this target, and only if it would send the same.
       const pair = pairNow()
-      if (early.record(passage, stated.cents, pair))
+      // With the time it was made: the hand-over judges it by that, on the
+      // page's clock (`keptMadeAt`). The early-press limit has it by its
+      // age, so that the two clocks are never added: the page's clock can
+      // stand still while the computer sleeps, the wall clock does not.
+      if (
+        early.record(
+          passage,
+          stated.cents,
+          pair,
+          now - Math.max(0, performance.now() - made)
+        )
+      ) {
         pressed.current = { passage, at: now }
+        keptMadeAt.current = made
+      }
+      return
+    }
+    // One press sends from here. A press that came with the page
+    // (pageShown.ts) is not a tip: nothing is sent or kept for later, and
+    // the bar says so, as for any press it did not send.
+    if (cameWithPage(made)) {
+      early.miss()
       return
     }
     early.clearMissed()
@@ -1413,7 +1442,10 @@ export function TipBar({
   // what stood there must not tip.
   // From that commit the button takes no press for a moment, as after a
   // sheet that closes by itself (the press guard's rule 6); the rest of the
-  // page does. Never on the first draw: a first tap there is a tip.
+  // page does. Not on the first draw: there the button stands in nothing's
+  // place, and what guards it is the page's own age (pageShown.ts): a press
+  // that comes with the page sends nothing, and the bar says so; after
+  // that, a first tap is a tip.
   // So does each tip button, the wallet's too, when a price pause ends by
   // itself: its sentence goes, and the buttons move to where it was.
   // And so does the tip button that read as an earlier tip ("Checking this
@@ -1505,6 +1537,7 @@ export function TipBar({
         if (!event.defaultPrevented && !waits(event)) ink(event)
       },
       onClickCapture: (event: React.MouseEvent<HTMLElement>) => {
+        madeAt.current = pressedAt(event)
         if (waits(event)) {
           // Signed out it is a link: not followed either.
           event.preventDefault()
@@ -1576,6 +1609,21 @@ export function TipBar({
       early.miss()
       return
     }
+    // A kept press that came with the page, by the time it was made and not
+    // by now: it is not sent later either (pageShown.ts). The bar's own
+    // press has that time on the page's clock. One the shell held has the
+    // wall clock only: its age, turned back on the page's clock, and an age
+    // below zero (the wall clock was set back since) counts as with the page.
+    const keptMade = keptMadeAt.current
+    const age = Date.now() - recorded.at
+    if (
+      keptMade !== null
+        ? cameWithPage(keptMade)
+        : age < 0 || cameWithPage(performance.now() - age)
+    ) {
+      early.miss()
+      return
+    }
     setHandedOver(true)
     send(recorded.line)
     waited.current = true
@@ -1602,6 +1650,9 @@ export function TipBar({
     // `drop` is stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session])
+  // The app shows this article, on the bar's mount and when another article
+  // takes its place: a press that comes with it is not a tip (pageShown.ts).
+  useLayoutEffect(() => showingArticle(), [article.href])
   // A press the shell held before the page scripts ran (shell/earlyTip.ts):
   // taken once, on mount, through the early-press path, so every guard of
   // a press applies, with its limit counted from the real press. From here
@@ -1636,8 +1687,10 @@ export function TipBar({
     }
     // The session as it is now, at the take.
     const pair = pairNow()
-    if (early.record(null, held.cents, pair, held.at))
+    if (early.record(null, held.cents, pair, held.at)) {
       pressed.current = { passage: null, at: held.at }
+      keptMadeAt.current = null
+    }
     // Once, on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

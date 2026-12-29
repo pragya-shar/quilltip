@@ -6,6 +6,12 @@ import { act, createElement, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// The page has been in front of the reader a while: no press here comes
+// with it. That rule has its own cases (tip-bar-with-page.test.ts).
+vi.mock('@/components/read/pageShown', () => ({
+  cameWithPage: () => false,
+  showingArticle: () => {},
+}))
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
   useRouter: () => ({ push: () => {} }),
@@ -663,7 +669,9 @@ describe('a tip button that turns on', () => {
     expect(line.tip).toHaveBeenCalledTimes(1)
   })
 
-  it('on from the first draw: the first press sends a tip', () => {
+  // The button's own hold does not apply on the first draw. The page's age
+  // does (tip-bar-with-page.test.ts); here the page has been up a while.
+  it('on from the first draw, on a page that has been up: the first press sends a tip', () => {
     const ready = controller({ target })
     render({ live: live(ready) })
     act(() => tipButton().click())
