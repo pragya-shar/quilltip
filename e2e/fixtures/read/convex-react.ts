@@ -561,11 +561,18 @@ export const useConvexAuth = () =>
   )
 
 /** The fixture's bound session pair (`<userId>|fixture-session`), or null
- * when signed out / still loading. Provided via `VisiblePair` in page.tsx. */
+ * when signed out / still loading. Provided via `VisiblePair` in page.tsx.
+ * With `new-key` it is ../newKey's, as the money store holds it: the page and
+ * its figures name one session, as the app's do. */
 export const useFixturePair = () =>
   useSyncExternalStore(
-    subscribeAuth,
-    () => (authAnswered ? session : null),
+    ownSession ? subscribeAuth : paymentsStore.subscribe,
+    () =>
+      ownSession
+        ? authAnswered
+          ? session
+          : null
+        : paymentsStore.get().session,
     () => null
   )
 
