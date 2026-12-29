@@ -314,6 +314,31 @@ describe('the real shell and engine', () => {
     expect(fake.sends).toHaveLength(0)
   })
 
+  it('keep B’s waiting press while the engine still answers for A, and send it once', async () => {
+    await readyA()
+    // Another tab signed in as B, and no event said so: the press itself
+    // reads the token.
+    await act(async () => {
+      writeToken(B)
+      await shellRuntimeTip()
+    })
+    const waits = () => paymentsStore.get().queuedTaps.control?.pair
+    expect(waits()).toBe(B)
+    expect(paymentsStore.get().owner).toBeNull()
+    await pause(300)
+    expect(waits()).toBe(B)
+    expect(fake.sends).toHaveLength(0)
+    await serverAnswersFor(B)
+    await vi.waitFor(() => expect(fake.sends).toHaveLength(1), {
+      timeout: 4000,
+    })
+    await pause(300)
+    expect(paymentsStore.get().owner).toBe(B)
+    expect(fake.sends).toEqual([
+      { requestId: expect.any(String), userId: 'user-b' },
+    ])
+  })
+
   it('show A’s new session once the engine answers for it', async () => {
     await readyA()
     await otherTabSignsIn(B)
@@ -478,9 +503,11 @@ describe('the real shell and engine', () => {
     writeToken(B)
     root = createRoot(document.body.appendChild(document.createElement('div')))
     await act(async () => root!.render(h(PaymentsShell)))
-    await vi.waitFor(() => expect(paymentsStore.get().owner).toBe(A), {
+    // The engine is here and answers for A: the store is nobody's.
+    await vi.waitFor(() => expect(paymentsStore.get().engine).toBe('ready'), {
       timeout: 4000,
     })
+    expect(paymentsStore.get().owner).toBeNull()
     await pause(1500)
     expect(fake.sends).toHaveLength(0)
   })
@@ -490,9 +517,11 @@ describe('the real shell and engine', () => {
     writeToken(B)
     root = createRoot(document.body.appendChild(document.createElement('div')))
     await act(async () => root!.render(h(PaymentsShell)))
-    await vi.waitFor(() => expect(paymentsStore.get().owner).toBe(A), {
+    // The engine is here and answers for A: the store is nobody's.
+    await vi.waitFor(() => expect(paymentsStore.get().engine).toBe('ready'), {
       timeout: 4000,
     })
+    expect(paymentsStore.get().owner).toBeNull()
     // The server answers for B: A's kept tip now waits for A.
     await serverAnswersFor(B)
     await vi.waitFor(() => expect(paymentsStore.get().owner).toBe(B))
