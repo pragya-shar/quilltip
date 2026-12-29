@@ -27,10 +27,14 @@ export function PocketActivityRow({
   item,
   now,
   thanks = null,
+  underWords = false,
 }: {
   item: ActivityItem
   now: number
   thanks?: Thanks | null
+  /** It stands under the words it was given for, so it does not repeat
+   * them. */
+  underWords?: boolean
 }) {
   const words = rowWords(item)
   const reader = item.role === 'reader'
@@ -74,7 +78,11 @@ export function PocketActivityRow({
       }
       name={name}
       label={label}
-      about={item.kept ? undefined : (item.passage ?? item.article.title)}
+      about={
+        item.kept || underWords
+          ? undefined
+          : (item.passage ?? item.article.title)
+      }
       amount={waiting || zero ? undefined : amount}
       direction={reader ? 'out' : 'in'}
       status={words.status}

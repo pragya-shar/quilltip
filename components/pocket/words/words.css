@@ -1,0 +1,197 @@
+/*
+ * The words readers tipped (../sheets/TippedWords.tsx). Loaded with the
+ * sheet. Tokens only; state in data-* attributes.
+ */
+@layer base, components, surfaces;
+
+@layer surfaces {
+  .qt-words__article {
+    margin: 0 0 var(--qt-space-2);
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
+  .qt-words__lines {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    min-width: 0;
+  }
+  .qt-words__line {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+    padding-block: var(--qt-space-4);
+    border-block-start: 1px solid var(--qt-line);
+    min-width: 0;
+  }
+  .qt-words__title {
+    margin: 0;
+    font: inherit;
+  }
+  /* The words are the control: all of them, and the arrow beside them. */
+  .qt-words__press {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--qt-space-3);
+    inline-size: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: var(--qt-radius-tag);
+    background: none;
+    color: var(--qt-ink);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  /* One line of words is lower than a finger's target: it reaches into the
+   * room above and below it. */
+  .qt-words__press::after {
+    content: '';
+    position: absolute;
+    inset: calc(-1 * var(--qt-space-2)) 0;
+  }
+  .qt-words__words,
+  .qt-words__whole {
+    flex: 1;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+  .qt-words__words {
+    padding-inline-start: var(--qt-space-3);
+    border-inline-start: 3px solid var(--qt-marker);
+    font-family: var(--qt-font-read);
+    font-size: var(--qt-text-read);
+    line-height: var(--qt-lh-read);
+  }
+  .qt-words__whole {
+    align-self: center;
+    font-size: var(--qt-text-ui-l);
+    line-height: 1.75rem;
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  /* Closed, a long line shows how it begins. */
+  .qt-words__line:not([data-open]) .qt-words__words {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+  }
+  .qt-words__press > svg {
+    flex-shrink: 0;
+    margin-block-start: 0.25em;
+    color: var(--qt-ink-3);
+  }
+  .qt-words__whole + svg {
+    align-self: center;
+    margin-block-start: 0;
+  }
+  .qt-words__line[data-open] .qt-words__press > svg {
+    transform: rotate(180deg);
+  }
+  .qt-words__earned {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-1);
+  }
+  /* What, its dollars, and its exact amount: three columns while they fit in
+   * the sheet, else each amount under its name. */
+  .qt-words__figures {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: var(--qt-space-1) var(--qt-space-2);
+    margin: 0;
+  }
+  .qt-words__figures > div,
+  .qt-words__figures dd {
+    display: grid;
+    grid-template-columns: subgrid;
+    align-items: baseline;
+    min-inline-size: 0;
+  }
+  .qt-words__figures > div {
+    grid-column: 1 / -1;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+  }
+  .qt-words__figures dt {
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
+  }
+  .qt-words__figures dd {
+    grid-column: 2 / -1;
+    margin: 0;
+    justify-items: end;
+  }
+  @container (width < 19rem) {
+    .qt-words__figures,
+    .qt-words__figures > div,
+    .qt-words__figures dd {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 var(--qt-space-2);
+    }
+    .qt-words__figures {
+      flex-direction: column;
+      gap: var(--qt-space-2);
+    }
+    .qt-words__figures dt,
+    .qt-words__figures dd {
+      flex-basis: 100%;
+    }
+  }
+  .qt-words__exact,
+  .qt-words__from {
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-2);
+  }
+  .qt-words__exact {
+    grid-column: 2;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .qt-words__from {
+    margin: 0;
+  }
+  .qt-words__open:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+  }
+  /* The next line's rule stands under the last tip. */
+  .qt-words__open .qt-pocket__rows > li:last-child > .qt-activity {
+    border-block-end: 0;
+    padding-block-end: 0;
+  }
+  /* The room of the button that arrives here. */
+  .qt-words__place {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--qt-space-3);
+    min-block-size: var(--qt-control-h);
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+    color: var(--qt-ink-2);
+  }
+  .qt-words__place > .qt-button {
+    max-width: 100%;
+    padding-block: var(--qt-space-1);
+    padding-inline: clamp(var(--qt-space-1), 15vw - 1rem, var(--qt-space-5));
+    white-space: normal;
+  }
+  .qt-words__loading {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-2);
+    padding-block: var(--qt-space-4);
+    border-block-start: 1px solid var(--qt-line);
+  }
+}

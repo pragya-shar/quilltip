@@ -32,7 +32,6 @@ import {
   UNICODE_PASSAGE,
   VALID_UNTIL,
   WRITER,
-  XLM,
   as,
   ev,
   ingest,

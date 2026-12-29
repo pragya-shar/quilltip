@@ -7,10 +7,26 @@
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
 import type { TipTokenCode } from '@/convex/lib/chain/tokens'
+import { formatExactAmount } from '@/lib/tokens/exact'
 
 export type WordsEntry = FunctionReturnType<
   typeof api.activity.tippedWords
 >['page'][number]
+
+/** The tips a list has read so far, newest first. */
+export type TippedWordsView = {
+  status: 'loading' | 'ready'
+  entries: readonly WordsEntry[]
+  canLoadMore: boolean
+  loadingMore: boolean
+  loadMore(): void
+}
+
+/** Where a tip's words stand now; undefined while not known, null when it
+ * cannot be read. */
+export type WordsPlaceView =
+  | FunctionReturnType<typeof api.activity.wordsNow>
+  | undefined
 
 /**
  * What became of a share. `arrived`: in the writer's earnings, not paid out.
@@ -34,6 +50,13 @@ export type WordsFigure = {
   /** Exact, per token, in base units. */
   exact: { token: TipTokenCode | null; units: string }[]
 }
+
+/** An exact amount of test money: "0.39 test XLM". */
+export const testAmount = (figure: WordsFigure['exact'][number]): string =>
+  formatExactAmount(figure.units, figure.token).replace(
+    / (?=(?:XLM|USDC)$)/,
+    ' test '
+  )
 
 type Part = { kind: FigureKind; cents: number; units: bigint }
 
@@ -164,3 +187,23 @@ export function wordsByArticle(
 /** The words of a tip, whole. */
 const wordsOf = (entry: WordsEntry): string | null =>
   entry.passageWhole ?? entry.passage
+
+/**
+ * The lines in the order they were first shown, so that a tip which arrives
+ * moves nothing under the writer's finger: what is new since comes first,
+ * and what an older page brings comes last.
+ */
+export function inShownOrder<T extends string>(
+  shown: readonly T[],
+  now: readonly T[]
+): T[] {
+  const known = new Set(shown)
+  const first = now.findIndex((key) => known.has(key))
+  if (first === -1) return [...now]
+  const there = new Set(now)
+  return [
+    ...now.slice(0, first),
+    ...shown.filter((key) => there.has(key)),
+    ...now.slice(first).filter((key) => !known.has(key)),
+  ]
+}

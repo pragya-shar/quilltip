@@ -31,6 +31,7 @@ import { LargeMoney } from './LargeMoney'
 import { WithdrawFigure } from './WithdrawFigure'
 import { EARNINGS_WITHDRAW_LABEL, tipsCount } from './copy'
 import { WITHDRAW_SHEET } from './sheetIds'
+import { WORDS_SHEET, WORDS_TITLE } from './wordsSheet'
 
 /** A source that does not say: a wallet account. */
 const walletAccount = () => false
@@ -263,6 +264,22 @@ export function EarningsSection({
             ? 'Some tips are taking longer than usual and are not paid out yet.'
             : 'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'}
         </p>
+      ) : null}
+      {/* Tips that earned nothing have no line there. */}
+      {ready &&
+      [
+        earnings.available,
+        earnings.pending,
+        earnings.onHold,
+        earnings.collected,
+      ].some(positive) ? (
+        <Button
+          variant="secondary"
+          {...warmSheet(WORDS_SHEET)}
+          onClick={() => sheetStack.open(WORDS_SHEET)}
+        >
+          {WORDS_TITLE}
+        </Button>
       ) : null}
       {withdrawalHelp}
       {ready &&
