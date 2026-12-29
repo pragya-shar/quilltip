@@ -6,6 +6,7 @@ import { Notice } from '@/system/components/Notice'
 import { Spinner } from '@/system/components/Spinner'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { walletPicker } from '@/lib/stellar/v2/wallet-picker'
+import { useFreshAction } from '@/hooks/addMoney/useFreshAction'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import {
   noUsableWallet,
@@ -80,6 +81,15 @@ export default function WalletPickerSheet({
   const settle = useSettlingPresses<HTMLDivElement>(
     options ? 'list' : 'loading'
   )
+  const ordered = options
+    ? orderWallets(options, { canInstallExtensions: !touchOnly() })
+    : null
+  // A slow list comes by itself, long after that press: a press that was on
+  // its way then opens no wallet. Only the wallets' rows: the install links
+  // and Not now are not held.
+  const fresh = useFreshAction<HTMLUListElement>(
+    ordered ? `wallets|${ordered.usable.map((o) => o.id).join(',')}` : null
+  )
 
   // The list arrives after the sheet opened: focus moves to the first
   // wallet the writer can use (never an install link or a row that
@@ -143,16 +153,14 @@ export default function WalletPickerSheet({
     close()
   }
 
-  if (!options)
+  if (!ordered)
     return (
       <div className="qt-write-wallets" aria-busy="true" ref={settle}>
         <Spinner />
       </div>
     )
 
-  const { usable, install } = orderWallets(options, {
-    canInstallExtensions: !touchOnly(),
-  })
+  const { usable, install } = ordered
   return (
     <div className="qt-write-wallets" ref={settle}>
       <p className="qt-write-wallets__lead">
@@ -160,7 +168,11 @@ export default function WalletPickerSheet({
         one request.
       </p>
       {usable.length ? (
-        <ul className="qt-write-wallets__list" aria-label="Wallets you can use">
+        <ul
+          className="qt-write-wallets__list"
+          aria-label="Wallets you can use"
+          ref={fresh}
+        >
           {usable.map((option, i) => (
             <li key={option.id}>
               <button

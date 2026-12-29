@@ -20,6 +20,7 @@ import {
   type RegistrarPhase,
   type RegistrarResult,
 } from '@/lib/drafts/tipsRegistrar'
+import { useFreshAction } from '@/hooks/addMoney/useFreshAction'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import { useMyPasskeyAccount } from '@/hooks/write/passkeyTips'
 import { useSessionQuery } from '@/hooks/write/useSessionQuery'
@@ -182,6 +183,17 @@ export function TipsStep({
   const settle = useSettlingPresses<HTMLDivElement>(
     `${view.action ?? ''}|${view.busy}`
   )
+  // The button that asks the wallet can come by itself, long after a press
+  // (the account's answer, the wallet sheet closing, a request that ended):
+  // a press that was on its way does not ask the wallet. Named by what it
+  // asks for; the fee is an estimate and is no part of it.
+  const fresh = useFreshAction<HTMLButtonElement & HTMLAnchorElement>(
+    view.action && !view.busy
+      ? `tips|${view.action}|${articleId}|${
+          link?.state === 'verified' && link.address ? link.address : ''
+        }`
+      : null
+  )
 
   const start = async () => {
     // One request at a time; the account refuses a second while one is open.
@@ -314,6 +326,7 @@ export function TipsStep({
                 size="l"
                 block
                 loading={view.busy}
+                ref={fresh}
                 onClick={() => void start()}
               >
                 {ACTION_WORDS[view.action]}
