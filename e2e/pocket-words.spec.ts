@@ -308,6 +308,24 @@ test('one article’s words stand in the order of its text, with tips on the who
   await expect(sheetOf(page)).not.toContainText('The ledger my grandmother')
 })
 
+test('tips for words that are not known stand by themselves, not under the whole article', async ({
+  page,
+}) => {
+  await open(page, '&of=article-ferry&tipped=unknown')
+  const sheet = sheetOf(page)
+  expect((await drawn(sheet)).slice(-2)).toEqual([
+    ['The whole article', '1 tip', '$0.00975 Paid to you'],
+    ['Words not known', '2 tips', '$0.585 Arrived'],
+  ])
+  const line = lineOf(page, 'Words not known')
+  await press(line.locator('.qt-words__press'))
+  await expect(line.locator('.qt-words__place')).toHaveText(
+    'Quilltip cannot look for these words in this article. Read more'
+  )
+  await expect(line.locator('.qt-pocket__rows > li')).toHaveCount(2)
+  await expect(line).not.toContainText('The whole article')
+})
+
 test('at 320 px and 200% text nothing is cut and every control has room', async ({
   page,
 }) => {

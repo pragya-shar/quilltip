@@ -9,7 +9,8 @@ import type {
 // them (convex/activity.ts, `tippedWords` and `wordsNow`), for the sheet
 // "Words readers tipped". No backend.
 //   ?tipped=  many (default: every state, three articles), one, none,
-//             dropped (none of the newest page can be listed), loading
+//             dropped (none of the newest page can be listed), unknown (many,
+//             and two tips for words that are not known), loading
 //   ?tipped-page=  the page size (default 25)
 //   ?tipped-place=twice  the older of two lines with the same words was
 //             tipped before an edit
@@ -34,6 +35,8 @@ type Tip = {
   ago: number
   article: { id: string; title: string }
   words: string | null
+  /** Without words: the whole article, unless this says otherwise. */
+  on?: 'unknown'
   line?: string
   start?: number
   cents: number
@@ -133,6 +136,25 @@ const TIPS: Tip[] = [
   },
 ]
 
+const UNKNOWN: Tip[] = [
+  {
+    id: 'words-10',
+    ago: 60 * 80,
+    article: FERRY,
+    words: null,
+    on: 'unknown',
+    cents: 20,
+  },
+  {
+    id: 'words-11',
+    ago: 60 * 90,
+    article: FERRY,
+    words: null,
+    on: 'unknown',
+    cents: 40,
+  },
+]
+
 /** What `wordsNow` answers for the newest tip of each line. */
 const PLACES: Record<string, WordsPlaceView> = {
   'words-1': {
@@ -153,6 +175,7 @@ const PLACES: Record<string, WordsPlaceView> = {
   'words-7': { at: 'here', href: '/article#w-1abc-0-36', after: null },
   'words-8': { at: 'whole', href: '/elsewhere' },
   'words-9': { at: 'unpublished' },
+  'words-10': { at: 'unknown', href: '/elsewhere' },
 }
 
 const now = Date.now()
@@ -197,7 +220,7 @@ function entryOf(tip: Tip): WordsEntry {
       gross: String(units(tip.cents)),
       net: String(units(net)),
     },
-    on: tip.words === null ? 'article' : 'words',
+    on: tip.on ?? (tip.words === null ? 'article' : 'words'),
     line: tip.words === null ? null : tip.line!,
     start: tip.words === null ? null : tip.start!,
     paidNetUnits: String(units(paidNet)),
@@ -210,7 +233,9 @@ let entries: WordsEntry[] = (
     ? []
     : kind === 'one'
       ? TIPS.slice(0, 1)
-      : TIPS
+      : kind === 'unknown'
+        ? [...TIPS, ...UNKNOWN]
+        : TIPS
 ).map(entryOf)
 const older = kind === 'dropped' ? TIPS.map(entryOf) : []
 const listeners = new Set<() => void>()
@@ -220,12 +245,14 @@ const subscribe = (listener: () => void) => {
 }
 
 /** The receipts a "Say thanks" can be sent for. */
-export const wordsReceipts = TIPS.map(entryOf).map((entry) => ({
-  id: entry.id,
-  role: 'writer' as const,
-  writerName: null,
-  counted: entry.state !== 'not-paid' || entry.paidCents > 0,
-}))
+export const wordsReceipts = [...TIPS, ...UNKNOWN]
+  .map(entryOf)
+  .map((entry) => ({
+    id: entry.id,
+    role: 'writer' as const,
+    writerName: null,
+    counted: entry.state !== 'not-paid' || entry.paidCents > 0,
+  }))
 
 const wordsAsked: string[] = []
 Object.assign(window, {
