@@ -61,6 +61,7 @@ import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
 import {
   landedAt,
+  landHere,
   leftAtTop,
   markLanded,
   markPut,
@@ -574,8 +575,7 @@ export function LineEngine({
         ).getBoundingClientRect().top
       }
       window.scrollBy({ top: top - anchorTop(block), behavior: 'instant' })
-      markLanded()
-      markPut()
+      landHere()
     }
     // Back on an entry that landed before, the reader stays where they were;
     // that goes for Back and Forward inside the page too.
@@ -835,6 +835,7 @@ export function LineEngine({
     body,
     onRestored,
     onSave,
+    onStay: noteHere,
     sentence: savedSentence,
     gap: savedGap,
     there: atSavedSentence,
@@ -871,19 +872,36 @@ export function LineEngine({
     // stays where it opened.
     if (textBetween(root, line.startOffset, line.endOffset) !== line.text)
       return
-    const range = rangeAt(root, line.startOffset, line.endOffset)
-    const rect = range.getBoundingClientRect()
-    const stay = staysPut() || readerReadOn(root)
-    markLanded()
-    if (!stay) {
+    const range = () => rangeAt(root, line.startOffset, line.endOffset)
+    const land = () => {
       window.scrollBy({
-        top: rect.top - window.innerHeight * READING_LINE,
+        top:
+          range().getBoundingClientRect().top -
+          window.innerHeight * READING_LINE,
         behavior: 'instant',
       })
-      markPut()
+      landHere()
     }
-    const at = passagePlacement(range, frame)
+    const stay = staysPut() || readerReadOn(root)
+    markLanded()
+    if (!stay) land()
+    const at = passagePlacement(range(), frame)
     if (at) setTick({ ...at, kind: 'place' })
+    // The reading font can come after this, and lay the text out again. Where
+    // the line did not move with it, the page stays as the reader has it.
+    const downPage = () => range().getBoundingClientRect().top + window.scrollY
+    const put = window.scrollY
+    const before = downPage()
+    void document.fonts?.ready.then(() => {
+      if (!root.isConnected) return
+      const moved = Math.abs(downPage() - before) >= 1
+      if (moved && !stay && !readerReadOn(root, put)) land()
+      const now = passagePlacement(range(), frame)
+      if (now)
+        setTick((current) =>
+          current?.kind === 'place' ? { ...now, kind: 'place' } : current
+        )
+    })
   }, [keptOnServer, article.id])
 
   // After sign-in, on this page, once (the sign-in contract's resume): the

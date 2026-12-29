@@ -37,6 +37,8 @@ let run = ''
 test.beforeEach(({}, info) => {
   run = `${info.project.name}-${info.testId}-${Date.now()}`
 })
+// A test can end while an answer that it changes is still on its way.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }))
 
 const touch = (page: Page) =>
   page.context().browser() !== null && test.info().project.use.hasTouch === true
@@ -3336,6 +3338,55 @@ for (const { name, query } of [
       expect(Math.abs((await scrolledTo(page)) - end)).toBeLessThan(4)
     })
 
+// The end counts as reached from one screen or so above it. A link that puts
+// the reader there has not finished the article for them, nor has a small move
+// up from it. The visit alone knows where they are.
+for (const way of ['a reload', 'Back'] as const)
+  test(`a link to the last sentence: after ${way}, a reader who went up a little is where they were, and their older place stays`, async ({
+    page,
+  }) => {
+    await oneFont(page)
+    await open(page)
+    await linesLoaded(page)
+    await readOnFrom(page, LINES.bus)
+    const older = await savedPlace(page)
+    const last = await page.evaluate(
+      () => [...document.querySelectorAll('#read-body [id^="s-"]')].at(-1)!.id
+    )
+    const untouched = async () => {
+      expect(await savedPlace(page)).toEqual(older)
+      expect(await page.evaluate(() => document.cookie)).not.toContain(
+        'qt_finished='
+      )
+    }
+
+    await page.context().clearCookies()
+    await open(page, `&from=link#${last}`)
+    await linesLoaded(page)
+    await scrollQuiet(page)
+    const landed = await scrolledTo(page)
+    await untouched()
+    for (let step = 0; step < 12; step++) {
+      if ((await scrolledTo(page)) <= landed - 100) break
+      await page.keyboard.press('ArrowUp', { delay: 100 })
+      await scrollQuiet(page, 200)
+    }
+    await scrollQuiet(page)
+    const left = await scrolledTo(page)
+    expect(left).toBeLessThanOrEqual(landed - 100)
+    await untouched()
+
+    await page.context().clearCookies()
+    if (way === 'Back') {
+      await externalPage(page)
+      await page.goto('https://example.org/ledgers')
+      await page.goBack()
+    } else await page.reload()
+    await linesBack(page)
+    expect(Math.abs((await scrolledTo(page)) - left)).toBeLessThan(4)
+    await untouched()
+  })
+
 test('two links to one article, read on from both: Back is where the reader was on the first, and Forward on the second', async ({
   page,
 }) => {
@@ -5137,6 +5188,106 @@ test('?highlight= marks the kept line, and leaves a reader who already read on w
   expect(await page.evaluate(() => window.scrollY)).toBe(now)
   // Their older place in the article is kept too.
   expect(await savedPlace(page)).toEqual(old)
+})
+
+/** From here on the fonts wait until the answer is called, and the text takes
+ * them whenever they come: always after the page has placed its line. With
+ * `taken` false it keeps the font it was first drawn in, as it does live. */
+async function holdFonts(page: Page, taken = true): Promise<() => void> {
+  let send = () => {}
+  const held = new Promise<void>((resolve) => (send = resolve))
+  await page.route('**/fonts/**', async (route) => {
+    await held
+    await route.continue()
+  })
+  if (taken)
+    await page.route('**/*.css', async (route) => {
+      const response = await route.fetch()
+      const css = await response.text()
+      await route.fulfill({
+        response,
+        body: css.replaceAll('font-display: optional', 'font-display: swap'),
+      })
+    })
+  return () => send()
+}
+
+for (const [reader, does] of [
+  ['still', 'keeps the kept line at the reading line'],
+  ['nudged', 'keeps it there for a reader who only nudged the page'],
+  ['scrolled', 'does not take back a reader who has scrolled'],
+] as const)
+  test(`?highlight=, a late reading font ${does}`, async ({ page }) => {
+    test.skip(
+      !touch(page),
+      'On a wide page this text breaks alike in both fonts'
+    )
+    const send = await holdFonts(page)
+    await page.goto(`${ARTICLE_PATH}?run=${run}&kept=1&highlight=hk1`, {
+      waitUntil: 'commit',
+    })
+    const kept = page.locator('mark.qt-mark[data-state="kept"]')
+    await expect(kept).toHaveText(LINES.quote)
+    const off = () =>
+      kept.evaluate((el) =>
+        Math.abs(el.getBoundingClientRect().top - window.innerHeight / 3)
+      )
+    const tall = () =>
+      page.evaluate(
+        () =>
+          document.getElementById('read-body')!.getBoundingClientRect().height
+      )
+    await expect.poll(off).toBeLessThanOrEqual(4)
+    if (reader === 'nudged') await nudge(page)
+    if (reader === 'scrolled') {
+      await page.keyboard.press('PageDown')
+      await scrollQuiet(page)
+      expect(await off()).toBeGreaterThan(200)
+    }
+    const early = await tall()
+    send()
+    await expect.poll(tall).not.toBe(early)
+    if (reader !== 'scrolled') await expect.poll(off).toBeLessThanOrEqual(4)
+    await scrollQuiet(page)
+    if (reader === 'scrolled') expect(await off()).toBeGreaterThan(200)
+    else expect(await off()).toBeLessThanOrEqual(4)
+    // The tick goes with its line.
+    const tick = page.locator('.qt-read__tick[data-kind="place"]')
+    await expect(tick).toHaveCount(1)
+    const beside = async () =>
+      Math.abs(
+        (await tick.evaluate((el) => el.getBoundingClientRect().top)) -
+          (await kept.evaluate((el) => el.getBoundingClientRect().top))
+      )
+    if (reader !== 'scrolled') expect(await beside()).toBeLessThanOrEqual(8)
+  })
+
+test('?highlight=, fonts that change nothing leave a nudged page where it is', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(
+    browserName === 'webkit',
+    'WebKit does not wait for a font that it will not use'
+  )
+  const send = await holdFonts(page, false)
+  await page.goto(`${ARTICLE_PATH}?run=${run}&kept=1&highlight=hk1`, {
+    waitUntil: 'commit',
+  })
+  const kept = page.locator('mark.qt-mark[data-state="kept"]')
+  await expect(kept).toHaveText(LINES.quote)
+  const top = () => kept.evaluate((el) => el.getBoundingClientRect().top)
+  await expect
+    .poll(async () => Math.abs((await top()) - page.viewportSize()!.height / 3))
+    .toBeLessThanOrEqual(4)
+  await nudge(page)
+  const there = await top()
+  // The page still waits for its fonts here, and lands no more after them.
+  expect(await page.evaluate(() => document.fonts.status)).toBe('loading')
+  send()
+  await page.evaluate(() => document.fonts.ready.then(() => {}))
+  await scrollQuiet(page)
+  expect(Math.abs((await top()) - there)).toBeLessThanOrEqual(1)
 })
 
 for (const only of ['touched', 'nudged'])
@@ -7430,22 +7581,7 @@ for (const [reader, does] of [
     )
     await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
     await signedIn(page)
-    // On the return the fonts wait, and the text takes them whenever they
-    // come, so that they always come after the line has been placed.
-    let send = () => {}
-    const held = new Promise<void>((resolve) => (send = resolve))
-    await page.route('**/fonts/**', async (route) => {
-      await held
-      await route.continue()
-    })
-    await page.route('**/*.css', async (route) => {
-      const response = await route.fetch()
-      const css = await response.text()
-      await route.fulfill({
-        response,
-        body: css.replaceAll('font-display: optional', 'font-display: swap'),
-      })
-    })
+    const send = await holdFonts(page)
     await page.goto(`${ARTICLE_PATH}?run=${run}`, { waitUntil: 'commit' })
     await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
       LINES.gate
