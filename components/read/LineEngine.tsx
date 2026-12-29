@@ -61,6 +61,7 @@ import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
 import {
   landedAt,
+  landHere,
   leftAtTop,
   markLanded,
   markPut,
@@ -562,8 +563,7 @@ export function LineEngine({
         ).getBoundingClientRect().top
       }
       window.scrollBy({ top: top - anchorTop(block), behavior: 'instant' })
-      markLanded()
-      markPut()
+      landHere()
     }
     // Back on an entry that landed before, the reader stays where they were;
     // that goes for Back and Forward inside the page too.
@@ -822,6 +822,7 @@ export function LineEngine({
     body,
     onRestored,
     onSave,
+    onStay: noteHere,
     sentence: savedSentence,
     gap: savedGap,
     there: atSavedSentence,
@@ -865,18 +866,22 @@ export function LineEngine({
           window.innerHeight * READING_LINE,
         behavior: 'instant',
       })
-      markPut()
+      landHere()
     }
     const stay = staysPut() || readerReadOn(root)
     markLanded()
     if (!stay) land()
     const at = passagePlacement(range(), frame)
     if (at) setTick({ ...at, kind: 'place' })
-    // The reading font can come after this, and lay the text out again.
+    // The reading font can come after this, and lay the text out again. Where
+    // the line did not move with it, the page stays as the reader has it.
+    const downPage = () => range().getBoundingClientRect().top + window.scrollY
     const put = window.scrollY
+    const before = downPage()
     void document.fonts?.ready.then(() => {
       if (!root.isConnected) return
-      if (!stay && !readerReadOn(root, put)) land()
+      const moved = Math.abs(downPage() - before) >= 1
+      if (moved && !stay && !readerReadOn(root, put)) land()
       const now = passagePlacement(range(), frame)
       if (now)
         setTick((current) =>
