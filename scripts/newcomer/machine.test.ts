@@ -869,6 +869,47 @@ describe('the waits and their races', () => {
     }
   )
 
+  it('a sheet opened signed in after another tab stored its own sign-in: refused, and only the keys of the reader of this page go', async () => {
+    const grantGift = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    const r = rig(
+      { grantGift, pageReader: () => 'here' },
+      { sessionUser: () => 'b' }
+    )
+    r.flow.open(one, { signedIn: true })
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      asks: grantGift.mock.calls.length,
+      forgotten: r.services.forgetGiftKey.mock.calls,
+      view: r.flow.get(),
+    }).toEqual({
+      asks: 0,
+      forgotten: [[{ reader: 'here' }]],
+      view: { name: 'refused', reason: 'reader-changed' },
+    })
+  })
+
+  it('a sheet opened signed in before the page knew its account: the press is for that account or for nobody', async () => {
+    let who: string | null = null
+    let bound: string | null = null
+    const grantGift = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    const r = rig(
+      { grantGift, pageReader: () => bound },
+      { sessionUser: () => who }
+    )
+    r.flow.open(one, { signedIn: true })
+    await flush()
+    bound = 'here'
+    who = 'b'
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({ asks: grantGift.mock.calls.length, view: r.flow.get() }).toEqual({
+      asks: 0,
+      view: { name: 'refused', reason: 'reader-changed' },
+    })
+  })
+
   it('a sheet opened signed in, the same reader at the press: the ask is theirs', async () => {
     const grantGift = vi.fn(
       async (_ask: { reader?: string | null }): Promise<GiftResult> => ({
@@ -942,7 +983,8 @@ describe('the waits and their races', () => {
   ])(
     'the sheet has closed for the wait, and %s: it opens again, once, and says so',
     async (_what, page, services, said) => {
-      const r = rig(services as never, page)
+      const locks = browserLocks()
+      const r = rig(services as never, { ...page, locks })
       // The sheet's body opens the flow, for this tip, as it mounts.
       r.ui.open.mockImplementation((tip) => r.flow.open(tip))
       r.flow.open(one)
@@ -953,6 +995,15 @@ describe('the waits and their races', () => {
         opened: r.ui.open.mock.calls,
         view: r.flow.get(),
       }).toEqual({ opened: [[one]], view: { name: 'refused', ...said } })
+      // Its sheet has no press, so another tab can tip meanwhile.
+      if (said.reason === 'reader-changed') {
+        const other = rig({}, { tab: 'tab-b', locks })
+        other.flow.open(one)
+        await flush()
+        other.flow.create()
+        for (let i = 0; i < 4; i++) await flush()
+        expect(other.services.createPasskey).toHaveBeenCalledTimes(1)
+      }
       // Read and closed: the next press here is a new one, from the start.
       r.flow.dismiss()
       if (said.reason === 'reader-changed') {

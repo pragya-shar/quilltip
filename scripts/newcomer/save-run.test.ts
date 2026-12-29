@@ -564,6 +564,17 @@ describe('the reader changes while the tip is being saved', () => {
     expect(s.flow.get()).toEqual({ name: 'refused', reason: 'reader-changed' })
     expect(s.seen).not.toContain('saved')
     expect(s.calls).toEqual(['createPasskey', 'openAccount', 'save'])
+    // As at a sign-out: what this browser kept for that reader goes, and the
+    // next press is a new one.
+    expect(s.services.forgetGiftKey).toHaveBeenCalledWith({
+      reader: 'reader-1',
+    })
+    // The sheet that opens to say so, read and closed.
+    s.flow.open(intent)
+    s.flow.dismiss()
+    s.flow.open(intent)
+    await settle()
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
   })
 
   it('signed out, and no answer: the sign-in is offered, nothing is said to be saved', async () => {
