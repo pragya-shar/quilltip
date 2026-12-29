@@ -120,11 +120,13 @@ async function signIn(
       throw Object.assign(new Error('[CONVEX] Server Error'), {
         data: 'INVALID_PASSWORD',
       })
+    // The reset signs out again at once, so its session never reaches this
+    // page's connection: the client below stays bound to no account.
     write({
       ...state,
       accounts: { ...state.accounts, [email]: params_.newPassword! },
       authenticated: true,
-      email,
+      email: undefined,
     })
     setFixtureToken(email)
     return { signingIn: true, signedInAccount: email }
