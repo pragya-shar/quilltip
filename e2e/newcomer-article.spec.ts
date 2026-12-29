@@ -5,6 +5,7 @@ import {
   type Page,
   type TestInfo,
 } from '@playwright/test'
+import { WITH_PAGE_MS } from '../components/read/pageShown'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import { networkQuiet } from './helpers/networkQuiet'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
@@ -1253,6 +1254,89 @@ test('a double tap is one press: no sheet comes over the passkey', async ({
   await expect(tip(page)).toHaveAttribute('aria-busy', 'true')
   expect((await passkey(page)).asked).toBe(1)
 })
+
+/** The article signed out, its press ready (`line`: on a chosen sentence),
+ * and the page's own record of when it came in front of the reader
+ * (components/read/pageShown.ts) in the case's hands: it came just now, until
+ * `beenHere`. */
+async function justCame(page: Page, run: string, line: boolean) {
+  await page.addInitScript(() => {
+    const read = performance.getEntriesByName.bind(performance)
+    performance.getEntriesByName = (name, type) => {
+      const { cameAt } = window as unknown as { cameAt?: number }
+      return name === 'first-contentful-paint' && cameAt !== undefined
+        ? [{ startTime: cameAt } as PerformanceEntry]
+        : read(name, type)
+    }
+  })
+  await (line ? cold : signedOut)(page, run, '&arrive=real')
+  await page.evaluate(() =>
+    Object.assign(window, { cameAt: performance.now() + 60_000 })
+  )
+}
+/** The page has been in front of the reader for longer than the limit. */
+async function beenHere(page: Page) {
+  await page.evaluate(() => Object.assign(window, { cameAt: 0 }))
+  await page.waitForFunction((ms) => performance.now() > ms, WITH_PAGE_MS)
+}
+/** Long enough for a passkey to be asked for, had the page kept a press. */
+const LATER_MS = 1_200
+
+for (const line of [true, false])
+  test(`a signed-out press that comes with the page, on ${line ? 'a chosen sentence' : 'the whole article'}: the sheet at once, for that and $1, and a passkey only for the press in it`, async ({
+    page,
+  }, info) => {
+    await justCame(page, runOf(info), line)
+    await tip(page).tap()
+    const sheet = page.getByRole('dialog')
+    await expect(sheet).toBeVisible()
+    const create = sheet.getByRole('button', {
+      name: 'Create a passkey and tip $1',
+    })
+    await expect(create).toBeVisible()
+    await expect(sheet.getByText('Tomás Reyes')).toBeVisible()
+    await expect(sheet.getByText(PESOS)).toHaveCount(line ? 1 : 0)
+    await page.waitForTimeout(LATER_MS)
+    expect(await passkey(page)).toEqual({ asked: 0, inTap: [] })
+    expect(await sent(page, runOf(info))).toEqual({ requests: 0, accepted: [] })
+    await create.tap()
+    await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
+    await answer(page, 'make')
+    await expect(receipt(page).getByRole('heading')).toHaveText(
+      'Sent $1 to Tomás Reyes',
+      { timeout: 15_000 }
+    )
+    const { accepted } = await sent(page, runOf(info))
+    expect(accepted).toMatchObject([{ cents: 100 }])
+  })
+
+for (const ms of [120, 300])
+  test(`a signed-out press that comes with the page, tapped again ${ms} ms later: the sheet stays, nothing asks for a passkey, not after Back either, and one later press does`, async ({
+    page,
+  }, info) => {
+    await justCame(page, runOf(info), true)
+    const box = (await tip(page).boundingBox())!
+    const at = [box.x + box.width / 2, box.y + box.height / 2] as const
+    await page.touchscreen.tap(...at)
+    await page.waitForTimeout(ms)
+    await page.touchscreen.tap(...at)
+    const sheet = page.getByRole('dialog')
+    await expect(sheet).toBeVisible()
+    await page.waitForTimeout(LATER_MS)
+    await expect(sheet).toHaveCount(1)
+    await expect(sheet).toBeVisible()
+    expect((await passkey(page)).asked).toBe(0)
+    await page.goBack()
+    await expect(sheet).toHaveCount(0)
+    await beenHere(page)
+    await page.waitForTimeout(LATER_MS)
+    expect((await passkey(page)).asked).toBe(0)
+    await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
+    await tip(page).tap()
+    await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
+    await expect(sheet).toHaveCount(0)
+    expect(await sent(page, runOf(info))).toEqual({ requests: 0, accepted: [] })
+  })
 
 const WAITING = 'Getting ready. Press again to stop.'
 /** Long enough for the press's wait to have ended, had it gone on. */
