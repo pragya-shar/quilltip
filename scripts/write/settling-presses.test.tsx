@@ -170,7 +170,7 @@ describe('useSettlingPresses', () => {
 /** Taps the sheet's button from a layout effect of the sheet's parent: in
  * the commit that puts the sheet in the page, after the sheet's own layout
  * effects and before any effect that runs later. No press can be earlier. */
-function TapAtOnce({ at, children }: { at: number; children: ReactNode }) {
+function TapAtOnce({ at, children }: { at: number; children?: ReactNode }) {
   useLayoutEffect(() => {
     tap(at)
   }, [at])

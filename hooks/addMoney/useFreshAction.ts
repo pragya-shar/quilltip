@@ -166,7 +166,8 @@ function swallow(event: MouseEvent) {
   // A pointer's click ends its press, also one made elsewhere.
   const began = pointer ? pointerBegan(event) : acting
   if (!(target instanceof Node)) return
-  let hold: { from: number; until: number } | null = null
+  // The cast keeps both types in the loop that assigns it.
+  let hold = null as { from: number; until: number } | null
   for (const guard of guards)
     if (guard.button()?.contains(target)) {
       const { from, until } = guard.hold()

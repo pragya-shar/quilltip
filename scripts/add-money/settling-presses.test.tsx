@@ -311,7 +311,7 @@ describe('a sheet at rest that the server can change', () => {
 /** Clicks the sheet's button from a layout effect of the sheet's parent: in
  * the commit that puts the sheet in the page, after the sheet's own layout
  * effects and before any effect that runs later. No press can be earlier. */
-function ClickAtOnce({ at, children }: { at: number; children: ReactNode }) {
+function ClickAtOnce({ at, children }: { at: number; children?: ReactNode }) {
   useLayoutEffect(() => {
     click(at)
   }, [at])
