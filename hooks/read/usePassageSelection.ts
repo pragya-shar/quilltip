@@ -302,6 +302,22 @@ export function usePassageSelection(
       }
       return found === -1 ? 0 : found
     }
+    /**
+     * The chosen line's place, while some of it is on the screen. It can be
+     * a few words or several sentences: on from its end, back from its start.
+     */
+    const chosenInView = (all: Passage[], on: boolean) => {
+      const chosen = current.current
+      if (!chosen) return -1
+      const { top, bottom } = rangeAt(
+        root,
+        chosen.startOffset,
+        chosen.endOffset
+      ).getBoundingClientRect()
+      if (bottom <= 0 || top >= window.innerHeight) return -1
+      const at = on ? chosen.endOffset - 1 : chosen.startOffset
+      return all.findIndex((p) => p.startOffset <= at && at < p.endOffset)
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.target !== root ||
@@ -314,6 +330,8 @@ export function usePassageSelection(
       const all = sentences()
       if (all.length === 0) return
       const chosen = current.current
+      if (index === -1 && event.key.startsWith('Arrow'))
+        index = chosenInView(all, /Down|Right/.test(event.key))
       switch (event.key) {
         case 'ArrowDown':
         case 'ArrowRight':
