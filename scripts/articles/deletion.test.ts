@@ -48,6 +48,7 @@ async function setup(overrides: Partial<Doc<'articles'>> = {}) {
     endOffset: 13,
     startContainerPath: 'text.0',
     endContainerPath: 'text.13',
+    forAccount: ids.author,
   })
   await t.run((ctx) =>
     ctx.db.patch(ids.article, { published: overrides.published ?? false })

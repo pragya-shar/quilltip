@@ -129,8 +129,8 @@ it('follows at once, then stops, each asked of the server', async () => {
   expect(label()).toBe('Follow Tomás')
   expect(status()).toBe('You stopped following Tomás.')
   expect(server.asked).toEqual([
-    { writerId: WRITER, on: true },
-    { writerId: WRITER, on: false },
+    { writerId: WRITER, on: true, forAccount: 'u1' },
+    { writerId: WRITER, on: false, forAccount: 'u1' },
   ])
   expect(toasts).not.toHaveBeenCalled()
 })

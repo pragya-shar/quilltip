@@ -115,6 +115,7 @@ import {
   savedShareAllows,
 } from './lib/savedShare'
 import { noteStage } from './lib/firstTipStages'
+import { forAccountArg, requireForAccount } from './lib/forAccount'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
 import {
@@ -948,10 +949,13 @@ async function provenRenewal(
  * replaces the user's previous one and is used once.
  */
 export const renewalChallenge = mutation({
-  args: {},
-  handler: async (ctx): Promise<{ nonce: string; expiresAt: number }> => {
+  /** The reader whose key it renews: another caller is refused with nothing
+   * written (`lib/forAccount.ts`). */
+  args: { forAccount: forAccountArg },
+  handler: async (ctx, args): Promise<{ nonce: string; expiresAt: number }> => {
     const userId = await getAuthUserId(ctx)
     if (!userId) practiceError('NOT_SIGNED_IN', 'Sign in first.')
+    requireForAccount(userId!, args.forAccount)
     if (process.env.PRACTICE_GRANTS_ENABLED?.trim() !== 'true') {
       practiceError('PRACTICE_PAUSED', 'Practice money is paused for now.')
     }
@@ -2172,10 +2176,16 @@ async function firstAskAccount(
  * again and sees that row, so asks repeated or in parallel never mark twice.
  */
 export const markFirstAsk = internalMutation({
-  args: { passphrase: v.string(), now: v.number() },
+  args: {
+    passphrase: v.string(),
+    now: v.number(),
+    /** The reader the ask is for: another caller is not marked. */
+    forAccount: forAccountArg,
+  },
   handler: async (ctx, args): Promise<'first' | 'first_deployed' | 'no'> => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return 'no'
+    if (args.forAccount !== userId) return 'no'
     const sessionId = (await getAuthSessionId(ctx)) ?? undefined
     const passkey = await firstAskAccount(ctx, {
       userId,

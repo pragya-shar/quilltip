@@ -106,6 +106,7 @@ import {
   type HoldRow,
 } from './lib/chain/firstTipHold'
 import { noteStage } from './lib/firstTipStages'
+import { forAccountArg, requireForAccount } from './lib/forAccount'
 import { practiceConfig } from './lib/practiceConfig'
 import { SponsorRefusal } from './lib/sponsor/policy'
 import { passkeyAccountOf } from './lib/passkey/accountOf'
@@ -275,11 +276,15 @@ export const hold = mutation({
     articleId: v.id('articles'),
     amountCents: v.number(),
     highlight: v.optional(v.union(highlightValidator, v.null())),
+    /** The reader who pressed: another caller is refused with nothing
+     * written (`lib/forAccount.ts`). */
+    forAccount: forAccountArg,
   },
   handler: async (ctx, args): Promise<HeldTip> => {
     requireOn()
     const now = Date.now()
     const userId = await requireUserId(ctx)
+    requireForAccount(userId, args.forAccount)
     requireProtectedKey(args.extractable)
     const device = args.devicePublicKey.toLowerCase()
     if (!isHexOfLength(device, 32) || /^0+$/.test(device)) {

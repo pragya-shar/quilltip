@@ -218,13 +218,16 @@ async function tapLine(page: Page, needle: string, { scroll = true } = {}) {
 }
 
 /** Marks the kept intent as the sign-in that follows it does. */
-async function signedIn(page: Page) {
-  await page.evaluate(() => {
+async function signedIn(page: Page, account = 'u1') {
+  await page.evaluate((account) => {
     const key = 'quilltip:sign-in-intent'
     const stored = JSON.parse(sessionStorage.getItem(key) ?? 'null')
     if (stored)
-      sessionStorage.setItem(key, JSON.stringify({ ...stored, signedIn: true }))
-  })
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({ ...stored, signedIn: true, account })
+      )
+  }, account)
 }
 
 async function server(page: Page) {
@@ -1197,11 +1200,12 @@ test.describe('Follow on the receipt', () => {
     await press(page, following(card))
     await expect(follow(card)).toBeVisible()
     // The button turns at the press; its request can come a moment later.
+    // Each request names the reader who pressed.
     await expect
       .poll(() => asked(page))
       .toEqual([
-        { writerId: ARTICLE.author.id, on: true },
-        { writerId: ARTICLE.author.id, on: false },
+        { writerId: ARTICLE.author.id, on: true, forAccount: 'u1' },
+        { writerId: ARTICLE.author.id, on: false, forAccount: 'u1' },
       ])
     await expect(card).toBeVisible()
   })
@@ -6133,6 +6137,7 @@ test('after sign-in the intent is taken once: the line is chosen, the amount kep
     stored.intent.amount = { cents: 250, display: '$2.50', short: '$2.50' }
     // As the sign-in that follows marks it.
     stored.signedIn = true
+    stored.account = 'u1'
     sessionStorage.setItem('quilltip:sign-in-intent', JSON.stringify(stored))
   }, stored)
   // A full page load, signed in, on the intent's own page.

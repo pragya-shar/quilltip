@@ -472,6 +472,12 @@ const mutations = {
   },
   'write:saveDraft': (s, user, args) => {
     if (!user || !s.users.has(user)) refuse('not-signed-in')
+    if (args.id === undefined) {
+      if (args.forAccount === undefined) refuse('base-required')
+      if (args.forAccount !== user) refuse('WRONG_ACCOUNT')
+    } else if (args.forAccount !== undefined && args.forAccount !== user) {
+      refuse('WRONG_ACCOUNT')
+    }
     const title = args.title ?? ''
     if (title.length > 200) refuse('title-too-long', { max: 200 })
     if (args.clientId !== undefined && !CLIENT_ID.test(args.clientId))
@@ -537,9 +543,18 @@ const mutations = {
   'write:publish': (
     s,
     user,
-    { id, baseUpdatedAt, permanentCopy, removeCover, removeTags, shown }
+    {
+      id,
+      baseUpdatedAt,
+      permanentCopy,
+      removeCover,
+      removeTags,
+      shown,
+      forAccount,
+    }
   ) => {
     if (!user || !s.users.has(user)) refuse('not-signed-in')
+    if (forAccount === undefined || forAccount !== user) refuse('WRONG_ACCOUNT')
     const u = s.users.get(user)
     const a = s.articles.get(articleArg(id))
     if (!a || a.authorId !== user) refuse('draft-not-found')
@@ -624,8 +639,10 @@ const mutations = {
   },
   // As convex/handles.ts: only an account made in the last ten minutes,
   // still with its generated handle, takes the name and link.
-  'handles:keepFirstProfile': (s, user, { name, handle }) => {
+  'handles:keepFirstProfile': (s, user, { name, handle, forAccount }) => {
     const u = needUser(s, user)
+    if (forAccount === undefined || forAccount !== u._id)
+      refuse('WRONG_ACCOUNT')
     const refuse = (reason) => ({ kept: false, reason })
     if (Date.now() - (u._creationTime ?? 0) > 10 * 60 * 1000)
       return refuse('not-new')

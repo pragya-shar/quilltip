@@ -57,6 +57,8 @@ export type HeldCall = (
 ) => Promise<unknown>
 
 export type HeldTipDeps = {
+  /** The run's reader: the server holds the tip for nobody else. */
+  reader: string
   call: HeldCall
   /** The reader's key scope, read beside the hold. */
   scope: Promise<SessionKeyScope>
@@ -174,6 +176,7 @@ export async function holdFirstTip(
       articleId: tip.articleId,
       amountCents: tip.amountCents,
       highlight: tip.highlight,
+      forAccount: deps.reader,
     })) as HoldAnswer
   } catch (error) {
     // Refused, or not on this server: as before. No answer: the hold may

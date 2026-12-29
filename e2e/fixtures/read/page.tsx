@@ -17,8 +17,10 @@ import { nextLibraryText } from '../../../lib/library/nextText'
 import { LIBRARY_TEXTS, sourceNameOf } from '../../../lib/library/texts'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
+import { VisiblePair } from '../../../lib/auth/privateView'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
 import { ARTICLE, LINES } from './article'
+import { useFixturePair } from './convex-react'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
 import { RouteBoundary, UnguardedRead } from './routeBoundary'
@@ -354,35 +356,42 @@ function writerView() {
   )
 }
 
+function FixtureVisiblePair({ children }: { children: React.ReactNode }) {
+  const pair = useFixturePair()
+  return <VisiblePair.Provider value={pair}>{children}</VisiblePair.Provider>
+}
+
 const root = createRoot(document.getElementById('root')!)
 const page = (
-  <BalanceSourceContext.Provider value={useFakeBalanceReading}>
-    <PaymentsRuntimeContext.Provider value={fakeRuntime}>
-      <TippedLinesSourceContext.Provider value={useFixtureTippedLines}>
-        <AppShell
-          beside={
-            <>
-              <SheetHost />
-              <ToastRegion />
-            </>
-          }
-        >
-          {/* `?route=unguarded`: inside the stand-in for Next's boundary,
-              with a live read that has none of its own (routeBoundary). */}
-          {query.get('page') === 'writer' ? (
-            writerView()
-          ) : query.get('route') === 'unguarded' ? (
-            <RouteBoundary>
-              <UnguardedRead />
-              {articleView}
-            </RouteBoundary>
-          ) : (
-            articleView
-          )}
-        </AppShell>
-      </TippedLinesSourceContext.Provider>
-    </PaymentsRuntimeContext.Provider>
-  </BalanceSourceContext.Provider>
+  <FixtureVisiblePair>
+    <BalanceSourceContext.Provider value={useFakeBalanceReading}>
+      <PaymentsRuntimeContext.Provider value={fakeRuntime}>
+        <TippedLinesSourceContext.Provider value={useFixtureTippedLines}>
+          <AppShell
+            beside={
+              <>
+                <SheetHost />
+                <ToastRegion />
+              </>
+            }
+          >
+            {/* `?route=unguarded`: inside the stand-in for Next's boundary,
+                with a live read that has none of its own (routeBoundary). */}
+            {query.get('page') === 'writer' ? (
+              writerView()
+            ) : query.get('route') === 'unguarded' ? (
+              <RouteBoundary>
+                <UnguardedRead />
+                {articleView}
+              </RouteBoundary>
+            ) : (
+              articleView
+            )}
+          </AppShell>
+        </TippedLinesSourceContext.Provider>
+      </PaymentsRuntimeContext.Provider>
+    </BalanceSourceContext.Provider>
+  </FixtureVisiblePair>
 )
 // A script React renders does not run here. With the shared line drawn, the
 // page renders in this task and the place script runs right after it,

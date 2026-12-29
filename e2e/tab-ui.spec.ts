@@ -104,7 +104,7 @@ const EXPECT: Record<string, string | RegExp> = {
   'collect-incomplete': /hidden incomplete totals/,
   'collect-unavailable': /couldn’t check your balance/,
   'collect-nothing': 'Nothing to collect yet',
-  'collect-none': 'No tab tips yet',
+  'collect-none': 'No tab tips to you on this wallet yet',
   'collect-empty-unavailable': /couldn’t check your balance/,
   'collect-empty-unconfigured': /unavailable on this network/,
   'collect-delayed': 'Taking longer than usual',
@@ -1247,7 +1247,7 @@ test('collect: no recorded tips never stand in for an unknown balance', async ({
   await expect(page.getByText(/couldn’t check your balance/)).toBeVisible()
   await expect(page.locator('dl')).toHaveCount(0)
   await expect(
-    page.getByText(/No tab tips yet|Nothing to collect/)
+    page.getByText(/No tab tips to you|Nothing to collect/)
   ).toHaveCount(0)
   await open(page, 'collect-empty-unconfigured')
   await expect(page.getByText(/unavailable on this network/)).toBeVisible()

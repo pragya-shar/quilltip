@@ -17,7 +17,26 @@ import { passwordMeetsRule } from '../../../lib/validations/password-rules'
 // moment later, as with a new token the backend has not answered yet.
 
 const KEY = 'signin-fixture:auth'
+// Matches `NEXT_PUBLIC_CONVEX_URL: "/fixture"` in e2e/fixtures/signin/server.mjs
+// so SignInForm's cross-tab session watch sees the fixture's own sign-in token.
+const TOKEN_KEY = '__convexAuthJWT_fixture'
 const params = new URLSearchParams(location.search)
+
+function setFixtureToken(email: string | null) {
+  try {
+    if (email) {
+      const payload = btoa(JSON.stringify({ sub: `${email}|fixture` }))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+      localStorage.setItem(TOKEN_KEY, `x.${payload}.y`)
+    } else {
+      localStorage.removeItem(TOKEN_KEY)
+    }
+  } catch {
+    // Storage blocked in a test that checks blocked storage.
+  }
+}
 
 type State = {
   authenticated: boolean
@@ -44,6 +63,7 @@ function read(): State {
   }
 }
 let state = read()
+if (!state.authenticated) setFixtureToken(null)
 // ?auth-loading: the session check is still going (a page opened as a
 // sign-out ends) until the test calls window.signinFixtureAuth.settle().
 let snapshot = {
@@ -100,12 +120,16 @@ async function signIn(
       throw Object.assign(new Error('[CONVEX] Server Error'), {
         data: 'INVALID_PASSWORD',
       })
+    // The reset signs out again at once, so its session never reaches this
+    // page's connection: the client below stays bound to no account.
     write({
       ...state,
       accounts: { ...state.accounts, [email]: params_.newPassword! },
       authenticated: true,
+      email: undefined,
     })
-    return { signingIn: true }
+    setFixtureToken(email)
+    return { signingIn: true, signedInAccount: email }
   }
   const password = params_.password ?? ''
   if (params_.flow === 'signUp') {
@@ -126,6 +150,7 @@ async function signIn(
     })
   }
   // The token is held; the backend answers it a moment later.
+  setFixtureToken(email)
   setTimeout(
     () =>
       write({
@@ -136,7 +161,7 @@ async function signIn(
       }),
     params.has('slow-confirm') ? 1200 : 300
   )
-  return { signingIn: true }
+  return { signingIn: true, signedInAccount: email }
 }
 
 async function signOut() {
@@ -145,9 +170,11 @@ async function signOut() {
       KEY,
       JSON.stringify({ ...state, authenticated: false })
     )
+    setFixtureToken(null)
     return new Promise<void>(() => {})
   }
   await wait(50)
+  setFixtureToken(null)
   write({ ...state, authenticated: false })
 }
 
@@ -214,9 +241,15 @@ const nameOf = (fn: unknown) => {
 }
 
 // The page's client as the sign-in entry reads it (hooks/auth/useSignIn.ts):
-// it never holds an account and is never retired, and no session is stored
-// under its key, so every sign-in goes through to the fake above.
-const client = { url: 'https://fixture.invalid' }
+// it never holds a real token and is never retired, and no session is stored
+// under its key, so every sign-in goes through to the fake above. `bound`
+// exposes the fixture's signed-in account id to `useBoundAccount()`.
+const client = {
+  url: 'https://fixture.invalid',
+  get bound() {
+    return state.authenticated && state.email ? state.email : null
+  },
+}
 export function useConvex() {
   return client
 }

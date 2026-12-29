@@ -27,16 +27,30 @@ export function useFollow(
   const set = useMutation(api.follows.set)
   const { asked, said, write } = useSharedWrite(account, `follow ${writerId}`)
   const known = state.status === 'success'
-  const follow = async (on: boolean) => {
+  const follow = async (
+    on: boolean,
+    options?: { forAccount?: string; quietOnWrongAccount?: boolean }
+  ) => {
+    const forAccount = options?.forAccount ?? account ?? undefined
     const refused = await write(on, async () => {
-      await set({ writerId, on })
+      await set({
+        writerId,
+        on,
+        ...(forAccount !== undefined ? { forAccount } : {}),
+      })
       if (account) noteFollow(account, on)
     })
-    if (refused)
+    if (refused) {
+      const code = (refused.error as { data?: { code?: unknown } } | null)?.data
+        ?.code
+      // Quiet stop on WRONG_ACCOUNT only for an automatic resumed follow
+      // where the signed-in reader pressed nothing on this page.
+      if (options?.quietOnWrongAccount && code === 'WRONG_ACCOUNT') return
       showToast({
         tone: 'failure',
         title: followRefusal(on, writer, refused.error),
       })
+    }
   }
   return {
     /** The server has answered; until then the control has nothing to say. */

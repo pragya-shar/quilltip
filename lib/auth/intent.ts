@@ -127,6 +127,9 @@ type Stored = {
   intent: SignInIntent
   /** Set by the sign-in that followed this intent in this tab. */
   signedIn?: true
+  /** The account id (`<userId>`) from that sign-in's own server answer. No
+   * token or session id is stored. */
+  account?: string
   /** That sign-in made the account: the token of this page's create. */
   createdBy?: string
 }
@@ -346,6 +349,9 @@ function readStored(now: number): Stored | null {
     savedAt: stored.savedAt as number,
     intent,
     ...(stored.signedIn === true ? { signedIn: true as const } : {}),
+    ...(typeof stored.account === 'string' && stored.account.length > 0
+      ? { account: stored.account }
+      : {}),
     ...(typeof stored.createdBy === 'string'
       ? { createdBy: stored.createdBy }
       : {}),
@@ -359,38 +365,50 @@ export function readIntent(now = Date.now()): SignInIntent | null {
 }
 
 /** The kept intent of this kind for this page (its path, whatever the
- * query), once the sign-in that followed it has marked it; removed once
- * taken. One for another page or kind, or not yet marked, stays. */
+ * query), once the sign-in that followed it has marked it for `account`
+ * (the account the page is bound to; never read from storage); removed once
+ * taken. While `account` is null (page not yet bound), waits and returns null
+ * without clearing. A marked record for another account or with no account is
+ * dropped immediately. */
 export function takeIntent<K extends SignInIntent['kind']>(
   kind: K,
   at: string,
+  account: string | null,
   now = Date.now()
 ): Extract<SignInIntent, { kind: K }> | null {
-  return takeIntentWithOrigin(kind, at, now)?.intent ?? null
+  return takeIntentWithOrigin(kind, at, account, now)?.intent ?? null
 }
 
 /**
- * `takeIntent`, and whether the sign-in that marked it made the account in
- * this call (`created`). Only then may a surface apply what a newcomer
- * typed before having an account; otherwise the account already existed,
- * and its own choices stand.
+ * `takeIntent`, with the verified `account` it was marked for (to pass as
+ * `forAccount` to server mutations) and whether the sign-in that marked it
+ * made the account in this call (`created`). Never reads `localStorage`.
  */
 export function takeIntentWithOrigin<K extends SignInIntent['kind']>(
   kind: K,
   at: string,
+  account: string | null,
   now = Date.now()
-): { intent: Extract<SignInIntent, { kind: K }>; created: boolean } | null {
-  // Any take uses up this page's create, whatever it finds.
+): {
+  intent: Extract<SignInIntent, { kind: K }>
+  created: boolean
+  account: string
+} | null {
+  // Page not bound to an account yet: wait without consuming or dropping.
+  if (!account) return null
+  // Any take on a bound page uses up this page's create, whatever it finds.
   const attempt = takeCreateAttempt()
   const stored = readStored(now)
   const intent = stored?.intent
-  if (
-    !stored?.signedIn ||
-    !intent ||
-    intent.kind !== kind ||
-    pageOf(intent.path) !== pageOf(at)
-  )
+  if (!stored?.signedIn || !intent) return null
+  // A marked intent belongs strictly to the account that signed in for it. An
+  // older record with no account or a record for another account is dropped
+  // at once so it never leaks or lingers for a later switch back.
+  if (!stored.account || stored.account !== account) {
+    clearIntent()
     return null
+  }
+  if (intent.kind !== kind || pageOf(intent.path) !== pageOf(at)) return null
   clearIntent()
   // The record's token and this page's own: either alone is not enough.
   return {
@@ -399,6 +417,7 @@ export function takeIntentWithOrigin<K extends SignInIntent['kind']>(
       attempt !== null &&
       typeof stored.createdBy === 'string' &&
       stored.createdBy === attempt,
+    account: stored.account,
   }
 }
 

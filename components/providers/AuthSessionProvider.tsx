@@ -20,7 +20,7 @@ import {
   type Answer,
 } from '@/lib/auth/sessionConfirmation'
 import { sessions, subscribe, TokenConfirmed } from '@/lib/auth/tokenConfirmed'
-import { tokenSubject } from '@/lib/auth/tokenSubject'
+import { tokenAccount, tokenSubject } from '@/lib/auth/tokenSubject'
 import { VisiblePair, PrivateView } from '@/lib/auth/privateView'
 import { heardSocket } from './heardSocket'
 import { hasAuthToken, readableStorage } from '@/shell/prePaint'
@@ -80,6 +80,13 @@ export class GatedConvexClient extends ConvexReactClient {
   /** Puts another client in this one's place: the provider's state
    * (shell/AppProviders.tsx, components/providers/Providers.tsx). */
   declare swap?: (client: GatedConvexClient) => void
+  /** Authoritative account id from the latest `auth:signIn` server answer,
+   * consumed once by `enter()` (`lib/auth/accountMove.ts`). */
+  declare signInAccount?: string | null
+  /** Count of `auth:signIn` actions currently in flight on this client. */
+  declare signInActionDepth?: number
+  /** True while two `auth:signIn` actions overlapped on this client. */
+  declare signInActionOverlapped?: boolean
   /** The account check's storage listener, set with the first session.
    * Listened for from the client's making, at module load, so it runs
    * before any other storage listener of the page: one registered later
@@ -110,7 +117,35 @@ export class GatedConvexClient extends ConvexReactClient {
    */
   override action: ConvexReactClient['action'] = (...call) => {
     if (this.heard.silent()) this.watchQuery(PROBE).onUpdate(() => {})()
-    return this.heard.during(super.action(...call))
+    const run = this.heard.during(super.action(...call))
+    if ((call[0] as unknown) !== 'auth:signIn') return run
+    const depth = (this.signInActionDepth ?? 0) + 1
+    this.signInActionDepth = depth
+    if (depth > 1) {
+      this.signInActionOverlapped = true
+      this.signInAccount = null
+    }
+    return run
+      .then(
+        (res) => {
+          const token = (res as { tokens?: { token?: unknown } } | null)?.tokens
+            ?.token
+          this.signInAccount =
+            !this.signInActionOverlapped && typeof token === 'string'
+              ? tokenAccount(token)
+              : null
+          return res
+        },
+        (error) => {
+          this.signInAccount = null
+          throw error
+        }
+      )
+      .finally(() => {
+        const left = Math.max(0, (this.signInActionDepth ?? 1) - 1)
+        this.signInActionDepth = left
+        if (left === 0) this.signInActionOverlapped = false
+      })
   }
 
   override setAuth(...config: AuthConfig) {

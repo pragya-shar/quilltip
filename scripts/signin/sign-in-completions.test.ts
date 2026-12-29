@@ -82,14 +82,14 @@ describe('sign-in completions', () => {
     )
     const publish = code('hooks/write/usePasskeyPublish.ts')
     expect(publish).toContain("usePasskeyAuth('register'")
-    expect(publish.match(/hooks\.made\(\)/g)).toHaveLength(1)
+    expect(publish.match(/hooks\.made\(/g)).toHaveLength(1)
     expect(publish).toMatch(
-      /if \(result\.ok\) \{\s*setMade\(true\)\s*hooks\.made\(\)/
+      /if \(result\.ok\) \{\s*setMade\(true\)\s*hooks\.made\(/
     )
     const form = code('components/signin/SignInForm.tsx')
     expect(form.match(/markIntentSignedIn\(/g)).toHaveLength(3)
-    expect(form).toContain(
-      "markIntentSignedIn(undefined, { created: mode === 'create' })"
+    expect(form).toMatch(
+      /markIntentSignedIn\(\s*result\.account,\s*undefined,\s*\{\s*created:\s*mode === 'create',?\s*\}\s*\)/
     )
   })
 

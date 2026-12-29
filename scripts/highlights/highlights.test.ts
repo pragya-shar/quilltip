@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { getFunctionName } from 'convex/server'
 import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
@@ -35,8 +36,25 @@ async function setup() {
     })
     return { owner, other, article }
   })
-  const owner = testReader(t, ids.owner)
-  const other = testReader(t, ids.other)
+  const wrap = (userId: typeof ids.owner) => {
+    const client = testReader(t, userId)
+    const mutate = client.mutation as (
+      fn: unknown,
+      args: unknown
+    ) => Promise<unknown>
+    return {
+      ...client,
+      mutation: ((fn: unknown, args: Record<string, unknown>) =>
+        mutate(
+          fn,
+          getFunctionName(fn as never) === 'highlights:createHighlight'
+            ? { forAccount: userId, ...args }
+            : args
+        )) as typeof client.mutation,
+    }
+  }
+  const owner = wrap(ids.owner)
+  const other = wrap(ids.other)
   const selection = {
     articleId: ids.article,
     text: 'The words we keep',

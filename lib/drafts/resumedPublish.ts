@@ -56,8 +56,8 @@ export function passkeyPublishHooks(draft: {
       })
       if (intent) saveIntent(intent)
     },
-    made: () => {
-      markIntentSignedIn(undefined, { created: true })
+    made: (account) => {
+      markIntentSignedIn(account, undefined, { created: true })
       draft.close()
     },
     drop: clearIntent,

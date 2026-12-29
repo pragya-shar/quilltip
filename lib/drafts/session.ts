@@ -39,7 +39,6 @@ import {
 } from './accountSaid'
 import {
   clearEmergency,
-  clearEmergencyOf,
   emergencyCopies,
   emergencyWrite,
   hasWords,
@@ -73,6 +72,8 @@ import {
   isLocalId,
   localIdForServer,
   newLocalId,
+  takesFromOwner,
+  twoDrafts,
   unownedAccountCopy,
   type DraftCaret,
   type DraftRecord,
@@ -88,6 +89,7 @@ import {
   DraftRefusedError,
   SaveFaultError,
   SignedOutError,
+  WrongAccountError,
   type AccountPort,
   type AccountRow,
   type SaveRequest,
@@ -100,6 +102,7 @@ export {
   DraftRefusedError,
   SaveFaultError,
   SignedOutError,
+  WrongAccountError,
   type AccountPort,
   type AccountRow,
   type SaveRequest,
@@ -236,6 +239,8 @@ type Pending = {
   forLocalId: string
   /** Sent as a create (no article id yet). */
   create: boolean
+  /** Account being claimed on this create while `record.ownerId` stays null. */
+  claiming: string | null
   /** This text was sent before (an answer lost, the page reloaded): an
    * earlier create of it may be what made the draft. */
   again: boolean
@@ -322,6 +327,13 @@ export class DraftSession {
   /** The account said no one is signed in; nothing is sent until a
    * sign-in. */
   private accountSignedOut = false
+  /** Account currently claiming an unowned draft (`addToAccount({ forAccount })`):
+   * `record.ownerId` stays `null` until the account confirms the create. */
+  private claiming: string | null = null
+  /** The version the last device write is about, answered or not. */
+  private writing: string | null = null
+  /** The account refused a save because another account is signed in now. */
+  wrongAccount = false
   /** The account refused a save as malformed (its code); nothing is sent
    * again from this page. */
   private fault: string | null = null
@@ -387,7 +399,7 @@ export class DraftSession {
       doc: record.doc,
     }
     this.loading = loading
-    this.learn(record)
+    this.learn()
     this.holdOpen(record.localId)
   }
 
@@ -414,7 +426,8 @@ export class DraftSession {
       (found
         ? slot.localId === found.localId &&
           slot.rev > found.rev &&
-          holdsVersion(slot, found)
+          holdsVersion(slot, found) &&
+          !takesFromOwner(found, slot)
         : target.kind === 'local'
           ? slot.localId === target.localId
           : slot.serverId === target.serverId)
@@ -530,9 +543,12 @@ export class DraftSession {
     return slot
   }
 
-  /** Remembers the texts a record says this device sent. */
-  private learn(record: DraftRecord) {
-    for (const fp of record.sentFingerprints ?? []) this.sent.add(fp)
+  /** Remembers the texts the record says this device sent. A draft without
+   * an owner does not say to which account: its list goes. (An empty list:
+   * the store keeps its own when none is given.) */
+  private learn() {
+    if (this.record.ownerId === null) this.record.sentFingerprints = []
+    for (const fp of this.record.sentFingerprints ?? []) this.sent.add(fp)
   }
 
   /** Whether the account's copy is older than the one this editor's base
@@ -559,12 +575,34 @@ export class DraftSession {
     return this.sent.size === 0 || row.updatedAt === this.record.baseUpdatedAt
   }
 
-  /** Writes the sent texts to the record, before `sending` goes. */
-  private async keepSent(localId: string, sending: Version) {
+  /** Writes the sent texts to the record, before `sending` goes to the
+   * account `forAccount`. False when the record here is another account's by
+   * now (another tab added this draft to it): nothing is written on it. */
+  private async keepSent(
+    localId: string,
+    sending: Version,
+    forAccount: string | null
+  ): Promise<boolean> {
     const list = [...this.sent]
     this.record.sentFingerprints = list
-    const mine = this.snapshot()
-    await this.store.update(localId, (r) => sentIn(r, mine, sending, list))
+    const mine = { ...this.snapshot(), ownerId: forAccount }
+    let anothers = false
+    await this.store.update(localId, (r) => {
+      anothers = takesFromOwner(r, mine)
+      return sentIn(r, mine, sending, list)
+    })
+    return !anothers
+  }
+
+  /** Whether the record stored here is another draft than this editor's: of
+   * another account or article, or, while this one has no owner, of an
+   * account that is not the one signed in. Its words are not taken into
+   * this editor. */
+  private anothers(stored: DraftRecord): boolean {
+    return (
+      twoDrafts(stored, this.record) ||
+      (takesFromOwner(stored, this.record) && stored.ownerId !== this.userId)
+    )
   }
 
   private holdOpen(localId: string) {
@@ -588,7 +626,8 @@ export class DraftSession {
     return (
       this.account !== null &&
       this.userId !== null &&
-      this.record.ownerId === this.userId
+      (this.record.ownerId === this.userId ||
+        (this.record.ownerId === null && this.claiming === this.userId))
     )
   }
 
@@ -735,7 +774,9 @@ export class DraftSession {
     if (this.record.awaitsOwner !== undefined) return
     const shown = this.record.rev
     await this.store.update(this.record.localId, (stored) =>
-      stored.rev === shown ? { ...stored, caret } : null
+      stored.rev === shown && !takesFromOwner(stored, this.record)
+        ? { ...stored, caret }
+        : null
     )
   }
 
@@ -753,18 +794,73 @@ export class DraftSession {
     this.onChange()
   }
 
-  /** The writer chose to save this device's draft to their account. */
-  async addToAccount(): Promise<void> {
-    if (!this.userId || !this.account) return
-    if (this.record.ownerId !== null && this.record.ownerId !== this.userId)
+  /** The writer chose to save this device's draft to their account.
+   * When `forAccount` is given (a kept press back from sign-in), `ownerId`
+   * stays `null` on this device until the account confirms the create for
+   * that exact account; resolves `true` once confirmed, `false` otherwise. */
+  addToAccount(): Promise<void>
+  addToAccount(options: { forAccount: string }): Promise<boolean>
+  async addToAccount(options?: {
+    forAccount: string
+  }): Promise<void | boolean> {
+    if (!options) {
+      if (!this.userId || !this.account) return
+      if (this.record.ownerId !== null && this.record.ownerId !== this.userId)
+        return
+      this.record.ownerId = this.userId
+      this.record.rev += 1
+      this.ownRev = this.record.rev
+      this.typedHere = true
+      this.askAnew()
+      await this.flushDevice()
+      this.onChange()
+      await this.push()
       return
-    this.record.ownerId = this.userId
-    this.record.rev += 1
-    this.ownRev = this.record.rev
-    this.typedHere = true
+    }
+    const { forAccount } = options
+    if (!this.userId || !this.account || forAccount !== this.userId)
+      return false
+    if (this.left) return false
+    if (this.record.ownerId !== null) return this.record.ownerId === forAccount
+    if (this.closed || this.held || this.locked || this.gone || this.loading)
+      return false
+    if (this.record.rev === 0 && !this.record.serverId) return false
+    this.claiming = forAccount
+    // What this editor shows, words another tab typed among them: no tab
+    // sends a draft that no account has.
+    this.foreignRev = -1
+    this.askAnew()
     await this.flushDevice()
     this.onChange()
     await this.push()
+    if (this.userId !== forAccount || this.record.ownerId !== forAccount) {
+      // Another account may have added the draft meanwhile: its press and
+      // its next save are not this one's to stop.
+      if (this.claiming === forAccount) this.claiming = null
+      if (!this.syncs) this.cancelAccountTimers()
+      this.onChange()
+      return false
+    }
+    // The writer left the page meanwhile: the draft is in the account, and
+    // the press does not follow them to another page.
+    return !this.left
+  }
+
+  /** The writer left the editor, or the draft is published. True from the
+   * moment `close` is called: it stores the last words before the session
+   * counts as closed, and an answer may land in between. */
+  get left(): boolean {
+    return this.closed || this.closing !== null
+  }
+
+  /** A press asks the account again, whatever it answered an earlier one. */
+  private askAnew() {
+    this.accountSignedOut = false
+    this.wrongAccount = false
+    this.accountTrouble = null
+    this.failures = 0
+    this.stopped = false
+    this.retryIndex = 0
   }
 
   /** The writer chose to edit the part of the draft the editor can hold;
@@ -785,6 +881,17 @@ export class DraftSession {
 
   /** Sign-in or sign-out while the draft is open. */
   setAccount(userId: string | null, account: AccountPort | null) {
+    if (this.claiming !== null && (userId !== this.claiming || !account))
+      this.claiming = null
+    // The account that was being asked for a draft without an owner has
+    // left: what it still answers changes nothing here. It keeps what it was
+    // sent, and the draft stays with its words for whoever adds it next.
+    // What it was sent is not what the next account was sent.
+    if (userId !== this.userId && this.record.ownerId === null) {
+      this.pending = null
+      this.sent.clear()
+      this.record.sentFingerprints = []
+    }
     this.userId = userId
     this.account = account
     // An account's draft opened signed out, with nothing of it here, was
@@ -802,6 +909,7 @@ export class DraftSession {
     }
     // A new sign-in: the account is asked again.
     this.accountSignedOut = false
+    this.wrongAccount = false
     if (!account) this.cancelAccountTimers()
     this.onChange()
     if (this.syncs) this.scheduleAccount(0)
@@ -866,6 +974,7 @@ export class DraftSession {
             this.deviceSlow(this.snapshot())
           }, DEVICE_SLOW_MS)
         : null
+    this.writing = revEntry(snapshot)
     let result = await this.store.write(snapshot, this.storedRev)
     if (slow !== null) this.timers.clearTimeout(slow)
     // Newer words reach the slot until the store confirms the newest
@@ -874,10 +983,12 @@ export class DraftSession {
     if (!result.ok || this.record.rev <= snapshot.rev) this.stalled = false
     // The store holds this very revision with these very words: this
     // editor's own copy, moved in from the emergency slot by another page
-    // while this one was away (the back-forward cache). Not a change.
+    // while this one was away (the back-forward cache). Not a change. (An
+    // account's record is not this unowned draft's, whatever its words.)
     if (
       !result.ok &&
       result.reason === 'conflict' &&
+      !takesFromOwner(result.stored, snapshot) &&
       result.stored.rev === snapshot.rev &&
       fingerprint(result.stored.title, result.stored.doc) ===
         fingerprint(snapshot.title, snapshot.doc)
@@ -887,7 +998,11 @@ export class DraftSession {
       this.storedRev = result.record.rev
       if (this.ownRev <= snapshot.rev) this.ownRev = 0
       this.markSafe(snapshot)
-      if (!this.record.serverId && result.record.serverId)
+      if (
+        !this.record.serverId &&
+        result.record.serverId &&
+        !takesFromOwner(result.record, this.record)
+      )
         this.record.serverId = result.record.serverId
       // Later words are built on the stored version, which names the
       // versions this page put in the slot before it.
@@ -909,7 +1024,8 @@ export class DraftSession {
       if (
         tries < 3 &&
         result.stored.rev < now.rev &&
-        holdsVersion(now, result.stored)
+        holdsVersion(now, result.stored) &&
+        !takesFromOwner(result.stored, now)
       ) {
         this.storedRev = result.stored.rev
         return this.writeDevice(tries + 1)
@@ -920,14 +1036,19 @@ export class DraftSession {
       // shown. So it is when the editor has closed and another page kept
       // these words as a copy that the writer has deleted since (words an
       // open editor still shows are kept again).
-      if (
-        !this.pending &&
-        (this.ownRev === 0 ||
-          holdsVersion(result.stored, now) ||
-          (this.closing !== null && (await this.keptAndDeleted())))
-      ) {
-        this.takeStored(result.stored)
-        return
+      const nothingOwn = async () =>
+        this.ownRev === 0 ||
+        (this.closing !== null && (await this.keptAndDeleted()))
+      if (!this.pending) {
+        if (this.anothers(result.stored)) {
+          // Another account's by now: its words are not shown here. Words
+          // of this editor's own, or being added to an account, are kept
+          // beside it.
+          if (this.claiming === null && (await nothingOwn())) return
+        } else if (holdsVersion(result.stored, now) || (await nothingOwn())) {
+          this.takeStored(result.stored)
+          return
+        }
       }
       await this.fork('device-changed')
       return
@@ -986,7 +1107,7 @@ export class DraftSession {
     this.slotTaken = false
     this.ownRev = 0
     this.foreignRev = stored.rev
-    this.learn(stored)
+    this.learn()
     this.checkOpening(stored.doc)
     this.onReplace(this.editorDoc, this.record.title)
     this.onChange()
@@ -1000,7 +1121,8 @@ export class DraftSession {
     // The writer may have typed while the store was read (a store another
     // page holds answers late): those words are not in that copy.
     if (this.pending || this.ownRev !== 0) return
-    if (stored && stored.rev !== this.storedRev) this.takeStored(stored)
+    if (stored && stored.rev !== this.storedRev && !this.anothers(stored))
+      this.takeStored(stored)
   }
 
   private markSafe(snapshot: DraftRecord) {
@@ -1098,6 +1220,7 @@ export class DraftSession {
   retryNow() {
     // After a sign-in, a session the account said had ended is asked again.
     this.accountSignedOut = false
+    this.wrongAccount = false
     if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer)
     this.retryTimer = null
     this.retryIndex = 0
@@ -1213,10 +1336,22 @@ export class DraftSession {
         while (this.sent.size > MAX_SENT)
           this.sent.delete(this.sent.values().next().value!)
         if (this.closed) this.finalPush = false
-        await this.keepSent(localId, { rev: snap.rev, words: fp })
+        const kept = await this.keepSent(
+          localId,
+          { rev: snap.rev, words: fp },
+          this.record.ownerId ?? this.claiming
+        )
         if (this.record.localId !== localId || this.pending) continue
+        // Another tab added this draft to another account: these words go to
+        // this one as a draft of their own, with a record of their own.
+        if (!kept && serverId === null) {
+          await this.fork('device-changed')
+          continue
+        }
         const account = this.account
         if (!account || !this.syncs || this.locked || this.gone) return
+        const claiming = this.record.ownerId === null ? this.claiming : null
+        const forAccount = this.record.ownerId ?? claiming ?? undefined
         let byRow!: (result: SaveResult) => void
         const viaRow = new Promise<SaveResult>((resolve) => (byRow = resolve))
         const sent = account.save({
@@ -1226,6 +1361,7 @@ export class DraftSession {
           clientId: serverId || !isLocalId(localId) ? null : localId,
           title: accountTitle(snap.title),
           content: snap.doc,
+          ...(forAccount !== undefined ? { forAccount } : {}),
         })
         const pending: Pending = {
           promise: Promise.race([sent, viaRow]),
@@ -1233,6 +1369,7 @@ export class DraftSession {
           fingerprint: fp,
           forLocalId: localId,
           create: serverId === null,
+          claiming,
           again,
           byRow,
           since: this.now(),
@@ -1254,6 +1391,12 @@ export class DraftSession {
       const outcome = await this.within(pending.promise)
       if (this.pending !== pending) continue
       if (outcome.kind === 'timeout') {
+        if (pending.claiming !== null && this.record.ownerId === null) {
+          this.claiming = null
+          this.pending = null
+          this.onChange()
+          return
+        }
         this.accountTrouble = 'offline'
         this.onChange()
         this.scheduleRetry()
@@ -1278,14 +1421,19 @@ export class DraftSession {
         const id = outcome.value.id
         if (!pending.again) this.sent.delete(pending.fingerprint)
         const sent = [...this.sent]
+        let claimedBy: string | null = null
+        if (this.record.ownerId === null && pending.claiming !== null) {
+          claimedBy = pending.claiming
+          this.record.ownerId = pending.claiming
+          if (this.claiming === pending.claiming) this.claiming = null
+        }
         this.record.serverId = id
         this.record.baseUpdatedAt = null
         this.record.sentFingerprints = sent
         this.heard = true
-        const mine = this.snapshot()
         const sending = { rev: pending.rev, words: pending.fingerprint }
-        await this.store.update(this.record.localId, (r) =>
-          createdIn(r, mine, sending, id, sent)
+        await this.told(claimedBy, (r, mine) =>
+          createdIn(r, mine, sending, id, sent, claimedBy)
         )
         this.onChange()
         continue
@@ -1294,7 +1442,8 @@ export class DraftSession {
         pending.rev,
         pending.fingerprint,
         outcome.value.updatedAt,
-        outcome.value.id
+        outcome.value.id,
+        pending.claiming
       )
     }
   }
@@ -1395,28 +1544,66 @@ export class DraftSession {
     rev: number,
     fp: string,
     updatedAt: number,
-    id: string
+    id: string,
+    claimedBy: string | null = null
   ) {
     this.heard = true
     this.sent.clear()
+    let claimOwner: string | null = null
+    if (this.record.ownerId === null && claimedBy !== null) {
+      claimOwner = claimedBy
+      this.record.ownerId = claimedBy
+      if (this.claiming === claimedBy) this.claiming = null
+    }
     this.record.serverId = id
     this.record.syncedRev = Math.max(this.record.syncedRev ?? 0, rev)
     this.record.baseFingerprint = fp
     this.record.baseUpdatedAt = updatedAt
     this.record.sentFingerprints = []
-    await this.saved({ rev, words: fp }, { id, updatedAt })
+    await this.saved({ rev, words: fp }, { id, updatedAt }, claimOwner)
     this.onChange()
   }
 
   /** The account holds `version` of this draft: told to the record here. */
   private async saved(
     version: Version,
-    row: { id: string; updatedAt: number }
+    row: { id: string; updatedAt: number },
+    claimOwner: string | null = null
+  ): Promise<void> {
+    await this.told(claimOwner, (r, mine) =>
+      savedIn(r, mine, version, row, claimOwner)
+    )
+  }
+
+  /**
+   * Writes what the account said on the record here. An answer that gives a
+   * draft without an owner to `claimOwner` gives it this editor's words
+   * only. When another tab has typed on the record since, nobody has said
+   * whose those words are: the draft stays without an owner, with every
+   * word, and this editor shows it. The next press adds what it shows, to
+   * the article the account has made.
+   */
+  private async told(
+    claimOwner: string | null,
+    write: (stored: DraftRecord, mine: DraftRecord) => DraftRecord | null
   ): Promise<void> {
     const mine = this.snapshot()
-    await this.store.update(this.record.localId, (r) =>
-      savedIn(r, mine, version, row)
-    )
+    let othersWords = false
+    await this.store.update(this.record.localId, (stored) => {
+      othersWords =
+        claimOwner !== null &&
+        stored.ownerId === null &&
+        !holdsVersion(mine, stored) &&
+        revEntry(stored) !== this.writing
+      return othersWords ? null : write(stored, mine)
+    })
+    if (!othersWords) return
+    this.record.ownerId = null
+    this.record.serverId = null
+    this.record.syncedRev = null
+    this.record.baseFingerprint = null
+    this.record.baseUpdatedAt = null
+    await this.refreshFromDevice()
   }
 
   /**
@@ -1469,6 +1656,17 @@ export class DraftSession {
   }
 
   private async refused(error: unknown, pending: Pending) {
+    if (pending.claiming !== null && this.record.ownerId === null)
+      this.claiming = null
+    if (error instanceof WrongAccountError) {
+      // Another account is signed in now: stop, keep the words on this
+      // device, no retry loop.
+      this.wrongAccount = true
+      if (this.record.ownerId !== null) this.accountSignedOut = true
+      this.cancelAccountTimers()
+      this.onChange()
+      return
+    }
     if (error instanceof DraftChangedError) {
       await this.changedElsewhere(pending)
       return
@@ -1510,7 +1708,8 @@ export class DraftSession {
     }
     this.accountTrouble = 'failed'
     this.failures++
-    if (this.failures >= MAX_FAILURES) this.stopped = true
+    if (this.failures >= MAX_FAILURES || this.record.ownerId === null)
+      this.stopped = true
     else this.scheduleRetry()
     this.onChange()
   }
@@ -1672,7 +1871,9 @@ export class DraftSession {
     if (this.typedHere || this.storedRev !== this.record.rev) return false
     return (
       stored === null ||
-      (!hasUnsyncedWords(stored) && holdsVersion(stored, this.record))
+      (!takesFromOwner(stored, this.record) &&
+        !hasUnsyncedWords(stored) &&
+        holdsVersion(stored, this.record))
     )
   }
 
@@ -1846,7 +2047,7 @@ export class DraftSession {
     const { ownerId, kept } = record
     const shown = revEntry(record)
     await this.store.update(record.localId, (r) => {
-      if (revEntry(r) !== shown) return null
+      if (revEntry(r) !== shown || takesFromOwner(r, record)) return null
       const next: DraftRecord = {
         ...r,
         ownerId,
@@ -1892,6 +2093,7 @@ export class DraftSession {
     if (unstored() || this.closed || !stored) return false
     if (stored.rev <= this.record.rev || !holdsVersion(stored, this.record))
       return false
+    if (this.anothers(stored)) return false
     this.takeStored(stored)
     return true
   }
@@ -1922,10 +2124,12 @@ export class DraftSession {
    */
   /** The account says the backup's article is this writer's: theirs now. */
   private async claimBackup(userId: string) {
+    const article = this.record.awaitsOwner
     this.record.ownerId = userId
     delete this.record.awaitsOwner
     await this.store.update(this.record.localId, (stored) => {
-      if (stored.awaitsOwner === undefined) return null
+      // Only the backup shown here, still waiting for the same article.
+      if (article === undefined || stored.awaitsOwner !== article) return null
       const mine: DraftRecord = { ...stored, ownerId: userId }
       delete mine.awaitsOwner
       return mine
@@ -2050,16 +2254,26 @@ export class DraftSession {
       // there, the next page would keep it again, after a delete too. So is
       // an earlier version of them there (this page put it there): the copy
       // holds words built on it.
-      clearEmergencyOf(old.localId, words, this.storage)
-      clearEmergency(old.localId, this.storage, (slot) =>
-        holdsVersion(builtFrom, slot)
+      // Another account's copy there is not this draft's.
+      clearEmergency(
+        old.localId,
+        this.storage,
+        (slot) =>
+          !takesFromOwner(slot, builtFrom) &&
+          (fingerprint(slot.title, slot.doc) === words ||
+            holdsVersion(builtFrom, slot))
       )
       // Any other reason: this device's copy of the old draft goes once its
       // words are kept, if the copy was built on it (another tab's version
       // stays).
       if (!kept && this.storedRev !== null)
         await this.store
-          .remove(old.localId, (stored) => holdsVersion(builtFrom, stored))
+          .remove(
+            old.localId,
+            (stored) =>
+              holdsVersion(builtFrom, stored) &&
+              !takesFromOwner(stored, builtFrom)
+          )
           .catch(() => false)
     }
     this.pending = null
@@ -2148,8 +2362,9 @@ export class DraftSession {
       return
     }
     const mine = this.snapshot()
-    await this.store.remove(this.record.localId, (stored) =>
-      holdsVersion(mine, stored)
+    await this.store.remove(
+      this.record.localId,
+      (stored) => holdsVersion(mine, stored) && !takesFromOwner(stored, mine)
     )
     // Only this editor's own versions: another tab's words of this draft in
     // the slot stay there for recovery to keep.
@@ -2179,10 +2394,13 @@ export class DraftSession {
         }
         await this.writeCaret()
         // Once more after closing: the words typed while a save was on
-        // its way go once it is answered.
+        // its way go once it is answered. An unconfirmed claim does not start
+        // anew after closing.
+        this.claiming = null
         this.finalPush = true
         if (this.syncs && !this.held) void this.push()
       } finally {
+        this.claiming = null
         this.closed = true
         if (this.deviceTimer !== null)
           this.timers.clearTimeout(this.deviceTimer)
@@ -2250,8 +2468,12 @@ export async function sendWaitingDrafts(options: {
 }
 
 /** Clears the emergency slot once the stored record holds its words:
- * its own, or an earlier version it names. A later revision, or another
- * tab's version of the draft, stays. */
+ * its own, or an earlier version it names. A later revision, another tab's
+ * version of the draft, or another account's copy, stays. */
 function clearEmergencyUpTo(storage: Storage | null, stored: DraftRecord) {
-  clearEmergency(stored.localId, storage, (held) => holdsVersion(stored, held))
+  clearEmergency(
+    stored.localId,
+    storage,
+    (held) => holdsVersion(stored, held) && !takesFromOwner(held, stored)
+  )
 }

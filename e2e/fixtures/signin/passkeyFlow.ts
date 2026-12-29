@@ -69,7 +69,10 @@ const flow = {
         email: 'reader@example.com',
         password: 'Correct1horse',
         flow: 'signIn',
-      }).then(() => ({ ok: true }))
+      }).then((res) => ({
+        ok: true,
+        signedInAccount: res.signedInAccount,
+      }))
     const cancelled = { ok: false, failure: { kind: 'cancelled' } }
     if (!runWaits) return Promise.resolve(cancelled)
     return new Promise((resolve) => {

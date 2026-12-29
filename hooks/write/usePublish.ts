@@ -40,6 +40,7 @@ import {
   useWriterPasskeyAvailability,
 } from '@/hooks/write/passkeyTips'
 import type { PasskeyPublishHooks } from '@/hooks/write/usePasskeyPublish'
+import { useBoundAccount } from '@/hooks/auth/useBoundAccount'
 import { useSessionQuery } from '@/hooks/write/useSessionQuery'
 import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
@@ -60,6 +61,10 @@ export type PublishProps = {
   passkey?: PasskeyPublishHooks
   /** Back from signing up: the name and link typed before it. */
   kept?: { name: string; handle: string }
+  /** Back from sign-in: the account this kept press belongs to. Sent to
+   * server mutations so another account cannot publish or save profile
+   * fields from it. */
+  forAccount?: string
 }
 
 function plainError(error: unknown): string {
@@ -75,6 +80,12 @@ function plainError(error: unknown): string {
  * (keepFirstProfile): nothing was saved or published. */
 export const NOT_KEPT_WORDS =
   'Your name and link were not saved, and nothing was published. Press Publish to try again.'
+export const WRONG_ACCOUNT_ON_DEVICE =
+  'This browser is signed in to another account now. Nothing was published. Your draft is still on this device.'
+export const WRONG_ACCOUNT_IN_ACCOUNT =
+  'This browser is signed in to another account now. Nothing was published.'
+const wrongAccountWords = (serverId: string | null) =>
+  serverId === null ? WRONG_ACCOUNT_ON_DEVICE : WRONG_ACCOUNT_IN_ACCOUNT
 const OFFLINE_WORDS =
   'You are offline, so nothing was published. Publish again when you are back online.'
 /** A retry that ended because the writer left the sheet, or went offline. */
@@ -85,6 +96,7 @@ export function usePublish(props: PublishProps) {
   const { session, shareLineLost } = props
   const router = useRouter()
   const convex = useConvex()
+  const boundAccount = useBoundAccount()
   useSyncExternalStore(
     session.subscribe,
     () => session.version,
@@ -101,6 +113,7 @@ export function usePublish(props: PublishProps) {
   const [busy, setBusy] = useState(false)
   const running = useRef(false)
   const [failure, setFailure] = useState<string | null>(null)
+  const [wrongAccount, setWrongAccount] = useState(false)
   // The sheet is open while this hook is mounted: a publish never happens
   // after the writer has left it.
   const open = useRef(true)
@@ -214,7 +227,8 @@ export function usePublish(props: PublishProps) {
             saveHandle: () => Promise<{ username: string } | { error: string }>
           }
         | { saved: { name: string; username: string } }
-        | null
+        | null,
+      forAccount?: string
     ) => {
       // One publish per press, however fast the presses come: the ref
       // holds before React has drawn the busy state.
@@ -222,7 +236,25 @@ export function usePublish(props: PublishProps) {
       running.current = true
       setBusy(true)
       setFailure(null)
+      setWrongAccount(false)
       try {
+        // Capture the intended account once on the press so both the first
+        // publish attempt and any waited retry carry the first press's account.
+        const targetAccount =
+          forAccount ??
+          props.forAccount ??
+          boundAccount ??
+          session.record.ownerId ??
+          (user?._id ? String(user._id) : undefined)
+        if (
+          targetAccount !== undefined &&
+          user &&
+          String(user._id) !== targetAccount
+        ) {
+          setWrongAccount(true)
+          setFailure(wrongAccountWords(session.serverId))
+          return
+        }
         let username = user?.username ?? ''
         let name = user?.name ?? ''
         if (profile && 'saved' in profile) {
@@ -260,6 +292,9 @@ export function usePublish(props: PublishProps) {
                 shown: seenExtras,
                 ...(coverRemoved ? { removeCover: true } : {}),
                 ...(tagsRemoved ? { removeTags: true } : {}),
+                ...(targetAccount !== undefined
+                  ? { forAccount: targetAccount }
+                  : {}),
               })
             // The words the writer saw, as saved: a retry publishes these or
             // nothing.
@@ -292,9 +327,14 @@ export function usePublish(props: PublishProps) {
           return
         }
         if (outcome.kind === 'not-saved') {
-          setFailure(
-            'Your latest words are not saved to your account yet. Nothing was published. Try again when they are.'
-          )
+          if (session.wrongAccount) {
+            setWrongAccount(true)
+            setFailure(wrongAccountWords(session.serverId))
+          } else {
+            setFailure(
+              'Your latest words are not saved to your account yet. Nothing was published. Try again when they are.'
+            )
+          }
           return
         }
         const result = outcome.result
@@ -314,6 +354,11 @@ export function usePublish(props: PublishProps) {
         if (error === LEFT) return
         if (error === OFFLINE) {
           setFailure(OFFLINE_WORDS)
+          return
+        }
+        if (refusalCode(error)?.code === 'WRONG_ACCOUNT') {
+          setWrongAccount(true)
+          setFailure(wrongAccountWords(session.serverId))
           return
         }
         if (refusalCode(error)?.code === 'already-published') {
@@ -340,12 +385,14 @@ export function usePublish(props: PublishProps) {
       }
     },
     [
+      boundAccount,
       convex,
       copyFor,
       copyOffer,
       coverRemoved,
       line,
       onSheet,
+      props.forAccount,
       shown,
       tagsRemoved,
       publishDraft,
@@ -385,13 +432,27 @@ export function usePublish(props: PublishProps) {
    * only for an account made minutes ago with no chosen link (null: not
    * reached, nothing saved). */
   const keepFirstProfile = useCallback(
-    (fields: { name: string; handle: string }) =>
-      keepFirst(fields).catch(() => {
+    (fields: { name: string; handle: string }, forAccount?: string) => {
+      const targetAccount =
+        forAccount ??
+        props.forAccount ??
+        boundAccount ??
+        (user?._id ? String(user._id) : undefined)
+      return keepFirst({
+        ...fields,
+        ...(targetAccount !== undefined ? { forAccount: targetAccount } : {}),
+      }).catch((error) => {
+        if (refusalCode(error)?.code === 'WRONG_ACCOUNT') {
+          setWrongAccount(true)
+          setFailure(wrongAccountWords(session.serverId))
+          return null
+        }
         // Not reached: nothing was saved or published, and it is said.
         setFailure(NOT_KEPT_WORDS)
         return null
-      }),
-    [keepFirst]
+      })
+    },
+    [boundAccount, keepFirst, props.forAccount, session, user]
   )
 
   return {
@@ -401,6 +462,7 @@ export function usePublish(props: PublishProps) {
     signIn: props.signIn ?? null,
     passkey: props.passkey ?? null,
     kept: props.kept ?? null,
+    forAccount: props.forAccount,
     check,
     tipsWords,
     user,
@@ -409,6 +471,7 @@ export function usePublish(props: PublishProps) {
     shareLineLost,
     busy,
     failure,
+    wrongAccount,
     alreadyLive,
     publish,
     published,

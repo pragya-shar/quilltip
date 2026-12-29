@@ -20,6 +20,12 @@ export const PRACTICE_ASK_LIMIT_MS = 60_000
  * just after a phone slept past its session token's end. */
 export const CONNECTION_LOST = 'Connection lost while action was in flight'
 
+/** Refusals of a second ask that leave the first one's outcome open. */
+const UNSAID: ReadonlySet<string | null> = new Set([
+  'PRACTICE_REFILL_CHANGED',
+  'WRONG_ACCOUNT',
+])
+
 type Again = typeof import('@/components/newcomer/practiceAgain')
 
 /** The press that brings a new key: the passkey's prompt and the key's own
@@ -76,15 +82,22 @@ function useLivePracticeAsk(): RefillAsk | null {
     const raise = (refillFor: string) => {
       let late: ReturnType<typeof setTimeout>
       let over = false
-      const grant = () => client.action(api.practice.grantDaily, { refillFor })
+      // For this reader only: with another one signed in by then, the server
+      // gives nothing to either.
+      const grant = () =>
+        client.action(api.practice.grantDaily, {
+          refillFor,
+          forAccount: reader,
+        })
       const asked: Promise<RefillAnswer> = grant()
         .catch((error) => {
           if (over || codeOf(error) || !String(error).includes(CONNECTION_LOST))
             throw error
           return grant().catch((again) => {
-            // The offer may have changed by the first ask itself: whether
+            // The offer may have changed by the first ask itself, and
+            // another account signed in since says nothing of it: whether
             // this press brought the money is not known.
-            throw codeOf(again) === 'PRACTICE_REFILL_CHANGED' ? error : again
+            throw UNSAID.has(codeOf(again)) ? error : again
           })
         })
         .then(

@@ -777,6 +777,14 @@ export async function checkTabTip(
   if (voucher && voucher.state !== 'ACTIVE') {
     tabError('TAB_PAIR_CLOSED', 'This key can no longer tip this writer.')
   }
+  // The contract groups tips by payout address, not Quilltip author.
+  // Never add a second author's receipt to the first author's voucher.
+  if (voucher && voucher.authorId !== article.authorId) {
+    tabError(
+      'TAB_WRITER_UNVERIFIED',
+      'This payout cannot receive a quick tip for this writer.'
+    )
+  }
   const seq = (voucher?.seq ?? 0) + 1
   if (seq > MAX_RECEIPTS_PER_PAIR) {
     tabError('TAB_RECEIPT_CAP', 'Register a new session key to keep tipping.')
@@ -1761,6 +1769,7 @@ export async function submitTabTip(
   })
   if (
     check.account._id !== prep.tabAccountId ||
+    check.article.authorId !== row.authorId ||
     check.writerAddress !== row.expectedAuthorAddress ||
     check.readerAddress !== row.expectedTipperAddress ||
     check.chainArticle.articleKey !== row.chainArticleKey ||

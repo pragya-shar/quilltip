@@ -90,25 +90,35 @@ async function setup() {
 }
 
 /** The Publish sheet's arguments for a draft with no cover or tags. */
-const publishArgs = (id: Id<'articles'>, baseUpdatedAt: number) => ({
+const publishArgs = (
+  id: Id<'articles'>,
+  baseUpdatedAt: number,
+  forAccount: string
+) => ({
   id,
   baseUpdatedAt,
   shown: { cover: null, tags: [] },
+  forAccount,
 })
 
 /** A draft saved through Write. */
 async function saveDraft(
   writer: Awaited<ReturnType<typeof setup>>['writer'],
+  authorId: Id<'users'>,
   content: unknown,
   title = 'Pictures of words'
 ) {
-  return writer.mutation(api.write.saveDraft, { title, content })
+  return writer.mutation(api.write.saveDraft, {
+    title,
+    content,
+    forAccount: authorId,
+  })
 }
 
 /** `write.publish` refusing a draft with an image from another host. */
 async function publishRefusal() {
-  const { writer } = await setup()
-  const { id, updatedAt } = await saveDraft(writer, {
+  const { writer, authorId } = await setup()
+  const { id, updatedAt } = await saveDraft(writer, authorId, {
     type: 'doc',
     content: [
       {
@@ -119,7 +129,7 @@ async function publishRefusal() {
       { type: 'resizableImage', attrs: { src: outside } },
     ],
   })
-  const args = publishArgs(id, updatedAt)
+  const args = publishArgs(id, updatedAt, authorId)
   return {
     args,
     refusal: await refusedBy(writer.mutation(api.write.publish, args)),
@@ -321,8 +331,8 @@ const SERVER_REFUSALS = [
 test.each(SERVER_REFUSALS)(
   'publish: $name, refused on the server only, shows its own words on a production deployment',
   async ({ code, words, change }) => {
-    const { t, writer } = await setup()
-    const { id } = await saveDraft(writer, {
+    const { t, writer, authorId } = await setup()
+    const { id } = await saveDraft(writer, authorId, {
       type: 'doc',
       content: [
         {
@@ -335,7 +345,7 @@ test.each(SERVER_REFUSALS)(
       await ctx.db.patch(id, change.article)
       return (await ctx.db.get(id))!.updatedAt
     })
-    const args = publishArgs(id, updatedAt)
+    const args = publishArgs(id, updatedAt, authorId)
     // A ConvexError, so the refusal travels as data.
     const refusal = await refusedBy(writer.mutation(api.write.publish, args))
     expect(refusal.error.data).toMatchObject({ code })

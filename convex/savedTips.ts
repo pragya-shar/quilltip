@@ -97,6 +97,7 @@ import { firstGate, localDeployment } from './lib/practiceConnection'
 import { openGate } from './lib/passkey/callerGate'
 import { CREDITED_PAYEE } from './lib/creditedPayee'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { forAccountArg, requireForAccount } from './lib/forAccount'
 import { originalCredential, passkeyAccountOf } from './lib/passkey/accountOf'
 import {
   passkeyConsent,
@@ -277,11 +278,15 @@ export const save = mutation({
     articleId: v.id('articles'),
     amountCents: v.number(),
     highlight: v.optional(v.union(highlightValidator, v.null())),
+    /** The reader who pressed: another caller is refused with nothing
+     * written (`lib/forAccount.ts`). */
+    forAccount: forAccountArg,
   },
   handler: async (ctx, args): Promise<TipToSave> => {
     requireOn()
     const now = Date.now()
     const userId = await requireUserId(ctx)
+    requireForAccount(userId, args.forAccount)
     requireProtectedKey(args.extractable)
     const device = args.devicePublicKey.toLowerCase()
     if (!isHexOfLength(device, 32) || /^0+$/.test(device))

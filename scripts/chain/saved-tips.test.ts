@@ -385,6 +385,8 @@ import {
   withTabEnv,
   type T,
 } from './tab-kit'
+import { pageOf } from './fixtures/pageCaller'
+import { notTheCaller, wholeStore } from './fixtures/wholeStore'
 
 withTabEnv()
 
@@ -605,7 +607,7 @@ const accountMade = (w: World, r: Reader) =>
   })
 
 const as = (w: World, r: Reader, sessionId = r.sessionId) =>
-  w.t.withIdentity({ subject: `${r.id}|${sessionId}` })
+  pageOf(w.t, `${r.id}|${sessionId}`)
 
 /**
  * What the cron jobs keep current on the live site: the Tab's state, the
@@ -1137,6 +1139,38 @@ describe('saving and signing', () => {
         })
       )
     ).toBe('SAVED_TIP_SIGNED')
+  })
+
+  it('a tip for another account than the one signed in is refused with nothing written; with its own name it is saved', async () => {
+    const { w, r } = await highWorld()
+    const other = await newcomer(w)
+    const args = {
+      devicePublicKey: r.device,
+      extractable: false,
+      requestId: nextPress(),
+      articleId: w.articleId,
+      amountCents: 100,
+    }
+    const store = await wholeStore(w.t)
+    const probes = [...net.probes]
+    for (const [what, forAccount] of notTheCaller(other.id))
+      // The name is looked at first: nothing else of the tip is judged.
+      for (const extractable of [false, true])
+        expect([
+          what,
+          await errorCode(
+            as(w, r).mutation(api.savedTips.save, {
+              ...args,
+              extractable,
+              forAccount,
+            })
+          ),
+        ]).toEqual([what, 'WRONG_ACCOUNT'])
+    expect(await wholeStore(w.t)).toEqual(store)
+    expect(net.probes).toEqual(probes)
+    // Both readers can still save theirs, each on their own session.
+    for (const reader of [r, other]) await saved(w, reader)
+    expect((await all(w)).saved.map((x) => x.userId)).toEqual([r.id, other.id])
   })
 
   it('two tabs, two articles: one tip is saved, the other is told so', async () => {

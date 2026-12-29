@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   phase: 'signed-out' as 'signed-out' | 'signed-in',
+  account: 'reader-x' as string | null,
   runs: [] as unknown[][],
   /** The steps do not answer (a held key request). */
   hold: false,
@@ -37,7 +38,7 @@ vi.mock('@/lib/auth/afterSignIn', () => ({
 vi.mock('@/hooks/auth/usePasswordAuth', () => ({
   usePasswordAuth: () => ({
     pending: false,
-    submit: async () => ({ ok: true }),
+    submit: async () => ({ ok: true, account: state.account }),
   }),
 }))
 vi.mock('@/hooks/auth/usePasskeyAuth', () => ({
@@ -62,6 +63,7 @@ let host: HTMLDivElement
 beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://deployment.invalid')
   state.phase = 'signed-out'
+  state.account = 'reader-x'
   state.runs = []
   state.hold = false
   host = document.createElement('div')
@@ -112,6 +114,7 @@ describe('the steps after a sign-in', () => {
   })
 
   it('get no user when none could be read as the sign-in finished, never whoever is signed in later', async () => {
+    state.account = null
     await draw()
     const email = host.querySelector('input[name="email"]') as HTMLInputElement
     const password = host.querySelector(

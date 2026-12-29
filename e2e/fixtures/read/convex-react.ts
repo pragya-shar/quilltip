@@ -124,6 +124,7 @@ Object.assign(window, {
       recentTips = { userId: meNow._id, outcomes: [], more: false }
       session = `${meNow._id}|fixture-session`
       settleStore()
+      authListeners.forEach((listener) => listener())
       answerRecent()
     },
     // One article update after a refresh and submit on the other device.
@@ -267,6 +268,7 @@ Object.assign(window, {
     signOut: () => {
       session = null
       settleStore()
+      authListeners.forEach((listener) => listener())
     },
   },
 })
@@ -556,6 +558,22 @@ export const useConvexAuth = () =>
     subscribeAuth,
     () => (authAnswered ? AUTH : LOADING),
     () => LOADING
+  )
+
+/** The fixture's bound session pair (`<userId>|fixture-session`), or null
+ * when signed out / still loading. Provided via `VisiblePair` in page.tsx.
+ * With `new-key` it is ../newKey's, as the money store holds it: the page and
+ * its figures name one session, as the app's do. */
+export const useFixturePair = () =>
+  useSyncExternalStore(
+    ownSession ? subscribeAuth : paymentsStore.subscribe,
+    () =>
+      ownSession
+        ? authAnswered
+          ? session
+          : null
+        : paymentsStore.get().session,
+    () => null
   )
 
 /**

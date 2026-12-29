@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import type { Id } from '@/convex/_generated/dataModel'
 import { useFollow } from '@/components/read/sheets/useFollow'
-import { useResumedIntent } from '@/hooks/auth/useResumedIntent'
+import { useResumedIntentWithOrigin } from '@/hooks/auth/useResumedIntent'
 import { followIntent } from '@/lib/auth/intent'
 import { openSignIn, signInHref } from '@/shell/signIn'
 import { Button } from '@/system/components/Button'
@@ -24,12 +24,22 @@ type Props = {
 export function FollowButton({ account, writerId, name }: Props) {
   const { known, following, said, follow } = useFollow(account, writerId, name)
   const router = useRouter()
-  const resumed = useResumedIntent('follow')
+  const resumed = useResumedIntentWithOrigin('follow', account)
   const followed = useRef(false)
   useEffect(() => {
-    if (!account || resumed?.writerId !== writerId || followed.current) return
+    if (
+      !account ||
+      !resumed ||
+      resumed.intent.writerId !== writerId ||
+      resumed.account !== account ||
+      followed.current
+    )
+      return
     followed.current = true
-    void follow(true)
+    void follow(true, {
+      forAccount: resumed.account,
+      quietOnWrongAccount: true,
+    })
     // Once for the sign-in that followed the press.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account, resumed, writerId])

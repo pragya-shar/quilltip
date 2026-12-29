@@ -130,9 +130,9 @@ without reading either secret or requesting a gift.
 The proof is specific to first gifts and the current UTC day. The two
 temporary tables retain a daily group identifier and the grant's link to
 its counter, without the raw address. The passkey limits job prunes past
-days after a 20-minute grace period for a late hold and its retry. A
-browser on an earlier build can still recover its existing grant.
-Refresh an old page before requesting a new gift.
+days after a 20-minute grace period for a late hold and its retry. A page
+opened before the account rule ([below](#each-ask-names-its-account)) must be
+loaded again before it can ask.
 
 An identical retry gets the existing outcome before the limit is checked.
 An unsigned failure or a transfer the node did not queue frees its share
@@ -261,6 +261,38 @@ Two answers, two meanings:
   to the new key: if the reader signed out meanwhile, or stopped tips from
   that device (below), the reservation closes with `SIGN_IN_AGAIN`, its
   amount goes back, and nothing is sent.
+
+## Each ask names its account
+
+One browser can hold two sign-ins at almost the same moment: a passkey's
+answer in one tab, and another account's in a second one. So the session that
+carries a request does not prove who pressed. Each call that starts something
+for the reader who pressed therefore names that reader, as `forAccount` (a
+user id):
+
+- `practice.grantFirst`, `practice.grantDaily` and `practice.grantKey`;
+- `practiceStore.renewalChallenge`, the one-time value of a key's renewal;
+- `firstTips.hold` and `savedTips.save`;
+- `POST /api/practice/first` and `POST /api/practice/save`, which pass it on.
+
+The server compares it with the caller before it counts, writes, schedules or
+sends anything. Another account's name, an empty one, or none at all is
+refused with `WRONG_ACCOUNT`, and neither account gets anything. (With no name,
+`practice.grantKey` answers `PRACTICE_PAUSED`: a page from before the rule has a
+sentence for that code at this press, and none for the other.) The page takes
+the name from the passkey's own answer or from the account it was loaded for,
+never from what another tab stored since.
+
+`forAccount` is optional in the argument check, so a page opened before this
+rule reaches the refusal. It says that nothing was sent and does not ask again
+by itself; the reader loads the page again. Between the backend's release and
+the site's, no page can start a first tip, for the same reason. A site from
+before the rule answers 400 to a page that names its account: **take the site
+and the backend back together.**
+
+What belongs to something already accepted needs no name, since its owner is
+on the row: a gift under way, a tip already saved or signed, a receipt and its
+settlement.
 
 ## A new device key: the passkey's session
 

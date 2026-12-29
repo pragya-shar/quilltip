@@ -14,7 +14,7 @@ import { signInSession } from '@/lib/auth/session'
 export type PasswordDetails = { email: string; password: string }
 
 export type PasswordAuthResult =
-  | { ok: true }
+  | { ok: true; account: string | null }
   | { ok: false; failure: AuthFailure }
 
 /**
@@ -36,13 +36,13 @@ export function usePasswordAuth() {
       running.current = true
       setPending(true)
       try {
-        await signIn('password', {
+        const res = await signIn('password', {
           email: details.email.trim(),
           password: details.password,
           flow: mode === 'create' ? 'signUp' : 'signIn',
         })
         signInSession.markSignedIn()
-        return { ok: true }
+        return { ok: true, account: res.signedInAccount ?? null }
       } catch (error) {
         if (error instanceof SignInStorageUnavailable)
           return {

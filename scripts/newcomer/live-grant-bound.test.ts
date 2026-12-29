@@ -699,7 +699,11 @@ describe('the grant, signed in with the session token', () => {
         // Never to another address, and no cookie.
         redirect: 'error',
         credentials: 'omit',
-        body: { devicePublicKey: KEY, extractable: false },
+        body: {
+          devicePublicKey: KEY,
+          extractable: false,
+          forAccount: 'reader-1',
+        },
       })
     } finally {
       vi.unstubAllGlobals()

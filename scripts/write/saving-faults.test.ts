@@ -632,6 +632,48 @@ describe('the earlier editor’s backup', () => {
     expect(documentWords(session.editorDoc)).toContain('unsaved end')
   })
 
+  it.each([
+    ['waits for another article', { awaitsOwner: 'a00099', ownerId: null }],
+    [
+      'is another account’s',
+      { serverId: 'a00099', awaitsOwner: undefined, ownerId: 'uB' },
+    ],
+  ])(
+    'a stored record that %s by now is not claimed or marked for the writer',
+    async (_, now) => {
+      const s = await setup(new FakeAccount('uA'))
+      const { id } = await s.account.save({
+        localId: newLocalId(),
+        id: null,
+        baseUpdatedAt: null,
+        clientId: null,
+        title: 'Kettle',
+        content: doc('the same words'),
+      })
+      s.storage.setItem(
+        LEGACY_BACKUP_KEY,
+        backup({
+          title: 'Kettle',
+          content: doc('the same words'),
+          articleId: id,
+          savedAt: 1,
+        })
+      )
+      const moved = await migrateLegacyBackup(s.store, s.storage)
+      const session = await DraftSession.open(
+        s.options({ userId: 'uA', account: s.account }),
+        { kind: 'account', serverId: id }
+      )
+      await s.store.update(moved!.localId, (r) => ({ ...r, ...now }))
+      const stored = await s.store.get(moved!.localId)
+      expect(stored).toMatchObject({ ownerId: now.ownerId })
+      await session.applyAccountRow(s.account.row(id))
+      await tick(60_000)
+      expect(session.foreign).toBe(false)
+      expect(await s.store.get(moved!.localId)).toEqual(stored)
+    }
+  )
+
   it('joins the writer’s account when its article is theirs and holds every word', async () => {
     const s = await setup()
     const { id } = await s.account.save({

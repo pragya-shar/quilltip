@@ -1491,6 +1491,7 @@ async function publishArticle(account: {
   const client = new ConvexHttpClient(CONVEX_URL!)
   client.setAuth(tokens.token)
   const user = (await client.query(api.users.getCurrentUser, {})) as {
+    _id: string
     username: string
   }
   const saved = (await client.mutation(api.write.saveDraft, {
@@ -1504,11 +1505,13 @@ async function publishArticle(account: {
         },
       ],
     },
+    forAccount: user._id,
   })) as { id: string; updatedAt: number }
   const published = (await client.mutation(api.write.publish, {
     id: saved.id as never,
     baseUpdatedAt: saved.updatedAt,
     shown: { cover: null, tags: [] },
+    forAccount: user._id,
   })) as { slug: string }
   return `/${user.username}/${published.slug}`
 }
@@ -2432,4 +2435,667 @@ test.describe('blocked or full browser storage', () => {
       }
     })
   }
+})
+
+test.describe('Release 72: kept press bound to its account', () => {
+  async function userOf(tokens: Tokens) {
+    const client = new ConvexHttpClient(CONVEX_URL!)
+    client.setAuth(tokens.token)
+    return (await client.query(api.users.getCurrentUser, {})) as {
+      _id: string
+      username: string
+      name?: string
+    }
+  }
+
+  async function expectRefusalCode(
+    run: () => Promise<unknown>,
+    expectedCode: string
+  ) {
+    let caught: unknown = null
+    try {
+      await run()
+    } catch (error) {
+      caught = error
+    }
+    expect(caught, `expected refusal ${expectedCode}`).not.toBeNull()
+    const err = caught as {
+      name?: unknown
+      message?: unknown
+      data?: { code?: unknown }
+    }
+    const detail =
+      caught instanceof Error
+        ? `${caught.name}: ${caught.message}`
+        : `${String(err?.name ?? typeof caught)}: ${String(err?.message ?? caught)}`
+    expect(err?.data?.code, `caught (${detail})`).toBe(expectedCode)
+  }
+
+  async function publishArticleInfo(account: {
+    email: string
+    password: string
+  }) {
+    const tokens = await sessionOf(account)
+    const client = new ConvexHttpClient(CONVEX_URL!)
+    client.setAuth(tokens.token)
+    const user = await userOf(tokens)
+    const saved = (await client.mutation(api.write.saveDraft, {
+      title: 'A release seventy two article',
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'text',
+                text: 'First clear sentence of this published article.',
+              },
+            ],
+          },
+        ],
+      },
+      forAccount: user._id,
+    })) as { id: string; updatedAt: number }
+    const published = (await client.mutation(api.write.publish, {
+      id: saved.id as never,
+      baseUpdatedAt: saved.updatedAt,
+      shown: { cover: null, tags: [] },
+      forAccount: user._id,
+    })) as { slug: string }
+    return {
+      articleId: saved.id,
+      path: `/${user.username}/${published.slug}`,
+      writerId: user._id,
+      writerUsername: user.username,
+      writerName: user.name ?? user.username,
+    }
+  }
+
+  test('old R71 page against new R72 backend: omitted forAccount refused on all five mutations with zero cross-account writes', async () => {
+    const writerAcc = await newAccount()
+    const article = await publishArticleInfo(writerAcc)
+    const accA = await newAccount()
+    const accB = await newAccount()
+    const tokensA = await sessionOf(accA)
+    const tokensB = await sessionOf(accB)
+    const userA = await userOf(tokensA)
+    const userB = await userOf(tokensB)
+
+    const clientA = new ConvexHttpClient(CONVEX_URL!)
+    clientA.setAuth(tokensA.token)
+    const clientB = new ConvexHttpClient(CONVEX_URL!)
+    clientB.setAuth(tokensB.token)
+
+    // 1. highlights.createHighlight without forAccount -> WRONG_ACCOUNT
+    await expectRefusalCode(
+      () =>
+        clientB.mutation(api.highlights.createHighlight, {
+          articleId: article.articleId as never,
+          text: 'First clear sentence',
+          startOffset: 0,
+          endOffset: 20,
+          startContainerPath: '0/0',
+          endContainerPath: '0/0',
+        }),
+      'WRONG_ACCOUNT'
+    )
+    expect(
+      await clientB.query(api.highlights.getMyKeptLines, {
+        articleId: article.articleId as never,
+      })
+    ).toEqual([])
+
+    // 2. follows.set without forAccount -> WRONG_ACCOUNT
+    await expectRefusalCode(
+      () =>
+        clientB.mutation(api.follows.set, {
+          writerId: article.writerId as never,
+          on: true,
+        }),
+      'WRONG_ACCOUNT'
+    )
+    expect(
+      await clientB.query(api.follows.state, {
+        writerId: article.writerId as never,
+      })
+    ).toEqual({ following: false })
+
+    // 3. handles.keepFirstProfile without forAccount -> WRONG_ACCOUNT
+    await expectRefusalCode(
+      () =>
+        clientB.mutation(api.handles.keepFirstProfile, {
+          name: 'Should Not Stick',
+          handle: `nostick_${randomBytes(3).toString('hex')}`,
+        }),
+      'WRONG_ACCOUNT'
+    )
+    expect((await userOf(tokensB)).username).toBe(userB.username)
+
+    // 4. write.saveDraft CREATE without forAccount -> base-required
+    await expectRefusalCode(
+      () =>
+        clientB.mutation(api.write.saveDraft, {
+          title: 'R71 unguarded create',
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'Should not save.' }],
+              },
+            ],
+          },
+        }),
+      'base-required'
+    )
+    expect(await draftTitles(tokensB)).toEqual([])
+
+    // 5. write.saveDraft UPDATE on A's own existing draft without forAccount
+    //    succeeds for A; cross-account update as B hits draft-not-found, and
+    //    B's subsequent fork-create without forAccount hits base-required.
+    const aDraft = (await clientA.mutation(api.write.saveDraft, {
+      title: 'Alice existing draft',
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: 'Words of Alice.' }],
+          },
+        ],
+      },
+      forAccount: userA._id,
+    })) as { id: string; updatedAt: number }
+    const r71Updated = (await clientA.mutation(api.write.saveDraft, {
+      id: aDraft.id as never,
+      baseUpdatedAt: aDraft.updatedAt,
+      title: 'Alice existing draft v2',
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: 'Words of Alice v2.' }],
+          },
+        ],
+      },
+    })) as { id: string; updatedAt: number }
+    expect(r71Updated.id).toBe(aDraft.id)
+
+    await expectRefusalCode(
+      () =>
+        clientB.mutation(api.write.saveDraft, {
+          id: aDraft.id as never,
+          baseUpdatedAt: r71Updated.updatedAt,
+          title: 'Alice draft via B',
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'Should not land.' }],
+              },
+            ],
+          },
+        }),
+      'draft-not-found'
+    )
+    await expectRefusalCode(
+      () =>
+        clientB.mutation(api.write.saveDraft, {
+          title: 'Alice draft (copy)',
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'Should not fork into B.' }],
+              },
+            ],
+          },
+        }),
+      'base-required'
+    )
+    expect(await draftTitles(tokensB)).toEqual([])
+
+    // 6. write.publish without forAccount -> WRONG_ACCOUNT
+    await expectRefusalCode(
+      () =>
+        clientA.mutation(api.write.publish, {
+          id: aDraft.id as never,
+          baseUpdatedAt: r71Updated.updatedAt,
+          shown: { cover: null, tags: [] },
+        }),
+      'WRONG_ACCOUNT'
+    )
+
+    // 7. Server-side mismatch (forAccount = A while authenticated as B)
+    //    refused on every one of the five mutations with WRONG_ACCOUNT.
+    await expectRefusalCode(
+      () =>
+        clientB.mutation(api.follows.set, {
+          writerId: article.writerId as never,
+          on: true,
+          forAccount: userA._id,
+        }),
+      'WRONG_ACCOUNT'
+    )
+    await expectRefusalCode(
+      () =>
+        clientB.mutation(api.highlights.createHighlight, {
+          articleId: article.articleId as never,
+          text: 'First clear sentence',
+          startOffset: 0,
+          endOffset: 20,
+          startContainerPath: '0/0',
+          endContainerPath: '0/0',
+          forAccount: userA._id,
+        }),
+      'WRONG_ACCOUNT'
+    )
+    await expectRefusalCode(
+      () =>
+        clientB.mutation(api.write.saveDraft, {
+          title: 'Mismatched create',
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'Nope.' }],
+              },
+            ],
+          },
+          forAccount: userA._id,
+        }),
+      'WRONG_ACCOUNT'
+    )
+    await expectRefusalCode(
+      () =>
+        clientB.mutation(api.handles.keepFirstProfile, {
+          name: 'Alice',
+          handle: `alice_${randomBytes(3).toString('hex')}`,
+          forAccount: userA._id,
+        }),
+      'WRONG_ACCOUNT'
+    )
+    await expectRefusalCode(
+      () =>
+        clientB.mutation(api.write.publish, {
+          id: aDraft.id as never,
+          baseUpdatedAt: r71Updated.updatedAt,
+          shown: { cover: null, tags: [] },
+          forAccount: userA._id,
+        }),
+      'WRONG_ACCOUNT'
+    )
+    expect(await draftTitles(tokensB)).toEqual([])
+  })
+
+  test('leave before storage event, switch to B, then return and reload: zero cross-account follow, keep, or draft; matching A→A recovers across reload', async ({
+    browser,
+  }) => {
+    const writerAcc = await newAccount()
+    const article = await publishArticleInfo(writerAcc)
+    const accA = await newAccount()
+    const accB = await newAccount()
+    const tokensA = await sessionOf(accA)
+    const tokensB = await sessionOf(accB)
+    const userA = await userOf(tokensA)
+    const clientA = new ConvexHttpClient(CONVEX_URL!)
+    clientA.setAuth(tokensA.token)
+    const clientB = new ConvexHttpClient(CONVEX_URL!)
+    clientB.setAuth(tokensB.token)
+
+    // --- Part 1: Switch to B while Tab 1 left before any storage event ---
+    const context = await browser.newContext()
+    try {
+      const page = await context.newPage()
+
+      // 1a. Follow intent for A, leave page before storage event, B takes
+      //     browser storage, return & reload -> dropped, B does NOT follow.
+      await page.goto(`/${article.writerUsername}`)
+      await expect(
+        page.getByRole('button', { name: `Follow ${article.writerName}` })
+      ).toBeVisible({ timeout: 15_000 })
+      await page
+        .getByRole('button', { name: `Follow ${article.writerName}` })
+        .click()
+      await expect
+        .poll(() =>
+          page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+        )
+        .not.toBeNull()
+      // Simulate A's sign-in completing & stamping A, then Tab 1 navigating
+      // away before Tab 2's storage event can reach Tab 1.
+      await page.evaluate((accountA) => {
+        const key = 'quilltip:sign-in-intent'
+        const stored = JSON.parse(sessionStorage.getItem(key)!)
+        sessionStorage.setItem(
+          key,
+          JSON.stringify({ ...stored, signedIn: true, account: accountA })
+        )
+      }, userA._id)
+      await page.goto('about:blank')
+      await storeFromAnotherPage(context, tokensB)
+
+      // Return & reload as B: intent is dropped, B does NOT follow writer.
+      await page.goto(`/${article.writerUsername}`)
+      await expect(
+        page.getByRole('button', { name: `Follow ${article.writerName}` })
+      ).toBeVisible({ timeout: 15_000 })
+      await expect
+        .poll(() =>
+          page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+        )
+        .toBeNull()
+      expect(
+        await clientB.query(api.follows.state, {
+          writerId: article.writerId as never,
+        })
+      ).toEqual({ following: false })
+
+      // 1b. Keep intent for A while B is signed in -> reload article ->
+      //     dropped, 0 highlights in B.
+      await page.evaluate(
+        ([path, articleId, accountA]) => {
+          sessionStorage.setItem(
+            'quilltip:sign-in-intent',
+            JSON.stringify({
+              v: 1,
+              savedAt: Date.now(),
+              signedIn: true,
+              account: accountA,
+              intent: {
+                kind: 'keep',
+                path,
+                articleId,
+                passage: {
+                  text: 'First clear sentence of this published article.',
+                  startOffset: 0,
+                  endOffset: 47,
+                },
+              },
+            })
+          )
+        },
+        [article.path, article.articleId, userA._id] as const
+      )
+      await page.goto(article.path)
+      await expect
+        .poll(() =>
+          page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+        )
+        .toBeNull()
+      expect(
+        await clientB.query(api.highlights.getMyKeptLines, {
+          articleId: article.articleId as never,
+        })
+      ).toEqual([])
+
+      // 1c. Draft + publish intent for A while signed out, leave before
+      //     storage event, B is in localStorage, return & reload -> dropped,
+      //     ZERO drafts in B, local words stay unowned ("On this device").
+      await signOutFromAnotherPage(context)
+      await page.goto('/write/new')
+      await page.getByLabel('Title').fill('Private draft belonging to A')
+      await page.getByRole('textbox', { name: 'Article' }).click()
+      await page.keyboard.type('Words that must never enter account B.')
+      await expect(page.locator('.qt-write__status-text')).toHaveText(
+        'On this device',
+        { timeout: 15_000 }
+      )
+      const draftPath = new URL(page.url()).pathname
+      const draftId = draftPath.slice('/write/'.length)
+      await page.evaluate(
+        ([path, id, accountA]) => {
+          sessionStorage.setItem(
+            'quilltip:sign-in-intent',
+            JSON.stringify({
+              v: 1,
+              savedAt: Date.now(),
+              signedIn: true,
+              account: accountA,
+              intent: { kind: 'publish', path, draftId: id },
+            })
+          )
+        },
+        [draftPath, draftId, userA._id] as const
+      )
+      await page.goto('about:blank')
+      await storeFromAnotherPage(context, tokensB)
+
+      await page.goto(draftPath)
+      await expect(page.locator('.qt-write__status-text')).toHaveText(
+        'On this device',
+        { timeout: 15_000 }
+      )
+      await expect
+        .poll(() =>
+          page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+        )
+        .toBeNull()
+      // Reload once more: reload writes nothing by itself into B.
+      await page.reload()
+      await expect(page.locator('.qt-write__status-text')).toHaveText(
+        'On this device',
+        { timeout: 15_000 }
+      )
+      expect(await draftTitles(tokensB)).toEqual([])
+      await page.close()
+    } finally {
+      await context.close()
+    }
+
+    // --- Part 2: Matching A→A recovery (including after a reload) ---
+    const submitSignInSheet = async (
+      page: Page,
+      account: { email: string; password: string }
+    ) => {
+      const form = page
+        .locator('form')
+        .filter({ has: page.getByLabel('Email') })
+      await expect(form).toBeVisible({ timeout: 15_000 })
+      const haveAccount = page.getByRole('button', {
+        name: 'I have an account',
+        exact: true,
+      })
+      if (await haveAccount.isVisible().catch(() => false)) {
+        await haveAccount.click()
+      }
+      await signInWithShownForm(page, account)
+    }
+
+    const contextA = await browser.newContext()
+    try {
+      const page = await contextA.newPage()
+      await page.goto(`/${article.writerUsername}`)
+      await page
+        .getByRole('button', { name: `Follow ${article.writerName}` })
+        .click()
+      await submitSignInSheet(page, accA)
+      await expect
+        .poll(
+          async () =>
+            (
+              await clientA.query(api.follows.state, {
+                writerId: article.writerId as never,
+              })
+            ).following,
+          { timeout: 20_000 }
+        )
+        .toBe(true)
+
+      // Matching A→A draft + publish resume: draft lands in A.
+      const contextA2 = await browser.newContext()
+      try {
+        const writePage = await contextA2.newPage()
+        await writePage.goto('/write/new')
+        await writePage.getByLabel('Title').fill('Alice own resumed draft')
+        await writePage.getByRole('textbox', { name: 'Article' }).click()
+        await writePage.keyboard.type('Alice words kept for Alice.')
+        await expect(writePage.locator('.qt-write__status-text')).toHaveText(
+          'On this device',
+          { timeout: 15_000 }
+        )
+        await writePage
+          .getByRole('button', { name: 'Publish', exact: true })
+          .click()
+        // "I have an account" in the Publish sheet opens the sign-in form
+        // itself. The sheet holds presses for 400 ms after the one that
+        // opened it, and it must be gone before the form is used: while it
+        // leaves, its button is still there to be found.
+        const publishSheet = writePage.getByRole('dialog', {
+          name: 'Publish',
+          exact: true,
+        })
+        const existing = publishSheet.getByRole('button', {
+          name: 'I have an account',
+          exact: true,
+        })
+        await expect(existing).toBeVisible({ timeout: 15_000 })
+        await writePage.waitForTimeout(500)
+        await existing.click({ timeout: 15_000 })
+        await expect(publishSheet).toBeHidden({ timeout: 15_000 })
+        await signInWithShownForm(writePage, accA)
+        await expect
+          .poll(async () => await draftTitles(tokensA), { timeout: 20_000 })
+          .toContain('Alice own resumed draft')
+        await writePage.close()
+      } finally {
+        await contextA2.close()
+      }
+      await page.close()
+    } finally {
+      await contextA.close()
+    }
+  })
+
+  test('EMAIL_IN_USE fallback binds authoritative account without createdBy; overlapping sign-ins drop kept intent', async ({
+    browser,
+  }) => {
+    const writerAcc = await newAccount()
+    const article = await publishArticleInfo(writerAcc)
+    const accA = await newAccount()
+    const tokensA = await sessionOf(accA)
+    const clientA = new ConvexHttpClient(CONVEX_URL!)
+    clientA.setAuth(tokensA.token)
+
+    // 1. EMAIL_IN_USE fallback on create mode: submitting existing accA's
+    //    email + password in Create account falls back to signIn, captures
+    //    accA's authoritative subject (without createdBy), and resumes follow.
+    const ctx1 = await browser.newContext()
+    try {
+      const page = await ctx1.newPage()
+      await page.goto(`/${article.writerUsername}`)
+      await page
+        .getByRole('button', { name: `Follow ${article.writerName}` })
+        .click()
+      const form = page
+        .locator('form')
+        .filter({ has: page.getByLabel('Email') })
+      await expect(form).toBeVisible({ timeout: 15_000 })
+      const createSwitch = page.getByRole('button', {
+        name: 'Create an account',
+      })
+      if (await createSwitch.isVisible().catch(() => false))
+        await createSwitch.click()
+      await form.getByLabel('Email').fill(accA.email)
+      await form.getByLabel('Password', { exact: true }).fill(accA.password)
+      await form
+        .getByRole('button', { name: 'Create account', exact: true })
+        .click()
+      await expect
+        .poll(
+          async () =>
+            (
+              await clientA.query(api.follows.state, {
+                writerId: article.writerId as never,
+              })
+            ).following,
+          { timeout: 20_000 }
+        )
+        .toBe(true)
+      await page.close()
+    } finally {
+      await ctx1.close()
+    }
+
+    // 2. Account switch in another tab while sign-in is in flight over the
+    //    WebSocket: kept intent is dropped before anything runs for B.
+    const accB = await newAccount()
+    const tokensB = await sessionOf(accB)
+    const clientB = new ConvexHttpClient(CONVEX_URL!)
+    clientB.setAuth(tokensB.token)
+    const ctx2 = await browser.newContext()
+    try {
+      const page = await ctx2.newPage()
+      let releaseSignIn!: () => void
+      const signInHeld = new Promise<void>((r) => (releaseSignIn = r))
+      let sawSignIn = false
+      await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+        const server = ws.connectToServer()
+        ws.onMessage((message) => {
+          if (
+            typeof message === 'string' &&
+            !sawSignIn &&
+            message.includes('"type":"Action"') &&
+            message.includes('"udfPath":"auth:signIn"')
+          ) {
+            sawSignIn = true
+            void signInHeld.then(() => server.send(message))
+            return
+          }
+          server.send(message)
+        })
+        server.onMessage((message) => ws.send(message))
+      })
+
+      await page.goto(`/${article.writerUsername}`)
+      await page
+        .getByRole('button', { name: `Follow ${article.writerName}` })
+        .click()
+      await expect
+        .poll(() =>
+          page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+        )
+        .not.toBeNull()
+
+      const form = page
+        .locator('form')
+        .filter({ has: page.getByLabel('Email') })
+      await expect(form).toBeVisible({ timeout: 15_000 })
+      const haveAccount = page.getByRole('button', {
+        name: 'I have an account',
+        exact: true,
+      })
+      if (await haveAccount.isVisible().catch(() => false)) {
+        await haveAccount.click()
+      }
+      await signInWithShownForm(page, accA)
+      await expect.poll(() => sawSignIn, { timeout: 15_000 }).toBe(true)
+      await storeFromAnotherPage(ctx2, tokensB)
+      releaseSignIn()
+
+      await expect
+        .poll(() =>
+          page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
+        )
+        .toBeNull()
+      // Reload as B: zero follow in B.
+      await page.goto(`/${article.writerUsername}`)
+      await expect(
+        page.getByRole('button', { name: `Follow ${article.writerName}` })
+      ).toBeVisible({ timeout: 15_000 })
+      expect(
+        await clientB.query(api.follows.state, {
+          writerId: article.writerId as never,
+        })
+      ).toEqual({ following: false })
+      await page.close()
+    } finally {
+      await ctx2.close()
+    }
+  })
 })

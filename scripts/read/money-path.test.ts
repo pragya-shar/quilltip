@@ -274,7 +274,7 @@ describe('rule 2: a kept intent', () => {
     })!
     expect(saveIntent(intent)).toBe(true)
     for (const cleanup of cleanups) await cleanup.run({ unfinished: [] })
-    expect(takeIntent('tip', '/tomas/ledger')).toBeNull()
+    expect(takeIntent('tip', '/tomas/ledger', 'u1')).toBeNull()
   })
 
   it('a ceiling below every choice leaves none chosen, and the tray asks', () => {

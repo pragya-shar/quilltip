@@ -3,6 +3,7 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
 import type { Id } from '@/convex/_generated/dataModel'
 import { KeepButton } from '@/system/components/KeepButton'
+import { useBoundAccount } from '@/hooks/auth/useBoundAccount'
 import { usePassageActions } from '@/hooks/passages/usePassageActions'
 import type { ChosenLine } from './LineEngine'
 import type { PaintedSpan } from './paintPassages'
@@ -30,9 +31,10 @@ export type LineKeep = {
   setKept: Dispatch<SetStateAction<KeptRow[]>>
   pending: boolean
   setPending: (pending: boolean) => void
-  /** A keep resumed after sign-in, for the line the engine chose again:
-   * waiting until a part is drawn for that line, then carried out once. */
-  resumed: ChosenLine | null
+  /** A keep resumed after sign-in, for the line the engine chose again and the
+   * account that signed in: waiting until a part is drawn for that line, then
+   * carried out once with `forAccount`. */
+  resumed: { line: ChosenLine; forAccount: string } | null
   setResumed: (line: null) => void
 }
 
@@ -58,6 +60,7 @@ export function LineActs({
 }) {
   // Keep is a toggle: its pressed state confirms; only failures are said.
   const actions = usePassageActions({ quiet: true })
+  const boundAccount = useBoundAccount()
   // Kept only where the kept text is the line's.
   const here = kept.find((k) => sameLine(k, line))
   // Saving shows until the server answers, also if the line is let go or
@@ -66,9 +69,12 @@ export function LineActs({
     setPending(true)
     void save.finally(() => setPending(false))
   }
-  const keepLine = (at: ChosenLine) =>
+  const keepLine = (
+    at: ChosenLine,
+    options?: { forAccount?: string; quietOnWrongAccount?: boolean }
+  ) =>
     run(
-      actions.keep(article.id, at).then((id) => {
+      actions.keep(article.id, at, options).then((id) => {
         if (id !== null)
           setKept((list) => [
             ...list,
@@ -86,13 +92,16 @@ export function LineActs({
   // it waiting), and is carried out there once: it never lands on a line
   // not asked for. It also waits for a save already under way, which holds
   // the one saving state. On its line it shows as saving until then.
-  const waits = resumed !== null && sameLine(resumed, line)
+  const waits = resumed !== null && sameLine(resumed.line, line)
   const took = useRef<ChosenLine | null>(null)
   useEffect(() => {
-    if (!resumed || !waits || pending || took.current === resumed) return
-    took.current = resumed
+    if (!resumed || !waits || pending || took.current === resumed.line) return
+    took.current = resumed.line
     setResumed(null)
-    keepLine(resumed)
+    keepLine(resumed.line, {
+      forAccount: resumed.forAccount,
+      quietOnWrongAccount: true,
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resumed, waits, pending])
   return (
@@ -104,7 +113,11 @@ export function LineActs({
           // Signed out: sign in first, carrying the line; nothing is kept
           // by signing in alone.
           if (signIn) signIn()
-          else if (next) keepLine(line)
+          else if (next)
+            keepLine(line, {
+              forAccount: boundAccount ?? undefined,
+              quietOnWrongAccount: false,
+            })
           else if (here)
             run(
               actions.remove(here.id).then((gone) => {

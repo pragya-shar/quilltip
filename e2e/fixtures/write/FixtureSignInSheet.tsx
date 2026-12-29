@@ -37,7 +37,7 @@ export function FixtureSignInSheet({
         variant="primary"
         block
         onClick={() => {
-          markIntentSignedIn()
+          markIntentSignedIn('u1')
           signInAs('u1')
           onClose()
         }}
@@ -49,7 +49,7 @@ export function FixtureSignInSheet({
         variant="secondary"
         block
         onClick={() => {
-          markIntentSignedIn()
+          markIntentSignedIn('u5')
           signInAs('u5')
           onClose()
         }}
@@ -62,7 +62,7 @@ export function FixtureSignInSheet({
           variant="secondary"
           block
           onClick={() => {
-            markIntentSignedIn(Date.now(), { created: true })
+            markIntentSignedIn('u5', Date.now(), { created: true })
             signInAs('u5')
             onClose()
           }}
