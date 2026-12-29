@@ -427,3 +427,43 @@ declare global {
     mountReadFixtureLines?: () => void
   }
 }
+
+test('a link to the last words does not finish an article until the reader moves', async ({
+  page,
+}) => {
+  const places = 'quilltip:reading-position:v2'
+  const progress = 'quilltip:reading-progress:v1'
+  await open(page)
+  await linesLoaded(page)
+  await page.keyboard.press('PageDown', { delay: 100 })
+  await scrollQuiet(page)
+  const saved = () =>
+    page.evaluate(
+      ([first, second]) => [
+        localStorage.getItem(first!),
+        localStorage.getItem(second!),
+        document.cookie
+          .split('; ')
+          .find((line) => line.startsWith('qt_finished=')),
+      ],
+      [places, progress]
+    )
+  await expect.poll(async () => (await saved())[0]).toContain(TITLE)
+  const before = await saved()
+  await open(page, '&late=1' + address(LINES.late))
+  await expect.poll(async () => (await marked(page))?.words).toBe(LINES.late)
+  await scrollQuiet(page)
+  expect(await saved()).toEqual(before)
+  await page.keyboard.press('ArrowUp', { delay: 100 })
+  await scrollQuiet(page)
+  expect((await saved())[2]).toBe(before[2])
+  await page.keyboard.press('PageUp', { delay: 100 })
+  await scrollQuiet(page)
+  await expect.poll(async () => (await saved())[0]).not.toBe(before[0])
+  expect((await saved())[2]).toBe(before[2])
+  await page.keyboard.press('Home')
+  await scrollQuiet(page)
+  await page.keyboard.press('End')
+  await scrollQuiet(page)
+  await expect.poll(async () => (await saved())[2]).toMatch(/^qt_finished=.+/)
+})

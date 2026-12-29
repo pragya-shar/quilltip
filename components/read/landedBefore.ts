@@ -49,14 +49,25 @@ export function markPut(y = window.scrollY) {
   if (visit()?.put !== y) noteVisit({ put: y })
 }
 
+/** Notes that the page is on the line its address names, as it put itself
+ * there. Nobody has taken it from there yet: where a finger that rested on
+ * the page had moved it just before is not the reader's place. */
+export function landHere() {
+  markLanded()
+  const now = visit()
+  if (now?.reader || now?.place)
+    noteVisit({ reader: undefined, place: undefined })
+  markPut()
+}
+
 /** Whether the page is at rest away from where it put itself, once it had
  * come there: a scroll no input told of (the drag of an overlay scrollbar,
  * find in page). */
-export function movedFromPut(): boolean {
+export function movedFromPut(interrupted = false): boolean {
   const put = visit()?.put
   if (put === undefined) return false
   const away = awayFrom(put)
-  if (!away) arrived = true
+  if (!away || interrupted) arrived = true
   return away && arrived
 }
 
