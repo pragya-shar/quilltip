@@ -60,6 +60,12 @@ vi.mock('@/shell/Dock', async () => {
       createElement('div', { 'data-dock': '' }, children as never),
   }
 })
+// The bar takes no press in a page's first moments (pageShown.ts has its own
+// tests); the presses here come later.
+vi.mock('@/components/read/pageShown', () => ({
+  cameWithPage: () => false,
+  showingArticle: () => {},
+}))
 vi.mock('@/shell/balance', () => ({
   useBalanceReading: () => world.reading,
 }))
