@@ -312,6 +312,20 @@ const refuseNewValues = (key: string | null) => {
   }
 }
 
+/** Fills this browser's storage to the last character. */
+const fillStorage = () => {
+  let text = ''
+  let size = 1 << 22
+  while (size > 0) {
+    try {
+      localStorage.setItem('filler', text + 'x'.repeat(size))
+      text += 'x'.repeat(size)
+    } catch {
+      size = Math.floor(size / 2)
+    }
+  }
+}
+
 /** Follows a link inside the app, without a page load. */
 async function follow(page: Page, href: string) {
   await page.evaluate((to) => {
@@ -923,6 +937,33 @@ async function main() {
         expectQuiet(sent, 'after sign-out')
         assert((await stored(page, ID_KEY)) === null, 'an identifier exists')
         assert((await stored(page, TEST_KEY)) === null, 'the mark found room')
+      }
+    )
+    scenario(
+      'a test account is marked in a browser whose storage is full',
+      { account: 'test account', allowedBefore: true },
+      async ({ page, sent, app }) => {
+        // Not a page of the app: nothing has read the account yet.
+        await page.goto(`${app.baseUrl}/robots.txt`)
+        await page.evaluate(fillStorage)
+        const full = await page.evaluate(() => {
+          try {
+            localStorage.setItem('one-more', '1')
+            return false
+          } catch {
+            return true
+          }
+        })
+        assert(full, 'the storage is not full')
+        assert((await stored(page, CONSENT_KEY)) === 'granted', 'no choice')
+        await open(page, app, '/terms')
+        assert((await stored(page, TEST_KEY)) === '1', 'the mark is missing')
+        assert((await stored(page, ID_KEY)) === null, 'an identifier exists')
+        await signOutFrom(page)
+        await open(page, app, '/support')
+        assert((await question(page).count()) === 0, 'it is asked again')
+        await hide(page)
+        expectQuiet(sent, 'after sign-out')
       }
     )
     scenario(

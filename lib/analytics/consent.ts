@@ -48,25 +48,29 @@ function isOurOwnCheck(): boolean {
 /** A test account is signed in: this browser is refused from now on, also
  * after sign-out, and its identifier goes. */
 export function refuseTestBrowser() {
+  clearPermission()
   try {
     window.localStorage.setItem(TEST_KEY, '1')
   } catch {
-    // The mark finds no room: then no permission may stay behind either.
-    clearConsent()
+    // No room for the mark: without a permission nothing is counted.
   }
-  clearAnalyticsId()
   disableVitalsForPageLoad()
   window.dispatchEvent(new CustomEvent(CONSENT_EVENT))
 }
 
-/** Takes a stored choice away. A full storage refuses a new value, but never
- * a removal; without a choice nothing is counted. */
-function clearConsent() {
+/**
+ * Takes a stored permission and the identifier away; a stored refusal stays.
+ * Always before a refusal is saved: a full storage refuses a new value but
+ * never a removal, and the removal makes the room.
+ */
+function clearPermission() {
   try {
-    window.localStorage.removeItem(CONSENT_KEY)
+    if (window.localStorage.getItem(CONSENT_KEY) === 'granted')
+      window.localStorage.removeItem(CONSENT_KEY)
   } catch {
-    // Storage blocked: no choice can be read from it either.
+    // Storage blocked: no permission can be read from it either.
   }
+  clearAnalyticsId()
 }
 
 /** Removes any stored analytics identifier from this browser. */
@@ -105,16 +109,17 @@ export function readConsent(): AnalyticsConsent | null {
 export function writeConsent(value: AnalyticsConsent): boolean {
   const effective: AnalyticsConsent =
     browserOptsOut() || isOurOwnCheck() ? 'denied' : value
-  if (effective === 'denied') disableVitalsForPageLoad()
+  if (effective === 'denied') {
+    disableVitalsForPageLoad()
+    clearPermission()
+  }
   let saved = false
   try {
     window.localStorage.setItem(CONSENT_KEY, effective)
     saved = true
   } catch {
-    // Storage blocked: nothing can be saved or sent.
-    if (effective === 'denied') clearConsent()
+    // Storage blocked or full: nothing can be saved or sent.
   }
-  if (effective === 'denied') clearAnalyticsId()
   window.dispatchEvent(new CustomEvent(CONSENT_EVENT, { detail: effective }))
   return saved
 }

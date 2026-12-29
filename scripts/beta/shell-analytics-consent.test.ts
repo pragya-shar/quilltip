@@ -1294,6 +1294,7 @@ test('YouView hides the Product analytics row when off and renders it above Send
 
 const CONSENT = 'quilltip.analytics-consent'
 const ID = 'quilltip.analytics-id'
+const TEST = 'quilltip.analytics-test-browser'
 const TOKEN = '__convexAuthJWT_httpsquilltiptest'
 /** The session token of one account, as the auth library stores it. */
 const tokenOf = (account: string, session = 'one') =>
@@ -1530,10 +1531,23 @@ test('a test account is no reader, also when its mark cannot be kept', async () 
   expect(await isReaderAccount(client, 'ada_1')).toBe(false)
 })
 
-/** A browser that keeps what it holds and takes nothing new. */
-function fullStorage() {
+/** Also with everything of ours gone: another page took the room. */
+const NO_ROOM = -10_000
+
+/** Room only once the permission or the identifier is gone. */
+const ROOM_AFTER = -50
+
+/** A browser that keeps what it holds and has room for `room` characters
+ * more, as they are counted: names and values. */
+function fullStorage(room = 0) {
   const held = window.localStorage
   const own = Object.getOwnPropertyDescriptor(window, 'localStorage')
+  const used = () =>
+    Array.from({ length: held.length }, (_, n) => held.key(n)!).reduce(
+      (sum, key) => sum + key.length + held.getItem(key)!.length,
+      0
+    )
+  const limit = used() + room
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
     value: {
@@ -1543,8 +1557,12 @@ function fullStorage() {
       key: (n: number) => held.key(n),
       getItem: (key: string) => held.getItem(key),
       removeItem: (key: string) => held.removeItem(key),
-      setItem: () => {
-        throw new DOMException('Full', 'QuotaExceededError')
+      setItem: (key: string, value: string) => {
+        const now = held.getItem(key)
+        const more = value.length - (now === null ? -key.length : now.length)
+        if (used() + more > limit)
+          throw new DOMException('Full', 'QuotaExceededError')
+        held.setItem(key, value)
       },
     },
   })
@@ -1560,7 +1578,7 @@ test('turning analytics off holds also when the refusal itself cannot be saved',
   await settle()
   const before = sent.length
   expect(before).toBeGreaterThan(0)
-  fullStorage()
+  fullStorage(NO_ROOM)
   const { readConsent, writeConsent } =
     await import('../../lib/analytics/consent')
   writeConsent('denied')
@@ -1577,7 +1595,7 @@ test('a test account takes the permission away when its mark cannot be kept', as
   window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
   window.localStorage.setItem(CONSENT, 'granted')
   window.localStorage.setItem(ID, '0b7e3a52-8c1f-4d2e-9a6b-3f4c5d6e7f80')
-  fullStorage()
+  fullStorage(NO_ROOM)
   await renderShellConsent()
   await settle()
   const { readConsent } = await import('../../lib/analytics/consent')
@@ -1585,6 +1603,56 @@ test('a test account takes the permission away when its mark cannot be kept', as
   expect(window.localStorage.getItem(ID)).toBeNull()
   expect(sent).toEqual([])
 })
+
+test('turning analytics off is saved when only the identifier leaves room for it', async () => {
+  window.localStorage.setItem(CONSENT, 'granted')
+  await renderShellConsent()
+  await settle()
+  const before = sent.length
+  expect(before).toBeGreaterThan(0)
+  expect(window.localStorage.getItem(ID)).not.toBeNull()
+  fullStorage(ROOM_AFTER)
+  const { writeConsent } = await import('../../lib/analytics/consent')
+  expect(writeConsent('denied')).toBe(true)
+  expect(window.localStorage.getItem(CONSENT)).toBe('denied')
+  expect(window.localStorage.getItem(ID)).toBeNull()
+  const { track } = await import('../../lib/analytics/track')
+  track('$pageview')
+  expect(sent).toHaveLength(before)
+})
+
+test('a test account is marked also in a browser that was full, so nobody can allow analytics after it', async () => {
+  readAccount.mockImplementation(async () => ({ ...ADA, isTestAccount: true }))
+  session = { isLoading: false, isAuthenticated: true }
+  window.localStorage.setItem(TOKEN, tokenOf('ada_1'))
+  window.localStorage.setItem(CONSENT, 'granted')
+  window.localStorage.setItem(ID, '0b7e3a52-8c1f-4d2e-9a6b-3f4c5d6e7f80')
+  fullStorage()
+  await renderShellConsent()
+  await settle()
+  expect(window.localStorage.getItem(TEST)).toBe('1')
+  // It signs out, and somebody presses "Allow" in another tab.
+  window.localStorage.removeItem(TOKEN)
+  const { readConsent, writeConsent } =
+    await import('../../lib/analytics/consent')
+  writeConsent('granted')
+  expect(readConsent()).toBe('denied')
+  expect(sent).toEqual([])
+})
+
+test.each(['the mark', 'the same refusal'] as const)(
+  'a saved refusal stays when there is no room for %s',
+  async (what) => {
+    window.localStorage.setItem(CONSENT, 'denied')
+    fullStorage(NO_ROOM)
+    vi.resetModules()
+    const { readConsent, refuseTestBrowser, writeConsent } =
+      await import('../../lib/analytics/consent')
+    if (what === 'the mark') refuseTestBrowser()
+    else writeConsent('denied')
+    expect(readConsent()).toBe('denied')
+  }
+)
 
 test('the privacy page follows a choice made in another tab, and says off for a test browser', async () => {
   vi.stubEnv('NEXT_PUBLIC_ANALYTICS_ENABLED', 'true')
