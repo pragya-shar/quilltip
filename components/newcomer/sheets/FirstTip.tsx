@@ -47,20 +47,15 @@ export type FirstTipProps =
 /** A line's anchor, `s-{paragraph}-{sentence}`. */
 const LINE_ANCHOR = /^s-\d{1,5}-\d{1,4}$/
 
-const HERE_REFUSALS = [
-  'run-out',
-  'had-today',
-  'phones-today',
-  'paused',
-  'elsewhere',
-  'rate-limited',
-  'price',
-  'sign-in-again',
-  'reader-changed',
-] as const
-type HereRefusal = (typeof HERE_REFUSALS)[number]
+/** Why a press for this phone's key was refused: any reason with a sentence
+ * (`words.refused`). One left out would show the start of a new account. */
+type HereRefusal = Exclude<Refusal, 'network'>
 const hereRefusal = (value: unknown): HereRefusal | null =>
-  HERE_REFUSALS.find((r) => r === value) ?? null
+  typeof value === 'string' &&
+  value !== 'network' &&
+  Object.hasOwn(words.refused, value)
+    ? (value as HereRefusal)
+    : null
 
 /** The amount as the button states it ("$1"). */
 const short = (amount: { display: string; short?: string }) =>
@@ -822,11 +817,14 @@ export function FirstTip({
       // Practice money could not be checked: asked again on Try again.
       // So is a fee above what Quilltip pays.
       const later = view.reason === 'retry-later' || view.reason === 'fee'
+      // Never for a press for this phone's key: no run stands behind it here,
+      // and the next press on the bar asks again.
       const network =
-        view.reason === 'network' ||
-        view.reason === 'unanswered' ||
-        view.reason === 'not-open' ||
-        later
+        !refusedHere &&
+        (view.reason === 'network' ||
+          view.reason === 'unanswered' ||
+          view.reason === 'not-open' ||
+          later)
       const phones = view.reason === 'phones-today'
       const tomorrow =
         view.reason === 'run-out' || view.reason === 'had-today' || phones

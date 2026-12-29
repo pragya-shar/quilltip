@@ -1447,6 +1447,34 @@ describe("a press for this phone's key, with another account signed in by then",
   })
 })
 
+describe("a press for this phone's key that the server refuses", () => {
+  it.each([
+    ['there is no practice money to give now', 'empty'],
+    ['it could not be checked this time', 'retry-later'],
+    ['this browser cannot protect the key', 'key-unprotected'],
+    ['the account has no passkey', 'not-passkey'],
+    ['practice money is closed for the account', 'account-in-use'],
+    ['the server gives no reason this page knows', 'refused'],
+    ['practice money is paused', 'paused'],
+    ['there is no price', 'price'],
+    ['there were too many tries', 'rate-limited'],
+  ] as const)(
+    '%s: the sheet says why the tip was not sent, with no start of a new account and no button that does nothing',
+    async (_why, refused) => {
+      const el = await show(100, { refused, user: 'reader-1' })
+      expect({
+        title: el.querySelector('h3')?.textContent,
+        notice: notice(el),
+        offered: buttons(el),
+      }).toEqual({
+        title: words.readyTitle,
+        notice: words.refused[refused],
+        offered: [words.keepReading],
+      })
+    }
+  )
+})
+
 describe('a press past the renewal window, while it runs and with no passkey named', () => {
   async function renewalSheet(credential: string | null) {
     const { paymentsStore } = await import('@/lib/payments/store')
