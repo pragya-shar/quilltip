@@ -2478,22 +2478,25 @@ for (const size of [100, 200])
         chosen
           .last()
           .evaluate((mark) => mark.getBoundingClientRect().bottom < -500)
+      const scrolled = () => page.evaluate(() => window.scrollY)
       await expect(async () => {
+        // The whole turn of 600 px has landed: a late one would take the
+        // sentence off the screen again.
+        const before = await scrolled()
         await page.mouse.wheel(0, 600)
+        await expect.poll(scrolled).toBeGreaterThan(before + 500)
         await settled(page)
         expect(await lineGone()).toBe(true)
       }).toPass()
       // Not by Tab, which would move the page.
       await text.evaluate((el) => el.focus({ preventScroll: true }))
-      const from = await page.evaluate(() => window.scrollY)
+      const from = await scrolled()
       await page.keyboard.press('ArrowDown')
       await expect(cursor.first()).toBeInViewport()
       await settled(page)
       expect(await words(cursor)()).not.toBe(next)
       // The sentence was on the screen: it only comes clear of the bars.
-      expect(
-        Math.abs((await page.evaluate(() => window.scrollY)) - from)
-      ).toBeLessThan(400)
+      expect(Math.abs((await scrolled()) - from)).toBeLessThan(400)
       expect(await words(chosen)()).toBe(line)
     })
 
