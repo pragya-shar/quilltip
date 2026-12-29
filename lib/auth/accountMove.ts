@@ -42,19 +42,28 @@ import { canSaveSignInStorage } from './storageProbe'
 import {
   acquireAuthStorageLock,
   allocatePressTurn,
+  compareTurns,
   endDroppedSession,
+  formatSettledTurn,
+  hasNewerSettledTurn,
   isTurnStale,
+  readSettledTurn,
   saveRedirectTurn,
+  setLocalSignOutListener,
+  SETTLED_TURN_KEY,
   takeParamsTurn,
   takeRedirectTurn,
   writeSettledTurn,
   type PressTurn,
+  type SettledTurn,
 } from './pressTurn'
 import {
   clearWritePermit,
   installSessionStorageGuard,
+  registerSessionObserver,
   sessionIdOfJwt,
   setWritePermit,
+  writeSessionPairRaw,
 } from './sessionStorageGuard'
 import { observeEnd, refreshMatching, sessionEnds } from './sessionEnd'
 import { monitorToken, stopMonitoring, watchPages } from './sessionClock'
@@ -168,6 +177,7 @@ function retire(
   if (page === gate) {
     sessionEnds.clearAwaiting(tokenSubject(gate.handed))
     stopMonitoring()
+    if (tabSettled?.kind === 'in') tabSettled = null
   }
   refuseOwnSession(gate)
   // The connection ends now, before anything else of the page can act on
@@ -326,14 +336,159 @@ export function reconcile(gate: Gate, fromWatcher = false): boolean {
     void retire(gate, `${gate.bound}>${account}`, true, Boolean(account))
     return true
   }
-  if (tokenSubject(stored) !== tokenSubject(gate.handed) && gate.config)
+  if (tokenSubject(stored) !== tokenSubject(gate.handed) && gate.config) {
+    gateBoundTurn.set(gate, readSettledTurn(readableStorage()))
+    if (
+      tabSettled?.kind === 'in' &&
+      sessionIdOfJwt(stored) !== tabSettled.sessionId
+    )
+      tabSettled = null
     gate.setAuth(...gate.config)
+  }
   return false
 }
 
 const watched = new WeakSet<Gate>()
+/** Settled turn recorded when a gate first bound or adopted a session. */
+const gateBoundTurn = new WeakMap<Gate, SettledTurn | null>()
 /** The client of this page that took a session, once one did. */
 let page: Gate | undefined
+
+const MAX_LAGGED_RESTORES = 3
+
+type TabSettled =
+  | {
+      readonly kind: 'in'
+      readonly turn: SettledTurn
+      readonly jwtKey: string
+      readonly refreshKey: string
+      jwt: string
+      refreshToken: string
+      readonly sessionId: string
+      readonly restoredOffenders: Set<string>
+      totalRestores: number
+    }
+  | {
+      readonly kind: 'out'
+      readonly turn: SettledTurn
+      readonly jwtKey: string
+      readonly refreshKey: string
+      readonly restoredOffenders: Set<string>
+      totalRestores: number
+    }
+
+/** The winning turn this tab itself settled (used solely for bounded one-shot
+ * cross-process restore-under-lock when an older lagged tab overwrites it). */
+let tabSettled: TabSettled | null = null
+
+setLocalSignOutListener((turn) => {
+  if (!page) return
+  tabSettled = {
+    kind: 'out',
+    turn,
+    jwtKey: tokenKey(page),
+    refreshKey: refreshKey(page),
+    restoredOffenders: new Set(),
+    totalRestores: 0,
+  }
+})
+
+async function restoreSettledUnderLock(
+  gate: Gate,
+  snapshot: TabSettled,
+  offendingJwt: string,
+  offendingSession: string
+): Promise<void> {
+  const release = await acquireAuthStorageLock()
+  let restored = false
+  try {
+    if (tabSettled !== snapshot) return
+    const liveStore = readableStorage()
+    if (!liveStore) return
+    const liveSettled = readSettledTurn(liveStore)
+    if (liveSettled !== null && compareTurns(liveSettled, snapshot.turn) > 0) {
+      tabSettled = null
+      return
+    }
+    const liveJwt = liveStore.getItem(snapshot.jwtKey)
+    if (!liveJwt || sessionIdOfJwt(liveJwt) !== offendingSession) return
+    try {
+      liveStore.setItem(SETTLED_TURN_KEY, formatSettledTurn(snapshot.turn))
+      if (snapshot.kind === 'in') {
+        writeSessionPairRaw(
+          liveStore,
+          snapshot.jwtKey,
+          snapshot.refreshKey,
+          snapshot.jwt,
+          snapshot.refreshToken
+        )
+      } else {
+        liveStore.removeItem(snapshot.jwtKey)
+        liveStore.removeItem(snapshot.refreshKey)
+      }
+      restored = true
+    } catch {
+      return
+    }
+  } finally {
+    release()
+  }
+  if (restored) void endDroppedSession(gate.url, offendingJwt)
+}
+
+/**
+ * Defends a winning settled turn of THIS tab against an older tab in another
+ * renderer process whose localStorage view lagged past the Web Lock. Runs
+ * before `@convex-dev/auth`'s storage listener; restores at most once per
+ * offending session (max 3 total), never fights `localStorage.clear()` or a
+ * strictly newer turn `T3 > T2`.
+ */
+function maybeRestoreLaggedOverwrite(gate: Gate, event: StorageEvent): boolean {
+  const snapshot = tabSettled
+  if (!snapshot) return false
+  if (snapshot.kind === 'in' && gate.retired) {
+    tabSettled = null
+    return false
+  }
+  if (event.key === null) {
+    tabSettled = null
+    return false
+  }
+  if (event.key !== snapshot.jwtKey) return false
+
+  const liveStore = readableStorage()
+  if (!liveStore) return false
+  const liveJwt = liveStore.getItem(snapshot.jwtKey)
+  const liveSettled = readSettledTurn(liveStore)
+  if (liveJwt === null && liveSettled === null) {
+    tabSettled = null
+    return false
+  }
+  if (liveSettled !== null && compareTurns(liveSettled, snapshot.turn) > 0) {
+    tabSettled = null
+    return false
+  }
+  if (liveJwt === null) return false
+
+  const offendingSession = sessionIdOfJwt(liveJwt)
+  if (!offendingSession) return false
+  if (snapshot.kind === 'in' && offendingSession === snapshot.sessionId)
+    return false
+
+  if (
+    snapshot.restoredOffenders.has(offendingSession) ||
+    snapshot.totalRestores >= MAX_LAGGED_RESTORES
+  ) {
+    tabSettled = null
+    return false
+  }
+
+  snapshot.restoredOffenders.add(offendingSession)
+  snapshot.totalRestores += 1
+  event.stopImmediatePropagation()
+  void restoreSettledUnderLock(gate, snapshot, liveJwt, offendingSession)
+  return true
+}
 
 /**
  * A sign-out that ended (shell/signOut/session.ts, and its fallback in
@@ -355,6 +510,24 @@ export function signedOut(): void {
 function watch(gate: Gate) {
   if (watched.has(gate) || typeof window === 'undefined') return
   watched.add(gate)
+  installSessionStorageGuard()
+  registerSessionObserver(tokenKey(gate), {
+    boundAccount: () => gate.bound,
+    boundTurn: () => gateBoundTurn.get(gate) ?? null,
+    isRetired: () => Boolean(gate.retired),
+    onDisplaced: () => {
+      if (!gate.retired) reconcile(gate, true)
+    },
+    onNewerSameAccountSession: () => {
+      if (!gate.retired) reconcile(gate, true)
+    },
+    onOwnRenewal: ({ jwt, refreshToken, sessionId }) => {
+      if (tabSettled?.kind === 'in' && tabSettled.sessionId === sessionId) {
+        if (jwt) tabSettled.jwt = jwt
+        if (refreshToken) tabSettled.refreshToken = refreshToken
+      }
+    },
+  })
   const subject = () => (gate.retired ? null : tokenSubject(gate.handed))
   if ('watchQuery' in gate) watchPages(gate as GatedConvexClient, subject)
   if ('mutation' in gate && 'action' in gate) {
@@ -368,6 +541,7 @@ function watch(gate: Gate) {
   // app's, can act on the change and send.
   gate.storage = (event) => {
     if (event.storageArea !== window.localStorage) return
+    if (maybeRestoreLaggedOverwrite(gate, event)) return
     if (event.key === null || event.key === tokenKey(gate))
       reconcile(gate, true)
   }
@@ -445,6 +619,7 @@ async function checkedWithHold(
   if (!gate.bound) {
     if (!account) return null
     gate.bound = account
+    gateBoundTurn.set(gate, readSettledTurn(readableStorage()))
   } else if (account !== gate.bound)
     return retire(gate, `${gate.bound}>${account}`, true, Boolean(account))
   if (
@@ -584,13 +759,24 @@ export async function settleRedirectSignIn(
       liveAccount !== undefined &&
       liveAccount !== null &&
       liveAccount !== account
-    if (stale || otherStored) {
+    if (stale || otherStored || !writeSettledTurn(store, turn, 'in')) {
       await endDroppedSession(gate.url, jwt)
       return {}
     }
     const permit = { turn, jwt, refreshToken, sessionId }
     setWritePermit(tokenKey(gate), permit)
-    writeSettledTurn(store, turn, 'in')
+    tabSettled = {
+      kind: 'in',
+      turn: { ...turn, kind: 'in' },
+      jwtKey: tokenKey(gate),
+      refreshKey: refreshKey(gate),
+      jwt,
+      refreshToken,
+      sessionId,
+      restoredOffenders: new Set(),
+      totalRestores: 0,
+    }
+    gateBoundTurn.set(gate, tabSettled.turn)
     queueMicrotask(() => clearWritePermit(tokenKey(gate), permit))
     return res
   } finally {
@@ -722,16 +908,17 @@ export async function enter<T>(
         liveAccount !== null &&
         liveAccount !== account
 
-      if (stale || otherStored) {
+      if (stale || otherStored || !writeSettledTurn(liveStore, turn, 'in')) {
         lock.release()
         lock.release = null
         await endDroppedSession(gate.url, jwt)
-        if (liveAccount === account) {
+        const afterAccount = tokenAccount(storedToken(gate))
+        if (afterAccount === account) {
           settledOutcome = { kind: 'same-account', account }
         } else {
           settledOutcome = {
             kind: 'superseded',
-            reason: liveAccount ? 'another-account' : 'signed-out',
+            reason: afterAccount ? 'another-account' : 'signed-out',
             created: createsAccount,
           }
         }
@@ -788,9 +975,21 @@ export async function enter<T>(
       const intact =
         liveJwt === outcome.jwt &&
         liveRef === outcome.refreshToken &&
-        !isTurnStale(liveStore, myTurn)
+        !hasNewerSettledTurn(liveStore, myTurn)
       if (intact) {
-        writeSettledTurn(liveStore, myTurn, 'in')
+        const settled: SettledTurn = { ...myTurn, kind: 'in' }
+        tabSettled = {
+          kind: 'in',
+          turn: settled,
+          jwtKey,
+          refreshKey: refKey,
+          jwt: outcome.jwt,
+          refreshToken: outcome.refreshToken,
+          sessionId: outcome.sessionId,
+          restoredOffenders: new Set(),
+          totalRestores: 0,
+        }
+        gateBoundTurn.set(gate, settled)
       } else {
         // Another tab (for example an un-reloaded R75 tab without Web Locks)
         // interleaved between lines 46 and 47. The pair guard already blocked

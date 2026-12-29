@@ -127,6 +127,19 @@ export function isTurnStale(
 }
 
 /**
+ * True only when a strictly newer step has settled after `myTurn`. Used after
+ * `myTurn` itself has been written to `SETTLED_TURN_KEY` so `myTurn` does not
+ * treat itself as stale while writing its own session pair.
+ */
+export function hasNewerSettledTurn(
+  store: ReadStorage | null,
+  myTurn: PressTurn
+): boolean {
+  const settled = readSettledTurn(store)
+  return settled !== null && compareTurns(myTurn, settled) < 0
+}
+
+/**
  * Records `turn` as the latest settled step if no strictly newer turn has
  * already settled. Returns whether `turn` is now the settled turn.
  */
@@ -147,6 +160,16 @@ export function writeSettledTurn(
   } catch {
     return false
   }
+}
+
+let localSignOutListener: ((turn: SettledTurn) => void) | null = null
+
+/** Registers a page-level observer notified when this tab records a sign-out
+ * turn so `accountMove.ts` can defend `:out` against a lagged overwrite. */
+export function setLocalSignOutListener(
+  listener: ((turn: SettledTurn) => void) | null
+): void {
+  localSignOutListener = listener
 }
 
 /**
@@ -170,6 +193,7 @@ export function recordSignOutTurn(
       kind: 'out',
     }
     store.setItem(SETTLED_TURN_KEY, formatSettledTurn(settled))
+    localSignOutListener?.(settled)
     return settled
   } catch {
     return null

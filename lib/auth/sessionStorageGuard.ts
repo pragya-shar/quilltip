@@ -8,13 +8,28 @@
  * 1. While `enter()` holds an active write permit for a winning sign-in turn,
  *    a JWT write is still re-checked against live `settled` and live JWT so an
  *    interleaved write from another tab cannot be overwritten.
- * 2. Every refresh token write (`<tokId>|<sessionId>`) must match the
+ * 2. Page-lifetime renewal guard (active even before any `storage` event
+ *    reaches this tab): a non-permit renewal for this tab's bound account is
+ *    allowed ONLY when storage still holds the same account and the exact same
+ *    `<sessionId>` and no newer sign-out turn (`:out`) is recorded.
+ *    - If storage is empty or holds another account, the renewal is refused
+ *      and the tab is notified to retire.
+ *    - If storage holds the same account with a newer `<sessionId>` (same
+ *      account, two sessions), the old session's renewal is refused and the
+ *      tab silently adopts the newer session without signing anyone out.
+ * 3. Every refresh token write (`<tokId>|<sessionId>`) must match the
  *    `<sessionId>` of the JWT currently stored for the same deployment key,
  *    closing the `await` gap between `@convex-dev/auth`'s two `setItem` calls
  *    (`client.js:46-47`) so a torn `(JWT_B, refreshToken_A)` pair can never
  *    land in storage.
  */
-import { isTurnStale, type PressTurn } from './pressTurn'
+import {
+  compareTurns,
+  hasNewerSettledTurn,
+  readSettledTurn,
+  type PressTurn,
+  type SettledTurn,
+} from './pressTurn'
 import { tokenAccount, tokenSubject } from './tokenSubject'
 
 const JWT_PREFIX = '__convexAuthJWT_'
@@ -25,6 +40,19 @@ export type WritePermit = {
   readonly jwt: string
   readonly refreshToken: string
   readonly sessionId: string
+}
+
+export type SessionObserver = {
+  readonly boundAccount: () => string | undefined
+  readonly boundTurn: () => SettledTurn | null
+  readonly isRetired: () => boolean
+  readonly onDisplaced: () => void
+  readonly onNewerSameAccountSession: () => void
+  readonly onOwnRenewal?: (update: {
+    jwt?: string
+    refreshToken?: string
+    sessionId: string
+  }) => void
 }
 
 type StorageProto = {
@@ -51,6 +79,7 @@ export function sessionIdOfRefresh(
 }
 
 const permits = new Map<string, WritePermit>()
+const observers = new Map<string, Set<SessionObserver>>()
 
 export function setWritePermit(jwtKey: string, permit: WritePermit): void {
   permits.set(jwtKey, permit)
@@ -60,7 +89,73 @@ export function clearWritePermit(jwtKey: string, permit?: WritePermit): void {
   if (!permit || permits.get(jwtKey) === permit) permits.delete(jwtKey)
 }
 
+export function registerSessionObserver(
+  jwtKey: string,
+  observer: SessionObserver
+): () => void {
+  let set = observers.get(jwtKey)
+  if (!set) {
+    set = new Set()
+    observers.set(jwtKey, set)
+  }
+  set.add(observer)
+  return () => {
+    set?.delete(observer)
+    if (set?.size === 0) observers.delete(jwtKey)
+  }
+}
+
 const installedOn = new WeakSet<object>()
+let capturedRawSetItem: StorageProto['setItem'] | null = null
+
+/**
+ * Synchronously writes a verified `(jwt, refreshToken)` pair using the
+ * captured native `setItem`. Used solely by the one-shot cross-process
+ * restore under `AUTH_STORAGE_LOCK`.
+ */
+export function writeSessionPairRaw(
+  storage: Storage,
+  jwtKey: string,
+  refreshKey: string,
+  jwt: string,
+  refreshToken: string
+): void {
+  const setter =
+    capturedRawSetItem ??
+    (typeof Storage === 'function' ? Storage.prototype.setItem : null)
+  if (setter) {
+    setter.call(storage, jwtKey, jwt)
+    setter.call(storage, refreshKey, refreshToken)
+    return
+  }
+  storage.setItem(jwtKey, jwt)
+  storage.setItem(refreshKey, refreshToken)
+}
+
+function activeObserversFor(
+  jwtKey: string,
+  account: string | null
+): SessionObserver[] {
+  if (!account) return []
+  const set = observers.get(jwtKey)
+  if (!set || set.size === 0) return []
+  const active: SessionObserver[] = []
+  for (const obs of set) {
+    if (!obs.isRetired() && obs.boundAccount() === account) active.push(obs)
+  }
+  return active
+}
+
+function blockedBySignOut(
+  active: SessionObserver[],
+  settled: SettledTurn | null
+): boolean {
+  if (settled?.kind !== 'out') return false
+  return active.some((obs) => {
+    const bound = obs.boundTurn()
+    return bound === null || compareTurns(settled, bound) > 0
+  })
+}
 
 /**
  * Installs the synchronous session-key guard once on `proto` (defaults to
@@ -78,6 +173,13 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
 
   const rawSetItem = target.setItem
   const rawGetItem = target.getItem
+  if (
+    proto === undefined ||
+    (typeof Storage === 'function' &&
+      target === (Storage.prototype as unknown as StorageProto))
+  ) {
+    capturedRawSetItem = rawSetItem
+  }
 
   target.setItem = function (this: unknown, key: string, value: string) {
     const k = String(key)
@@ -86,14 +188,25 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
     if (!isJwt && !isRefresh) return rawSetItem.call(this, key, value)
 
     const v = String(value)
-    const storage = this as Pick<Storage, 'getItem'>
+    const rawStore = {
+      getItem: (name: string): string | null => {
+        try {
+          return rawGetItem.call(this, name)
+        } catch {
+          return null
+        }
+      },
+    }
 
     if (isJwt) {
       const sub = tokenSubject(v)
-      if (!sub) return
+      const nextAccount = tokenAccount(v)
+      const nextSession = sessionIdOfJwt(v)
+      if (!sub || !nextAccount || !nextSession) return
+
       const permit = permits.get(k)
       if (permit && permit.jwt === v) {
-        if (isTurnStale(storage, permit.turn)) return
+        if (hasNewerSettledTurn(rawStore, permit.turn)) return
         let liveJwt: string | null = null
         try {
           liveJwt = rawGetItem.call(this, k)
@@ -101,9 +214,37 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
           return
         }
         const liveAccount = tokenAccount(liveJwt)
-        const nextAccount = tokenAccount(v)
         if (liveAccount !== null && liveAccount !== nextAccount) return
+        return rawSetItem.call(this, key, value)
       }
+
+      const active = activeObserversFor(k, nextAccount)
+      if (active.length > 0) {
+        let liveJwt: string | null = null
+        try {
+          liveJwt = rawGetItem.call(this, k)
+        } catch {
+          return
+        }
+        const liveAccount = tokenAccount(liveJwt)
+        const liveSession = sessionIdOfJwt(liveJwt)
+        if (!liveJwt || liveAccount !== nextAccount) {
+          for (const obs of active) queueMicrotask(() => obs.onDisplaced())
+          return
+        }
+        if (liveSession !== nextSession) {
+          for (const obs of active)
+            queueMicrotask(() => obs.onNewerSameAccountSession())
+          return
+        }
+        const settled = readSettledTurn(rawStore)
+        if (blockedBySignOut(active, settled)) return
+        rawSetItem.call(this, key, value)
+        for (const obs of active)
+          obs.onOwnRenewal?.({ jwt: v, sessionId: nextSession })
+        return
+      }
+
       return rawSetItem.call(this, key, value)
     }
 
@@ -120,6 +261,23 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
     }
     const liveSession = sessionIdOfJwt(liveJwt)
     if (!liveSession || liveSession !== refreshSession) return
+
+    const permit = permits.get(jwtKey)
+    if (permit && permit.refreshToken === v) {
+      if (hasNewerSettledTurn(rawStore, permit.turn)) return
+      return rawSetItem.call(this, key, value)
+    }
+
+    const liveAccount = tokenAccount(liveJwt)
+    const active = activeObserversFor(jwtKey, liveAccount)
+    if (active.length > 0) {
+      const settled = readSettledTurn(rawStore)
+      if (blockedBySignOut(active, settled)) return
+      rawSetItem.call(this, key, value)
+      for (const obs of active)
+        obs.onOwnRenewal?.({ refreshToken: v, sessionId: refreshSession })
+      return
+    }
 
     return rawSetItem.call(this, key, value)
   }
