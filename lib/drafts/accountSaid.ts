@@ -69,9 +69,11 @@ function withArticle(
   claimOwner?: string | null
 ): DraftRecord {
   if (stored.serverId !== null) return stored
-  if (stored.ownerId === mine.ownerId) return { ...stored, serverId: id }
+  // Answered: the draft waits for no press any more.
+  const { askedToAdd: _answered, ...rest } = stored
+  if (stored.ownerId === mine.ownerId) return { ...rest, serverId: id }
   if (claimOwner && stored.ownerId === null && mine.ownerId === claimOwner)
-    return { ...stored, ownerId: claimOwner, serverId: id }
+    return { ...rest, ownerId: claimOwner, serverId: id }
   return stored
 }
 

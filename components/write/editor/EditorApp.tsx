@@ -30,6 +30,7 @@ provideRegistrar(() => import('../sheets/tips/registerTips'))
 import { useBodyImageUpload } from '@/hooks/write/useBodyImageUpload'
 import { useDraft, type DraftAddress } from '@/hooks/write/useDraft'
 import type { AccountRow } from '@/lib/drafts/accountErrors'
+import { needsAdding } from '@/lib/drafts/record'
 import { SETTLE_DOC_MS } from '@/hooks/write/useSettledDoc'
 import { watchPointer } from '@/hooks/write/useSettlingPresses'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
@@ -326,13 +327,13 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       }
       if (forAccount !== undefined) {
         if (forAccount !== auth.userId) return
-        if (session.record.ownerId === null) {
+        if (needsAdding(session.record)) {
           const claimed = await session.addToAccount({ forAccount })
           if (!claimed) return
         } else if (session.record.ownerId !== forAccount) {
           return
         }
-      } else if (session.record.ownerId === null) {
+      } else if (needsAdding(session.record)) {
         await session.addToAccount()
         // The writer went to another page while the account answered.
         if (session.left) return
@@ -493,14 +494,20 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         <div className="qt-write__column">
           <Notice
             tone="info"
-            title="This draft is not here."
+            title={
+              session.keptForAnother
+                ? 'This draft is kept for another account'
+                : 'This draft is not here.'
+            }
             action={
               <Button variant="secondary" href="/write">
                 Go to your desk
               </Button>
             }
           >
-            It may have been deleted, or it belongs to another account.
+            {session.keptForAnother
+              ? 'It is on this device. Sign in with the account that pressed Publish on it to see it again.'
+              : 'It may have been deleted, or it belongs to another account.'}
           </Notice>
         </div>
       </EditorFrame>
@@ -546,6 +553,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         <EditorNotices
           notice={session.notice}
           status={status}
+          refusedForAnother={session.refusedForAnother}
           rowTrouble={session.rowTrouble}
           rowStopped={rowGaveUp}
           onReadAgain={readAgain}

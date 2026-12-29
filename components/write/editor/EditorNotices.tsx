@@ -29,6 +29,7 @@ export function notSavedText(sameDraft?: boolean): string {
 export function EditorNotices({
   notice,
   status,
+  refusedForAnother = false,
   rowTrouble,
   rowStopped,
   onReadAgain,
@@ -43,6 +44,8 @@ export function EditorNotices({
 }: {
   notice: DraftNotice | null
   status: DraftStatus
+  /** The writer's press was refused: another account is signed in by now. */
+  refusedForAnother?: boolean
   /** The account's copy could not be read just now. */
   rowTrouble: boolean
   /** Reading it was tried a few times and stopped. */
@@ -72,6 +75,17 @@ export function EditorNotices({
       ) : null}
       {status.kind === 'device-only' && status.reason === 'signed-out' ? (
         <SignedOutNotice onSignIn={onSignIn} />
+      ) : null}
+      {refusedForAnother ? (
+        <Notice
+          tone="info"
+          live
+          title="This browser is signed in to another account now"
+        >
+          Nothing was published. This draft stays on this device, kept for the
+          account you pressed Publish with. Sign in with that account to see it
+          again.
+        </Notice>
       ) : null}
       {notice?.kind === 'held' ? (
         <Notice

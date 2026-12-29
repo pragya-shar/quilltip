@@ -1,18 +1,20 @@
 /**
- * Deferred local ownership (`DraftSession.addToAccount({ forAccount })`) and
- * continuous `forAccount` enforcement on every `pushLoop` save:
- *   1. Refused (`WRONG_ACCOUNT`) leaves draft unowned on device, zero upload,
- *      no retry loop.
+ * A kept press (`DraftSession.addToAccount({ forAccount })`) and continuous
+ * `forAccount` enforcement on every `pushLoop` save. From the press on the
+ * draft is that writer's on this device, marked `askedToAdd` until their
+ * account answers (`words-after-a-press.test.ts`):
+ *   1. Refused (`WRONG_ACCOUNT`) leaves the draft here for the writer who
+ *      pressed, zero upload, no retry loop.
  *   2. Timed out then late yes + second press via `clientId`: one draft in
  *      account (not two), all words typed meanwhile preserved.
  *   3. Reload between server yes and device write: no `unownedAccountCopy`
- *      ever written (`ownerId` + `serverId` arrive in one atomic write), next
- *      press joins the existing server draft cleanly.
- *   4. Two tabs editing while waiting: server confirmation binds owner+id on
- *      the other tab's stored version without losing its words.
+ *      ever written (the mark goes as `serverId` comes, in one atomic write),
+ *      next press joins the existing server draft cleanly.
+ *   4. Another tab typed before the press: its words keep the draft without
+ *      an owner, and the next press adds them.
  *      Typed after it (4b, 4c), tab 2's words are a draft of their own.
- *      Two accounts (4d to 4p): the first one's record here is never written
- *      on, taken or removed by the second.
+ *      Two accounts (4d to 4p): the record here is the first one's who
+ *      pressed; the second never writes on it, takes it or removes it.
  *   5. Words typed while waiting for server confirmation: preserved and pushed
  *      in the next update with `forAccount`.
  *   6. Offline by hand (`addToAccount()` without `forAccount`): stays eager as
@@ -72,6 +74,10 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** A pressed, and A's account has not said yes. */
+const waitsForA = { ownerId: 'uA', serverId: null, askedToAdd: true } as const
+const waitsForB = { ...waitsForA, ownerId: 'uB' } as const
+
 async function makeSignedOutDraft(words = 'first words') {
   const storage = new MemoryStorage()
   const { store } = await freshStore(storage)
@@ -85,8 +91,8 @@ async function makeSignedOutDraft(words = 'first words') {
   return { store, storage, localId, session }
 }
 
-describe('addToAccount({ forAccount }) — deferred local ownership', () => {
-  it('1. refused (WRONG_ACCOUNT): stays unowned on device, zero server drafts, no retry loop', async () => {
+describe('addToAccount({ forAccount }) — a kept press', () => {
+  it('1. refused (WRONG_ACCOUNT): waits on this device for the writer who pressed, zero server drafts, no retry loop', async () => {
     const { store, localId, session } = await makeSignedOutDraft('private text')
     // Server is actually signed in as uB while the kept press names uA.
     const accountB = new FakeAccount('uB')
@@ -94,8 +100,7 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
 
     const claimed = await session.addToAccount({ forAccount: 'uA' })
     expect(claimed).toBe(false)
-    expect(session.record.ownerId).toBeNull()
-    expect(session.record.serverId).toBeNull()
+    expect(session.record).toMatchObject(waitsForA)
     expect(session.status).toEqual({ kind: 'device' })
     expect(session.wrongAccount).toBe(true)
     expect(accountB.rows.size).toBe(0)
@@ -103,8 +108,7 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     expect(accountB.calls[0]!.forAccount).toBe('uA')
 
     const stored = await store.get(localId)
-    expect(stored?.ownerId).toBeNull()
-    expect(stored?.serverId).toBeNull()
+    expect(stored).toMatchObject(waitsForA)
     expect(unownedAccountCopy(stored!)).toBe(false)
 
     // No background retry loop fires later.
@@ -124,9 +128,8 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     await tick(31_000)
     expect(await firstAttempt).toBe(false)
 
-    // Timed out: draft is STILL unowned on device.
-    expect(session.record.ownerId).toBeNull()
-    expect(session.record.serverId).toBeNull()
+    // Timed out: the draft still waits for A's account.
+    expect(session.record).toMatchObject(waitsForA)
     expect(session.status).toEqual({ kind: 'device' })
 
     // Now the first create actually succeeds late on the server!
@@ -134,17 +137,16 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     accountA.release()
     await settle()
     expect(accountA.creates).toBe(1)
-    // Late answer after timeout must NOT silently flip local ownership.
-    expect(session.record.ownerId).toBeNull()
-    expect(session.record.serverId).toBeNull()
+    // Late answer after timeout must NOT silently end the wait.
+    expect(session.record).toMatchObject(waitsForA)
 
     // Writer types more words while the draft is still on this device.
     session.change({ doc: doc('initial paragraph', 'typed after timeout') })
     await tick(50)
-    expect(session.record.ownerId).toBeNull()
+    expect(session.record).toMatchObject(waitsForA)
 
     // Second press sends the same clientId: gets the existing draft back
-    // (created: false), writes ownerId + serverId atomically, then pushes the
+    // (created: false), writes serverId as the mark goes, then pushes the
     // newly typed words onto that ONE draft.
     const secondAttempt = await session.addToAccount({ forAccount: 'uA' })
     await settle()
@@ -161,10 +163,11 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     const stored = await store.get(localId)
     expect(stored?.ownerId).toBe('uA')
     expect(stored?.serverId).toBe(row!.id)
+    expect(stored?.askedToAdd).toBeUndefined()
     expect(storage).toBeTruthy()
   })
 
-  it('3. reload between server yes and device write: ownerId and serverId are written atomically, zero unownedAccountCopy', async () => {
+  it('3. reload between server yes and device write: the mark goes as serverId comes, zero unownedAccountCopy', async () => {
     const { store, storage, localId, session } =
       await makeSignedOutDraft('before reload')
     const accountA = new FakeAccount('uA')
@@ -178,16 +181,15 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     expect(await attempt).toBe(false)
     await session.close()
 
-    // Account already holds the draft; device still has ownerId: null and
-    // serverId: null (never an unownedAccountCopy).
+    // Account already holds the draft; the device has it as A's, waiting
+    // (never an unownedAccountCopy).
     expect(accountA.creates).toBe(1)
     const beforeReopen = await store.get(localId)
-    expect(beforeReopen?.ownerId).toBeNull()
-    expect(beforeReopen?.serverId).toBeNull()
+    expect(beforeReopen).toMatchObject(waitsForA)
     expect(unownedAccountCopy(beforeReopen!)).toBe(false)
 
     // Spy on every store write/update to prove no intermediate record ever has
-    // serverId !== null with ownerId === null.
+    // serverId !== null with ownerId === null, or with the mark.
     const seenRecords: DraftRecord[] = []
     const origUpdate = store.update.bind(store)
     store.update = async (id, fn) => {
@@ -205,8 +207,7 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
       { store, storage, userId: 'uA', account: accountA },
       { kind: 'local', localId }
     )
-    expect(reopened.record.ownerId).toBeNull()
-    expect(reopened.record.serverId).toBeNull()
+    expect(reopened.record).toMatchObject(waitsForA)
     expect(await reopened.addToAccount({ forAccount: 'uA' })).toBe(true)
     await settle()
 
@@ -215,12 +216,13 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     expect(accountA.creates).toBe(1)
     expect(accountA.rows.size).toBe(1)
     expect(seenRecords.some((r) => unownedAccountCopy(r))).toBe(false)
+    expect(seenRecords.some((r) => r.serverId && r.askedToAdd)).toBe(false)
     const finalStored = await store.get(localId)
     expect(finalStored?.ownerId).toBe('uA')
     expect(finalStored?.serverId).toBe([...accountA.rows.keys()][0])
   })
 
-  it('4. two tabs: tab 2 edits the unowned draft while tab 1 waits: the account gets what was pressed, the draft keeps every word without an owner, and the next press adds them to the same article', async () => {
+  it('4. two tabs: tab 2 has typed in the unowned draft as tab 1 presses: the account gets what was pressed, the draft keeps every word without an owner, and the next press adds them to the same article', async () => {
     const {
       store,
       storage,
@@ -236,15 +238,13 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     accountA.mode = 'hang'
     tab1.setAccount('uA', accountA)
 
+    // Tab 2 writes newer words to the same device record, and tab 1 has not
+    // heard of them: nobody has said whose they are.
+    tab2.change({ doc: doc('from tab one', 'added in tab two') })
+    await tick(50)
     const claiming = tab1.addToAccount({ forAccount: 'uA' })
     await settle()
     expect(accountA.calls).toHaveLength(1)
-    expect(tab1.record.ownerId).toBeNull()
-
-    // While tab 1 waits on the server, tab 2 writes newer words to the same
-    // device record (still unowned).
-    tab2.change({ doc: doc('from tab one', 'added in tab two') })
-    await tick(50)
     expect((await store.get(localId))?.ownerId).toBeNull()
 
     // Server confirms tab 1's create.
@@ -389,6 +389,30 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     return { store, storage, localId, tab1, tab2, shown, accounts }
   }
 
+  /** A presses in tab 1, then B in tab 2: neither has an answer yet. */
+  async function twoTabsBothPressed(
+    before?: (
+      accounts: Record<'uA' | 'uB', FakeAccount>,
+      localId: string
+    ) => Promise<void>
+  ) {
+    const tabs = await twoTabsOneClaimed()
+    const { tab1, tab2, accounts } = tabs
+    await before?.(accounts, tabs.localId)
+    accounts.uA.mode = accounts.uB.mode = 'hang'
+    const first = tab1.addToAccount({ forAccount: 'uA' })
+    await settle()
+    tab2.setAccount('uB', accounts.uB)
+    const second = tab2.addToAccount({ forAccount: 'uB' })
+    await settle()
+    expect(await tabs.store.get(tabs.localId)).toMatchObject(waitsForA)
+    const answer = (who: 'uA' | 'uB') => {
+      accounts[who].mode = 'ok'
+      accounts[who].release()
+    }
+    return { ...tabs, first, second, answer }
+  }
+
   it.each([
     ['pressed, back from sign-in', 'A typed nothing more', false, true],
     ['pressed, back from sign-in', 'A typed on', true, true],
@@ -431,21 +455,27 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
   )
 
   it('4e. two accounts answer at the same time: the record here is the first one’s, untouched by the second, and every later word of the second is kept', async () => {
-    const { store, localId, tab1, tab2, shown, accounts } =
-      await twoTabsOneClaimed()
-    accounts.uB.mode = 'hang'
-    tab2.setAccount('uB', accounts.uB)
-    const second = tab2.addToAccount({ forAccount: 'uB' })
-    await settle()
+    const {
+      store,
+      localId,
+      tab1,
+      tab2,
+      shown,
+      accounts,
+      first,
+      second,
+      answer,
+    } = await twoTabsBothPressed()
     expect(accounts.uB.calls).toHaveLength(1)
 
-    expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+    answer('uA')
+    expect(await first).toBe(true)
     tab1.change({ doc: doc('from tab one', 'private to A') })
     // Less than the time an answer may take: the second one is still awaited.
     await tick(10_000)
     const before = await store.get(localId)
-    accounts.uB.mode = 'ok'
-    accounts.uB.release()
+    expect(before?.ownerId).toBe('uA')
+    answer('uB')
     expect(await second).toBe(true)
     await tick(60_000)
     expect(await store.get(localId)).toEqual(before)
@@ -479,24 +509,64 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     await tab2.close()
   })
 
+  it('4e. two accounts, and the second one’s answer comes first: the record here is still the first one’s who pressed', async () => {
+    const {
+      store,
+      localId,
+      tab1,
+      tab2,
+      shown,
+      accounts,
+      first,
+      second,
+      answer,
+    } = await twoTabsBothPressed()
+    tab1.change({ doc: doc('from tab one', 'private to A') })
+    await tick(1_000)
+    answer('uB')
+    expect(await second).toBe(true)
+    tab2.change({ doc: doc('from tab one', 'B typed') })
+    await tick(5_000)
+    expect(await store.get(localId)).toMatchObject(waitsForA)
+    answer('uA')
+    expect(await first).toBe(true)
+    await tick(60_000)
+    const ids = (who: 'uA' | 'uB') => [...accounts[who].rows.keys()]
+    expect(await store.get(localId)).toMatchObject({
+      ownerId: 'uA',
+      serverId: ids('uA')[0],
+    })
+    expect(
+      (await store.list()).map((r) => [r.ownerId, documentWords(r.doc)]).sort()
+    ).toEqual([
+      ['uA', 'from tab one private to A'],
+      ['uB', 'from tab one B typed'],
+    ])
+    expect([ids('uA').length, ids('uB').length]).toEqual([1, 1])
+    expect(shown.join(' ')).not.toContain('private to A')
+    await tab2.close()
+  })
+
   it.each([
     ['at the same time', true],
     ['after the first', false],
   ])(
     '4f. the second account answers %s and publishes: the first one’s record stays here',
     async (_, together) => {
-      const { store, localId, tab1, tab2, accounts } = await twoTabsOneClaimed()
-      tab2.setAccount('uB', accounts.uB)
-      const press = () => tab2.addToAccount({ forAccount: 'uB' })
-      accounts.uB.mode = together ? 'hang' : 'ok'
-      const early = together ? press() : null
-      await settle()
-      expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+      const both = together ? await twoTabsBothPressed() : null
+      const { store, localId, tab1, tab2, accounts } =
+        both ?? (await twoTabsOneClaimed())
+      both?.answer('uA')
+      expect(
+        await (both?.first ?? tab1.addToAccount({ forAccount: 'uA' }))
+      ).toBe(true)
       const before = await store.get(localId)
       expect(before?.ownerId).toBe('uA')
-      accounts.uB.mode = 'ok'
-      accounts.uB.release()
-      expect(await (early ?? press())).toBe(true)
+      if (!both) tab2.setAccount('uB', accounts.uB)
+      both?.answer('uB')
+      expect(
+        await (both?.second ?? tab2.addToAccount({ forAccount: 'uB' }))
+      ).toBe(true)
       expect(tab2.record.syncedRev).toBe(tab2.record.rev)
       expect(tab2.record.serverId).not.toBe(before!.serverId)
       await tab2.forget()
@@ -510,28 +580,35 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
   ])(
     '4g. two accounts at the same time, and the second made this draft before (%s since): its words here are kept beside, and none of the first one’s are taken in',
     async (_, published) => {
-      const { store, localId, tab1, tab2, shown, accounts } =
-        await twoTabsOneClaimed()
-      await accounts.uB.save({
+      const {
+        store,
         localId,
-        id: null,
-        baseUpdatedAt: null,
-        clientId: localId,
-        title: 'My draft',
-        content: doc('what B has'),
+        tab1,
+        tab2,
+        shown,
+        accounts,
+        first,
+        second,
+        answer,
+      } = await twoTabsBothPressed(async ({ uB }, id) => {
+        await uB.save({
+          localId: id,
+          id: null,
+          baseUpdatedAt: null,
+          clientId: id,
+          title: 'My draft',
+          content: doc('what B has'),
+        })
+        for (const row of uB.rows.values()) row.published = published
       })
       const [old] = [...accounts.uB.rows.values()]
-      old!.published = published
-      accounts.uB.mode = 'hang'
-      tab2.setAccount('uB', accounts.uB)
-      const second = tab2.addToAccount({ forAccount: 'uB' })
-      await settle()
-      expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+      answer('uA')
+      expect(await first).toBe(true)
       tab1.change({ doc: doc('from tab one', 'private to A') })
       await tick(10_000)
       const before = await store.get(localId)
-      accounts.uB.mode = 'ok'
-      accounts.uB.release()
+      expect(before?.ownerId).toBe('uA')
+      answer('uB')
       await second
       await tick(60_000)
 
@@ -545,15 +622,13 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
   )
 
   it('4h. the second account’s copy changes while it types: its words are kept beside, and the first one’s record is not removed', async () => {
-    const { store, localId, tab1, tab2, accounts } = await twoTabsOneClaimed()
-    accounts.uB.mode = 'hang'
-    tab2.setAccount('uB', accounts.uB)
-    const second = tab2.addToAccount({ forAccount: 'uB' })
-    await settle()
-    expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+    const { store, localId, tab2, accounts, first, second, answer } =
+      await twoTabsBothPressed()
+    answer('uA')
+    expect(await first).toBe(true)
     const before = await store.get(localId)
-    accounts.uB.mode = 'ok'
-    accounts.uB.release()
+    expect(before?.ownerId).toBe('uA')
+    answer('uB')
     expect(await second).toBe(true)
     const [row] = [...accounts.uB.rows.values()]
     await tab2.applyAccountRow(row!)
@@ -571,7 +646,7 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     expect(await store.get(localId)).toEqual(before)
   })
 
-  it('4i. another account signs in while the answer is awaited: a late yes gives the draft here to nobody, and what is typed since goes to neither account', async () => {
+  it('4i. another account signs in while the answer is awaited: the draft waits here for the writer who pressed, a late yes changes nothing, and nothing goes to either account', async () => {
     const { store, localId, session } = await makeSignedOutDraft('pressed by B')
     const accounts = {
       uA: new FakeAccount('uA'),
@@ -582,7 +657,7 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     const pressed = session.addToAccount({ forAccount: 'uB' })
     await settle()
     session.setAccount('uA', accounts.uA)
-    session.change({ doc: doc('pressed by B', 'typed by A') })
+    expect(session.foreign).toBe(true)
     await tick(1_000)
     accounts.uB.mode = 'ok'
     accounts.uB.release()
@@ -592,16 +667,19 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     expect([...accounts.uB.rows.values()].map((r) => r.content)).toEqual([
       doc('pressed by B'),
     ])
-    const stored = await store.get(localId)
-    expect(stored).toMatchObject({ ownerId: null, serverId: null })
-    expect(documentWords(stored!.doc)).toBe('pressed by B typed by A')
-    expect(session.status).toEqual({ kind: 'device' })
-    expect(session.foreign).toBe(false)
+    expect(await store.get(localId)).toMatchObject(waitsForB)
+    expect(session.foreign).toBe(true)
 
-    // B signs in again: nothing A typed goes to B by itself.
+    // B signs in again: nothing goes by itself, and B's press adds it to the
+    // article that the first one made.
     session.setAccount('uB', accounts.uB)
+    expect(session.foreign).toBe(false)
     await tick(60_000)
+    expect(session.status).toEqual({ kind: 'device' })
     expect(accounts.uB.calls).toHaveLength(1)
+    expect(await session.addToAccount({ forAccount: 'uB' })).toBe(true)
+    expect(accounts.uB.rows.size).toBe(1)
+    expect(await store.list()).toHaveLength(1)
   })
 
   it.each(
@@ -610,7 +688,7 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
       [answer, 'by a press', true] as const,
     ])
   )(
-    '4l. one page: B pressed and left, A adds the draft, then B is answered (%s; A %s): A’s draft is A’s, and “saved” means in A’s account',
+    '4l. one page: B pressed and left, A tries to add the draft, then B is answered (%s; A %s): A’s account gets nothing, and the draft is B’s when B is back',
     async (answer, _, pressed) => {
       const { store, localId, session } = await makeSignedOutDraft('the words')
       const accounts = {
@@ -633,29 +711,37 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
       if (answer === 'no') accounts.uB.refuseHeld()
       await tick(60_000)
       expect(await first).toBe(false)
-      expect(await second).toBe(pressed ? true : undefined)
+      expect(await second).toBe(pressed ? false : undefined)
+      expect(accounts.uA.calls).toEqual([])
+      expect(session.foreign).toBe(true)
+      expect(await store.get(localId)).toMatchObject(waitsForB)
+      expect(accounts.uB.rows.size).toBe(answer === 'yes' ? 1 : 0)
 
-      const [row] = [...accounts.uA.rows.values()]
-      expect(accounts.uA.creates).toBe(1)
+      // B is back: “saved” means in B's account, and B's next words go out.
+      accounts.uB.mode = 'ok'
+      session.setAccount('uB', accounts.uB)
+      expect(await session.addToAccount({ forAccount: 'uB' })).toBe(true)
+      const [row] = [...accounts.uB.rows.values()]
+      expect(accounts.uB.creates).toBe(1)
       expect(row!.content).toEqual(doc('the words'))
       expect(session.status).toEqual({ kind: 'saved' })
-      expect(session.record).toMatchObject({ ownerId: 'uA', serverId: row!.id })
+      expect(session.record).toMatchObject({ ownerId: 'uB', serverId: row!.id })
       expect(await store.get(localId)).toMatchObject({
-        ownerId: 'uA',
+        ownerId: 'uB',
         serverId: row!.id,
         baseUpdatedAt: row!.updatedAt,
       })
-      // A's next words still go out.
       session.change({ doc: doc('the words', 'and more') })
       await tick(60_000)
-      expect(accounts.uA.rows.get(row!.id)!.content).toEqual(
+      expect(accounts.uB.rows.get(row!.id)!.content).toEqual(
         doc('the words', 'and more')
       )
-      expect(accounts.uB.rows.size).toBe(answer === 'yes' ? 1 : 0)
+      expect(accounts.uB.rows.size).toBe(1)
+      expect(accounts.uA.calls).toEqual([])
     }
   )
 
-  it('4m. B pressed and left, A typed on, B is back before the answer: B’s account gets nothing A typed until B presses again', async () => {
+  it('4m. B pressed and left, A was here, B typed on and is back before the answer: nothing more goes until B presses again', async () => {
     const { store, localId, session } = await makeSignedOutDraft('pressed by B')
     const uB = new FakeAccount('uB', 501)
     uB.mode = 'hang'
@@ -663,9 +749,9 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     const pressed = session.addToAccount({ forAccount: 'uB' })
     await tick(10)
     session.setAccount('uA', new FakeAccount('uA'))
-    session.change({ doc: doc('pressed by B', 'typed by A') })
     await tick(1_000)
     session.setAccount('uB', uB)
+    session.change({ doc: doc('pressed by B', 'typed since') })
     await tick(10)
     uB.mode = 'ok'
     uB.release()
@@ -676,8 +762,8 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
       doc('pressed by B'),
     ])
     const stored = await store.get(localId)
-    expect(stored).toMatchObject({ ownerId: null, serverId: null })
-    expect(documentWords(stored!.doc)).toBe('pressed by B typed by A')
+    expect(stored).toMatchObject(waitsForB)
+    expect(documentWords(stored!.doc)).toBe('pressed by B typed since')
     expect(session.status).toEqual({ kind: 'device' })
   })
 
@@ -691,20 +777,30 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     await tick(1_000)
     accounts.uA.mode = 'ok'
     accounts.uA.release()
-    expect(await pressed).toBe(false)
+    expect(await pressed).toBe(true)
     await tick(60_000)
     expect([...accounts.uA.rows.values()].map((r) => r.content)).toEqual([
       doc('from tab one'),
     ])
-    expect(await store.get(localId)).toMatchObject({ ownerId: null })
+    const ofA = await store.get(localId)
+    expect(ofA).toMatchObject({
+      ownerId: 'uA',
+      serverId: [...accounts.uA.rows.keys()][0],
+    })
+    expect(documentWords(ofA!.doc)).toBe('from tab one')
+    expect(documentWords(tab1.editorDoc)).toBe('from tab one')
 
+    // What B typed is a draft of its own, and B's press adds it.
+    expect(tab2.record.localId).not.toBe(localId)
     expect(await tab2.addToAccount({ forAccount: 'uB' })).toBe(true)
     const [row] = [...accounts.uB.rows.values()]
     expect(documentWords(row!.content)).toBe('from tab one typed by B')
-    expect(await store.get(localId)).toMatchObject({
+    expect(await store.get(tab2.record.localId)).toMatchObject({
       ownerId: 'uB',
       serverId: row!.id,
     })
+    expect(await store.get(localId)).toEqual(ofA)
+    await tab2.close()
   })
 
   it('4o. this editor’s own words, on their way to the store as the account answers, are its own: the press goes through', async () => {
@@ -741,28 +837,23 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
   })
 
   it.each([
-    ['in the same page', false, false],
-    ['in the same page, which ends before its save goes', false, true],
-    ['after a reload', true, false],
-    ['after a reload, in a page that ends before its save goes', true, true],
+    ['after a reload', false],
+    ['after a reload, in a page that ends before its save goes', true],
   ])(
-    '4p. A’s add is refused, and B adds the draft %s: B’s earlier article made from it keeps its words, and so does the draft',
-    async (_, loadedAsB, ends) => {
+    '4p. B’s add is refused, and B adds the draft again %s: B’s earlier article made from it keeps its words, and so does the draft',
+    async (_, ends) => {
       const made = await makeSignedOutDraft('older words')
       const { store, storage, localId } = made
       let { session } = made
-      const accounts = {
-        uA: new FakeAccount('uA'),
-        uB: new FakeAccount('uB', 501),
-      }
+      const uB = new FakeAccount('uB', 501)
       const load = async () => {
         session = await DraftSession.open(
-          { store, storage, userId: 'uB', account: accounts.uB },
+          { store, storage, userId: 'uB', account: uB },
           { kind: 'local', localId }
         )
       }
       // B made an article from this draft before this device was cleared.
-      await accounts.uB.save({
+      await uB.save({
         localId,
         id: null,
         baseUpdatedAt: null,
@@ -773,14 +864,14 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
       })
       session.change({ doc: doc('words typed now') })
       await tick(50)
-      accounts.uA.mode = 'refuse'
-      session.setAccount('uA', accounts.uA)
-      expect(await session.addToAccount({ forAccount: 'uA' })).toBe(false)
-      if (loadedAsB) {
-        await session.close()
-        await load()
-      }
-      session.setAccount('uB', accounts.uB)
+      uB.mode = 'refuse'
+      session.setAccount('uB', uB)
+      expect(await session.addToAccount({ forAccount: 'uB' })).toBe(false)
+      expect(await store.get(localId)).toMatchObject(waitsForB)
+      uB.mode = 'ok'
+      uB.calls.length = 0
+      await session.close()
+      await load()
       if (ends) {
         // The device has the draft as B's, and the page ends there: what it
         // sends is never written down, and never goes.
@@ -789,7 +880,7 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
         void session.addToAccount()
         await tick(100)
         update.mockRestore()
-        expect(accounts.uB.calls).toHaveLength(1)
+        expect(uB.calls).toEqual([])
         expect((await store.get(localId))?.ownerId).toBe('uB')
         await load()
         session.retryNow()
@@ -798,23 +889,20 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
       expect(documentWords(session.editorDoc)).toBe('words typed now')
       expect(session.status).toEqual({ kind: 'saved' })
       expect(
-        [...accounts.uB.rows.values()].map((r) => documentWords(r.content))
+        [...uB.rows.values()].map((r) => documentWords(r.content))
       ).toEqual(['B’s article', 'words typed now'])
       expect(session.notice?.kind).toBe('kept-both')
     }
   )
 
   it('4j. the emergency copy of one account is never dropped, or written over, for the other’s, even with the same words', async () => {
-    const { store, storage, localId, tab1, tab2, accounts } =
-      await twoTabsOneClaimed()
-    accounts.uB.mode = 'hang'
-    tab2.setAccount('uB', accounts.uB)
-    const second = tab2.addToAccount({ forAccount: 'uB' })
-    await settle()
-    expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+    const { store, storage, localId, tab2, first, second, answer } =
+      await twoTabsBothPressed()
+    answer('uA')
+    expect(await first).toBe(true)
     const before = (await store.get(localId))!
-    accounts.uB.mode = 'ok'
-    accounts.uB.release()
+    expect(before.ownerId).toBe('uA')
+    answer('uB')
     expect(await second).toBe(true)
 
     // A's copy, with a word on its way still: B publishes, or writes.
@@ -983,7 +1071,7 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     // Writer keeps typing while waiting for server confirmation.
     session.change({ doc: doc('sentence one', 'sentence two while waiting') })
     await tick(50)
-    expect(session.record.ownerId).toBeNull()
+    expect(session.record).toMatchObject(waitsForA)
 
     accountA.mode = 'ok'
     accountA.release()

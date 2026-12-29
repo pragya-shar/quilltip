@@ -1047,6 +1047,126 @@ test.describe('the account and the session', () => {
     )
   })
 
+  /** Written signed out, then Publish and Kim signs in: the press goes on,
+   * and Kim types more. */
+  async function pressedByKim(page: Page) {
+    await startDraft(page)
+    await title(page).fill('The shared desk')
+    await typeInBody(page, 'Written signed out.')
+    await expect(status(page)).toHaveText('On this device')
+    await page.getByRole('button', { name: 'Publish', exact: true }).click()
+    // Signed out, the Publish sheet comes first; an existing writer
+    // signs in from it.
+    await press(
+      page,
+      page
+        .getByRole('dialog', { name: 'Publish' })
+        .getByRole('button', { name: 'I have an account' })
+    )
+    await page.getByRole('button', { name: 'Sign in as Kim' }).click()
+    await expect
+      .poll(
+        async () =>
+          (await account()).calls.filter((c) => c.name === 'write:saveDraft')
+            .length
+      )
+      .toBe(1)
+    await body(page).click()
+    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.type(' Typed after the press.')
+    await expect(body(page)).toHaveText(
+      'Written signed out. Typed after the press.'
+    )
+    return new URL(page.url()).pathname
+  }
+
+  /** The browser is Ama's now, then nobody's: the draft is on neither's desk
+   * nor shown at its address. */
+  async function notShownToTheNext(
+    context: BrowserContext,
+    page: Page,
+    address: string
+  ) {
+    const none = async (path: string) => {
+      await page.goto(path)
+      if (path === '/write')
+        await expect(page.getByRole('heading', { name: 'Write' })).toBeVisible()
+      await page.waitForTimeout(1_000)
+      await expect(page.getByText('Typed after the press')).toHaveCount(0)
+      await expect(page.getByText('The shared desk')).toHaveCount(0)
+      await expect(page.getByText('on this device')).toHaveCount(
+        path === address ? 1 : 0
+      )
+    }
+    await signIn(context, 'u2')
+    await none('/write')
+    await none(address)
+    await expect(
+      page.getByText('This draft is kept for another account')
+    ).toBeVisible()
+    await expect(
+      page.getByRole('link', { name: 'Go to your desk' })
+    ).toBeInViewport({ ratio: 1 })
+    await context.clearCookies({ name: 'qt_user' })
+    await page.goto('/write')
+    await page.waitForTimeout(1_000)
+    await expect(page.getByText('Typed after the press')).toHaveCount(0)
+    await page.goto(address)
+    await expect(page.getByText('You are signed out')).toBeVisible()
+    await expect(page.getByText('Typed after the press')).toHaveCount(0)
+    await signIn(context, 'u1')
+  }
+
+  test('a Publish kept over the sign-in, and the page goes before the account answers: what was typed since is shown to that writer only, and their next Publish adds it', async ({
+    context,
+    page,
+  }) => {
+    await control('/__delay?name=write:saveDraft&ms=45000')
+    const address = await pressedByKim(page)
+    await page.waitForTimeout(500)
+    await control('/__delay?name=write:saveDraft&ms=0')
+    await notShownToTheNext(context, page, address)
+
+    await page.goto(address)
+    await expect(body(page)).toHaveText(
+      'Written signed out. Typed after the press.'
+    )
+    await page.getByRole('button', { name: 'Publish', exact: true }).click()
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual(['Written signed out. Typed after the press.'])
+  })
+
+  test('a Publish kept over the sign-in, and another account is signed in as it arrives: the page keeps the words, says where they go, and publishes nothing', async ({
+    context,
+    page,
+  }) => {
+    await control('/__refuse?name=write:saveDraft&code=WRONG_ACCOUNT')
+    const address = await pressedByKim(page)
+    const said = page.locator('.qt-write__notices').getByRole('status')
+    await expect(said).toContainText(
+      'This browser is signed in to another account now'
+    )
+    await expect(said).toContainText(
+      'Nothing was published. This draft stays on this device, kept for the account you pressed Publish with. Sign in with that account to see it again.'
+    )
+    await expect(status(page)).toHaveText('On this device')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect((await account()).articles).toEqual([])
+    await control('/__refuse?name=write:saveDraft')
+    await notShownToTheNext(context, page, address)
+
+    await page.goto(address)
+    await expect(body(page)).toHaveText(
+      'Written signed out. Typed after the press.'
+    )
+    await expect(
+      page.getByText('This browser is signed in to another account now')
+    ).toHaveCount(0)
+  })
+
   for (const code of ['invalid-client-id', 'base-required'])
     test(`the account refuses a save as malformed (${code}): stopped at once, the words kept here, said, one console line naming the code`, async ({
       context,
