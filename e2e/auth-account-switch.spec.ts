@@ -1687,6 +1687,58 @@ for (const stays of [false, true])
     await other.close()
   })
 
+// The reading place is gone at the press. An article that is still open in
+// another tab may have a save on its way at that moment, and its page can move
+// by itself, or load again for the sign-out, after it.
+test('X signs out while an article is open in another tab: that tab puts no reading place back, before the server answers or after', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(90_000)
+  const readByX = await publishArticle(await newAccount(), 40)
+  await page.goto(`/signin?returnTo=${encodeURIComponent(readByX)}`)
+  await signInWithForm(page, X)
+  await page.waitForURL((url) => url.pathname === readByX, {
+    timeout: 20_000,
+  })
+  await readDown(page, readByX)
+  expect(await openedHere(context)).toHaveLength(1)
+  await markPage(page)
+
+  const other = await context.newPage()
+  const held = await holdSignOutAnswer(other)
+  await other.goto('/you')
+  const signOut = other.getByRole('button', { name: 'Sign out', exact: true })
+  await expect(signOut).toBeVisible({ timeout: 15_000 })
+  const move = () => page.evaluate(() => window.scrollBy(0, 160))
+  const nothingKept = async () => {
+    // Longer than the article waits before it saves a place.
+    await page.waitForTimeout(600)
+    expect(await placesHere(page)).toEqual([])
+    expect(await openedHere(context)).toEqual([])
+  }
+
+  await move()
+  await signOut.click()
+  await held.asked
+  expect(await storedAccount(other)).not.toBeNull()
+  await nothingKept()
+  await move()
+  await nothingKept()
+
+  held.answer()
+  await expect.poll(() => storedAccount(other), { timeout: 15_000 }).toBeNull()
+  // The article loads again, now for a reader who is signed out.
+  await expect
+    .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+    .toBe(false)
+  await expect(page.getByRole('region', { name: 'Article text' })).toBeVisible({
+    timeout: 15_000,
+  })
+  await nothingKept()
+  await other.close()
+})
+
 /** Ends the session currently held by `page` on the server (deleting both
  * the session and its refresh tokens without touching `page`'s storage),
  * then delivers an expired-token AuthError so Convex Auth runs its real
