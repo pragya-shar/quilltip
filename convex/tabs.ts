@@ -28,6 +28,7 @@ import {
   type QueryCtx,
 } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
+import { EXPIRING_LEDGERS } from './lib/chain/settler'
 import { requestSettlement } from './lib/chain/settleSchedule'
 import { isHexOfLength } from './lib/chain/ids'
 import { markedLedger } from './lib/chain/ledgerMark'
@@ -51,7 +52,6 @@ import {
   requireTabChain,
   reservedOf,
   readerSpendable,
-  settlementVoucher,
   submitTabTip,
   tabAccountForReader,
   tabError,
@@ -593,45 +593,100 @@ async function writerPairs(ctx: QueryCtx, owner?: Id<'users'>) {
   return { me, rows }
 }
 
-/** The verified writer can export outstanding vouchers in bounded pages.
- * The reader address is required to settle each signed voucher independently. */
+/** A tip that is not settled after this long is stuck. A normal one settles
+ * within minutes. */
+const STUCK_AFTER_MS = 24 * 60 * 60 * 1000
+
+/**
+ * The writer's pairs that are truly stuck: the one rule of both voucher
+ * exports. An export names the reader's address, because `Tab.settle_own`
+ * takes it (`Voucher.reader`), so a pair that settles in the normal way is in
+ * no export. The rows are chosen inside the read, so no answer, count or
+ * cursor shows that others were left out.
+ *
+ * Stuck is an active pair with something unpaid, and one of:
+ * - its oldest unpaid tip was accepted more than 24 hours ago;
+ * - it is parked, since that tip or a later one. The mark can outlive the
+ *   payment of the pair, so a tip accepted after it is not stuck by it;
+ * - its key's settle window ends within two days (`EXPIRING_LEDGERS`). No tip
+ *   is accepted in the window's seven days, so none of these is new. While
+ *   the ledger is not known, this one says nothing.
+ *
+ * A pair skipped as `SHORTFALL` is not parked: it waits its 24 hours.
+ */
+async function stuckPairs(ctx: QueryCtx) {
+  const owned = await writerPairs(ctx)
+  if (!owned) return null
+  const { chain } = owned.me
+  const now = Date.now()
+  const ledger = await currentLedgerEstimate(ctx, chain, now).catch(() => 0)
+  const rows = owned.rows.filter((q) => {
+    // A field that is not set is below every number, so each lower bound
+    // leaves its row out.
+    const oldest = q.field('oldestUnsettledAt')
+    const parkedSince = q.field('parked.since')
+    const settleBy = q.field('settleBy')
+    return q.and(
+      q.eq(q.field('state'), 'ACTIVE'),
+      q.eq(q.field('unsettled'), true),
+      q.or(
+        q.and(q.gt(oldest, 0), q.lt(oldest, now - STUCK_AFTER_MS)),
+        q.and(
+          q.gt(parkedSince, 0),
+          q.or(q.eq(oldest, undefined), q.lte(oldest, parkedSince))
+        ),
+        q.and(
+          q.gte(settleBy, ledger),
+          q.lte(settleBy, ledger + EXPIRING_LEDGERS)
+        )
+      )
+    )
+  })
+  return { chain, rows }
+}
+
+/** What `Tab.settle_own` takes, hex-encoded, and the contract it is for:
+ * nothing else of the pair, its reader or its tips. */
+function exportedVoucher(row: Doc<'tabVouchers'>) {
+  return {
+    tabContractId: row.tabContractId,
+    reader: row.readerAddress,
+    writer: row.writerAddress,
+    keyId: row.keyId,
+    cumulative: row.cumulative,
+    receiptsRoot: row.receiptsRoot,
+    signature: row.signature,
+    acceptor: row.acceptance.acceptor,
+    acceptanceSignature: row.acceptance.signature,
+  }
+}
+const stillOwed = (row: Doc<'tabVouchers'>) => pairOutstanding(row) > BigInt(0)
+
+/** The verified writer can export the vouchers of stuck pairs in pages, and
+ * settle each one directly on the chain (`stuckPairs`). */
 export const writerVoucherPage = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, { paginationOpts }) => {
-    const owned = await writerPairs(ctx)
-    if (!owned)
+    const stuck = await stuckPairs(ctx)
+    if (!stuck)
       tabError('TAB_WRITER_REQUIRED', 'Verify your earnings address first.')
-    const { chainEpoch, network, passphrase } = owned.me.chain
-    const batch = await owned.rows.paginate(boundedPage(paginationOpts))
-    const page = []
-    for (const row of batch.page) {
-      if (
-        row.network !== network ||
-        row.state !== 'ACTIVE' ||
-        pairOutstanding(row) <= BigInt(0)
-      )
-        continue
-      const key = await tabKey(ctx, row.tabAccountId, row.keyId)
-      if (
-        !key?.publicKey ||
-        !row.tokenContractId ||
-        key.network !== network ||
-        key.chainEpoch !== chainEpoch
-      )
-        tabError(
-          'TAB_VOUCHER_INCOMPLETE',
-          'A voucher is missing its key or asset.'
-        )
-      page.push({
+    const { chainEpoch, network, passphrase } = stuck.chain
+    // Only the size and the place of the page: a caller's limit on the rows
+    // read would end a page early, and so count the rows left out.
+    const { numItems, cursor } = boundedPage(paginationOpts)
+    const batch = await stuck.rows.paginate({ numItems, cursor })
+    return {
+      page: batch.page.filter(stillOwed).map((row) => ({
         version: 1 as const,
         networkPassphrase: passphrase,
         network,
         chainEpoch,
         tokenContractId: row.tokenContractId,
-        ...settlementVoucher(row, key.publicKey),
-      })
+        ...exportedVoucher(row),
+      })),
+      isDone: batch.isDone,
+      continueCursor: batch.continueCursor,
     }
-    return { ...batch, page }
   },
 })
 
@@ -812,25 +867,23 @@ export const getWriterPending = query({
 })
 
 /**
- * The latest countersigned voucher of every pair that still owes the writer,
- * for the dashboard's download and `settle_own` (section 3.7). The reader
- * address is required by the contract for this authenticated export.
+ * The latest countersigned voucher of every stuck pair, for the writer's own
+ * `settle_own` (section 3.7). By the same rule as `writerVoucherPage`, in one
+ * answer.
  */
 export const getLatestVouchersForWriter = query({
   args: {},
   handler: async (ctx) => {
-    const snapshot = await singleWriterSnapshot(ctx)
-    if (!snapshot) return null
-    const { me } = snapshot
-    const rows = snapshot.vouchers.filter(
-      (row) => row.state === 'ACTIVE' && pairOutstanding(row) > BigInt(0)
-    )
-    const vouchers = []
-    for (const row of rows) {
-      const key = await tabKey(ctx, row.tabAccountId, row.keyId)
-      vouchers.push(settlementVoucher(row, key?.publicKey))
+    const stuck = await stuckPairs(ctx)
+    if (!stuck) return null
+    // Never a part of the vouchers.
+    const rows = await stuck.rows.take(501)
+    if (rows.length > 500)
+      tabError('TAB_PAGE_REQUIRED', 'Read the complete history in pages.')
+    return {
+      networkPassphrase: stuck.chain.passphrase,
+      vouchers: rows.filter(stillOwed).map(exportedVoucher),
     }
-    return { networkPassphrase: me.chain.passphrase, vouchers }
   },
 })
 
