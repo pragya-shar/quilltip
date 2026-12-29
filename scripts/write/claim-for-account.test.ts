@@ -25,6 +25,7 @@ import type { ConvexReactClient } from 'convex/react'
 import {
   DraftSession,
   SaveFaultError,
+  SignedOutError,
   WrongAccountError,
   statusSentence,
   statusWords,
@@ -292,6 +293,43 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     await adding
     expect(session.status.kind).toBe('saved')
     expect(accountA.calls[0]!.forAccount).toBe('uA')
+  })
+
+  it.each([
+    ['an error', () => new Error('The account could not answer')],
+    ['no one signed in', () => new SignedOutError()],
+  ])(
+    'the next press by hand asks again after the account answered the kept one with %s',
+    async (_name, refusal) => {
+      const { session } = await makeSignedOutDraft('pressed twice')
+      const accountA = new FakeAccount('uA')
+      const save = accountA.save.bind(accountA)
+      accountA.save = () => Promise.reject(refusal())
+      session.setAccount('uA', accountA)
+      expect(await session.addToAccount({ forAccount: 'uA' })).toBe(false)
+      expect(session.status).toEqual({ kind: 'device' })
+
+      accountA.save = save
+      await session.addToAccount()
+      expect(accountA.creates).toBe(1)
+      expect(session.status.kind).toBe('saved')
+    }
+  )
+
+  it('a writer who left the page while the account answered: the draft is theirs, the press is over', async () => {
+    const { store, localId, session } = await makeSignedOutDraft('left early')
+    const accountA = new FakeAccount('uA')
+    accountA.mode = 'hang'
+    session.setAccount('uA', accountA)
+    const claiming = session.addToAccount({ forAccount: 'uA' })
+    await settle()
+    const leaving = session.close()
+    accountA.mode = 'ok'
+    accountA.release()
+    await leaving
+    expect(await claiming).toBe(false)
+    expect((await store.get(localId))?.ownerId).toBe('uA')
+    expect(accountA.creates).toBe(1)
   })
 
   it('7. every pushLoop save on an owned draft sends forAccount and stops cleanly on WRONG_ACCOUNT', async () => {

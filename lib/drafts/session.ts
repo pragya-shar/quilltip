@@ -780,6 +780,7 @@ export class DraftSession {
       this.record.rev += 1
       this.ownRev = this.record.rev
       this.typedHere = true
+      this.askAnew()
       await this.flushDevice()
       this.onChange()
       await this.push()
@@ -793,12 +794,7 @@ export class DraftSession {
       return false
     if (this.record.rev === 0 && !this.record.serverId) return false
     this.claiming = forAccount
-    this.accountSignedOut = false
-    this.wrongAccount = false
-    this.accountTrouble = null
-    this.failures = 0
-    this.stopped = false
-    this.retryIndex = 0
+    this.askAnew()
     await this.flushDevice()
     this.onChange()
     await this.push()
@@ -808,7 +804,19 @@ export class DraftSession {
       this.onChange()
       return false
     }
-    return true
+    // The writer left the page meanwhile: the draft is in the account, and
+    // the press does not follow them to another page.
+    return !this.closed
+  }
+
+  /** A press asks the account again, whatever it answered an earlier one. */
+  private askAnew() {
+    this.accountSignedOut = false
+    this.wrongAccount = false
+    this.accountTrouble = null
+    this.failures = 0
+    this.stopped = false
+    this.retryIndex = 0
   }
 
   /** The writer chose to edit the part of the draft the editor can hold;
