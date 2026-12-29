@@ -354,10 +354,16 @@ for (const width of [375, 1440] as const) {
           await expect(
             page.locator(DIALOG).getByText(state.ready, { exact: true })
           ).toBeVisible()
-          // Scan the settled dialog: it fades and zooms in.
-          await page.waitForFunction(() =>
-            document.getAnimations().every((a) => a.playState !== 'running')
-          )
+          // Scan the settled dialog: it fades and zooms in. WebKit can call the
+          // fade finished a frame or two before the dialog is fully opaque.
+          await page.waitForFunction((selector) => {
+            const dialog = document.querySelector(selector)
+            return (
+              dialog !== null &&
+              getComputedStyle(dialog).opacity === '1' &&
+              document.getAnimations().every((a) => a.playState !== 'running')
+            )
+          }, DIALOG)
         }
         await show('')
         expect(await contrastScan(page, DIALOG)).toEqual([])
