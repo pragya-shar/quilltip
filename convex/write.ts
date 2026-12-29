@@ -23,6 +23,11 @@ import {
 } from 'convex/server'
 import { ConvexError, v } from 'convex/values'
 import { getAuthUserId } from './lib/liveSession'
+import {
+  assertForAccount,
+  forAccountArg,
+  requireForAccount,
+} from './lib/forAccount'
 import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import {
@@ -198,6 +203,7 @@ export const saveDraft = mutation({
     clientId: v.optional(v.string()),
     title: v.string(),
     content: v.any(),
+    forAccount: forAccountArg,
   },
   returns: v.object({
     id: v.id('articles'),
@@ -206,6 +212,23 @@ export const saveDraft = mutation({
   }),
   handler: async (ctx, input) => {
     const userId = await requireUser(ctx)
+    if (input.id === undefined) {
+      // Creating a server draft from a device draft must always carry the
+      // intended account. Pages of Release 71 (b4254f411) omit `forAccount`
+      // and treat unknown codes like `WRONG_ACCOUNT` as transient errors
+      // (6 retries + "Trying again."); answering `base-required` when
+      // `forAccount` is absent maps to `SaveFaultError` in R71 so old tabs
+      // stop immediately with 0 retries, keep the draft on device, and show
+      // "Saved on this device. It could not be saved to your account."
+      // Remove `'base-required'` once R71 pages are retired.
+      requireForAccount(userId, input.forAccount, 'base-required')
+    } else {
+      // Updates target a row whose `authorId` already binds the draft to its
+      // writer (`draft-not-found` for any other caller), so open R71 tabs
+      // editing an existing draft continue autosaving safely while R72 pages
+      // still enforce `forAccount` before any read.
+      assertForAccount(userId, input.forAccount)
+    }
     // Kept without direction controls (lib/drafts/titleText).
     const args = { ...input, title: cleanTitle(input.title) }
     if (args.title.length > TITLE_MAX_LENGTH) {
@@ -363,6 +386,7 @@ export const publish = mutation({
       cover: v.union(v.string(), v.null()),
       tags: v.array(v.string()),
     }),
+    forAccount: forAccountArg,
   },
   returns: v.object({
     id: v.id('articles'),
@@ -373,6 +397,7 @@ export const publish = mutation({
   }),
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx)
+    requireForAccount(userId, args.forAccount)
     const article = await ownArticle(ctx, userId, args.id)
     if (article.published) throw new ConvexError({ code: 'already-published' })
     // Nothing is published that the writer was not shown: a cover or tags

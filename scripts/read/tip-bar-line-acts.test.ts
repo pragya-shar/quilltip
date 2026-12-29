@@ -153,7 +153,8 @@ describe("a chosen line's Keep and Share in the tip bar", () => {
     expect(actions.keep).toHaveBeenCalledTimes(1)
     expect(actions.keep).toHaveBeenCalledWith(
       'k17a8bcd9efgh0jkmnpqrstvwxyz12345',
-      LINE
+      LINE,
+      { forAccount: undefined, quietOnWrongAccount: false }
     )
     expect(setPending.mock.calls).toEqual([[true], [false]])
     // The keyboard meets them before the tip control, as before.

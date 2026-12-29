@@ -88,6 +88,7 @@ import {
   DraftRefusedError,
   SaveFaultError,
   SignedOutError,
+  WrongAccountError,
   type AccountPort,
   type AccountRow,
   type SaveRequest,
@@ -100,6 +101,7 @@ export {
   DraftRefusedError,
   SaveFaultError,
   SignedOutError,
+  WrongAccountError,
   type AccountPort,
   type AccountRow,
   type SaveRequest,
@@ -236,6 +238,8 @@ type Pending = {
   forLocalId: string
   /** Sent as a create (no article id yet). */
   create: boolean
+  /** Account being claimed on this create while `record.ownerId` stays null. */
+  claiming: string | null
   /** This text was sent before (an answer lost, the page reloaded): an
    * earlier create of it may be what made the draft. */
   again: boolean
@@ -322,6 +326,11 @@ export class DraftSession {
   /** The account said no one is signed in; nothing is sent until a
    * sign-in. */
   private accountSignedOut = false
+  /** Account currently claiming an unowned draft (`addToAccount({ forAccount })`):
+   * `record.ownerId` stays `null` until the account confirms the create. */
+  private claiming: string | null = null
+  /** The account refused a save because another account is signed in now. */
+  wrongAccount = false
   /** The account refused a save as malformed (its code); nothing is sent
    * again from this page. */
   private fault: string | null = null
@@ -588,7 +597,8 @@ export class DraftSession {
     return (
       this.account !== null &&
       this.userId !== null &&
-      this.record.ownerId === this.userId
+      (this.record.ownerId === this.userId ||
+        (this.record.ownerId === null && this.claiming === this.userId))
     )
   }
 
@@ -753,18 +763,52 @@ export class DraftSession {
     this.onChange()
   }
 
-  /** The writer chose to save this device's draft to their account. */
-  async addToAccount(): Promise<void> {
-    if (!this.userId || !this.account) return
-    if (this.record.ownerId !== null && this.record.ownerId !== this.userId)
+  /** The writer chose to save this device's draft to their account.
+   * When `forAccount` is given (a kept press back from sign-in), `ownerId`
+   * stays `null` on this device until the account confirms the create for
+   * that exact account; resolves `true` once confirmed, `false` otherwise. */
+  addToAccount(): Promise<void>
+  addToAccount(options: { forAccount: string }): Promise<boolean>
+  async addToAccount(options?: {
+    forAccount: string
+  }): Promise<void | boolean> {
+    if (!options) {
+      if (!this.userId || !this.account) return
+      if (this.record.ownerId !== null && this.record.ownerId !== this.userId)
+        return
+      this.record.ownerId = this.userId
+      this.record.rev += 1
+      this.ownRev = this.record.rev
+      this.typedHere = true
+      await this.flushDevice()
+      this.onChange()
+      await this.push()
       return
-    this.record.ownerId = this.userId
-    this.record.rev += 1
-    this.ownRev = this.record.rev
-    this.typedHere = true
+    }
+    const { forAccount } = options
+    if (!this.userId || !this.account || forAccount !== this.userId)
+      return false
+    if (this.record.ownerId !== null) return this.record.ownerId === forAccount
+    if (this.closed || this.held || this.locked || this.gone || this.loading)
+      return false
+    if (this.record.rev === 0 && !this.record.serverId) return false
+    this.claiming = forAccount
+    this.accountSignedOut = false
+    this.wrongAccount = false
+    this.accountTrouble = null
+    this.failures = 0
+    this.stopped = false
+    this.retryIndex = 0
     await this.flushDevice()
     this.onChange()
     await this.push()
+    if (this.userId !== forAccount || this.record.ownerId !== forAccount) {
+      this.claiming = null
+      this.cancelAccountTimers()
+      this.onChange()
+      return false
+    }
+    return true
   }
 
   /** The writer chose to edit the part of the draft the editor can hold;
@@ -785,6 +829,8 @@ export class DraftSession {
 
   /** Sign-in or sign-out while the draft is open. */
   setAccount(userId: string | null, account: AccountPort | null) {
+    if (this.claiming !== null && (userId !== this.claiming || !account))
+      this.claiming = null
     this.userId = userId
     this.account = account
     // An account's draft opened signed out, with nothing of it here, was
@@ -802,6 +848,7 @@ export class DraftSession {
     }
     // A new sign-in: the account is asked again.
     this.accountSignedOut = false
+    this.wrongAccount = false
     if (!account) this.cancelAccountTimers()
     this.onChange()
     if (this.syncs) this.scheduleAccount(0)
@@ -1098,6 +1145,7 @@ export class DraftSession {
   retryNow() {
     // After a sign-in, a session the account said had ended is asked again.
     this.accountSignedOut = false
+    this.wrongAccount = false
     if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer)
     this.retryTimer = null
     this.retryIndex = 0
@@ -1217,6 +1265,8 @@ export class DraftSession {
         if (this.record.localId !== localId || this.pending) continue
         const account = this.account
         if (!account || !this.syncs || this.locked || this.gone) return
+        const claiming = this.record.ownerId === null ? this.claiming : null
+        const forAccount = this.record.ownerId ?? claiming ?? undefined
         let byRow!: (result: SaveResult) => void
         const viaRow = new Promise<SaveResult>((resolve) => (byRow = resolve))
         const sent = account.save({
@@ -1226,6 +1276,7 @@ export class DraftSession {
           clientId: serverId || !isLocalId(localId) ? null : localId,
           title: accountTitle(snap.title),
           content: snap.doc,
+          ...(forAccount !== undefined ? { forAccount } : {}),
         })
         const pending: Pending = {
           promise: Promise.race([sent, viaRow]),
@@ -1233,6 +1284,7 @@ export class DraftSession {
           fingerprint: fp,
           forLocalId: localId,
           create: serverId === null,
+          claiming,
           again,
           byRow,
           since: this.now(),
@@ -1254,6 +1306,12 @@ export class DraftSession {
       const outcome = await this.within(pending.promise)
       if (this.pending !== pending) continue
       if (outcome.kind === 'timeout') {
+        if (pending.claiming !== null && this.record.ownerId === null) {
+          this.claiming = null
+          this.pending = null
+          this.onChange()
+          return
+        }
         this.accountTrouble = 'offline'
         this.onChange()
         this.scheduleRetry()
@@ -1278,6 +1336,12 @@ export class DraftSession {
         const id = outcome.value.id
         if (!pending.again) this.sent.delete(pending.fingerprint)
         const sent = [...this.sent]
+        let claimedBy: string | null = null
+        if (this.record.ownerId === null && pending.claiming !== null) {
+          claimedBy = pending.claiming
+          this.record.ownerId = pending.claiming
+          if (this.claiming === pending.claiming) this.claiming = null
+        }
         this.record.serverId = id
         this.record.baseUpdatedAt = null
         this.record.sentFingerprints = sent
@@ -1285,7 +1349,7 @@ export class DraftSession {
         const mine = this.snapshot()
         const sending = { rev: pending.rev, words: pending.fingerprint }
         await this.store.update(this.record.localId, (r) =>
-          createdIn(r, mine, sending, id, sent)
+          createdIn(r, mine, sending, id, sent, claimedBy)
         )
         this.onChange()
         continue
@@ -1294,7 +1358,8 @@ export class DraftSession {
         pending.rev,
         pending.fingerprint,
         outcome.value.updatedAt,
-        outcome.value.id
+        outcome.value.id,
+        pending.claiming
       )
     }
   }
@@ -1395,27 +1460,35 @@ export class DraftSession {
     rev: number,
     fp: string,
     updatedAt: number,
-    id: string
+    id: string,
+    claimedBy: string | null = null
   ) {
     this.heard = true
     this.sent.clear()
+    let claimOwner: string | null = null
+    if (this.record.ownerId === null && claimedBy !== null) {
+      claimOwner = claimedBy
+      this.record.ownerId = claimedBy
+      if (this.claiming === claimedBy) this.claiming = null
+    }
     this.record.serverId = id
     this.record.syncedRev = Math.max(this.record.syncedRev ?? 0, rev)
     this.record.baseFingerprint = fp
     this.record.baseUpdatedAt = updatedAt
     this.record.sentFingerprints = []
-    await this.saved({ rev, words: fp }, { id, updatedAt })
+    await this.saved({ rev, words: fp }, { id, updatedAt }, claimOwner)
     this.onChange()
   }
 
   /** The account holds `version` of this draft: told to the record here. */
   private async saved(
     version: Version,
-    row: { id: string; updatedAt: number }
+    row: { id: string; updatedAt: number },
+    claimOwner: string | null = null
   ): Promise<void> {
     const mine = this.snapshot()
     await this.store.update(this.record.localId, (r) =>
-      savedIn(r, mine, version, row)
+      savedIn(r, mine, version, row, claimOwner)
     )
   }
 
@@ -1469,6 +1542,17 @@ export class DraftSession {
   }
 
   private async refused(error: unknown, pending: Pending) {
+    if (pending.claiming !== null && this.record.ownerId === null)
+      this.claiming = null
+    if (error instanceof WrongAccountError) {
+      // Another account is signed in now: stop, keep the words on this
+      // device, no retry loop.
+      this.wrongAccount = true
+      if (this.record.ownerId !== null) this.accountSignedOut = true
+      this.cancelAccountTimers()
+      this.onChange()
+      return
+    }
     if (error instanceof DraftChangedError) {
       await this.changedElsewhere(pending)
       return
@@ -1510,7 +1594,8 @@ export class DraftSession {
     }
     this.accountTrouble = 'failed'
     this.failures++
-    if (this.failures >= MAX_FAILURES) this.stopped = true
+    if (this.failures >= MAX_FAILURES || this.record.ownerId === null)
+      this.stopped = true
     else this.scheduleRetry()
     this.onChange()
   }
@@ -2179,10 +2264,13 @@ export class DraftSession {
         }
         await this.writeCaret()
         // Once more after closing: the words typed while a save was on
-        // its way go once it is answered.
+        // its way go once it is answered. An unconfirmed claim does not start
+        // anew after closing.
+        this.claiming = null
         this.finalPush = true
         if (this.syncs && !this.held) void this.push()
       } finally {
+        this.claiming = null
         this.closed = true
         if (this.deviceTimer !== null)
           this.timers.clearTimeout(this.deviceTimer)

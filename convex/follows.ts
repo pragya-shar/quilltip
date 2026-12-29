@@ -6,6 +6,7 @@
  */
 import { ConvexError, v } from 'convex/values'
 import { getAuthUserId } from './lib/liveSession'
+import { forAccountArg, requireForAccount } from './lib/forAccount'
 import type { Id } from './_generated/dataModel'
 import { mutation, query, type QueryCtx } from './_generated/server'
 
@@ -31,11 +32,16 @@ function followOf(ctx: QueryCtx, readerId: Id<'users'>, writerId: Id<'users'>) {
  * themselves, nor more than FOLLOW_LIMIT writers.
  */
 export const set = mutation({
-  args: { writerId: v.id('users'), on: v.boolean() },
+  args: {
+    writerId: v.id('users'),
+    on: v.boolean(),
+    forAccount: forAccountArg,
+  },
   returns: v.object({ following: v.boolean() }),
   handler: async (ctx, args) => {
     const readerId = await getAuthUserId(ctx)
     if (!readerId) refuse('NOT_SIGNED_IN', 'Sign in to follow a writer.')
+    requireForAccount(readerId, args.forAccount)
     if (args.writerId === readerId)
       refuse('FOLLOW_SELF', 'You cannot follow yourself.')
     const existing = await followOf(ctx, readerId, args.writerId)

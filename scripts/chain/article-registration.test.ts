@@ -376,6 +376,7 @@ describe('an article published before its writer confirmed an address', () => {
       shown: { cover: null, tags: [] },
       id: s.articleId,
       baseUpdatedAt: base,
+      forAccount: s.authorId,
     })
     return s
   }

@@ -205,12 +205,13 @@ test('an article published again with its cover shows the copy; without it, the 
     const w = await setup()
     await w.store()
     await hide(w)
-    const { updatedAt } = (await w.row())!
+    const { updatedAt, authorId } = (await w.row())!
     await w.me.mutation(api.write.publish, {
       id: w.articleId,
       baseUpdatedAt: updatedAt,
       shown: { cover: COVER, tags: [] },
       removeCover,
+      forAccount: authorId,
     })
     const after = await w.shown()
     if (removeCover) {

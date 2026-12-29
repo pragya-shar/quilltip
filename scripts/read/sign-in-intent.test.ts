@@ -62,18 +62,18 @@ describe('the sign-in intent contract', () => {
       intent: TIP,
     })
     // Not taken back until the sign-in that follows has marked it.
-    expect(takeIntent('tip', '/tomas/ledger', 2_000)).toBeNull()
-    markIntentSignedIn(1_500)
-    expect(takeIntent('keep', '/tomas/ledger', 2_000)).toBeNull()
-    expect(takeIntent('tip', '/tomas/other', 2_000)).toBeNull()
+    expect(takeIntent('tip', '/tomas/ledger', 'u1', 2_000)).toBeNull()
+    markIntentSignedIn('u1', 1_500)
+    expect(takeIntent('keep', '/tomas/ledger', 'u1', 2_000)).toBeNull()
+    expect(takeIntent('tip', '/tomas/other', 'u1', 2_000)).toBeNull()
     // The page, whatever the query.
-    expect(takeIntent('tip', '/tomas/ledger?run=1', 2_000)).toEqual(TIP)
-    expect(takeIntent('tip', '/tomas/ledger', 2_000)).toBeNull()
+    expect(takeIntent('tip', '/tomas/ledger?run=1', 'u1', 2_000)).toEqual(TIP)
+    expect(takeIntent('tip', '/tomas/ledger', 'u1', 2_000)).toBeNull()
   })
 
   it('drops an expired intent', () => {
     saveIntent(TIP, 0)
-    expect(takeIntent('tip', TIP.path, INTENT_TTL_MS + 1)).toBeNull()
+    expect(takeIntent('tip', TIP.path, 'u1', INTENT_TTL_MS + 1)).toBeNull()
   })
 
   it('keeps a resumed amount within the ceiling, never raised', () => {

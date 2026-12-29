@@ -21,6 +21,8 @@ export type SaveRequest = {
   clientId: string | null
   title: string
   content: JSONContent
+  /** When set, the account refuses the save unless this account is signed in. */
+  forAccount?: string
 }
 
 /** The draft's id and the account's `updatedAt` after the save (the base
@@ -68,6 +70,13 @@ export class DraftRefusedError extends Error {
 export class SignedOutError extends Error {
   constructor() {
     super('The account says no one is signed in')
+  }
+}
+/** The account says another account is signed in now: nothing was saved,
+ * and sending again cannot work until the right account is back. */
+export class WrongAccountError extends Error {
+  constructor() {
+    super('The browser is signed in to another account')
   }
 }
 /** The account refused the request itself (`base-required`,

@@ -22,7 +22,10 @@ const go = (path: string) => {
   at.pathname = path
   window.history.replaceState(null, '', path)
 }
-vi.mock('convex/react', () => ({ useConvexAuth: () => auth }))
+vi.mock('convex/react', () => ({
+  useConvexAuth: () => auth,
+  useConvex: () => ({ bound: auth.isAuthenticated ? 'u1' : null }),
+}))
 vi.mock('next/navigation', () => ({ usePathname: () => at.pathname }))
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -66,7 +69,7 @@ describe('a resumed intent', () => {
     expect(before.seen.at(-1)).toBeNull()
     await act(async () => before.root.unmount())
     // Signed in, on the same page: the intent, once.
-    markIntentSignedIn()
+    markIntentSignedIn('u1')
     auth.isAuthenticated = true
     const after = await mount()
     expect(after.seen.at(-1)).toEqual(intent)
@@ -78,7 +81,7 @@ describe('a resumed intent', () => {
 
   it('does nothing on another page, and leaves the intent there', async () => {
     saveIntent(intent)
-    markIntentSignedIn()
+    markIntentSignedIn('u1')
     auth.isAuthenticated = true
     go('/shelf')
     const other = await mount()
@@ -131,7 +134,7 @@ describe('a page that renames its own address in place', () => {
     })!
     expect(store.saveIntent(kept)).toBe(true)
     // The create form's own success, in this page.
-    store.markIntentSignedIn(undefined, { created: true })
+    store.markIntentSignedIn('u1', undefined, { created: true })
     auth.isAuthenticated = true
     const seen: unknown[] = []
     function Page() {
@@ -140,7 +143,7 @@ describe('a page that renames its own address in place', () => {
     }
     const root = createRoot(document.createElement('div'))
     await act(async () => root.render(h(Page)))
-    expect(seen.at(-1)).toEqual({ intent: kept, created: true })
+    expect(seen.at(-1)).toEqual({ intent: kept, created: true, account: 'u1' })
     await act(async () => root.unmount())
   })
   it('the plain hook takes the intent saved at the address, whatever the router says', async () => {
@@ -149,7 +152,7 @@ describe('a page that renames its own address in place', () => {
     at.pathname = '/theo/an-earlier-address'
     window.history.replaceState(null, '', page)
     expect(saveIntent(intent)).toBe(true)
-    markIntentSignedIn()
+    markIntentSignedIn('u1')
     auth.isAuthenticated = true
     const { seen, root } = await mount()
     expect(seen.at(-1)).toEqual(intent)

@@ -6,7 +6,10 @@ import { createRoot } from 'react-dom/client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const auth = vi.hoisted(() => ({ isAuthenticated: false, isLoading: false }))
-vi.mock('convex/react', () => ({ useConvexAuth: () => auth }))
+vi.mock('convex/react', () => ({
+  useConvexAuth: () => auth,
+  useConvex: () => ({ bound: auth.isAuthenticated ? 'u1' : null }),
+}))
 // What the router says the path is; the address itself is the window's.
 const at = vi.hoisted(() => ({ pathname: '/tomas/ledger' }))
 vi.mock('next/navigation', () => ({
@@ -84,7 +87,7 @@ describe('a page that renames its own address in place', () => {
     window.history.replaceState(null, '', '/tomas/ledger')
     auth.isAuthenticated = false
     expect(kept()).toBe(true)
-    markIntentSignedIn()
+    markIntentSignedIn('u1')
     auth.isAuthenticated = true
     const root = createRoot(document.createElement('div'))
     act(() => root.render(createElement(Taker)))
@@ -104,7 +107,7 @@ describe("an article opened at a shared line's address", () => {
     window.history.replaceState(null, '', '/p/qudmvvz9')
     auth.isAuthenticated = false
     expect(kept()).toBe(true)
-    markIntentSignedIn()
+    markIntentSignedIn('u1')
     auth.isAuthenticated = true
     // By the address alone it is another page's, and stays.
     const byAddress = createRoot(document.createElement('div'))

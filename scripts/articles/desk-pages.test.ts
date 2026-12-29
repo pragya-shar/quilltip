@@ -7,6 +7,7 @@
  * rows never appear; each published row carries its tips state; a page
  * reads only small rows; and the backfill run twice changes nothing.
  */
+import { getFunctionName } from 'convex/server'
 import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { getDocumentSize } from 'convex/values'
@@ -80,11 +81,30 @@ async function setup() {
       })
     return { writer: await user('ines'), other: await user('omar') }
   })
+  const wrap = (userId: Id<'users'>) => {
+    const client = testReader(t, userId)
+    const mutate = client.mutation as (
+      fn: unknown,
+      args: unknown
+    ) => Promise<unknown>
+    return {
+      ...client,
+      mutation: ((fn: unknown, args: Record<string, unknown>) => {
+        const name = getFunctionName(fn as never)
+        return mutate(
+          fn,
+          name === 'write:saveDraft' || name === 'write:publish'
+            ? { forAccount: userId, ...args }
+            : args
+        )
+      }) as typeof client.mutation,
+    }
+  }
   return {
     t,
     ids,
-    writer: testReader(t, ids.writer),
-    other: testReader(t, ids.other),
+    writer: wrap(ids.writer),
+    other: wrap(ids.other),
   }
 }
 type World = Awaited<ReturnType<typeof setup>>

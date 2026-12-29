@@ -31,7 +31,7 @@ export function PasskeyChoice({
 }: {
   /** Above the email form as the primary button; else quiet, under it. */
   lead: boolean
-  onSignedIn: () => void
+  onSignedIn: (account: string | null) => void
   /** Called with null when a new try starts, to clear an earlier notice. */
   onFailure: (failure: AuthFailure | null) => void
   hidden?: boolean
@@ -88,7 +88,7 @@ export function PasskeyChoice({
     if (!started) return
     onFailure(null)
     void started.then((result) => {
-      if (result.ok) onSignedIn()
+      if (result.ok) onSignedIn(result.signedInAccount ?? null)
       else if (result.instant) setUnused(true)
       else
         onFailure(

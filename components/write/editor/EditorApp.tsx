@@ -271,9 +271,11 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   }, [])
 
   /** Publish: signed out, sign in first (the draft waits here); signed in,
-   * the draft goes to the account and the sheet opens. */
+   * the draft goes to the account and the sheet opens. When `forAccount` is
+   * set (a kept press back from sign-in), an unowned draft waits for the
+   * account's confirmation before taking an owner or opening the sheet. */
   const openPublish = useCallback(
-    async (kept?: { name: string; handle: string }) => {
+    async (kept?: { name: string; handle: string }, forAccount?: string) => {
       if (!session) return
       // The line chosen in Read it, looked up now: typing may not have
       // paused.
@@ -285,6 +287,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
           !hasSentence(session.editorDoc, shareLine))
       checkShareLine()
       if (!auth.userId) {
+        if (forAccount !== undefined) return
         // Signed out, the sheet asks for the name and link first; its
         // Publish signs the writer up, keeping the press, the name and the
         // link until it is back on this page (lib/auth/intent.ts), and the
@@ -321,12 +324,23 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         })
         return
       }
-      if (session.record.ownerId === null) await session.addToAccount()
+      if (forAccount !== undefined) {
+        if (forAccount !== auth.userId) return
+        if (session.record.ownerId === null) {
+          const claimed = await session.addToAccount({ forAccount })
+          if (!claimed) return
+        } else if (session.record.ownerId !== forAccount) {
+          return
+        }
+      } else if (session.record.ownerId === null) {
+        await session.addToAccount()
+      }
       void session.saveNow()
       sheetStack.open('write-publish', {
         session,
         shareLineLost: lost,
         ...(kept ? { kept } : {}),
+        ...(forAccount !== undefined ? { forAccount } : {}),
       })
     },
     [auth.userId, router, session, shareLineLost, shareLine, checkShareLine]
@@ -340,13 +354,14 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const resumed = resumedWithOrigin?.intent ?? null
   const reopened = useRef<string | null>(null)
   useEffect(() => {
-    if (!resumed || !session || session.loading) return
+    if (!resumed || !resumedWithOrigin || !session || session.loading) return
     if (auth.loading || !auth.userId) return
+    if (resumedWithOrigin.account !== auth.userId) return
     const ids = [session.localId, session.serverId]
     if (!ids.includes(resumed.draftId)) return
     if (reopened.current === resumed.draftId) return
     reopened.current = resumed.draftId
-    void openPublish(keptFields(resumedWithOrigin))
+    void openPublish(keptFields(resumedWithOrigin), resumedWithOrigin.account)
   }, [
     resumed,
     resumedWithOrigin,

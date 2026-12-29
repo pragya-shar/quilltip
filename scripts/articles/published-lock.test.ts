@@ -139,6 +139,7 @@ test('readers can still highlight a published article', async () => {
     endOffset: 13,
     startContainerPath: 'text.0',
     endContainerPath: 'text.13',
+    forAccount: ids.reader,
   })
   expect(highlight).toBeTruthy()
 })

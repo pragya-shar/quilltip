@@ -254,6 +254,9 @@ export function useMutation(ref: FunctionReference<'mutation'>) {
 }
 
 const client = {
+  get bound() {
+    return fixtureUser()
+  },
   // As the real client: a query this page already follows answers with the
   // value it holds (which may be a moment behind the account), not a fresh
   // read.

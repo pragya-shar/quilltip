@@ -17,6 +17,7 @@ export type PassageMutations<Id> = {
     endContainerPath: string
     note?: string
     isPublic?: boolean
+    forAccount?: string
   }): Promise<Id>
   remove(args: { id: Id }): Promise<unknown>
   restore(args: { id: Id }): Promise<unknown>
@@ -58,12 +59,16 @@ export function passageActions<Id>(
   }
   /** Runs a change; a failure is said once. A mutation may answer null. */
   const attempt = async <T>(
-    change: () => Promise<T>
+    change: () => Promise<T>,
+    quietOnWrongAccount = false
   ): Promise<{ ok: true; value: T } | { ok: false }> => {
     try {
       return { ok: true, value: await change() }
-    } catch {
-      notify({ title: PASSAGE_COPY.failed, tone: 'failure' })
+    } catch (error) {
+      const code = (error as { data?: { code?: unknown } } | null)?.data?.code
+      if (!(quietOnWrongAccount && code === 'WRONG_ACCOUNT')) {
+        notify({ title: PASSAGE_COPY.failed, tone: 'failure' })
+      }
       return { ok: false }
     }
   }
@@ -85,18 +90,28 @@ export function passageActions<Id>(
 
   return {
     /** Keeps a line as a private highlight. Returns its id, or null. */
-    keep: async (articleId: string, passage: Passage, note?: string) => {
-      const result = await attempt(() =>
-        m.create({
-          articleId,
-          text: passage.text,
-          startOffset: passage.startOffset,
-          endOffset: passage.endOffset,
-          startContainerPath: passage.startContainerPath,
-          endContainerPath: passage.endContainerPath,
-          note,
-          isPublic: false,
-        })
+    keep: async (
+      articleId: string,
+      passage: Passage,
+      note?: string,
+      options?: { forAccount?: string; quietOnWrongAccount?: boolean }
+    ) => {
+      const result = await attempt(
+        () =>
+          m.create({
+            articleId,
+            text: passage.text,
+            startOffset: passage.startOffset,
+            endOffset: passage.endOffset,
+            startContainerPath: passage.startContainerPath,
+            endContainerPath: passage.endContainerPath,
+            note,
+            isPublic: false,
+            ...(options?.forAccount !== undefined
+              ? { forAccount: options.forAccount }
+              : {}),
+          }),
+        options?.quietOnWrongAccount === true
       )
       if (!result.ok) return null
       succeeded({ title: PASSAGE_COPY.kept, tone: 'done' })

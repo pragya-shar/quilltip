@@ -14,7 +14,7 @@ import type { ToastInput } from '@/system/toast'
 
 const seen = vi.hoisted(() => ({
   engine: null as null | {
-    onKeep: (line: unknown) => void
+    onKeep: (line: unknown, forAccount: string) => void
     onPassage: (line: unknown) => void
     kept: unknown[]
   },
@@ -35,7 +35,13 @@ const loads = vi.hoisted(() => ({
 }))
 // Keep's mutations, as the part sets them up.
 const mutations = vi.hoisted(() => ({
-  keep: vi.fn<(articleId: string, line: unknown) => Promise<string | null>>(),
+  keep: vi.fn<
+    (
+      articleId: string,
+      line: unknown,
+      options?: unknown
+    ) => Promise<string | null>
+  >(),
   remove: vi.fn<(id: string) => Promise<boolean>>(),
 }))
 const toast = vi.hoisted(() => ({
@@ -323,18 +329,21 @@ describe("a chosen line's Keep and Share in the island", () => {
   it('a keep resumed after sign-in waits through a failed load, and Try again keeps its line, once', async () => {
     fakeTimers()
     act(() => seen.engine!.onPassage(LINE))
-    act(() => seen.engine!.onKeep(LINE))
+    act(() => seen.engine!.onKeep(LINE, 'u1'))
     await failDrawn()
     expect(failures()).toHaveLength(1)
     // Still waiting for its line: nothing kept, nothing dropped.
-    expect(seen.bar!.keep.resumed).toEqual(LINE)
+    expect(seen.bar!.keep.resumed).toEqual({ line: LINE, forAccount: 'u1' })
     expect(mutations.keep).not.toHaveBeenCalled()
     await act(async () => failures()[0]![0].action!.onAction())
     vi.useRealTimers()
     const answer = heldKeep()
     await letLoads()
     expect(mutations.keep).toHaveBeenCalledTimes(1)
-    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE, {
+      forAccount: 'u1',
+      quietOnWrongAccount: true,
+    })
     expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
     expect(seen.bar!.keep.resumed).toBeNull()
     await answer('h1')
@@ -345,7 +354,7 @@ describe("a chosen line's Keep and Share in the island", () => {
 
   it('a keep resumed for a line the reader left for another waits, lands nowhere else, and is kept once when its line is chosen again', async () => {
     act(() => seen.engine!.onPassage(LINE))
-    act(() => seen.engine!.onKeep(LINE))
+    act(() => seen.engine!.onKeep(LINE, 'u1'))
     // Let go and another line chosen before the code comes.
     act(() => seen.engine!.onPassage(null))
     act(() => seen.engine!.onPassage(OTHER))
@@ -353,11 +362,14 @@ describe("a chosen line's Keep and Share in the island", () => {
     expect(keepButton()!.getAttribute('aria-busy')).toBeNull()
     expect(keepButton()!.getAttribute('aria-pressed')).toBe('false')
     expect(mutations.keep).not.toHaveBeenCalled()
-    expect(seen.bar!.keep.resumed).toEqual(LINE)
+    expect(seen.bar!.keep.resumed).toEqual({ line: LINE, forAccount: 'u1' })
     // Back on its line: the keep the reader asked for, once.
     act(() => seen.engine!.onPassage(LINE))
     expect(mutations.keep).toHaveBeenCalledTimes(1)
-    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE, {
+      forAccount: 'u1',
+      quietOnWrongAccount: true,
+    })
     expect(seen.bar!.keep.resumed).toBeNull()
     act(() => seen.engine!.onPassage(OTHER))
     act(() => seen.engine!.onPassage({ ...LINE }))
@@ -369,12 +381,15 @@ describe("a chosen line's Keep and Share in the island", () => {
     act(() => seen.engine!.onPassage(OTHER))
     // The engine resumes the keep for its line while the bar still draws
     // the other line, and tells the island the new line next.
-    act(() => seen.engine!.onKeep(LINE))
+    act(() => seen.engine!.onKeep(LINE, 'u1'))
     expect(mutations.keep).not.toHaveBeenCalled()
     expect(keepButton()!.getAttribute('aria-busy')).toBeNull()
     act(() => seen.engine!.onPassage(LINE))
     expect(mutations.keep).toHaveBeenCalledTimes(1)
-    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE, {
+      forAccount: 'u1',
+      quietOnWrongAccount: true,
+    })
     expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
   })
 
@@ -389,12 +404,15 @@ describe("a chosen line's Keep and Share in the island", () => {
       mutations.keep.mock.calls.filter(([, at]) => at === LINE)
     await partHere()
     act(() => seen.engine!.onPassage(OTHER))
-    act(() => seen.engine!.onKeep(LINE))
+    act(() => seen.engine!.onKeep(LINE, 'u1'))
     // The reader keeps the other line, then chooses the resumed keep's
     // line before that save answers: the resumed keep waits for it.
     await press()
     expect(mutations.keep).toHaveBeenCalledTimes(1)
-    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, OTHER)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, OTHER, {
+      forAccount: undefined,
+      quietOnWrongAccount: false,
+    })
     act(() => seen.engine!.onPassage(LINE))
     expect(keptLine()).toHaveLength(0)
     expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
@@ -430,24 +448,30 @@ describe("a chosen line's Keep and Share in the island", () => {
     // A tip held for a line: the bar's target stays that line.
     act(() => seen.bar!.onHoldLine!(HELD))
     expect(keepButton()).not.toBeNull()
-    act(() => seen.engine!.onKeep(LINE))
+    act(() => seen.engine!.onKeep(LINE, 'u1'))
     expect(mutations.keep).not.toHaveBeenCalled()
     // The hold lifts and the engine's line reaches the island.
     act(() => seen.bar!.onHoldLine!(null))
     act(() => seen.engine!.onPassage(LINE))
     expect(mutations.keep).toHaveBeenCalledTimes(1)
-    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE, {
+      forAccount: 'u1',
+      quietOnWrongAccount: true,
+    })
   })
 
   it('a keep resumed after sign-in is carried out once for its line, through a redraw and a part drawn anew', async () => {
     const answer = heldKeep()
     await partHere()
-    act(() => seen.engine!.onKeep(LINE))
+    act(() => seen.engine!.onKeep(LINE, 'u1'))
     expect(mutations.keep).not.toHaveBeenCalled()
     // Drawn for its line: kept once, Saving shows, the waiting keep taken.
     act(() => seen.engine!.onPassage(LINE))
     expect(mutations.keep).toHaveBeenCalledTimes(1)
-    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE, {
+      forAccount: 'u1',
+      quietOnWrongAccount: true,
+    })
     expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
     expect(seen.bar!.keep.resumed).toBeNull()
     // A redraw, then the line let go and chosen again (the part drawn
@@ -470,7 +494,10 @@ describe("a chosen line's Keep and Share in the island", () => {
     expect(keepButton()!.getAttribute('aria-pressed')).toBe('false')
     await press()
     expect(mutations.keep).toHaveBeenCalledTimes(1)
-    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE)
+    expect(mutations.keep).toHaveBeenCalledWith(ARTICLE_ID, LINE, {
+      forAccount: undefined,
+      quietOnWrongAccount: false,
+    })
     expect(keepButton()!.getAttribute('aria-busy')).toBe('true')
     // A press while saving waits.
     await press()

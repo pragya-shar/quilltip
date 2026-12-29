@@ -36,7 +36,7 @@ import {
 } from '@/lib/auth/storageProbe'
 import { handOverIntent, markIntentSignedIn } from '@/lib/auth/intentStore'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
-import { isTokenKey, tokenPair } from '@/lib/payments/store'
+import { isTokenKey, tokenKey, tokenPair } from '@/lib/payments/store'
 import {
   PASSWORD_RULES_ATTRIBUTE,
   passwordRuleMessage,
@@ -163,8 +163,11 @@ export function SignInForm({
   // A passkey sign-in on its way: the email form and the mode switch wait
   // for it, as the passkey waits for them.
   const [passkeyPending, setPasskeyPending] = useState(false)
+  // Stays true across a create -> EMAIL_IN_USE -> sign-in fallback so the
+  // cross-tab session listener never drops between the two submits.
+  const [emailFlowActive, setEmailFlowActive] = useState(false)
   const [emailSubmit, setEmailSubmit] = useState(0)
-  const pending = emailPending || passkeyPending
+  const pending = emailPending || passkeyPending || emailFlowActive
   const passkeyChoice =
     mode === 'sign-in' ? (
       <PasskeyChoice
@@ -172,16 +175,17 @@ export function SignInForm({
         hidden={waiting}
         // While an email sign-in or create is on its way, no other sign-in
         // may start: its account would get what this one was for.
-        blocked={emailPending}
+        blocked={emailPending || emailFlowActive}
         clearNote={emailSubmit}
         onPending={setPasskeyPending}
-        onSignedIn={() => {
+        onSignedIn={(account) => {
           if (interrupted.current) return
           setPasswordAttempt(false)
-          // The intent kept in this tab is this sign-in's, as for a password.
-          markIntentSignedIn()
+          // The intent kept in this tab is this sign-in's, bound to the
+          // authoritative account returned by auth:signIn.
+          markIntentSignedIn(account)
           setFormError(null)
-          noteSignedIn()
+          noteSignedIn(account)
           setWaiting(true)
         }}
         onFailure={(failure) => setFormError(failure?.message ?? null)}
@@ -198,12 +202,12 @@ export function SignInForm({
   // moment before it leaves; the form never comes back idle).
   const [handedOver, setHandedOver] = useState(false)
   const done = useRef(onSignedIn)
-  // The user this form's own sign-in signed in, read when it finished: the
-  // after-sign-in steps act for that user, never for one another tab
-  // signs in before they run.
+  // The user this form's own sign-in signed in, taken strictly from that
+  // auth:signIn answer: the after-sign-in steps act for that user, never for
+  // one another tab signs in before they run (and do nothing when null).
   const signedInAs = useRef<string | null>(null)
-  const noteSignedIn = () => {
-    signedInAs.current = signedInUserNow()
+  const noteSignedIn = (account: string | null) => {
+    signedInAs.current = account
   }
   useEffect(() => {
     done.current = onSignedIn
@@ -246,7 +250,7 @@ export function SignInForm({
     }
   }, [open])
   useEffect(() => {
-    if (!open || !emailPending) return
+    if (!open || !pending) return
     const changed = (event: StorageEvent) => {
       if (!isTokenKey(event.key)) return
       interrupted.current = true
@@ -258,15 +262,16 @@ export function SignInForm({
     }
     window.addEventListener('storage', changed)
     return () => window.removeEventListener('storage', changed)
-  }, [open, emailPending])
+  }, [open, pending])
   // Another tab signs out, or signs another account in, while this sign-in
   // is confirmed or its steps run: said at once, never after the wait.
   useEffect(() => {
     if (!open || !waiting || handedOver) return
     const check = () => {
       const was = signedInAs.current
+      if (!was || !tokenKey()) return
       const now = signedInUserNow()
-      if (!was || now === was) return
+      if (now === was) return
       signInSession.settle()
       setWaiting(false)
       setFormError(now ? ANOTHER_ACCOUNT_HERE : SIGNED_OUT_ELSEWHERE)
@@ -320,63 +325,70 @@ export function SignInForm({
       return
     }
     setPasswordAttempt(true)
-    const result = await submit(mode, values)
-    if (!result || interrupted.current) return
-    if (result.ok) {
-      // The intent kept in this tab is this sign-in's; a create's success
-      // says this call made the account. The fallback below and a passkey
-      // sign-in never do: the account was already there.
-      markIntentSignedIn(undefined, { created: mode === 'create' })
-      noteSignedIn()
-      setWaiting(true)
-      return
-    }
-    if (result.failure.code === 'lost-reply')
-      return uncertain(result.failure.message)
-    if (result.failure.code === 'fresh-sign-in') {
-      if (password.current) password.current.value = ''
-      setFormError(result.failure.message)
-      setFresh('blocked')
-      return
-    }
-    // Creating an account with an email that has one (EMAIL_IN_USE): the
-    // form signs in with the password typed, for a returning reader who did
-    // not switch. If that does not sign in, the form becomes the sign-in
-    // form with the email kept, and says why.
-    if (result.failure.code === 'email-in-use') {
-      setMode('sign-in')
-      onModeChange?.('sign-in')
-      const again = await submit('sign-in', values)
-      if (!again || interrupted.current) return
-      if (again.ok) {
-        markIntentSignedIn()
-        noteSignedIn()
+    setEmailFlowActive(true)
+    try {
+      const result = await submit(mode, values)
+      if (!result || interrupted.current) return
+      if (result.ok) {
+        // The intent kept in this tab is this sign-in's; a create's success
+        // says this call made the account. The fallback below and a passkey
+        // sign-in never do: the account was already there.
+        markIntentSignedIn(result.account, undefined, {
+          created: mode === 'create',
+        })
+        noteSignedIn(result.account)
         setWaiting(true)
         return
       }
-      if (password.current) password.current.value = ''
-      if (again.failure.code === 'lost-reply')
-        return uncertain(again.failure.message)
-      if (again.failure.code === 'fresh-sign-in') {
-        setFormError(
-          'This page is out of date. Load sign-in again to continue.'
-        )
+      if (result.failure.code === 'lost-reply')
+        return uncertain(result.failure.message)
+      if (result.failure.code === 'fresh-sign-in') {
+        if (password.current) password.current.value = ''
+        setFormError(result.failure.message)
         setFresh('blocked')
         return
       }
-      // A sign-in that may not be tried now says so; otherwise the account
-      // exists and its password is what is asked for.
-      if (again.failure.field === 'password')
-        setErrors({ password: AUTH_MESSAGES.accountExists })
-      else setFormError(again.failure.message)
-      password.current?.focus()
-      return
+      // Creating an account with an email that has one (EMAIL_IN_USE): the
+      // form signs in with the password typed, for a returning reader who did
+      // not switch. If that does not sign in, the form becomes the sign-in
+      // form with the email kept, and says why.
+      if (result.failure.code === 'email-in-use') {
+        setMode('sign-in')
+        onModeChange?.('sign-in')
+        const again = await submit('sign-in', values)
+        if (!again || interrupted.current) return
+        if (again.ok) {
+          markIntentSignedIn(again.account)
+          noteSignedIn(again.account)
+          setWaiting(true)
+          return
+        }
+        if (password.current) password.current.value = ''
+        if (again.failure.code === 'lost-reply')
+          return uncertain(again.failure.message)
+        if (again.failure.code === 'fresh-sign-in') {
+          setFormError(
+            'This page is out of date. Load sign-in again to continue.'
+          )
+          setFresh('blocked')
+          return
+        }
+        // A sign-in that may not be tried now says so; otherwise the account
+        // exists and its password is what is asked for.
+        if (again.failure.field === 'password')
+          setErrors({ password: AUTH_MESSAGES.accountExists })
+        else setFormError(again.failure.message)
+        password.current?.focus()
+        return
+      }
+      const { field, message } = result.failure
+      if (field) {
+        setErrors({ [field]: message })
+        ;(field === 'email' ? email : password).current?.focus()
+      } else setFormError(message)
+    } finally {
+      setEmailFlowActive(false)
     }
-    const { field, message } = result.failure
-    if (field) {
-      setErrors({ [field]: message })
-      ;(field === 'email' ? email : password).current?.focus()
-    } else setFormError(message)
   }
 
   const switchMode = () => {

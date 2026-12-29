@@ -54,11 +54,12 @@ async function setup() {
 }
 
 test("a draft made with a device's id lists it, from the mutation that made it", async () => {
-  const { writer } = await setup()
+  const { ids, writer } = await setup()
   const made = await writer.mutation(api.write.saveDraft, {
     title: 'Morning crossing',
     content: doc('The ferry leaves at seven.'),
     clientId: CLIENT,
+    forAccount: ids.writer,
   })
   // The first read after the mutation: the row and its id together.
   const page = await writer.query(api.write.deskDrafts, PAGE)
@@ -68,10 +69,11 @@ test("a draft made with a device's id lists it, from the mutation that made it",
 })
 
 test('a draft made with no device id lists none', async () => {
-  const { writer } = await setup()
+  const { ids, writer } = await setup()
   await writer.mutation(api.write.saveDraft, {
     title: 'Morning crossing',
     content: doc('The ferry leaves at seven.'),
+    forAccount: ids.writer,
   })
   const page = await writer.query(api.write.deskDrafts, PAGE)
   expect(page.page).toHaveLength(1)
@@ -83,11 +85,13 @@ test("no other writer's device id ever comes back", async () => {
   const mine = await writer.mutation(api.write.saveDraft, {
     title: 'Mine',
     content: doc('My words.'),
+    forAccount: ids.writer,
   })
   await other.mutation(api.write.saveDraft, {
     title: 'Theirs',
     content: doc('Their words.'),
     clientId: OTHER_CLIENT,
+    forAccount: ids.other,
   })
   // A device id another writer holds for this writer's article.
   await t.run((ctx) =>
@@ -105,11 +109,12 @@ test("no other writer's device id ever comes back", async () => {
 })
 
 test('signed out: an empty page, with no ids', async () => {
-  const { t, writer } = await setup()
+  const { t, ids, writer } = await setup()
   await writer.mutation(api.write.saveDraft, {
     title: 'Morning crossing',
     content: doc('The ferry leaves at seven.'),
     clientId: CLIENT,
+    forAccount: ids.writer,
   })
   const page = await t.query(api.write.deskDrafts, PAGE)
   expect(page.page).toEqual([])

@@ -31,7 +31,12 @@ const follow = (
   reader: Id<'users'>,
   writerId: Id<'users'>,
   on = true
-) => as(w.t, reader).mutation(api.follows.set, { writerId, on })
+) =>
+  as(w.t, reader).mutation(api.follows.set, {
+    writerId,
+    on,
+    forAccount: reader,
+  })
 
 const state = (w: LoopWorld, reader: Id<'users'>, writerId: Id<'users'>) =>
   as(w.t, reader).query(api.follows.state, { writerId })

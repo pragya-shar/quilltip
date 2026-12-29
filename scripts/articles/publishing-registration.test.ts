@@ -308,11 +308,13 @@ describe('publishing.registrationState: an article published without an address'
           { type: 'paragraph', content: [{ type: 'text', text: 'Hello.' }] },
         ],
       },
+      forAccount: w.ids.writer,
     })
     await w.writer.mutation(api.write.publish, {
       shown: { cover: null, tags: [] },
       id: d.id,
       baseUpdatedAt: d.updatedAt,
+      forAccount: w.ids.writer,
     })
     const state = (who?: 'writer' | 'other') =>
       who

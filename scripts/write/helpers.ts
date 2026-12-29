@@ -15,6 +15,7 @@ import {
   DraftGoneError,
   DraftLockedError,
   DraftRefusedError,
+  WrongAccountError,
   type AccountPort,
   type AccountRow,
   type SaveRequest,
@@ -198,6 +199,11 @@ export class FakeAccount implements AccountPort {
   }
 
   private apply(request: SaveRequest): SaveResult {
+    if (
+      request.forAccount !== undefined &&
+      request.forAccount !== this.authorId
+    )
+      throw new WrongAccountError()
     if (request.title.length > 200) throw new DraftRefusedError('title')
     if (request.clientId !== null && !CLIENT_ID.test(request.clientId))
       throw new Error('invalid-client-id')

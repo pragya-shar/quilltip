@@ -33,8 +33,9 @@ export type PasskeyPublishHooks = {
   /** Keeps the press, the name and the link for the publish that follows.
    * Synchronous: it runs inside the tap, before the system sheet. */
   keep: (fields: { name: string; handle: string }) => void
-  /** The passkey made the account: the kept press follows (EditorApp). */
-  made: () => void
+  /** The passkey made the account: the kept press follows (EditorApp), bound
+   * to the authoritative account id returned by `auth:signIn`. */
+  made: (account: string | null) => void
   /** No account was made by this press: the kept press is dropped. */
   drop: () => void
 }
@@ -126,7 +127,7 @@ export function usePasskeyPublish(
         (result) => {
           if (result.ok) {
             setMade(true)
-            hooks.made()
+            hooks.made(result.signedInAccount ?? null)
             return
           }
           hooks.drop()

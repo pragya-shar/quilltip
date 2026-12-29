@@ -42,8 +42,12 @@ export function usePassageActions({ quiet = false }: { quiet?: boolean } = {}) {
         }
       )
     return {
-      keep: async (articleId: string, passage: Passage) =>
-        (await actions())?.keep(articleId, passage) ?? null,
+      keep: async (
+        articleId: string,
+        passage: Passage,
+        options?: { forAccount?: string; quietOnWrongAccount?: boolean }
+      ) =>
+        (await actions())?.keep(articleId, passage, undefined, options) ?? null,
       remove: async (id: Id<'highlights'>) =>
         (await actions())?.remove(id) ?? false,
     }

@@ -14,7 +14,10 @@ vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
 vi.mock('@/components/read/dockReceipt.css', () => ({}))
 vi.mock('@/components/payments/supporter.css', () => ({}))
-vi.mock('convex/react', () => ({ useMutation: () => vi.fn() }))
+vi.mock('convex/react', () => ({
+  useMutation: () => vi.fn(),
+  useConvex: () => null,
+}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
