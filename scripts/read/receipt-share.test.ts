@@ -39,7 +39,15 @@ const receipt: Props = {
     writer: { id: null, name: 'Tomás Reyes', firstName: 'Tomás' },
     version: { contentVersion: 3 },
   },
-  line: { startOffset: 120, endOffset: 164, text: WORDS },
+  line: {
+    text: WORDS,
+    startOffset: 120,
+    endOffset: 164,
+    startContainerPath: 'text.120',
+    endContainerPath: 'text.164',
+    via: 'tap',
+    anchor: null,
+  },
 }
 
 let root: Root
