@@ -6,7 +6,7 @@
  * draws it, however long the wait was. Cancel is not held by it, a key's and
  * an assistive click pass, and the sheet's own holds stay.
  */
-import { act, createElement } from 'react'
+import { act, createElement, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useFreshAction } from '@/hooks/addMoney/useFreshAction'
@@ -61,6 +61,16 @@ function Sheet({ step, shown, leaving, figure }: Props) {
 }
 
 const AMOUNT = 'review|20'
+
+/** Presses the money button from a layout effect of the sheet's parent: in
+ * the commit that puts the sheet in the page, after the sheet's own layout
+ * effects and before any effect that runs later. No press can be earlier. */
+function PressAtOnce({ at, children }: { at: number; children: ReactNode }) {
+  useLayoutEffect(() => {
+    press(at)
+  }, [at])
+  return children
+}
 /** A wait with a Close that no guard knows, then the review's money button
  * in the same element. */
 function AfterClose({ step }: { step: 'checking' | 'review' }) {
@@ -338,6 +348,48 @@ describe('a money button that comes by itself', () => {
     const drawn = await review(90_000, 3_000)
     press(drawn, { by: 'assistive' })
     expect(sent).toBe(1)
+  })
+})
+
+describe('a sheet that opens straight into its review', () => {
+  const drawAndPress = (key: string, at: number) => {
+    clock = at
+    return act(() =>
+      root.render(
+        createElement(
+          PressAtOnce,
+          { key, at },
+          createElement(Sheet, { step: 'review', shown: AMOUNT })
+        )
+      )
+    )
+  }
+
+  it('holds a press made as the first review is put in the page, before any later effect', async () => {
+    pressBefore(210_000)
+    await drawAndPress('first', 213_000)
+    expect(sent).toBe(0)
+    frame(213_000)
+    press(213_000 + SETTLE_MS - 1)
+    expect(sent).toBe(0)
+    press(213_000 + SETTLE_MS)
+    expect(sent).toBe(1)
+  })
+
+  it('holds it again when the sheet is taken away and put back', async () => {
+    pressBefore(220_000)
+    await drawAndPress('first', 223_000)
+    frame(223_000)
+    press(223_000 + 420)
+    expect(sent).toBe(1)
+
+    await drawAndPress('second', 229_000)
+    expect(sent).toBe(1)
+    frame(229_000)
+    press(229_000 + SETTLE_MS - 1)
+    expect(sent).toBe(1)
+    press(229_000 + SETTLE_MS)
+    expect(sent).toBe(2)
   })
 })
 
