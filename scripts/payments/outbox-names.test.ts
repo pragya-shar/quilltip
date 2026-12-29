@@ -13,6 +13,7 @@ import {
   pressedOn,
   type OutboxEntry,
 } from '../../lib/payments/outbox'
+import { unansweredEntries } from '../../lib/payments/views'
 
 const NEW = 'quilltip-balance-tips'
 const OLD = 'quilltip-balance-outbox'
@@ -128,6 +129,13 @@ describe('a tip of this version', () => {
     expect(outbox.takeOver('gone')).toBe(false)
     expect(pressedOn(outbox.list('reader')[0]!, 'mark')).toBe(true)
   })
+
+  it('is not taken over in a browser that stores nothing: this page alone knows it', () => {
+    const outbox = createOutbox(null, () => NOW)
+    outbox.put(entry('new', { load: 'mark' }))
+    expect(outbox.takeOver('new')).toBe(false)
+    expect(pressedOn(outbox.list('reader')[0]!, 'mark')).toBe(true)
+  })
 })
 
 describe('a sign-out', () => {
@@ -192,4 +200,15 @@ describe('an entry as a page shows it', () => {
       idsOf(entry('now', { originId: 'first', pastIds: ['first', 'second'] }))
     ).toEqual(['first', 'second', 'now'])
   })
+
+  it.each(['first', 'second', 'now'])(
+    'counts as accepted, and holds no money back, once the session lists it under "%s"',
+    (accepted) => {
+      const tip = entry('now', { originId: 'first', pastIds: ['second'] })
+      const session = (recentRequestIds: string[]) =>
+        ({ recentRequestIds }) as never
+      expect(unansweredEntries([tip], session(['another']))).toEqual([tip])
+      expect(unansweredEntries([tip], session([accepted]))).toEqual([])
+    }
+  )
 })

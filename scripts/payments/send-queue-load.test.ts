@@ -137,16 +137,18 @@ async function send(at: Step | null, way: Way) {
   await queue.idle()
   const after = createOutbox().list('reader-user')[0]
   // The page runs on, and looks again for tips to send.
-  if (at && after) queue.enqueue(after)
+  const again = at && after ? queue.enqueue(after) : false
   await queue.idle()
   return {
     prepared: calls.prepare,
     submitted: calls.submit,
     accepted: server.accepted.size,
     signed: !!after?.submit,
+    noted: !!after?.signBase,
     said: reports.at(-1)?.status ?? null,
     refused: reports.some(({ status }) => status === 'failed'),
     interrupted,
+    again,
   }
 }
 
@@ -162,13 +164,19 @@ it('is sent when nothing comes between', async () => {
 const ALL: Way[] = ['put away', 'put away and back', 'taken over']
 for (const way of ALL)
   describe(`the page is ${way}`, () => {
-    it.each<[Step, { prepared: number; signed: boolean }]>([
-      ['before its turn', { prepared: 0, signed: false }],
-      ['the prepare is on its way', { prepared: 1, signed: false }],
-      ['about to note what it signs on', { prepared: 1, signed: false }],
-      ['noted what it signs on', { prepared: 1, signed: false }],
-      ['about to save the voucher', { prepared: 1, signed: true }],
-      ['saved the voucher', { prepared: 1, signed: true }],
+    it.each<[Step, { prepared: number; signed: boolean; noted: boolean }]>([
+      ['before its turn', { prepared: 0, signed: false, noted: false }],
+      [
+        'the prepare is on its way',
+        { prepared: 1, signed: false, noted: false },
+      ],
+      [
+        'about to note what it signs on',
+        { prepared: 1, signed: false, noted: true },
+      ],
+      ['noted what it signs on', { prepared: 1, signed: false, noted: true }],
+      ['about to save the voucher', { prepared: 1, signed: true, noted: true }],
+      ['saved the voucher', { prepared: 1, signed: true, noted: true }],
     ])('%s: nothing leaves it, and it calls no end', async (step, expected) => {
       const got = await send(step, way)
       expect(got).toMatchObject({
@@ -176,6 +184,8 @@ for (const way of ALL)
         submitted: 0,
         accepted: 0,
         refused: false,
+        // Looking again, the page does not take it up.
+        again: false,
         ...expected,
       })
       expect([null, 'sending', 'checking']).toContain(got.said)
