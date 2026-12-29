@@ -1441,6 +1441,329 @@ test.describe('the account and the session', () => {
     })
 })
 
+/**
+ * A draft that a signed-in writer wrote on this browser and that is in no
+ * account. This version makes none: the case turns a draft written signed
+ * out into Kim's own, as a later version keeps it.
+ */
+test.describe('a writer’s own draft, in no account', () => {
+  const WORDS = 'Written here by Kim.'
+  const PLACE = 'Not in your account yet'
+  const SENTENCE =
+    'Not in your account yet. Quilltip shows it here only when you are signed in.'
+  const add = (page: Page) =>
+    page.getByRole('button', { name: 'Add to your account' })
+  const saves = async () =>
+    (await account()).calls.filter((c) => c.name === 'write:saveDraft').length
+
+  /** Returns the draft's address. */
+  async function kimsOwn(page: Page): Promise<string> {
+    await startDraft(page)
+    await title(page).fill('The ferry')
+    await typeInBody(page, WORDS)
+    await expect(status(page)).toHaveText('On this device')
+    const guest = new URL(page.url()).pathname.split('/').pop()!
+    await page.goto('/write')
+    await expect(page.getByText('The ferry')).toBeVisible()
+    const own = guest.replace(/^l-/, 'p-')
+    await page.evaluate(
+      ([from, to]) =>
+        new Promise<void>((done, fail) => {
+          const open = indexedDB.open('quilltip-drafts')
+          open.onerror = () => fail(open.error)
+          open.onsuccess = () => {
+            const tx = open.result.transaction('drafts', 'readwrite')
+            const drafts = tx.objectStore('drafts')
+            const read = drafts.get(from!)
+            read.onsuccess = () => {
+              drafts.delete(from!)
+              drafts.put({ ...read.result, localId: to, ownerId: 'u1' })
+            }
+            tx.oncomplete = () => {
+              open.result.close()
+              done()
+            }
+            tx.onerror = () => fail(tx.error)
+          }
+        }),
+      [guest, own]
+    )
+    return `/write/${own}`
+  }
+
+  test('the desk names it, and adds it at a press: once, and only then', async ({
+    context,
+    page,
+  }) => {
+    await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await expect(page.getByText(PLACE)).toBeVisible()
+    await expect(page.getByText('The ferry')).toHaveCount(1)
+    // Never with the drafts written signed out.
+    await expect(page.getByText('on this device')).toHaveCount(0)
+    await expect(page.getByText('Written signed out')).toHaveCount(0)
+    await page.waitForTimeout(1_500)
+    expect(await saves()).toBe(0)
+
+    await page.getByRole('button', { name: 'More for The ferry' }).click()
+    await page.getByRole('menuitem', { name: 'Add to your account' }).click()
+    await expect(page.getByText('Added to your account')).toBeVisible()
+    await expect(page.getByText(PLACE)).toHaveCount(0)
+    await expect(page.getByText('The ferry')).toHaveCount(1)
+    const { articles } = await account()
+    expect(articles.map((a) => [a.authorId, words(a.content)])).toEqual([
+      ['u1', WORDS],
+    ])
+    await page.reload()
+    await expect(page.getByText('The ferry')).toHaveCount(1)
+    await expect(page.getByText(PLACE)).toHaveCount(0)
+  })
+
+  test('the desk: the account does not take it, the row and the words stay, and another press adds it', async ({
+    context,
+    page,
+  }) => {
+    await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await control('/__fail?name=write:saveDraft&on=1')
+    const menu = page.getByRole('button', { name: 'More for The ferry' })
+    await menu.click()
+    await page.getByRole('menuitem', { name: 'Add to your account' }).click()
+    await expect(
+      page.getByText(
+        '“The ferry” was not added to your account. It is still on this device.'
+      )
+    ).toBeVisible()
+    await expect(page.getByText(PLACE)).toBeVisible()
+    expect((await account()).articles).toHaveLength(0)
+    await control('/__fail?name=write:saveDraft&on=0')
+    // For a moment after a choice, a press where the list was does nothing.
+    const again = page.getByRole('menuitem', { name: 'Add to your account' })
+    await expect(async () => {
+      await menu.click()
+      await expect(again).toBeVisible({ timeout: 300 })
+    }).toPass()
+    await again.click()
+    await expect.poll(async () => (await account()).articles.length).toBe(1)
+    await expect(page.getByText('was not added')).toHaveCount(0)
+    await expect(page.getByText(PLACE)).toHaveCount(0)
+  })
+
+  test('the editor: she writes on, nothing is sent, and her press adds it with the text left as it is', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await page.getByRole('link', { name: /The ferry/ }).click()
+    await expect(page).toHaveURL(address)
+    await expect(body(page)).toHaveText(WORDS)
+    await expect(page.getByText(SENTENCE)).toBeVisible()
+    await body(page).click()
+    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.type(' And more.')
+    await page.waitForTimeout(2_500)
+    expect(await saves()).toBe(0)
+    await expect(status(page)).toHaveText('On this device')
+    // The same text stays in the editor: it is not built again.
+    await body(page).evaluate((el) => el.setAttribute('data-same', ''))
+    await add(page).click()
+    await expect(status(page)).toHaveText('Saved')
+    await expect(page.getByText(SENTENCE)).toHaveCount(0)
+    await expect(page).toHaveURL(/\/write\/[a-z0-9]+$/)
+    await expect(page.locator('[data-same]')).toHaveText(`${WORDS} And more.`)
+    await body(page).click()
+    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.type(' Then the rest.')
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual([`${WORDS} And more. Then the rest.`])
+    await page.goto('/write')
+    await expect(page.getByText('The ferry')).toHaveCount(1)
+  })
+
+  /** How many drafts this browser's store has. */
+  const draftsHere = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<number>((done, fail) => {
+          const open = indexedDB.open('quilltip-drafts')
+          open.onerror = () => fail(open.error)
+          open.onsuccess = () => {
+            const all = open.result
+              .transaction('drafts')
+              .objectStore('drafts')
+              .count()
+            all.onsuccess = () => {
+              open.result.close()
+              done(all.result)
+            }
+            all.onerror = () => fail(all.error)
+          }
+        })
+    )
+
+  test('two tabs: the other one added it and wrote on, so this one shows the newest words, and nothing is added twice', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(body(page)).toHaveText(WORDS)
+    const other = await context.newPage()
+    await other.goto(address)
+    await add(other).click()
+    await expect(status(other)).toHaveText('Saved')
+    await body(other).click()
+    await other.keyboard.press('ControlOrMeta+End')
+    await other.keyboard.type(' And more.')
+    const articles = async () =>
+      (await account()).articles.map((a) => words(a.content))
+    await expect.poll(articles).toEqual([`${WORDS} And more.`])
+
+    await add(page).click()
+    await expect(body(page)).toHaveText(`${WORDS} And more.`)
+    await expect(status(page)).toHaveText('Saved')
+    await expect(add(page)).toHaveCount(0)
+    await page.waitForTimeout(1_500)
+    expect(await articles()).toEqual([`${WORDS} And more.`])
+  })
+
+  test('two tabs: the other one deleted it, so a press here says that the text is a new draft', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(body(page)).toHaveText(WORDS)
+    const other = await context.newPage()
+    await other.goto('/write')
+    await other.getByRole('button', { name: 'More for The ferry' }).click()
+    await other.getByRole('menuitem', { name: 'Delete draft' }).click()
+    // It goes once Undo has gone.
+    await expect(other.getByText('“The ferry” deleted.')).toBeVisible()
+    await expect(other.getByRole('button', { name: 'Undo' })).toHaveCount(0, {
+      timeout: 10_000,
+    })
+    await expect.poll(() => draftsHere(other)).toBe(0)
+
+    await add(page).click()
+    const said = page.getByRole('status').filter({
+      hasText:
+        'This draft was deleted somewhere else. Your text from here is kept as a new draft.',
+    })
+    await expect(said).toBeVisible()
+    await expect(said).toContainText('Your text is kept')
+    await expect(body(page)).toHaveText(WORDS)
+    await expect(status(page)).toHaveText('Saved')
+    expect((await account()).articles).toHaveLength(1)
+  })
+
+  test('the editor: the account does not take it, and says so once; the next press adds it', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(page.getByText(SENTENCE)).toBeVisible()
+    await control('/__fail?name=write:saveDraft&on=1')
+    await add(page).click()
+    const refused = page.getByRole('alert').filter({ hasText: 'Not added' })
+    await expect(refused).toHaveText(/Press Add to your account to try again\./)
+    await expect(page.getByText(SENTENCE)).toBeVisible()
+    await body(page).click()
+    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.type(' And more.')
+    const sent = await saves()
+    await page.waitForTimeout(2_500)
+    expect(await saves()).toBe(sent)
+    await page.reload()
+    await expect(body(page)).toHaveText(`${WORDS} And more.`)
+    await expect(page.getByText(SENTENCE)).toBeVisible()
+    await control('/__fail?name=write:saveDraft&on=0')
+    await add(page).click()
+    await expect(status(page)).toHaveText('Saved')
+    await expect(refused).toHaveCount(0)
+    expect((await account()).articles.map((a) => words(a.content))).toEqual([
+      `${WORDS} And more.`,
+    ])
+  })
+
+  test('Publish waits for the account: refused, no sheet; then the sheet, and one article', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(page.getByText(SENTENCE)).toBeVisible()
+    await control('/__fail?name=write:saveDraft&on=1')
+    const publish = page.getByRole('button', { name: 'Publish', exact: true })
+    await publish.click()
+    await expect(
+      page.getByRole('alert').filter({ hasText: 'Not published' })
+    ).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await control('/__fail?name=write:saveDraft&on=0')
+    await publish.click()
+    await expect(page.getByRole('dialog', { name: 'Publish' })).toBeVisible()
+    expect((await account()).articles).toHaveLength(1)
+    expect((await account()).articles[0]!.published).toBe(false)
+  })
+
+  test('nobody else is shown it: not signed out, not another writer, not at its address', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    const none = async () => {
+      await page.waitForTimeout(1_000)
+      await expect(page.getByText('The ferry')).toHaveCount(0)
+      await expect(page.getByText(WORDS)).toHaveCount(0)
+      await expect(page.getByText(PLACE)).toHaveCount(0)
+    }
+    await page.goto('/write')
+    await none()
+    await page.goto(address)
+    await none()
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
+    await signIn(context, 'u2')
+    await page.goto('/write')
+    await none()
+    await page.goto(address)
+    await none()
+    await expect(
+      page.getByText(
+        'It is on this device. Sign in with the account that wrote it to see it again.'
+      )
+    ).toBeVisible()
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(body(page)).toHaveText(WORDS)
+    expect(await saves()).toBe(0)
+  })
+
+  test('an address with nothing under it says so, and makes nothing', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.goto('/write/p-0b8f6c1e-2d3a-4f5b-8c6d-7e8f9a0b1c2d')
+    await expect(page.getByText('This draft is not here.')).toBeVisible()
+    await page.goto('/write')
+    await expect(
+      page.getByRole('link', { name: 'New article' }).first()
+    ).toBeVisible()
+    await expect(page.getByText('Untitled')).toHaveCount(0)
+  })
+})
+
 test.describe('the desk', () => {
   test('empty, then a draft, then delete with Undo', async ({
     context,

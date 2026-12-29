@@ -9,6 +9,7 @@ import {
   clearEmergency,
   clearEmergencyIf,
   emergencyCopies,
+  tookThePlaceOf,
   type DeviceStore,
 } from './deviceStore'
 import {
@@ -16,6 +17,7 @@ import {
   hasUnsyncedWords,
   holdsDeviceOnly,
   holdsVersion,
+  needsAdding,
   slotIsLater,
   twoDrafts,
   visibleTo,
@@ -175,7 +177,7 @@ export async function removeDeleted(
     (record.ownerId === null ||
       (record.ownerId === draft.ownerId &&
         // The account has it by now: that is no longer the draft deleted.
-        (!draft.ownerless || record.askedToAdd === true)))
+        (!draft.ownerless || needsAdding(record))))
   for (const record of (await store.list()).filter(its))
     await store.remove(record.localId, its)
   for (const held of emergencyCopies(storage).filter(its))
@@ -187,7 +189,8 @@ export async function removeDeleted(
  * of a draft the store lacks, or that stands before the stored one (it
  * refused that write: `slotIsLater`). Another tab's version of a stored
  * draft is not shown in its place: the editor opens the stored one, and the
- * next page keeps the other as a copy.
+ * next page keeps the other as a copy. Nor is a private draft beside the one
+ * its writer made of it, while the store has not taken it away.
  */
 export async function deviceRecords(
   store: DeviceStore,
@@ -200,7 +203,7 @@ export async function deviceRecords(
     if (at === -1) records.push(slot)
     else if (slotIsLater(slot, records[at]!)) records[at] = slot
   }
-  return records
+  return records.filter((r) => !records.some((d) => tookThePlaceOf(d, r)))
 }
 
 /** Records with words the given writer's account lacks, each draft once (for
@@ -216,6 +219,8 @@ export async function unsyncedRecordsOf(
   const waiting = records.filter(waits)
   for (const held of emergencyCopies(storage).filter(waits)) {
     if (waiting.some((r) => r.localId === held.localId)) continue
+    // A private draft whose writer added it: counted as what it is now.
+    if (records.some((r) => tookThePlaceOf(r, held))) continue
     const listed = records.find((r) => r.localId === held.localId)
     const inIt =
       listed &&

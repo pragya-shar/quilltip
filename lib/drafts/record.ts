@@ -9,7 +9,11 @@ import type { JSONContent } from '@tiptap/core'
  */
 export type DraftRecord = {
   /** This device's id for the draft: `l-<uuid>`, or `s-<articleId>` for a
-   * draft first opened from the account. Never changes. */
+   * draft first opened from the account. Never changes. Or `p-<uuid>`, a
+   * private draft: what a signed-in writer wrote on a draft of this browser
+   * that has no account. It is that writer's alone, in no account, and sent
+   * to none: the press that adds it gives it its `l-` id (`draftIdOf`). A
+   * page of an earlier version does not read a `p-` record at all. */
   localId: string
   /** The article id once the account has the draft. */
   serverId: string | null
@@ -22,6 +26,9 @@ export type DraftRecord = {
    * answer. A page of an earlier version does not know it, and takes the
    * draft as that writer's own. */
   askedToAdd?: true
+  /** It was a private draft until its writer pressed: they wrote it signed
+   * in. Its private record goes once this one holds its words. */
+  wasPrivate?: true
   title: string
   doc: JSONContent
   /** Rises with every change written here. */
@@ -95,6 +102,8 @@ export const EMPTY_DOC: JSONContent = { type: 'doc', content: [] }
 
 const LOCAL_ID =
   /^l-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const PRIVATE_ID =
+  /^p-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SERVER_LOCAL_ID = /^s-[a-z0-9]{1,64}$/
 const SERVER_ID = /^[a-z0-9]{1,64}$/
 
@@ -105,6 +114,36 @@ export function newLocalId(): string {
 
 export function isLocalId(value: string): boolean {
   return LOCAL_ID.test(value)
+}
+
+/** A private draft's id (`DraftRecord.localId`). */
+export function isPrivateId(value: string): boolean {
+  return PRIVATE_ID.test(value)
+}
+
+/** The id a private draft has from the press that adds it. One per private
+ * draft, so that two tabs adding it add one draft; as new as the private id
+ * itself, which no account was ever told. */
+export function draftIdOf(privateId: string): string {
+  return privateId.replace(/^p-/, 'l-')
+}
+
+/** The id of the private draft that `localId` was added from. */
+export function privateIdOf(localId: string): string {
+  return localId.replace(/^l-/, 'p-')
+}
+
+/** A fresh id for a copy of the draft `localId`: a private one's copy is
+ * private too. */
+export function newIdLike(localId: string): string {
+  const fresh = newLocalId()
+  return isPrivateId(localId) ? privateIdOf(fresh) : fresh
+}
+
+/** Whether a page may name this draft in its address (`/write/<id>`): one
+ * that only this device has. */
+export function isDeviceId(value: string): boolean {
+  return isLocalId(value) || isPrivateId(value)
 }
 
 /** An article id as the account writes them (lower-case letters, digits). */
@@ -119,7 +158,11 @@ export function localIdForServer(serverId: string): string {
 }
 
 export function isRecordId(value: string): boolean {
-  return LOCAL_ID.test(value) || SERVER_LOCAL_ID.test(value)
+  return (
+    LOCAL_ID.test(value) ||
+    PRIVATE_ID.test(value) ||
+    SERVER_LOCAL_ID.test(value)
+  )
 }
 
 /** Whether the signed-in writer (`userId`, null signed out) may see this
@@ -132,10 +175,24 @@ export function visibleTo(record: DraftRecord, userId: string | null): boolean {
 }
 
 /** Whether no account is known to have this draft or to be sending it: it
- * was written signed out, or its writer's account has not answered the press
- * that adds it. It goes to an account only by a press. */
+ * was written signed out, it is a private draft, or its writer's account has
+ * not answered the press that adds it. It goes to an account only by a
+ * press. */
 export function needsAdding(record: DraftRecord): boolean {
-  return record.ownerId === null || record.askedToAdd === true
+  return (
+    record.ownerId === null ||
+    record.askedToAdd === true ||
+    isPrivateId(record.localId)
+  )
+}
+
+/** Whether its writer wrote this draft signed in, and no account is known to
+ * have it: a private draft, or one whose press has no answer yet. */
+export function writersOwn(record: DraftRecord): boolean {
+  return (
+    isPrivateId(record.localId) ||
+    (record.wasPrivate === true && needsAdding(record))
+  )
 }
 
 /**
@@ -250,6 +307,12 @@ export function parseRecord(value: unknown): DraftRecord | null {
   if (typeof v.localId !== 'string' || !isRecordId(v.localId)) return null
   if (!isStringOrNull(v.serverId) || !isStringOrNull(v.ownerId)) return null
   if (typeof v.serverId === 'string' && !isServerId(v.serverId)) return null
+  // A private draft is one writer's and in no account.
+  if (
+    isPrivateId(v.localId) &&
+    (v.ownerId === null || v.serverId !== null || v.awaitsOwner !== undefined)
+  )
+    return null
   if (typeof v.title !== 'string') return null
   if (!isObject(v.doc) || v.doc.type !== 'doc') return null
   if (typeof v.rev !== 'number' || !Number.isInteger(v.rev) || v.rev < 0)
@@ -319,8 +382,10 @@ export function parseRecord(value: unknown): DraftRecord | null {
   if (sent.length) record.sentFingerprints = [...new Set(sent)]
   if (typeof v.awaitsOwner === 'string') record.awaitsOwner = v.awaitsOwner
   // Said only of a writer's draft that has no article yet.
-  if (v.askedToAdd === true && record.ownerId !== null && !record.serverId)
-    record.askedToAdd = true
+  if (record.ownerId !== null && !record.serverId && !isPrivateId(v.localId)) {
+    if (v.askedToAdd === true) record.askedToAdd = true
+    if (v.wasPrivate === true) record.wasPrivate = true
+  }
   // A caret place that does not read is dropped: it is a convenience.
   const caret = parseCaret(v.caret)
   if (caret) record.caret = caret
@@ -397,12 +462,13 @@ export function fingerprint(title: string, doc: JSONContent | null): string {
  * The local id of the copy kept for a draft's words (`words`, their
  * fingerprint) beside another version of it. The same draft and words give
  * the same id, so two pages keeping them, or a page and the editor, make
- * one record, not two.
+ * one record, not two. A private draft's copy is private too.
  */
 export function keptCopyId(localId: string, words: string): string {
   const key = `${localId}|${words}`
   const hex = `${hash(`a|${key}`)}${hash(`b|${key}`)}${hash(`c|${key}`)}`
-  return `l-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+  const kind = isPrivateId(localId) ? 'p' : 'l'
+  return `${kind}-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
 /** How many earlier versions a record names (`lineage`). */

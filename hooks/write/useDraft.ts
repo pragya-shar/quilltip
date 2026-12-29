@@ -17,7 +17,7 @@ import { holdOpen } from '@/lib/drafts/maintenance'
 import { newDraftStore, writeStore } from '@/lib/drafts/openStore'
 import { OPEN_SLOW_MS } from '@/lib/drafts/openSlow'
 import { safeLocalStorage } from '@/lib/drafts/deviceStore'
-import { isLocalId, isServerId, newLocalId } from '@/lib/drafts/record'
+import { isDeviceId, isServerId, newLocalId } from '@/lib/drafts/record'
 import {
   DraftSession,
   type AccountRow,
@@ -131,7 +131,7 @@ export function addressInBar(
   const id = match ? decodeURIComponent(match[1]!) : null
   // Checked in the page's order: `new` would also read as an article id.
   if (!id || id === 'new') return address
-  if (isLocalId(id)) return { kind: 'local', localId: id }
+  if (isDeviceId(id)) return { kind: 'local', localId: id }
   if (isServerId(id)) return { kind: 'account', serverId: id }
   return address
 }

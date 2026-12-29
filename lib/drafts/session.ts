@@ -40,11 +40,13 @@ import {
 import {
   clearEmergency,
   clearEmergencyIf,
+  clearPrivatePlaces,
   emergencyCopies,
   emergencyWrite,
   hasWords,
   keptBase,
   readEmergency,
+  tookThePlaceOf,
   type DeviceStore,
   type SlotWrite,
 } from './deviceStore'
@@ -61,6 +63,7 @@ import {
   accountTitle,
   builtOn,
   builtSinceBase,
+  draftIdOf,
   editorTitle,
   extendLineage,
   fingerprint,
@@ -71,13 +74,16 @@ import {
   MAX_LINEAGE,
   revEntry,
   isLocalId,
+  isPrivateId,
   localIdForServer,
   needsAdding,
   newLocalId,
+  privateIdOf,
   slotIsLater,
   takesFromOwner,
   twoDrafts,
   unownedAccountCopy,
+  writersOwn,
   type DraftCaret,
   type DraftRecord,
 } from './record'
@@ -357,6 +363,14 @@ export class DraftSession {
    * version of it. */
   private slotTaken = false
 
+  /** Whether the private draft that the press adds was deleted before it:
+   * the store says when it is asked to write the draft. */
+  private deleted: 'perhaps' | 'yes' | null = null
+
+  /** Names the text that the editor holds: a new name means another draft's
+   * text (a copy, `fork`). A draft that only takes another id keeps it, and
+   * the editor keeps its caret and its undo. */
+  surface: string
   /** Rises whenever something visible changes (see `subscribe`). */
   version = 0
   private listeners = new Set<() => void>()
@@ -395,6 +409,7 @@ export class DraftSession {
     this.userId = options.userId
     this.account = options.account
     this.record = record
+    this.surface = record.localId
     this.based()
     this.editorDoc = record.doc
     this.storedRev = storedRev
@@ -471,6 +486,20 @@ export class DraftSession {
       session.checkOpening(found.doc)
       return session
     }
+    if (target.kind === 'local' && isPrivateId(target.localId)) {
+      // Its writer added it since: the draft it is now. Else it is not here
+      // (deleted, or another browser's): never a new empty draft.
+      const localId = draftIdOf(target.localId)
+      if (
+        (await options.store.get(localId)) ||
+        readEmergency(options.storage ?? null, localId) ||
+        publishedAs(localId, options.storage ?? null)
+      )
+        return DraftSession.open(options, { kind: 'local', localId })
+      const none = DraftSession.fresh(options, target)
+      none.gone = true
+      return none
+    }
     // A draft this browser published: its article, from the account.
     const published =
       target.kind === 'local'
@@ -541,8 +570,10 @@ export class DraftSession {
   /** Writes `snapshot` to the emergency slot, remembering the version. */
   private toSlot(snapshot: DraftRecord): SlotWrite {
     const slot = emergencyWrite(snapshot, this.storage)
-    if (slot === 'written')
+    if (slot === 'written') {
       this.slotted = extendLineage(this.slotted, [revEntry(snapshot)])
+      clearPrivatePlaces(snapshot, this.storage)
+    }
     return slot
   }
 
@@ -625,22 +656,31 @@ export class DraftSession {
   // -------------------------------------------------------------------------
   // What the screen reads
 
-  /** The writer may sync this draft with the signed-in account. */
+  /** The writer may sync this draft with the signed-in account. (Never a
+   * private one: the press that adds it gives it another id first.) */
   get syncs(): boolean {
     return (
       this.account !== null &&
       this.userId !== null &&
+      !isPrivateId(this.record.localId) &&
       (needsAdding(this.record)
         ? this.claiming === this.userId
         : this.record.ownerId === this.userId)
     )
   }
 
+  /** Its writer wrote this draft signed in, and no account has it yet. */
+  get writersOwn(): boolean {
+    return writersOwn(this.record)
+  }
+
   /** Another account is signed in, and this draft waits on this device for
-   * the writer who pressed Publish on it: not shown, and the page says so. */
+   * its writer, who wrote it signed in or pressed Publish on it: not shown,
+   * and the page says so. */
   get keptForAnother(): boolean {
     return (
-      this.record.askedToAdd === true &&
+      this.record.ownerId !== null &&
+      needsAdding(this.record) &&
       this.userId !== null &&
       this.record.ownerId !== this.userId
     )
@@ -694,7 +734,14 @@ export class DraftSession {
           ? { kind: 'not-saved', oneSlot: true, sameDraft: true }
           : { kind: 'not-saved', oneSlot: true }
     if (latest === 0 && !this.record.serverId) return { kind: 'new' }
-    if (!this.syncs) return { kind: 'device' }
+    if (!this.syncs) {
+      if (!this.writersOwn) return { kind: 'device' }
+      // The account did not take it for its size: another press meets the
+      // same, so say that until the text changes.
+      return this.limitOver
+        ? { kind: 'device-only', reason: 'too-large', limit: this.limitOver }
+        : { kind: 'device', own: true }
+    }
     if (this.limitOver)
       return { kind: 'device-only', reason: 'too-large', limit: this.limitOver }
     if (accountHas) return { kind: 'saved' }
@@ -844,6 +891,10 @@ export class DraftSession {
       if (!this.userId || !this.account) return
       if (this.record.ownerId !== null && this.record.ownerId !== this.userId)
         return
+      if (this.writersOwn) {
+        await this.addToAccount({ forAccount: this.userId })
+        return
+      }
       this.record.ownerId = this.userId
       delete this.record.askedToAdd
       this.record.rev += 1
@@ -856,6 +907,9 @@ export class DraftSession {
       return
     }
     const { forAccount } = options
+    // A copy of a private draft that is being stored takes another id: the
+    // press is for the draft that the page shows then.
+    if (this.forking && this.writersOwn) await this.forking.catch(() => {})
     if (!this.userId || !this.account || forAccount !== this.userId)
       return false
     if (this.left) return false
@@ -867,6 +921,7 @@ export class DraftSession {
       return false
     if (this.record.rev === 0 && !this.record.serverId) return false
     this.ownWords()
+    this.noLongerPrivate()
     this.claiming = forAccount
     // What this editor shows, words another tab typed among them: no tab
     // sends a draft that no account has.
@@ -889,8 +944,32 @@ export class DraftSession {
       return false
     }
     // The writer left the page meanwhile: the draft is in the account, and
-    // the press does not follow them to another page.
-    return !this.left
+    // the press does not follow them to another page. Nor does it go on when
+    // the draft is an article by now.
+    return !this.left && !this.locked
+  }
+
+  /** The press on a private draft: from now on it is a draft of this device
+   * like any other whose writer asked (`askedToAdd`), under the id that its
+   * private one names. The store writes it and takes the private record away
+   * in one step; until then that record holds the words. */
+  private noLongerPrivate() {
+    const was = this.record.localId
+    if (!isPrivateId(was)) return
+    const localId = draftIdOf(was)
+    this.holdOpen(localId)
+    this.record = {
+      ...this.record,
+      localId,
+      askedToAdd: true,
+      wasPrivate: true,
+    }
+    // Another tab may have added it before, and written on: what this page
+    // shows and that draft lacks is this editor's own to keep.
+    this.ownRev = this.record.rev
+    this.deleted = this.storedRev === null ? null : 'perhaps'
+    this.storedRev = null
+    this.release(was)
   }
 
   /**
@@ -1073,6 +1152,13 @@ export class DraftSession {
     )
       result = await this.store.write(snapshot, result.stored.rev)
     if (slow !== null) this.timers.clearTimeout(slow)
+    // The draft took another id while the store was asked: this answer is
+    // about the record it had. Its next write says what is stored of it.
+    if (this.record.localId !== snapshot.localId) {
+      this.unanswered = false
+      this.onChange()
+      return
+    }
     // Newer words reach the slot until the store confirms the newest
     // revision itself, not only until this write answers.
     this.unanswered = false
@@ -1082,9 +1168,19 @@ export class DraftSession {
       result.reason === 'conflict' &&
       ownCopy(result.stored) &&
       result.stored.ownerId === snapshot.ownerId
-    )
+    ) {
       result = { ok: true, record: result.stored }
+      // Another tab added this very version: what the account said of it
+      // there is true here.
+      if (!this.record.serverId && result.record.serverId) {
+        this.record.serverId = result.record.serverId
+        this.record.syncedRev = result.record.syncedRev
+        this.record.baseUpdatedAt = result.record.baseUpdatedAt
+        this.record.baseFingerprint = result.record.baseFingerprint
+      }
+    }
     if (result.ok) {
+      if (this.deleted === 'perhaps') this.deleted = result.alone ? 'yes' : null
       this.storedRev = result.record.rev
       if (this.ownRev <= snapshot.rev) this.ownRev = 0
       this.markSafe(snapshot)
@@ -1536,6 +1632,9 @@ export class DraftSession {
         this.onChange()
         continue
       }
+      if (pending.create && this.deleted === 'yes')
+        this.notice = { kind: 'deleted' }
+      this.deleted = null
       await this.confirmed(
         pending.rev,
         pending.fingerprint,
@@ -1942,12 +2041,46 @@ export class DraftSession {
     // A record opened from the account alone (rev 0) holds no words of
     // its own, whatever its synced mark says.
     const unsynced = this.record.rev > 0 && hasUnsyncedWords(this.record)
-    if ((this.pending === null && !unsynced) || (await this.nothingUnsent())) {
+    if (
+      (this.pending === null && !unsynced) ||
+      (await this.nothingUnsent()) ||
+      (await this.publishedHere())
+    ) {
       this.locked = true
       this.onChange()
       return
     }
     await this.fork('published')
+  }
+
+  /**
+   * This browser published the draft that this page was adding, and the
+   * article has exactly the words here: nothing of them is missing there. The
+   * page is on that article, and the draft made at the press goes.
+   */
+  private async publishedHere(): Promise<boolean> {
+    const id = this.record.serverId
+      ? null
+      : publishedAs(this.record.localId, this.storage)
+    const row = id && (await this.account?.readRow?.(id).catch(() => null))
+    if (!row || !row.published) return false
+    const words = fingerprint(this.record.title, this.record.doc)
+    if (fingerprint(row.title, row.content) !== words) return false
+    this.locked = true
+    this.record.serverId = row.id
+    this.record.syncedRev = this.record.rev
+    delete this.record.askedToAdd
+    const mine = this.snapshot()
+    await this.store.remove(
+      mine.localId,
+      (stored) => holdsVersion(mine, stored) && !takesFromOwner(stored, mine)
+    )
+    await this.store.remove(privateIdOf(mine.localId), (held) =>
+      tookThePlaceOf(mine, held)
+    )
+    clearEmergencyUpTo(this.storage, mine)
+    this.storedRev = null
+    return true
   }
 
   /**
@@ -2330,6 +2463,7 @@ export class DraftSession {
       syncedRev: null,
     }
     if (old.askedToAdd) copy.askedToAdd = true
+    if (old.wasPrivate) copy.wasPrivate = true
     if (old.kept) copy.kept = old.kept
     if (old.original) copy.original = old.original
     this.holdOpen(copy.localId)
@@ -2340,7 +2474,10 @@ export class DraftSession {
     // words, or recovery kept them from the slot), takes them as its next
     // version, not a second copy beside it.
     const held = await this.store
-      .keep(copy, old.localId, { onto: keptBase(old, builtFrom) })
+      .keep(copy, old.localId, {
+        onto: keptBase(old, builtFrom),
+        instead: (record) => tookThePlaceOf(builtFrom, record),
+      })
       .catch(() => null)
     const stored = held !== null
     if (held && held.localId !== copy.localId) {
@@ -2349,6 +2486,7 @@ export class DraftSession {
     }
     if (held) copy = held
     if (stored) {
+      clearPrivatePlaces(builtFrom, this.storage)
       // The slot's copy of these words, under the old id, is kept now: left
       // there, the next page would keep it again, after a delete too. So is
       // an earlier version of them there (this page put it there): the copy
@@ -2376,6 +2514,7 @@ export class DraftSession {
           .catch(() => false)
     }
     this.pending = null
+    this.deleted = null
     this.sent.clear()
     this.accountTrouble = null
     this.retryIndex = 0
@@ -2389,6 +2528,7 @@ export class DraftSession {
       if (old.askedToAdd) copy.askedToAdd = true
     }
     this.record = copy
+    this.surface = copy.localId
     this.based()
     // A copy the account has (the desk sent it): its copy there is read
     // before anything more is sent.
@@ -2575,8 +2715,10 @@ export async function sendWaitingDrafts(options: {
 
 /** Clears the emergency slot once the stored record holds its words:
  * its own, or an earlier version it names. A later revision, another tab's
- * version of the draft, or another account's copy, stays. */
+ * version of the draft, or another account's copy, stays. The places of the
+ * private draft it was go the same way. */
 function clearEmergencyUpTo(storage: Storage | null, stored: DraftRecord) {
+  clearPrivatePlaces(stored, storage)
   clearEmergency(
     stored.localId,
     storage,

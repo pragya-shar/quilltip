@@ -148,8 +148,19 @@ export function WriteDesk({
               “{desk.failedDelete}” was not deleted. It is still on your desk.
             </Notice>
           ) : null}
+          {desk.failedAdd ? (
+            <Notice tone="failure" live>
+              “{desk.failedAdd}” was not added to your account. It is still on
+              this device.
+            </Notice>
+          ) : null}
           {current ? (
-            <DeskCurrent draft={current} onDelete={desk.remove} />
+            <DeskCurrent
+              draft={current}
+              adding={desk.adding === current.localId}
+              onAdd={desk.addOwn}
+              onDelete={desk.remove}
+            />
           ) : null}
           {desk.deleting.length || rest.length ? (
             <ul className="qt-write-desk__list" aria-label="Other drafts">
@@ -160,7 +171,12 @@ export function WriteDesk({
               ))}
               {rest.map((draft) => (
                 <li key={draft.key}>
-                  <DeskDraftRow draft={draft} onDelete={desk.remove} />
+                  <DeskDraftRow
+                    draft={draft}
+                    adding={desk.adding === draft.localId}
+                    onAdd={desk.addOwn}
+                    onDelete={desk.remove}
+                  />
                 </li>
               ))}
             </ul>

@@ -15,7 +15,7 @@ import { WriteDesk } from '../../../components/write/WriteDesk'
 import { EditorScreen } from '../../../components/write/EditorScreen'
 import { EditorPlaceholder } from '../../../components/write/EditorPlaceholder'
 import { NeedsScript } from '../../../components/write/NeedsScript'
-import { isLocalId, isServerId } from '../../../lib/drafts/record'
+import { isDeviceId, isServerId } from '../../../lib/drafts/record'
 import type { DraftAddress } from '../../../hooks/write/useDraft'
 import { signInAs, useConvexAuth } from './convex-react'
 import { SignOutControl } from '../../../shell/signOut/SignOutControl'
@@ -46,7 +46,7 @@ function useFixtureBalance() {
 
 function addressOf(id: string): DraftAddress | null {
   if (id === 'new') return { kind: 'new' }
-  if (isLocalId(id)) return { kind: 'local', localId: id }
+  if (isDeviceId(id)) return { kind: 'local', localId: id }
   if (isServerId(id)) return { kind: 'account', serverId: id }
   return null
 }

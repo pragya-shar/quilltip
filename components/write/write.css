@@ -468,6 +468,12 @@
     font-size: var(--qt-text-ui);
     color: var(--qt-ink-2);
   }
+  /* The writer's own draft: what it is, and the button under it. */
+  .qt-write__own {
+    display: grid;
+    justify-items: start;
+    gap: var(--qt-space-2);
+  }
   .qt-write__notice-actions {
     display: flex;
     flex-wrap: wrap;
