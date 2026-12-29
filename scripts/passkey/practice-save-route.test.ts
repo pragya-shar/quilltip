@@ -25,7 +25,12 @@ const tip = {
   amountCents: 100,
   highlight: { text: 'a passage', startOffset: 3, endOffset: 12 },
 }
-const fields = { devicePublicKey: 'ab'.repeat(32), extractable: false, tip }
+const fields = {
+  devicePublicKey: 'ab'.repeat(32),
+  extractable: false,
+  tip,
+  forAccount: 'reader-1',
+}
 const post = (body: unknown = fields, override: Record<string, string> = {}) =>
   route.POST(
     new Request(origin + '/api/practice/save', {
@@ -73,6 +78,9 @@ describe('the route that saves a first tip', () => {
       { ...fields, extractable: undefined },
       { ...fields, gate: { caller: 'made up' } },
       { ...fields, caller: ip },
+      { ...fields, forAccount: 7 },
+      { ...fields, forAccount: null },
+      { ...fields, forAccount: ['reader-1'] },
     ])
       expect([bad, await status(bad)]).toEqual([bad, 400])
     expect(mutation).not.toHaveBeenCalled()
@@ -89,6 +97,7 @@ describe('the route that saves a first tip', () => {
       ...tip,
       devicePublicKey: fields.devicePublicKey,
       extractable: false,
+      forAccount: 'reader-1',
       gate: expect.any(Object),
     })
     const gate = args.gate as CallerGate
@@ -102,6 +111,16 @@ describe('the route that saves a first tip', () => {
       )
     ).toEqual({ ok: true, caller: gate.caller })
     expect(JSON.stringify(args)).not.toContain(ip)
+  })
+
+  it('a tip that names no account, as from a page opened before the rule, is refused at once: a coded refusal, and nothing saved', async () => {
+    const { forAccount: _named, ...old } = fields
+    const refused = await post(old)
+    expect([refused.status, await refused.json()]).toEqual([
+      200,
+      { status: 'error', errorData: { code: 'WRONG_ACCOUNT' } },
+    ])
+    expect(mutation).not.toHaveBeenCalled()
   })
 
   it('never makes a proof up when the trusted header is absent', async () => {

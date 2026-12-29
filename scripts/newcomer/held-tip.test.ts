@@ -82,6 +82,7 @@ function rig(answers: Record<string, Answer | Answer[]> = {}) {
   let clock = 0
   const forgotten: unknown[][] = []
   const deps: HeldTipDeps = {
+    reader: 'reader-1',
     call: async (_kind, fn, args) => {
       const name = getFunctionName(fn as never)
       calls.push({ fn: name, args })
@@ -162,6 +163,7 @@ describe('holdFirstTip', () => {
     expect(r.calls[0]!.args).toEqual({
       devicePublicKey: 'ab'.repeat(32),
       extractable: false,
+      forAccount: 'reader-1',
       requestId: 'req-1',
       articleId: 'a1',
       amountCents: 100,

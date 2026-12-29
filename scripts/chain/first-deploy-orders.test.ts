@@ -421,6 +421,7 @@ import { RETRY_LOST_MS } from '../../convex/passkeyAccountStore'
 import { gateFor } from '../../lib/passkey/routeGate'
 import deployFixture from './fixtures/sponsor-deploy.json'
 import { loadAll, loadOnce } from './loadOnce'
+import { pageOf } from './fixtures/pageCaller'
 
 const modules = loadOnce(import.meta.glob('../../convex/**/*.ts'))
 const PASS = 'Test SDF Network ; September 2015'
@@ -593,7 +594,7 @@ async function world(saltByte = 9) {
   expect(ready.map((r) => r?.ready)).toEqual([true, true])
   net.calls = []
   T0 = Date.now() - ((Date.now() - T0) % 5000)
-  const as = t.withIdentity({ subject: `${ids.userId}|${ids.sessionId}` })
+  const as = pageOf(t, `${ids.userId}|${ids.sessionId}`)
   const answers: string[] = []
   const ask = (device = DEVICE) => {
     const from = Date.now()
@@ -1272,8 +1273,7 @@ describe(
         return id
       })
       let answer = ''
-      void w.t
-        .withIdentity({ subject: `${w.userId}|${sessionId}` })
+      void pageOf(w.t, `${w.userId}|${sessionId}`)
         .action(api.practice.grantFirst, {
           devicePublicKey: DEVICE,
           extractable: false,
@@ -2783,7 +2783,7 @@ type Reader = Awaited<ReturnType<typeof reader>>
 function page(w: Awaited<ReturnType<typeof world>>, r: Reader) {
   const from = Date.now()
   const seen = { ready: null as number | null, end: null as string | null }
-  const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+  const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
   const seconds = () => (Date.now() - from) / 1000
   const opened = () =>
     w.t.run(async (ctx) => (await ctx.db.get(r.rowId))!.account!.stage)
@@ -3130,8 +3130,7 @@ describe('several first tips at once', { timeout: 300_000 }, () => {
       // Their first asks, one after the other: the last one is in line.
       for (const r of readers) {
         const from = Date.now()
-        void t
-          .withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+        void pageOf(t, `${r.userId}|${r.sessionId}`)
           .action(api.practice.grantFirst, {
             devicePublicKey: r.device,
             extractable: false,
@@ -3452,7 +3451,7 @@ describe(
       w: World,
       r: Pick<Reader, 'userId' | 'sessionId'>
     ) => {
-      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
       const answer = (await as.query(api.balance.session))!
       return {
         opening: answer.practice.opening ?? null,
@@ -3578,7 +3577,7 @@ describe(
       const w = await empty()
       const r = await failed(w, 1, { attempts: 29 })
       const said = [(await saysOf(w, r)).opening]
-      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
       expect(
         await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
       ).toBe(true)
@@ -3681,7 +3680,7 @@ describe(
     it('the reader presses for it in the same moment: one attempt', async () => {
       const w = await empty()
       const r = await failed(w, 1)
-      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
       expect(await sweep(w)).toBe(1)
       expect(
         await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
@@ -3708,7 +3707,7 @@ describe(
         const w = await empty()
         await failed(w, 1, { ago: HOUR + 60_000 })
         const r = await failed(w, 2)
-        const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+        const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
         // Its own try comes six seconds after the first account's.
         expect(await sweep(w)).toBe(2)
         fails()
@@ -3801,7 +3800,7 @@ describe('a first tip that starts again', { timeout: 300_000 }, () => {
     return { w, r, ...tabs(w, r) }
   }
   const tabs = (w: Awaited<ReturnType<typeof world>>, r: Reader) => {
-    const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+    const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
     return {
       /** The server's word: the passkey its first tip may start again with. */
       word: async () => (await as.query(api.balance.session))?.practice.first,
@@ -4065,7 +4064,7 @@ describe('a first tip that starts again', { timeout: 300_000 }, () => {
     /** The page's start: the account first, then its gift, asked for again
      * while the account opens. */
     const startOf = (w: Awaited<ReturnType<typeof world>>, r: Reader) => {
-      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
       return async (gate?: Loose) => {
         const retried = await as.mutation(
           api.passkeyAccountStore.retryMyAccount,
@@ -4138,7 +4137,7 @@ describe('a first tip that starts again', { timeout: 300_000 }, () => {
       await checked(w, LOW)
       expect(await word()).toBe(passkeyOf(1))
       // Not an open account: its page asks for the account first.
-      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
       expect((await as.query(api.balance.session))!.accountAddress).toBeNull()
       // Nothing is started or held by the word.
       expect(net.deploySends).toEqual([])
@@ -4202,7 +4201,7 @@ describe('a first tip that starts again', { timeout: 300_000 }, () => {
       }
       expect((await accountOf(w, r)).stage).toBe('deploying')
       expect(await word()).toBeUndefined()
-      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
       expect(
         await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
       ).toBe(false)
@@ -4320,7 +4319,7 @@ describe('a first tip that starts again', { timeout: 300_000 }, () => {
       await checked(w, LOW)
       const r = await signedIn(w, before)
       const { word, ask } = tabs(w, r)
-      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
       const asked = async () => {
         const said = ask()
         await run(5_000, 100)
@@ -4365,7 +4364,7 @@ describe('a first tip that starts again', { timeout: 300_000 }, () => {
       await checked(w, LOW)
       const r = await signedIn(w, before)
       const { word, ask } = tabs(w, r)
-      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
       const other = await reader(w, 2)
       await w.t.run((ctx) =>
         ctx.db.insert('sendTurns', {
@@ -4417,7 +4416,7 @@ describe('a first tip that starts again', { timeout: 300_000 }, () => {
       net.contracts.set(before.contractId, 1)
       const r = await signedIn(w, before)
       expect(await tabs(w, r).word()).toBeUndefined()
-      const as = w.t.withIdentity({ subject: `${r.userId}|${r.sessionId}` })
+      const as = pageOf(w.t, `${r.userId}|${r.sessionId}`)
       expect(
         await as.mutation(api.passkeyAccountStore.retryMyAccount, {})
       ).toBe(true)

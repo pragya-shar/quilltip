@@ -109,6 +109,8 @@ const REFUSED: Record<string, RefillWhy> = {
   TAB_KEY_UNPROTECTED: 'key',
   PRACTICE_BUSY: 'budget',
   PRACTICE_REFILL_CHANGED: 'changed',
+  // Another account is signed in than the one that pressed.
+  WRONG_ACCOUNT: 'changed',
   PRACTICE_RATE_LIMITED: 'rate',
   PRACTICE_PRICE_UNAVAILABLE: 'price',
   SIGN_IN_AGAIN: 'sign-in',

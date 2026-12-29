@@ -133,6 +133,13 @@ export function joinLiveServices(deps: LiveDeps) {
 const deps = (): Promise<LiveDeps> =>
   joined ? Promise.resolve(joined) : joining
 
+/** The account this page load is bound to (`GatedConvexClient.bound`), or
+ * null. Read as a field, so no account code loads with this one. */
+const pageReader = (): string | null => {
+  const { bound } = (joined?.convex ?? {}) as { bound?: unknown }
+  return typeof bound === 'string' && bound ? bound : null
+}
+
 /** A server refusal's code (`ConvexError` `data.code`), or null. */
 /**
  * The first tip's prepare in a grant's answer, when it has the shape
@@ -208,6 +215,7 @@ const REFUSED: Record<string, GiftRefusal> = {
   PRACTICE_ALREADY_STARTED: 'elsewhere',
   PRACTICE_TIP_SAVED: 'already-saved',
   SIGN_IN_AGAIN: 'sign-in-again',
+  WRONG_ACCOUNT: 'reader-changed',
 }
 /** How long a grant's key setup is held for its request, s. */
 const GRANT_BOUND_S = 10 * 60
@@ -462,7 +470,7 @@ export function liveServices(): NewcomerServices {
     if (result.ok) {
       const opened = {
         account: result.credentialId ?? 'passkey',
-        ...signedInUser(),
+        ...answeredFor(result),
       }
       // Made just now by this page's own passkey, at the address its
       // challenge named (the server made it there or made nothing), for
@@ -774,7 +782,7 @@ export function liveServices(): NewcomerServices {
         return Promise.reject(new NewcomerError('not-ready'))
       }
       return started.then(async (result): Promise<OpenedAccount> => {
-        if (result.ok) return { account: credentialId, ...signedInUser() }
+        if (result.ok) return { account: credentialId, ...answeredFor(result) }
         if (result.notYet)
           throw new NewcomerError('not-yet', result, {
             retryAt: result.retryAt,
@@ -927,7 +935,7 @@ export function liveServices(): NewcomerServices {
         if (result.ok)
           return {
             account: result.credentialId ?? 'passkey',
-            ...signedInUser(),
+            ...answeredFor(result),
           }
         if (result.notYet || result.noAccount)
           throw new NewcomerError('network')
@@ -1069,6 +1077,7 @@ export function liveServices(): NewcomerServices {
       scope.catch(() => {})
       const [heldTip, { createLocalLedger }] = await heldCode()
       const run: HeldTipDeps = {
+        reader: readerNow!,
         call: (kind, fn, args) =>
           convexHttp(convex.url, kind, fn, args, bearer, fetch, {
             timeoutMs: HELD_CALL_LIMIT_MS,
@@ -1138,7 +1147,12 @@ export function liveServices(): NewcomerServices {
         })
       return saveFirstTip(
         {
-          save: (args) => firstSave(args, bearer, HELD_CALL_LIMIT_MS),
+          save: (args) =>
+            firstSave(
+              { ...args, forAccount: mine.reader },
+              bearer,
+              HELD_CALL_LIMIT_MS
+            ),
           sign: (args) => mutate(api.savedTips.sign, args),
           drop: (args) => mutate(api.savedTips.drop, args),
           scope,
@@ -1242,6 +1256,7 @@ export function liveServices(): NewcomerServices {
               {
                 devicePublicKey,
                 extractable,
+                forAccount: mine.reader,
                 ...(withTip && fields ? { tip: fields } : {}),
               },
               bearer
@@ -1431,6 +1446,10 @@ export function liveServices(): NewcomerServices {
       const read = readerTokenNow(token)
       const bearer =
         read && mine.reader && tokenUser(read) === mine.reader ? read : null
+      // This page belongs to another reader (another tab signed this one in,
+      // and the page has not heard of it): the press is not followed.
+      if ((pageReader() ?? mine.reader) !== mine.reader)
+        return { ok: false, reason: 'reader-changed' }
       if (!renewOnly && !bearer) return dropped
       const heldBefore = mine()
       const scope = await scopeOf()
@@ -1475,8 +1494,11 @@ export function liveServices(): NewcomerServices {
       // (paused, not signed in) makes no new key here.
       const nonce =
         previous && old
-          ? (await convex.mutation(api.practiceStore.renewalChallenge, {}))
-              .nonce
+          ? (
+              await convex.mutation(api.practiceStore.renewalChallenge, {
+                forAccount: mine.reader!,
+              })
+            ).nonce
           : null
       if (!mine()) return dropped
       // Never a key the server already lists for the account (the key a
@@ -1519,6 +1541,9 @@ export function liveServices(): NewcomerServices {
         const args = {
           devicePublicKey: next.publicKey,
           extractable: next.extractable,
+          // `mine()` holds, so there is a reader: the server registers this
+          // key for no other.
+          forAccount: mine.reader!,
           ...(renewal ? { renewal } : {}),
           // A renewal only: a key the server can no longer renew is refused
           // (PRACTICE_NOT_RENEWABLE), never taken as a new phone's request.
@@ -1630,6 +1655,7 @@ export function liveServices(): NewcomerServices {
               refillFor,
               devicePublicKey: key.publicKey,
               extractable: key.extractable,
+              forAccount: reader,
             },
             bearer,
             fetch,
@@ -1657,6 +1683,8 @@ export function liveServices(): NewcomerServices {
     // its pair): known on every load, before any call reads the account's
     // key scope. `joinedAccount` is only for forgetting its keys.
     account: () => signedInUser().user ?? null,
+
+    pageReader,
 
     async forgetGiftKey({ reader: forReader } = {}) {
       // For one reader (their run ended under another session): only the
@@ -1722,10 +1750,22 @@ function newestHeld<
 }
 
 /**
+ * The user a sign-in made here signed in, as its own answer names them;
+ * nobody where it names none. This page's session is read as well, so that
+ * what is drawn from it goes on, but it never says whose sign-in this was:
+ * another tab can have stored its own session since.
+ */
+function answeredFor(result: { signedInAccount?: string }): { user?: string } {
+  paymentsStore.readSession()
+  return result.signedInAccount ? { user: result.signedInAccount } : {}
+}
+
+/**
  * The reader a call began for, and whether it may still act on their
- * behalf: that same reader signed in now (never none), and the caller's run
- * not ended. Checked after each wait and right before each write or send,
- * so a call that outlived its run, or its reader, does nothing more.
+ * behalf: that same reader signed in now (never none), on a page that is
+ * theirs, and the caller's run not ended. Checked after each wait and right
+ * before each write or send, so a call that outlived its run, or its reader,
+ * does nothing more.
  */
 function callGuard(
   signal?: AbortSignal,
@@ -1736,7 +1776,11 @@ function callGuard(
   const reader =
     runReader === undefined ? (signedInUser().user ?? null) : runReader
   return Object.assign(
-    () => !signal?.aborted && reader !== null && signedInUser().user === reader,
+    () =>
+      !signal?.aborted &&
+      reader !== null &&
+      signedInUser().user === reader &&
+      (pageReader() ?? reader) === reader,
     { reader }
   )
 }

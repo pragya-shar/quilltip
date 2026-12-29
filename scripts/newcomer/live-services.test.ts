@@ -681,6 +681,7 @@ describe('the grant, when its answer is late', () => {
       'PRACTICE_ACCOUNT_IN_USE',
       'PRACTICE_RETRY_LATER',
       'PRACTICE_ALREADY_STARTED',
+      'WRONG_ACCOUNT',
     ]) {
       const c = convexWith({
         grantFirst: async () => {
@@ -704,11 +705,12 @@ describe('the grant, when its answer is late', () => {
       PRACTICE_ACCOUNT_IN_USE: { ok: false, reason: 'account-in-use' },
       PRACTICE_RETRY_LATER: { ok: false, reason: 'retry-later' },
       PRACTICE_ALREADY_STARTED: { ok: false, reason: 'elsewhere' },
+      WRONG_ACCOUNT: { ok: false, reason: 'reader-changed' },
     })
     // Each refusal registered no key: its note goes and its setup ends.
     expect({ notSent: reservation.notSent, ended: reservation.ended }).toEqual({
-      notSent: 10,
-      ended: 10,
+      notSent: 11,
+      ended: 11,
     })
   })
 
@@ -955,6 +957,7 @@ describe('the grant, when its answer is late', () => {
     expect(c.convex.action.mock.calls[0]![1]).toEqual({
       devicePublicKey: KEY,
       extractable: false,
+      forAccount: 'reader-1',
       tip: fields,
     })
     // No prepare, or one that is not a prepare: the grant alone.
@@ -2333,6 +2336,109 @@ describe('the signed-in account, on every load', () => {
     })
   })
 
+  describe('a page that belongs to one reader, with another one signed in by another tab', () => {
+    /** The page's own account, and whose session the browser stores now. */
+    async function page(bound: string | null, stored: string) {
+      const m = await load()
+      const { paymentsStore } = await import('@/lib/payments/store')
+      paymentsStore.setSession(`${stored}|s1`)
+      held.keys = []
+      balanceSession = { devices: [], ledger: null }
+      const c = convexWith({ grantFirst: async () => ({}) })
+      m.joinLiveServices({
+        convex: Object.assign(c.convex, { bound }) as never,
+        signIn: vi.fn(),
+      })
+      const posted = vi.mocked(fetch)
+      posted.mockClear()
+      return { live: m.liveServices(), c, posted }
+    }
+    const tip = {
+      requestId: 'req-1',
+      articleId: 'a1',
+      amountCents: 100,
+      highlight: null,
+      madeAt: { steady: 1, wall: 1 },
+    }
+    const press = (reader: string) => ({
+      extractable: false,
+      devicePublicKey: KEY,
+      reader,
+      tip,
+    })
+    /** Each way a press asks for money or a key, for one reader. */
+    const asks = async (
+      live: Awaited<ReturnType<typeof page>>['live'],
+      reader: string
+    ) => ({
+      gift: await live.grantGift(press(reader)),
+      key: await live.registerGiftKey({ reader }),
+      quietly: await live.registerGiftKey({ renewOnly: true }),
+      save: await live.saveFirstTip!({
+        ...press(reader),
+        priceUsd: Promise.resolve(0.12),
+        payTo: 'GWRITER',
+      }),
+    })
+
+    it('names the account the page is bound to, never the stored one', async () => {
+      for (const bound of ['user-a', null, ''])
+        expect((await page(bound, 'user-b')).live.pageReader!()).toBe(
+          bound || null
+        )
+    })
+
+    it('for the stored one: the key says the reader changed, and no money, key or tip is asked for', async () => {
+      const { live, c, posted } = await page('user-a', 'user-b')
+      expect(await asks(live, 'user-b')).toEqual({
+        gift: { ok: 'pending' },
+        key: { ok: false, reason: 'reader-changed' },
+        quietly: { ok: false, reason: 'reader-changed' },
+        save: { ok: 'unknown' },
+      })
+      expect({
+        posted: posted.mock.calls.map(
+          ([, init]) =>
+            (
+              JSON.parse(String((init as RequestInit).body)) as {
+                path?: string
+              }
+            ).path
+        ),
+        actions: c.convex.action.mock.calls.length,
+        mutations: c.convex.mutation.mock.calls.length,
+        // The gift's own read of that reader's address, which changes nothing.
+      }).toEqual({ posted: ['passkeys:myPasskey'], actions: 0, mutations: 0 })
+    })
+
+    it('for the page’s own one, whose session is not the stored one: nothing is asked', async () => {
+      const { live, c, posted } = await page('user-a', 'user-b')
+      expect(await live.grantGift(press('user-a'))).toEqual({ ok: 'pending' })
+      expect(await live.registerGiftKey({ reader: 'user-a' })).toEqual({
+        ok: 'pending',
+      })
+      expect({
+        posted: posted.mock.calls.length,
+        actions: c.convex.action.mock.calls.length,
+      }).toEqual({ posted: 0, actions: 0 })
+    })
+
+    it('the same reader on both: the key and the gift are asked for, each by name', async () => {
+      const { live, c } = await page('user-a', 'user-a')
+      expect(await live.registerGiftKey({ reader: 'user-a' })).toEqual({
+        ok: true,
+      })
+      await live.grantGift(press('user-a'))
+      const named = c.convex.action.mock.calls.map(
+        ([path, args]) => [path, args?.forAccount] as const
+      )
+      expect(named).toEqual([
+        ['practice:grantKey', 'user-a'],
+        ['practice:grantFirst', 'user-a'],
+      ])
+    })
+  })
+
   describe("the practice key's renewal", () => {
     const OLD = 'aa'.repeat(32)
     const NEWEST = 'bb'.repeat(32)
@@ -2410,6 +2516,37 @@ describe('the signed-in account, on every load', () => {
         old: avoid?.has(OLD),
         newest: avoid?.has(NEWEST),
       }).toEqual({ old: true, newest: true })
+    })
+
+    it('names the reader whose key it renews, for the one-time value and for the key', async () => {
+      const { live, c } = await renewalSetup([[OLD, 1]])
+      expect(await live.registerGiftKey({ renewOnly: true })).toEqual({
+        ok: true,
+      })
+      const named = [
+        ...(c.convex.mutation.mock.calls as unknown[][]),
+        ...(grantKeyCalls(c) as unknown[][]),
+      ].map(([fn, args]) => [
+        getFunctionName(fn as never),
+        (args as { forAccount?: string }).forAccount,
+      ])
+      expect(named).toEqual([
+        ['practiceStore:renewalChallenge', 'user-a'],
+        ['practice:grantKey', 'user-a'],
+      ])
+    })
+
+    it('its one-time value refused as another account’s: no new key is made, and none is asked for', async () => {
+      const { live, c, deviceKeyFor } = await renewalSetup([[OLD, 1]])
+      c.convex.mutation.mockRejectedValueOnce(refusal('WRONG_ACCOUNT'))
+      expect(
+        await live.registerGiftKey({ renewOnly: true }).then(
+          (answer) => answer,
+          (error: { data?: unknown }) => error.data
+        )
+      ).toMatchObject({ code: 'WRONG_ACCOUNT' })
+      expect(vi.mocked(deviceKeyFor)).not.toHaveBeenCalled()
+      expect(grantKeyCalls(c)).toEqual([])
     })
 
     it('only the quiet renewal asks the server for a renewal only: a press renewing a key here does not', async () => {
@@ -2720,7 +2857,11 @@ describe('the passkey, when its answer is late', () => {
     register.run.mockImplementationOnce(async () => {
       // The passkey's sign-in stores the new session before it answers.
       paymentsStore.setSession('user-new|session-1')
-      return { ok: true, credentialId: 'cred-1' }
+      return {
+        ok: true,
+        credentialId: 'cred-1',
+        signedInAccount: 'user-new',
+      }
     })
     const made = await live.createPasskey(prepared.create)
     expect(await live.openAccount(made)).toEqual({
@@ -2729,6 +2870,33 @@ describe('the passkey, when its answer is late', () => {
     })
     paymentsStore.setSession(null)
   })
+
+  it.each([
+    ['names its user', 'user-new', { user: 'user-new' }],
+    ['names nobody', undefined, {}],
+  ])(
+    'another tab stores its own sign-in before the answer, and the answer %s: never the stored one',
+    async (_what, signedInAccount, named) => {
+      const m = await load()
+      const { paymentsStore } = await import('@/lib/payments/store')
+      vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+      const c = convexWith({ grantFirst: async () => ({}) })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      const prepared = await live.prepare()
+      const register = flows.find((f) => f.kind === 'register')!
+      register.run.mockImplementationOnce(async () => {
+        paymentsStore.setSession('user-elsewhere|session-2')
+        return { ok: true, credentialId: 'cred-1', signedInAccount }
+      })
+      const made = await live.createPasskey(prepared.create)
+      expect(await live.openAccount(made)).toEqual({
+        account: 'cred-1',
+        ...named,
+      })
+      paymentsStore.setSession(null)
+    }
+  )
 
   it("a bound sign-in before its challenge arrived: no prompt, 'not-ready', and its challenge is asked for", async () => {
     const m = await load()
@@ -2955,6 +3123,7 @@ describe('the key step right after this page made the account', () => {
   const made = (network = TESTNET) => ({
     ok: true,
     credentialId: 'cred-1',
+    signedInAccount: 'reader-1',
     account: { contractId: 'CNEW', network },
   })
   /** The reads the key step made, by name, over the page's client or HTTP

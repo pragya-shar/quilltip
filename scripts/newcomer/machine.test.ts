@@ -838,6 +838,182 @@ describe('the waits and their races', () => {
     })
   })
 
+  it.each([
+    ['another tab stored its own sign-in, unheard by this page', 'here', 'b'],
+    ['the page itself belongs to another reader by now', 'b', 'here'],
+  ])(
+    'a sheet opened signed in, and %s: the press asks nothing for either',
+    async (_what, page, stored) => {
+      let who = 'here'
+      let bound = 'here'
+      const grantGift = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+      const r = rig(
+        { grantGift, pageReader: () => bound },
+        { sessionUser: () => who }
+      )
+      r.flow.open(one, { signedIn: true })
+      await flush()
+      who = stored
+      bound = page
+      r.flow.create()
+      for (let i = 0; i < 4; i++) await flush()
+      expect({
+        asks: grantGift.mock.calls.length,
+        keySteps: r.services.deviceKey.mock.calls.length,
+        view: r.flow.get(),
+      }).toEqual({
+        asks: 0,
+        keySteps: 0,
+        view: { name: 'refused', reason: 'reader-changed' },
+      })
+    }
+  )
+
+  it('a sheet opened signed in after another tab stored its own sign-in: refused, and only the keys of the reader of this page go', async () => {
+    const grantGift = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    const r = rig(
+      { grantGift, pageReader: () => 'here' },
+      { sessionUser: () => 'b' }
+    )
+    r.flow.open(one, { signedIn: true })
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({
+      asks: grantGift.mock.calls.length,
+      forgotten: r.services.forgetGiftKey.mock.calls,
+      view: r.flow.get(),
+    }).toEqual({
+      asks: 0,
+      forgotten: [[{ reader: 'here' }]],
+      view: { name: 'refused', reason: 'reader-changed' },
+    })
+  })
+
+  it('a sheet opened signed in before the page knew its account: the press is for that account or for nobody', async () => {
+    let who: string | null = null
+    let bound: string | null = null
+    const grantGift = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+    const r = rig(
+      { grantGift, pageReader: () => bound },
+      { sessionUser: () => who }
+    )
+    r.flow.open(one, { signedIn: true })
+    await flush()
+    bound = 'here'
+    who = 'b'
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect({ asks: grantGift.mock.calls.length, view: r.flow.get() }).toEqual({
+      asks: 0,
+      view: { name: 'refused', reason: 'reader-changed' },
+    })
+  })
+
+  it('a sheet opened signed in, the same reader at the press: the ask is theirs', async () => {
+    const grantGift = vi.fn(
+      async (_ask: { reader?: string | null }): Promise<GiftResult> => ({
+        ok: true,
+      })
+    )
+    const r = rig(
+      { grantGift, pageReader: () => 'here' },
+      { sessionUser: () => 'here' }
+    )
+    r.flow.open(one, { signedIn: true })
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(grantGift.mock.calls.map(([ask]) => ask.reader)).toEqual(['here'])
+  })
+
+  it("the server refuses the ask as another account's: the run ends as a changed reader, and is not asked again", async () => {
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: false, reason: 'reader-changed' })
+    )
+    const r = rig({ grantGift })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS * 5)
+    expect({
+      asks: grantGift.mock.calls.length,
+      view: r.flow.get(),
+    }).toEqual({
+      asks: 1,
+      view: { name: 'refused', reason: 'reader-changed' },
+    })
+  })
+
+  it.each([
+    [
+      'another reader is signed in here once the account is open',
+      { sessionUser: () => 'someone-else' },
+      {},
+      { reason: 'reader-changed' },
+    ],
+    [
+      "the server refuses the ask as another account's",
+      {},
+      {
+        grantGift: vi.fn(
+          async (): Promise<GiftResult> => ({
+            ok: false,
+            reason: 'reader-changed',
+          })
+        ),
+      },
+      { reason: 'reader-changed' },
+    ],
+    [
+      'the passkey answer names nobody',
+      {},
+      {
+        openAccount: vi.fn(async () => ({ account: 'acct', user: undefined })),
+      },
+      { reason: 'sign-in-again', why: 'no-reader' },
+    ],
+    [
+      'nobody is signed in here once the account is open',
+      { sessionUser: () => null },
+      {},
+      { reason: 'sign-in-again', why: 'signed-out' },
+    ],
+  ])(
+    'the sheet has closed for the wait, and %s: it opens again, once, and says so',
+    async (_what, page, services, said) => {
+      const locks = browserLocks()
+      const r = rig(services as never, { ...page, locks })
+      // The sheet's body opens the flow, for this tip, as it mounts.
+      r.ui.open.mockImplementation((tip) => r.flow.open(tip))
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      for (let i = 0; i < 4; i++) await flush()
+      expect({
+        opened: r.ui.open.mock.calls,
+        view: r.flow.get(),
+      }).toEqual({ opened: [[one]], view: { name: 'refused', ...said } })
+      // Its sheet has no press, so another tab can tip meanwhile.
+      if (said.reason === 'reader-changed') {
+        const other = rig({}, { tab: 'tab-b', locks })
+        other.flow.open(one)
+        await flush()
+        other.flow.create()
+        for (let i = 0; i < 4; i++) await flush()
+        expect(other.services.createPasskey).toHaveBeenCalledTimes(1)
+      }
+      // Read and closed: the next press here is a new one, from the start.
+      r.flow.dismiss()
+      if (said.reason === 'reader-changed') {
+        r.flow.open(one)
+        await flush()
+        expect(r.flow.get()).toEqual({ name: 'start', note: null })
+      }
+    }
+  )
+
   it('another reader signs in before Try again: Try again asks nothing under their session', async () => {
     let who = 'acct'
     const grantGift = vi.fn(

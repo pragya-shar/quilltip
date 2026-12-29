@@ -139,6 +139,7 @@ import {
 } from '../../lib/stellar/v2/tab'
 import { publicKeyOf } from '../../lib/stellar/v2/tab/encoding'
 import { bindFixtureSession } from '../chain/fixtures/passkeySession'
+import { pageOf } from '../chain/fixtures/pageCaller'
 import deployFixture from '../chain/fixtures/sponsor-deploy.json'
 import { Harness, LOCAL_PASSPHRASE, XLM } from './harness'
 
@@ -410,7 +411,7 @@ async function world() {
     t,
     reader,
     ...ids,
-    me: t.withIdentity({ subject: `${ids.userId}|${ids.sessionId}` }),
+    me: pageOf(t, `${ids.userId}|${ids.sessionId}`),
   }
   await checks(w)
   return w
