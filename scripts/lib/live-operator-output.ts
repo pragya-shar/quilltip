@@ -433,6 +433,16 @@ const NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {
     'settledTabRowsWithoutApplied',
   ],
   'chain/tabReconcile:run': ['marksRead', 'pairsRead'],
+  'chain/tabPairOwners:count': [
+    'pairs',
+    'receipts',
+    'mixedPairs',
+    'receiptsInMixedPairs',
+    'mismatchedReceipts',
+    'walletsVerifiedByMultipleAccounts',
+    'unsettledReceiptsInMixedPairs',
+    'inconsistentSequences',
+  ],
   'chain/tabReconcile:countAccountContracts': [
     'tabContract',
     'otherContract',
@@ -534,6 +544,7 @@ export type ConvexSummary = {
   withheldLines: { stdout: number; stderr: number }
   counts?: Record<string, number>
   errorClass?:
+    | 'incomplete-count'
     | 'capture-failed'
     | 'child-interrupted'
     | 'child-exit'
@@ -561,6 +572,16 @@ export function summarizeConvex(
   if (command.status === null)
     return { ...summary, errorClass: 'child-interrupted' }
   if (command.status !== 0) return { ...summary, errorClass: 'child-exit' }
+  if (
+    fn === 'chain/tabPairOwners:count' &&
+    Object.keys(counts).length !== NUMBER_FIELDS[fn]!.length
+  ) {
+    return {
+      exitCode: 1,
+      withheldLines: summary.withheldLines,
+      errorClass: 'incomplete-count',
+    }
+  }
   return summary
 }
 

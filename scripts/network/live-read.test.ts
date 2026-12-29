@@ -369,6 +369,8 @@ describe('read-only path: every runbook command', () => {
     [['unpublishedRows:countUnpublishedArticleRows'], '{}'],
     [['unpublishedRows:countUnpublishedArticleRows', ' {} '], '{}'],
     // Accounts by balance contract.
+    [['chain/tabPairOwners:count'], '{}'],
+    [['chain/tabPairOwners:count', '{}'], '{}'],
     [['chain/tabReconcile:countAccountContracts'], '{}'],
     [['chain/tabReconcile:countAccountContracts', '{}'], '{}'],
     // Email lookup keys: the dry run, page by page.
@@ -405,6 +407,7 @@ describe('read-only path: every runbook command', () => {
       'unpublishedRows:countUnpublishedArticleRows',
       'userFieldLimits:countUserFieldsOverLimit',
       'userFieldLimits:countUserCopiesOverLimit',
+      'chain/tabPairOwners:count',
       'chain/tabReconcile:countAccountContracts',
     ])
   })
@@ -464,6 +467,10 @@ describe('read-only path: near misses', () => {
     ['chain/tabReconcile:countAccountContracts', `{"reader":"${READER}"}`],
     ['chain/tabReconcile:countAccountContracts', '{"cursor":null}'],
     ['chain/tabReconcile:countAccountContracts', '{"apply":true}'],
+    ['chain/tabPairOwners:count', '{"apply":true}'],
+    ['chain/tabPairOwners:count', '{"cursor":null}'],
+    ['chain/tabPairOwners:page', '{"cursor":null}'],
+    ['chain/tabPairOwners:walletPage', '{"cursor":null}'],
     ['chain/tabReconcile:countAccountContract'],
     // Missing or malformed arguments.
     ['chain/tabReconcile:run'],
@@ -1021,6 +1028,54 @@ describe('read-only CLI', () => {
       expect(fs.existsSync(destination)).toBe(false)
     }
   )
+
+  it.each([
+    '{}',
+    'unreadable',
+    '{"pairs":1}',
+    '{"pairs":0,"receipts":0,"mixedPairs":0,"receiptsInMixedPairs":0,"mismatchedReceipts":0,"walletsVerifiedByMultipleAccounts":0,"unsettledReceiptsInMixedPairs":0,"inconsistentSequences":-1}',
+  ])('refuses incomplete operator counts %s', async (stdout) => {
+    const result = await cli(['run', 'chain/tabPairOwners:count'], {
+      capture: { status: 0, stdout, stderr: '' },
+    })
+    expect(result.code).toBe(1)
+    expect(result.logged.at(-1)?.errorClass).toBe('incomplete-count')
+    expect(result.logged.at(-1)?.counts).toBeUndefined()
+  })
+
+  it('only prints the eight named owner counts, never vouchers, wallet data, or cursors', async () => {
+    const fn = 'chain/tabPairOwners:count'
+    const destination = privateFile()
+    const counts = {
+      pairs: 15,
+      receipts: 20,
+      mixedPairs: 2,
+      receiptsInMixedPairs: 6,
+      mismatchedReceipts: 3,
+      walletsVerifiedByMultipleAccounts: 0,
+      unsettledReceiptsInMixedPairs: 1,
+      inconsistentSequences: 0,
+    }
+    const result = await cli(['run', fn], {
+      env: { [LIVE_PRIVATE_OUTPUT_ENV]: destination },
+      capture: {
+        status: 0,
+        stdout: JSON.stringify({
+          ...counts,
+          rows: ['private-row'],
+          address: 'private-address',
+          cursor: 'private-cursor',
+          extra: 123,
+        }),
+        stderr: 'private-diagnostic',
+      },
+    })
+    expect(result.code).toBe(0)
+    expect(result.spawned).toEqual([['run', fn, '{}']])
+    expect(result.logged.at(-1)?.counts).toEqual(counts)
+    expect(result.out + JSON.stringify(result.logged)).not.toContain('private-')
+    expect(fs.existsSync(destination)).toBe(false)
+  })
 
   it('shows the accounts by balance contract as three numbers and nothing else', async () => {
     const fn = 'chain/tabReconcile:countAccountContracts'
