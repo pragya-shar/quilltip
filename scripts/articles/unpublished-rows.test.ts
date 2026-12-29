@@ -157,6 +157,19 @@ test('sent and received history uses only the public article summary and retains
 
 test('saved passage and all four collectible reads remove current metadata for every caller', async () => {
   const { t, ids, as } = await seed()
+  // Both have another article out, so anyone may list what they hold or made.
+  await t.run(async (ctx) => {
+    for (const authorId of [ids.reader, ids.author])
+      await ctx.db.insert('articles', {
+        ...current,
+        slug: 'another',
+        authorId,
+        published: true,
+        content: {},
+        createdAt: 1,
+        updatedAt: 1,
+      })
+  })
   const callers = [t, as(ids.reader), as(ids.author)]
   for (const published of [true, false, null]) {
     if (published === false) {

@@ -9,7 +9,6 @@ import {
   deleteOldPhoto,
   syncAvatarUploadReference,
 } from './lib/uploadReferences'
-import { verifiedStellarAddress } from './lib/walletVerification'
 import { hasPasskeyAccount } from './lib/passkey/accountOf'
 import { passkeyUserSummary } from './lib/passkey/backupCut'
 import { SIGN_IN_AGAIN, hasFreshSession } from './lib/freshSession'
@@ -56,7 +55,9 @@ export const getUserByUsername = query({
       .withIndex('by_username', (q) => q.eq('username', args.username))
       .first()
     if (!user) return null
-    // Return only public fields
+    // Return only public fields. No wallet address: anyone can ask for any
+    // name here, also a reader's. A writer's payout address comes with their
+    // published articles.
     return {
       _id: user._id,
       _creationTime: user._creationTime,
@@ -64,8 +65,6 @@ export const getUserByUsername = query({
       username: user.username,
       bio: user.bio,
       avatar: user.avatar,
-      // Only a verified address is public: tips go to it.
-      stellarAddress: verifiedStellarAddress(user),
       articleCount: user.articleCount,
       highlightCount: user.highlightCount,
       nftsCreated: user.nftsCreated,

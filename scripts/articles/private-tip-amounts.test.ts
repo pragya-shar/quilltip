@@ -461,6 +461,19 @@ test('the NFT reads, signed out and as someone else, carry no amount', async () 
     )
   }
   await addLegacyNft(s.t, s)
+  // The holder has published too, so anyone may list what they hold.
+  await s.t.run((ctx) =>
+    ctx.db.insert('articles', {
+      slug: 'of-the-holder',
+      title: 'Of the holder',
+      content: { type: 'doc', content: [] },
+      published: true,
+      authorId: s.reader,
+      authorUsername: 'reader',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+  )
   for (const [, as] of callers) {
     const reads = [
       await as.query(api.nfts.getNFTByArticle, { articleId: s.article }),
