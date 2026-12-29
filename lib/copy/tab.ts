@@ -257,16 +257,24 @@ export const COLLECT = {
     'Readers with a tab tip you without a wallet prompt. Quilltip settles those tips on Stellar testnet, and you collect them to your wallet when you choose.',
   ready: 'Ready to collect',
   readyNote: 'In the Tab contract for you now.',
+  checking: 'Checking how much you can collect…',
+  unconfigured: 'Collecting is unavailable on this network right now.',
+  networkChanged:
+    'We can’t verify where to collect these tips. Reload before trying again.',
+  unavailable: 'We couldn’t check your balance. We’ll try again shortly.',
+  incomplete:
+    'We can’t show your full history here. We’ve hidden incomplete totals. You can still collect any available balance.',
   waiting: 'Waiting for settlement',
   waitingNote: 'Your share of tips not settled yet.',
   breakdownLabel: 'Settled from tabs',
   settledGross: 'Settled from tabs',
   fee: 'Platform fee (2.5%)',
   net: 'Your share (97.5%)',
-  collected: 'Collected so far',
+  history: 'Account history',
+  collected: 'Collected across all your wallets',
   collect: (amount: string) => `Collect ${amount}`,
   nothing: 'Nothing to collect yet. Settled tips show here.',
-  none: 'No tab tips yet. When readers tip you from a tab, they show here.',
+  none: 'No tab tips yet for this wallet.',
   // No count of readers in either note: the server counts a reader's key
   // with this writer, and one reader can hold several keys. A tip that
   // closed unpaid may be paid in part, and that part is in the totals
@@ -277,7 +285,7 @@ export const COLLECT = {
   shortfall: (amount: string) =>
     `${amount} of what is waiting is from tabs that ran short. Each of those tips can settle only after its reader adds funds.`,
   feeExplainer:
-    'The fee and your share are from the settlement events on chain.',
+    'These settled tips are for the current wallet and contract on Stellar testnet.',
 } as const
 
 /**

@@ -100,8 +100,13 @@ const EXPECT: Record<string, string | RegExp> = {
   'tip-signed-out': 'Sign in to continue',
   'tip-v2-disabled': 'Quick tips are unavailable right now',
   'collect-ready': 'Ready to collect',
+  'collect-relinked': 'Collected across all your wallets',
+  'collect-incomplete': /hidden incomplete totals/,
+  'collect-unavailable': /couldn’t check your balance/,
   'collect-nothing': 'Nothing to collect yet',
   'collect-none': 'No tab tips yet',
+  'collect-empty-unavailable': /couldn’t check your balance/,
+  'collect-empty-unconfigured': /unavailable on this network/,
   'collect-delayed': 'Taking longer than usual',
   'collect-settlement-off': 'Tab settlement is paused on Stellar testnet',
   'collect-shortfall': /is from tabs that ran short/,
@@ -1206,6 +1211,61 @@ test('a withdrawal that leaves practice money in the tab is complete too', async
 })
 
 // --- Collect -----------------------------------------------------------------
+
+test('collect: prior wallets are separate from the current settled tips', async ({
+  page,
+}) => {
+  await open(page, 'collect-relinked')
+  const current = page.locator('dl[aria-label="Settled from tabs"]')
+  const history = page.locator('dl[aria-label="Account history"]')
+  await expect(current).toContainText('11.7 XLM')
+  await expect(current).not.toContainText('24.1 XLM')
+  await expect(history).toContainText('Collected across all your wallets')
+  await expect(history).toContainText('24.1 XLM')
+  await expect(
+    page.getByRole('button', { name: 'Collect 3.9 XLM' })
+  ).toBeVisible()
+})
+
+test('collect: incomplete history hides partial figures and keeps the actual balance', async ({
+  page,
+}) => {
+  await open(page, 'collect-incomplete')
+  await expect(page.getByText(/hidden incomplete totals/)).toBeVisible()
+  await expect(
+    page.getByText(
+      /Settled from tabs|Platform fee|Waiting for settlement|Collected so far|Your share|Taking longer than usual|tabs that ran short|unpaid part will not arrive/i
+    )
+  ).toHaveCount(0)
+  await page.getByRole('button', { name: 'Collect 3.9 XLM' }).click()
+  await expect(visibleText(page, 'Earnings collected')).toBeVisible()
+})
+test('collect: no recorded tips never stand in for an unknown balance', async ({
+  page,
+}) => {
+  await open(page, 'collect-empty-unavailable')
+  await expect(page.getByText(/couldn’t check your balance/)).toBeVisible()
+  await expect(page.locator('dl')).toHaveCount(0)
+  await expect(
+    page.getByText(/No tab tips yet|Nothing to collect/)
+  ).toHaveCount(0)
+  await open(page, 'collect-empty-unconfigured')
+  await expect(page.getByText(/unavailable on this network/)).toBeVisible()
+  await expect(page.locator('dl')).toHaveCount(0)
+  await expect(page.getByText(/Reload before|Nothing to collect/)).toHaveCount(
+    0
+  )
+  await expect(page.getByRole('button', { name: /^Collect / })).toHaveCount(0)
+})
+
+test('collect: an unknown balance is never presented as zero', async ({
+  page,
+}) => {
+  await open(page, 'collect-unavailable')
+  await expect(page.getByText(/couldn’t check your balance/)).toBeVisible()
+  await expect(page.getByText(/Nothing to collect/)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^Collect / })).toHaveCount(0)
+})
 
 test('the writer collects with the fee from chain values', async ({ page }) => {
   await open(page, 'collect-ready')
