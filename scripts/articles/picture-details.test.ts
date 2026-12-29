@@ -237,6 +237,22 @@ test('a GIF cut off in a later frame keeps the frames before it, and how often i
   })
 })
 
+test('a PNG that lacks only its end is stored whole; one cut in its picture is refused', async () => {
+  const file = await photo('png')
+  for (const missing of [1, 11, 12])
+    expect(
+      clean(file.subarray(0, -missing), 'image/png'),
+      `${missing}`
+    ).toEqual(clean(file, 'image/png'))
+  expect(clean(file.subarray(0, -13), 'image/png')).toBeNull()
+})
+
+test('a JPEG that was cut off stays as it was, with no end of its own', async () => {
+  const file = await halves().jpeg().toBuffer()
+  const cut = file.subarray(0, -6)
+  expect(clean(cut, 'image/jpeg')!.equals(cut)).toBe(true)
+})
+
 test('a file with no picture in it is refused', async () => {
   const cut = async (file: Promise<Buffer>, to: number) =>
     (await file).subarray(0, to)

@@ -6,7 +6,8 @@
  * the blocks that draw the picture are copied, so a block this code has never
  * heard of goes too. The picture itself is not decoded: its pixels, its
  * colours, an animation and the way up (which a photo keeps beside its place)
- * are as they were.
+ * are as they were. A colour profile stays whole, with the name and the rights
+ * its maker wrote in it.
  *
  * Returns the parts of the clean file, in order, or null for a file whose
  * blocks cannot be followed: it must not be stored.
@@ -118,6 +119,7 @@ function jpeg(bytes: Bytes): Bytes[] | null {
   let looked = false
   let frame = false
   let scan = false
+  let ended = false
   let at = 2
   while (at < bytes.length) {
     // Between blocks only markers count; decoders pass over the rest.
@@ -125,7 +127,8 @@ function jpeg(bytes: Bytes): Bytes[] | null {
     if (at === -1) break
     while (bytes[at] === 0xff) at++
     const kind = bytes[at++]
-    if (kind === undefined || kind === 0xd9) break
+    if (kind === 0xd9) ended = true
+    if (kind === undefined || ended) break
     // Stuffing, a restart or a second start: no block follows.
     if (kind <= 0x01 || (kind >= 0xd0 && kind <= 0xd8)) continue
     if (at + 2 > bytes.length) break
@@ -189,7 +192,8 @@ function jpeg(bytes: Bytes): Bytes[] | null {
       ? [new Uint8Array([0xff, 0xe1, 0, details.length + 2]), details]
       : []),
     ...kept,
-    new Uint8Array([0xff, 0xd9]),
+    // One cut off stays cut off: with an end, browsers draw it differently.
+    ...(ended ? [new Uint8Array([0xff, 0xd9])] : []),
   ]
 }
 
@@ -210,6 +214,11 @@ function png(bytes: Bytes): Bytes[] | null {
   let data = false
   let at = 8
   while (true) {
+    // Its end is missing, and nothing else.
+    if (data && at + 12 > bytes.length) {
+      kept.push(pngBlock('IEND', new Uint8Array(0)))
+      break
+    }
     const length = view.getUint32(at)
     const name = ascii(bytes, at + 4, at + 8)
     const end = at + 12 + length
