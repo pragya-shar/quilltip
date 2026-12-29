@@ -1,3 +1,5 @@
+import { withoutDetails } from '../../lib/security/pictureDetails'
+
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 export const IMAGE_TYPES = [
   'image/jpeg',
@@ -22,6 +24,11 @@ export function matchesImageSignature(
   )
 }
 
+/**
+ * The picture an upload carries, without the details hidden in its file. Every
+ * picture a person puts on Quilltip is stored through here: in an article, as
+ * its cover or as a profile photo.
+ */
 export async function readImage(request: Request): Promise<Blob> {
   const type = request.headers.get('content-type')?.split(';')[0]?.trim() ?? ''
   if (!IMAGE_TYPES.includes(type)) throw new Error('Unsupported image type')
@@ -43,13 +50,15 @@ export async function readImage(request: Request): Promise<Blob> {
     await reader.cancel()
     reader.releaseLock()
   }
-  const blob = new Blob(chunks, { type })
-  if (
-    !matchesImageSignature(
-      new Uint8Array(await blob.slice(0, 12).arrayBuffer()),
-      type
-    )
-  )
+  const bytes = new Uint8Array(size)
+  let at = 0
+  for (const chunk of chunks.splice(0)) {
+    bytes.set(chunk, at)
+    at += chunk.byteLength
+  }
+  if (!matchesImageSignature(bytes.subarray(0, 12), type))
     throw new Error('Invalid image content')
-  return blob
+  const clean = withoutDetails(bytes, type)
+  if (!clean) throw new Error('Image details could not be removed')
+  return new Blob(clean, { type })
 }

@@ -8,6 +8,12 @@ import { liveIdentity } from '../../convex/lib/liveSession'
 import type { QueryCtx, ActionCtx } from '../../convex/_generated/server'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
+/** A whole picture: an upload with none in it is refused. */
+const ONE_POINT_GIF = Uint8Array.from(
+  atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),
+  (char) => char.charCodeAt(0)
+)
+
 async function fixture() {
   const t = convexTest(schema, modules)
   const data = await t.run(async (ctx) => {
@@ -232,7 +238,7 @@ it.each([
     const response = await t.fetch('/image-upload', {
       method: 'POST',
       headers: { 'X-Upload-Token': token, 'Content-Type': 'image/gif' },
-      body: 'GIF89a',
+      body: ONE_POINT_GIF,
     })
     expect(spy).toHaveBeenCalledTimes(phase === 'consume' ? 0 : 1)
     expect(response.status).toBe(401)
