@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Avatar } from '@/system/components/Avatar'
 import { Button } from '@/system/components/Button'
 import { TextField } from '@/system/components/TextField'
@@ -18,12 +18,19 @@ import {
   profileBioError,
   profileNameError,
 } from '@/lib/profile/profileRules'
+import {
+  WRITER_LINKS_MAX,
+  completeLink,
+  writerLinkError,
+  writerLinks,
+} from '@/lib/profile/writerLinks'
 import type { ProfileFields } from '@/lib/profile/pendingProfile'
 
 /**
- * The profile form: photo, name, handle and one line. Save closes the sheet
- * at once and the change shows on You while it saves; a part that fails is
- * taken back and a notice says which part and what shows now.
+ * The profile form: photo, name, handle, one line and links. Save closes
+ * the sheet at once and the change shows on You while it saves; a part that
+ * fails is taken back and a notice says which part and what shows now. A
+ * Save the form refuses goes to the first field that needs a change.
  *
  * A new account's name and handle were made up by Quilltip: the fields
  * start empty, and until the person edits the handle it follows the name
@@ -44,7 +51,18 @@ export function ProfileForm({
     fresh && saved.name === saved.username ? '' : saved.name
   )
   const [bio, setBio] = useState(() => oneLine(saved.bio))
+  // One empty field at the start; "Add another link" gives the next.
+  const [links, setLinks] = useState<string[]>(() =>
+    saved.links.length > 0 ? saved.links : ['']
+  )
   const [tried, setTried] = useState(false)
+  const form = useRef<HTMLFormElement>(null)
+  // Where the last press sends the keyboard: a new object for each press.
+  const [goTo, setGoTo] = useState<{ field: string } | null>(null)
+  useEffect(() => {
+    if (goTo) form.current?.querySelector<HTMLInputElement>(goTo.field)?.focus()
+  }, [goTo])
+  const linksHintId = useId()
   const [handleEdited, setHandleEdited] = useState(false)
   const handle = useHandleField(fresh ? '' : saved.username)
   const save = useSaveProfile()
@@ -62,10 +80,20 @@ export function ProfileForm({
   const submit = (event: FormEvent) => {
     event.preventDefault()
     setTried(true)
-    if (nameIssue || bioIssue || handleBlocked) return
+    const typedLinks = links.map(completeLink)
+    if (
+      nameIssue ||
+      bioIssue ||
+      handleBlocked ||
+      typedLinks.some(writerLinkError)
+    ) {
+      setGoTo({ field: 'input[aria-invalid="true"]' })
+      return
+    }
     const next = {
       name: name === saved.name ? saved.name : cleanProfileText(name),
       bio: bio === oneLine(saved.bio) ? saved.bio : cleanProfileText(bio),
+      links: writerLinks(typedLinks),
     }
     // The change shows at once; the sheet closes while it saves.
     close()
@@ -80,7 +108,7 @@ export function ProfileForm({
   }
 
   return (
-    <form className="qt-you__form" onSubmit={submit} noValidate>
+    <form ref={form} className="qt-you__form" onSubmit={submit} noValidate>
       <div className="qt-you__photo">
         <Avatar name={shown.name} src={shown.avatar} size={56} decorative />
         <div className="qt-you__photo-actions">
@@ -157,6 +185,42 @@ export function ProfileForm({
         error={tried ? bioIssue : null}
         onChange={(event) => setBio(event.target.value)}
       />
+      <fieldset className="qt-you__links" aria-describedby={linksHintId}>
+        <legend className="qt-field__label">Your links</legend>
+        <p className="qt-field__hint" id={linksHintId}>
+          Your website or social pages. They show on your page once you have a
+          published article. Quilltip does not check them.
+        </p>
+        {links.map((link, at) => (
+          <TextField
+            key={at}
+            label={`Link ${at + 1}`}
+            type="url"
+            value={link}
+            autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            error={tried ? writerLinkError(completeLink(link)) : null}
+            onChange={(event) =>
+              setLinks(
+                links.map((other, i) => (i === at ? event.target.value : other))
+              )
+            }
+          />
+        ))}
+        {links.length < WRITER_LINKS_MAX ? (
+          <Button
+            variant="quiet"
+            onClick={() => {
+              setLinks([...links, ''])
+              setGoTo({ field: '.qt-you__links .qt-field:last-of-type input' })
+            }}
+          >
+            Add another link
+          </Button>
+        ) : null}
+      </fieldset>
       <Button
         type="submit"
         variant="primary"

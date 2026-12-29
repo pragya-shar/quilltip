@@ -46,6 +46,7 @@ export function useProfile(): ProfileView {
     bio: user.bio ?? '',
     username: user.username,
     avatar: user.avatar ?? null,
+    links: user.links ?? [],
   }
   return {
     status: 'ready',

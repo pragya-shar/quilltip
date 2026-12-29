@@ -17,6 +17,7 @@ import {
   profileNameError,
   cleanProfileText,
 } from '../lib/profile/profileRules'
+import { writerLinks, writerLinksError } from '../lib/profile/writerLinks'
 
 /**
  * The signed-in caller's own user row, without the password hash, and
@@ -79,6 +80,8 @@ export const updateProfile = mutation({
   args: {
     name: v.optional(v.string()),
     bio: v.optional(v.string()),
+    // The whole list; an empty one removes every link.
+    links: v.optional(v.array(v.string())),
     // No avatar: a photo is set only through an upload the caller owns
     // (uploads.updateUserAvatar), and removed with clearAvatar.
     stellarAddress: v.optional(v.union(v.string(), v.null())),
@@ -124,9 +127,14 @@ export const updateProfile = mutation({
       const message = profileBioError(bio)
       if (message) throw new ConvexError(message)
     }
+    if (args.links !== undefined) {
+      const message = writerLinksError(args.links)
+      if (message) throw new ConvexError(message)
+    }
     const updates: {
       name?: string
       bio?: string
+      links?: string[]
       stellarAddress?: string | null
       stellarAddressVerifiedAt?: undefined
       stellarAddressVerifiedNetwork?: undefined
@@ -138,6 +146,10 @@ export const updateProfile = mutation({
     // An empty bio removes it (patching a field to undefined clears it).
     if (bio !== undefined && (bio || undefined) !== previous.bio)
       updates.bio = bio || undefined
+    if (args.links !== undefined) {
+      const links = writerLinks(args.links)
+      updates.links = links.length > 0 ? links : undefined
+    }
     if ('stellarAddress' in args) {
       updates.stellarAddress = null
       updates.stellarAddressVerifiedAt = undefined

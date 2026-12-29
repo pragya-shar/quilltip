@@ -43,6 +43,39 @@ describe('what the writer typed', () => {
     })
   })
 
+  it('draws only the links the rule allows, as addresses', () => {
+    const read = {
+      userId: USER,
+      username: 'noor',
+      name: 'Noor Qasim',
+      bio: null,
+      avatar: null,
+      payTo: null,
+    }
+    expect(toWriterPage(read, SOURCES).links).toEqual([])
+    expect(
+      toWriterPage(
+        {
+          ...read,
+          links: [
+            'https://noor.example/',
+            'javascript:alert(1)',
+            'http://noor.example/',
+            'https://social.example/@noor',
+          ],
+        },
+        SOURCES
+      ).links
+    ).toEqual([
+      { href: 'https://noor.example/', host: 'noor.example', rest: '' },
+      {
+        href: 'https://social.example/@noor',
+        host: 'social.example',
+        rest: '/@noor',
+      },
+    ])
+  })
+
   it('draws the small copy of the photo where there is one, and keeps the photo for the preview', () => {
     const storageOrigin = 'https://quiet-otter-123.convex.cloud'
     const stored = (id: string) => `${storageOrigin}/api/storage/${id}`

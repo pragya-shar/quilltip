@@ -10,6 +10,7 @@ import {
   profileBioError,
   profileNameError,
 } from '../../../lib/profile/profileRules'
+import { writerLinks, writerLinksError } from '../../../lib/profile/writerLinks'
 
 export type YouState = {
   user: {
@@ -17,6 +18,7 @@ export type YouState = {
     username: string
     bio: string
     avatar: string | null
+    links?: string[]
     /** The account is a passkey account (users.getCurrentUser); null: the
      * backend leaves the field out. */
     passkeyAccount?: boolean | null
@@ -153,6 +155,11 @@ export async function mutate(
         const message = profileBioError(args.bio)
         if (message) refuse(message)
         next.bio = args.bio.trim()
+      }
+      if (Array.isArray(args.links)) {
+        const message = writerLinksError(args.links as string[])
+        if (message) refuse(message)
+        next.links = writerLinks(args.links)
       }
       // As convex/users.ts: the profile update takes no photo.
       if ('avatar' in args)
