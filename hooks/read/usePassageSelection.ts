@@ -8,6 +8,7 @@ import {
   rangeAt,
   type Passage,
 } from './passageOffsets'
+import { onReaderScrolled } from './readerScroll'
 
 export type ChosenPassage = Passage & {
   /** How it was chosen: a tap, a native selection, the keyboard, or an
@@ -47,6 +48,8 @@ let selectWords:
   | null
   | undefined
 
+const wholeScreen = () => ({ top: 0, bottom: window.innerHeight })
+
 /** The browser's live selection, if it touches the article. */
 export function nativeRange(root: HTMLElement): Range | null {
   const selection = window.getSelection()
@@ -63,7 +66,9 @@ export function nativeRange(root: HTMLElement): Range | null {
  * By keyboard, the body is one stop: the arrow keys (and Home, End) move a
  * sentence cursor through the lines in reading order, Enter or Space
  * chooses the sentence under it (again lets it go), and Escape lets the
- * chosen line go. `cursor` is that sentence, for the view to draw.
+ * chosen line go. `cursor` is that sentence, for the view to draw. The first
+ * arrow goes on from the chosen line, or, once the reader has scrolled away
+ * from it, starts at the first sentence on the screen.
  *
  * `keep` saves the chosen line as the reader's own (from the legacy
  * reader's `handleCreateHighlight`); it is given by the caller so this hook
@@ -74,12 +79,22 @@ export function usePassageSelection(
   {
     enabled = true,
     onChoose,
-  }: { enabled?: boolean; onChoose?: (passage: ChosenPassage) => void } = {}
+    room = wholeScreen,
+  }: {
+    enabled?: boolean
+    onChoose?: (passage: ChosenPassage) => void
+    /** The part of the screen where the text is seen, between the page's
+     * bars: from its top to its bottom, in px. The same function on every
+     * call. */
+    room?: () => { top: number; bottom: number }
+  } = {}
 ) {
   const [passage, setPassage] = useState<ChosenPassage | null>(null)
   const [cursor, setCursor] = useState<Passage | null>(null)
   const current = useRef<ChosenPassage | null>(null)
   const dockPress = useRef<CapturedPassage | null>(null)
+  /** The chosen line, once the reader has scrolled it off the screen. */
+  const left = useRef<ChosenPassage | null>(null)
   const onChooseRef = useRef(onChoose)
   useEffect(() => {
     onChooseRef.current = onChoose
@@ -302,19 +317,27 @@ export function usePassageSelection(
       }
       return found === -1 ? 0 : found
     }
-    /**
-     * The chosen line's place, while some of it is on the screen. It can be
-     * a few words or several sentences: on from its end, back from its start.
-     */
-    const chosenInView = (all: Passage[], on: boolean) => {
-      const chosen = current.current
-      if (!chosen) return -1
+    const inView = (chosen: Passage) => {
       const { top, bottom } = rangeAt(
         root,
         chosen.startOffset,
         chosen.endOffset
       ).getBoundingClientRect()
-      if (bottom <= 0 || top >= window.innerHeight) return -1
+      const seen = room()
+      return bottom > seen.top && top < seen.bottom
+    }
+    const stopWatching = onReaderScrolled(() => {
+      const chosen = current.current
+      left.current = chosen && !inView(chosen) ? chosen : null
+    })
+    /**
+     * The chosen line's place, also off the screen: Tab moves the page to the
+     * start of the text. Not where the reader left it. It can be a few words
+     * or several sentences: on from its end, back from its start.
+     */
+    const atChosen = (all: Passage[], on: boolean) => {
+      const chosen = current.current
+      if (!chosen || (chosen === left.current && !inView(chosen))) return -1
       const at = on ? chosen.endOffset - 1 : chosen.startOffset
       return all.findIndex((p) => p.startOffset <= at && at < p.endOffset)
     }
@@ -331,7 +354,7 @@ export function usePassageSelection(
       if (all.length === 0) return
       const chosen = current.current
       if (index === -1 && event.key.startsWith('Arrow'))
-        index = chosenInView(all, /Down|Right/.test(event.key))
+        index = atChosen(all, /Down|Right/.test(event.key))
       switch (event.key) {
         case 'ArrowDown':
         case 'ArrowRight':
@@ -377,11 +400,12 @@ export function usePassageSelection(
     root.addEventListener('keydown', onKeyDown)
     root.addEventListener('blur', onBlur)
     return () => {
+      stopWatching()
       root.removeEventListener('keydown', onKeyDown)
       root.removeEventListener('blur', onBlur)
       setCursor(null)
     }
-  }, [body, choose, clear, enabled])
+  }, [body, choose, clear, enabled, room])
 
   /**
    * Saves the chosen line as the reader's own. With `clearAfter`, the line

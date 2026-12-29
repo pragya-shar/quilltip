@@ -2432,6 +2432,71 @@ test('a receipt that does not load leaves the bar ready and the article whole', 
   expect((await server(page)).accepted).toHaveLength(1)
 })
 
+// Tab goes through the links at the top first, so the page moves to the start
+// of the text, and at large text a line further down is then off the screen.
+for (const size of [100, 200])
+  for (const [where, kind, line, next] of [
+    ['near the start', 'pesos', LINES.pesos, LINES.bus],
+    ['further down', 'line', LINES.quote, LINES.item],
+  ] as const)
+    test(`a shared line ${where}, at ${size}% text: by keyboard the arrows go on from it, and from the screen once the reader has scrolled away`, async ({
+      page,
+    }) => {
+      await textSize(page, size)
+      await open(page, `&shared=${kind}`)
+      const words = (marks: Locator) => async () =>
+        (await marks.allTextContents()).join('')
+      const chosen = page.locator('mark.qt-mark[data-state="chosen"]')
+      const cursor = page.locator('mark.qt-read__cursor')
+      const text = page.locator('#read-body')
+      const tabToText = async () => {
+        await expect(async () => {
+          await page.keyboard.press('Tab')
+          await expect(text).toBeFocused({ timeout: 200 })
+        }).toPass()
+      }
+      await expect.poll(words(chosen)).toBe(line)
+      await settled(page)
+      await tabToText()
+
+      // Enter chooses nothing before an arrow key.
+      await page.keyboard.press('Enter')
+      expect(await words(chosen)()).toBe(line)
+      await page.keyboard.press('ArrowDown')
+      await expect.poll(words(cursor)).toBe(next)
+      await expect(cursor.first()).toBeInViewport()
+      expect(await words(chosen)()).toBe(line)
+
+      // Out of the text; the reader scrolls until the line is gone,
+      // and the sentence after it.
+      await page.keyboard.press('Shift+Tab')
+      await expect(text).not.toBeFocused()
+      await expect(cursor).toHaveCount(0)
+      await settled(page)
+      await page.mouse.move(150, 200)
+      const lineGone = () =>
+        chosen
+          .last()
+          .evaluate((mark) => mark.getBoundingClientRect().bottom < -500)
+      await expect(async () => {
+        await page.mouse.wheel(0, 600)
+        await settled(page)
+        expect(await lineGone()).toBe(true)
+      }).toPass()
+      // Not by Tab, which would move the page.
+      await text.evaluate((el) => el.focus({ preventScroll: true }))
+      const from = await page.evaluate(() => window.scrollY)
+      await page.keyboard.press('ArrowDown')
+      await expect(cursor.first()).toBeInViewport()
+      await settled(page)
+      expect(await words(cursor)()).not.toBe(next)
+      // The sentence was on the screen: it only comes clear of the bars.
+      expect(
+        Math.abs((await page.evaluate(() => window.scrollY)) - from)
+      ).toBeLessThan(400)
+      expect(await words(chosen)()).toBe(line)
+    })
+
 test("a shared line's page chooses its line and places it at the reading line", async ({
   page,
 }) => {
