@@ -70,6 +70,8 @@ type Options = {
    * and scrolled, before the view's own code has loaded.
    */
   readOn?: () => boolean
+  /** Whether the reader has touched the page: else, a scroll is not theirs. */
+  touched?: () => boolean
 }
 
 /**
@@ -97,6 +99,7 @@ export function useReadingPosition(
     visited,
     onScrolled,
     readOn,
+    touched,
   }: Options
 ) {
   useEffect(() => {
@@ -112,6 +115,7 @@ export function useReadingPosition(
         hash: location.hash,
         navigationType: navigation?.type,
         aimed: new URLSearchParams(location.search).has('highlight'),
+        placed: !atTop() && !touched?.(),
         sameVisit: Boolean(here),
       })
         ? saved

@@ -834,6 +834,7 @@ export function LineEngine({
         markReader(top ? 'top' : 'text')
     },
     readOn: () => readerReadOn(body()),
+    touched: () => readerMoved(body()),
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,

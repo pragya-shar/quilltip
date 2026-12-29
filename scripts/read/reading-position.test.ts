@@ -51,6 +51,17 @@ describe('reading position', () => {
     ).toBe(false)
   })
 
+  it('stays at words the browser went to on a new open, and only then', () => {
+    const at = (navigationType?: string, sameVisit = false) =>
+      shouldRestore({ hash: '', navigationType, placed: true, sameVisit })
+    expect(at('navigate')).toBe(false)
+    // The browser's own scroll of an earlier visit is not a named place.
+    expect(at('reload')).toBe(true)
+    expect(at('back_forward')).toBe(true)
+    expect(at(undefined)).toBe(true)
+    expect(at('navigate', true)).toBe(true)
+  })
+
   it('restores over a named place once the reader read on in this visit', () => {
     expect(
       shouldRestore({

@@ -38,11 +38,12 @@ export function scrollDeltaFor(
 
 /**
  * Whether to return the reader to their place on this open. Always, unless
- * the address names a place (`#section`) or a line (`?highlight=`) and no
- * place of this same visit is known (`sameVisit`: the reader read on). That
- * includes Back from another site: the article often loads again then,
- * and not every engine puts the scroll back on that load. A page the
- * back-forward cache keeps comes back as it was and runs nothing again.
+ * the address names a place (`#section`), a line (`?highlight=`) or words
+ * (`#:~:text=`) and no place of this same visit is known (`sameVisit`: the
+ * reader read on). That includes Back from another site: the article often
+ * loads again then, and not every engine puts the scroll back on that load.
+ * A page the back-forward cache keeps comes back as it was and runs nothing
+ * again.
  */
 export function shouldRestore(input: {
   hash: string
@@ -50,10 +51,17 @@ export function shouldRestore(input: {
   navigationType?: string
   /** The address names a line (`?highlight=`): that wins over the place. */
   aimed?: boolean
+  /**
+   * The page is below its top and no reader took it there: on a new open, the
+   * browser went to words the address names. It may not tell the page of them.
+   */
+  placed?: boolean
   /** The place is from this same visit. */
   sameVisit?: boolean
 }): boolean {
-  return Boolean(input.sameVisit) || (!input.hash && !input.aimed)
+  if (input.sameVisit) return true
+  const atWords = input.navigationType === 'navigate' && input.placed
+  return !input.hash && !input.aimed && !atWords
 }
 
 /** The block at the reading line (a third down the screen), for the tick. */
