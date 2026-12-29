@@ -41,6 +41,7 @@ import type {
 import { refuseSessionWrites } from './retiredSessionWrites'
 import { leaveWhenQuiet, wouldWarn } from './leaveWhenQuiet'
 import { deferReload } from './reloadHold'
+import { clearIntent } from './intentStore'
 import { tokenAccount, tokenSubject } from './tokenSubject'
 
 export { tokenAccount } from './tokenSubject'
@@ -58,7 +59,15 @@ type Gate = Pick<
   | 'close'
   | 'url'
   | 'storage'
+  | 'signInAccount'
 >
+
+type EnterFlight = { active: number; overlapped: boolean }
+const enterFlights = new WeakMap<Gate, EnterFlight>()
+
+/** A sign-in return augmented with the authoritative account id from that
+ * `auth:signIn` server answer when known and non-overlapping. */
+export type SignedInResult<T> = T & { signedInAccount?: string }
 
 /** What the tab keeps of its last reload: the move and when. */
 const ACCOUNT_MOVE_KEY = 'quilltip:account-moved'
@@ -484,9 +493,10 @@ export async function enter<T>(
   signIn: (provider: string, params?: Record<string, unknown>) => Promise<T>,
   provider: string,
   params?: Record<string, unknown>
-): Promise<T> {
+): Promise<SignedInResult<T>> {
   const flow = params?.flow
-  if (flow === 'reset') return signIn(provider, params)
+  if (flow === 'reset')
+    return (await signIn(provider, params)) as SignedInResult<T>
   const confirming =
     provider === 'passkey' &&
     flow === 'signIn' &&
@@ -525,7 +535,32 @@ export async function enter<T>(
     loadAfresh(stored)
     throw new AccountMoved()
   }
-  const result = await signIn(provider, params)
+  let flight = enterFlights.get(gate)
+  if (!flight) {
+    flight = { active: 0, overlapped: false }
+    enterFlights.set(gate, flight)
+  }
+  flight.active += 1
+  if (flight.active > 1) {
+    flight.overlapped = true
+    clearIntent()
+  }
+  gate.signInAccount = undefined
+  let result: T
+  let overlapped = false
+  let captured: string | null | undefined
+  try {
+    result = await signIn(provider, params)
+    overlapped = flight.overlapped
+    captured = gate.signInAccount
+    gate.signInAccount = undefined
+  } finally {
+    flight.active -= 1
+    if (flight.active <= 0) {
+      flight.active = 0
+      flight.overlapped = false
+    }
+  }
   if (reconcile(gate)) {
     // Retired here: the sign-in pages asked for no load, and a load the
     // window held back (or refused on an earlier route) is asked for now,
@@ -535,7 +570,29 @@ export async function enter<T>(
       loadAfresh(storedToken(gate))
     throw new AccountMoved()
   }
-  return result
+  if (overlapped) {
+    clearIntent()
+    if (result && typeof result === 'object' && 'signedInAccount' in result) {
+      const { signedInAccount: _drop, ...rest } = result as Record<
+        string,
+        unknown
+      >
+      return rest as SignedInResult<T>
+    }
+    return result as SignedInResult<T>
+  }
+  const fromAction = typeof captured === 'string' && captured ? captured : null
+  const candidate =
+    result && typeof result === 'object'
+      ? (result as { signedInAccount?: unknown }).signedInAccount
+      : undefined
+  const fromResult =
+    typeof candidate === 'string' && candidate.length > 0 ? candidate : null
+  const account = captured !== undefined ? fromAction : fromResult
+  if (account && result && typeof result === 'object') {
+    return { ...result, signedInAccount: account } as SignedInResult<T>
+  }
+  return result as SignedInResult<T>
 }
 
 // Maps a one-shot server-confirmation wrapper back to the provider's original

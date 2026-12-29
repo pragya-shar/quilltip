@@ -97,13 +97,17 @@ export type PasskeyFailure =
  */
 export type PasskeyResult =
   /**
-   * `account`: creating, the account the answer made, as its challenge
-   * named it (the server checked the answer named that address).
+   * `account`: creating, the Stellar account contract the answer made, as its
+   * challenge named it (the server checked the answer named that address).
+   * `signedInAccount`: the authenticated Convex user id from the `auth:signIn`
+   * token returned by this ceremony's own server answer (never read from
+   * storage).
    */
   | {
       ok: true
       credentialId?: string
       account?: { contractId: string; network: string }
+      signedInAccount?: string
     }
   | {
       ok: false
@@ -559,17 +563,29 @@ export function createCeremony(
     let moved = false
     return deliver(a)
       .then(
-        (): PasskeyResult => {
+        (answered): PasskeyResult => {
           if (kind === 'register') {
             keepLost(null)
             clearRetry()
             // Signed in now: no challenge is fetched or renewed after it.
             made = true
           }
+          const signedInAccount =
+            answered &&
+            typeof answered === 'object' &&
+            typeof (answered as { signedInAccount?: unknown })
+              .signedInAccount === 'string' &&
+            (answered as { signedInAccount: string }).signedInAccount.length > 0
+              ? (answered as { signedInAccount: string }).signedInAccount
+              : undefined
           return withId(
-            kind === 'register' && a.p.account
-              ? { ok: true, account: a.p.account }
-              : { ok: true },
+            {
+              ok: true,
+              ...(kind === 'register' && a.p.account
+                ? { account: a.p.account }
+                : {}),
+              ...(signedInAccount ? { signedInAccount } : {}),
+            },
             a
           )
         },
