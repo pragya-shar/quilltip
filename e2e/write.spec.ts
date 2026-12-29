@@ -1809,17 +1809,36 @@ test.describe('a signed-in writer on a draft written signed out', () => {
     ])
   })
 
-  test('the desk: a draft that has changed in another tab since is not added, and she is told', async ({
-    context,
-    page,
-  }) => {
-    const address = await writtenSignedOut(page)
-    await signIn(context, 'u1')
-    await page.goto('/write')
-    await expect(page.getByText('1 draft on this device')).toBeVisible()
-    // Another tab, still signed out, stores more words of that draft.
+  /**
+   * The desk reads this device's drafts twice: at once, and again after it has
+   * looked after them. The second read waits here for the returned function, so
+   * that a case decides which of the two the desk shows at the press.
+   */
+  async function holdSecondRead(page: Page): Promise<() => Promise<void>> {
+    await page.addInitScript(() => {
+      const { query } = LockManager.prototype
+      const held = new Promise<void>((go) =>
+        Object.assign(window, { __secondRead: go })
+      )
+      LockManager.prototype.query = function () {
+        return held.then(() => query.call(this))
+      }
+    })
+    return () =>
+      page.evaluate(() =>
+        (window as unknown as { __secondRead: () => void }).__secondRead()
+      )
+  }
+
+  /** Another tab, still signed out, stores a new title and more words. */
+  async function changeElsewhere(
+    page: Page,
+    address: string,
+    name: string,
+    more: string
+  ): Promise<void> {
     await page.evaluate(
-      ([id, more]) =>
+      ([id, title, text]) =>
         new Promise<void>((done, fail) => {
           const open = indexedDB.open('quilltip-drafts')
           open.onerror = () => fail(open.error)
@@ -1831,9 +1850,9 @@ test.describe('a signed-in writer on a draft written signed out', () => {
               const { doc, rev, ...rest } = read.result
               doc.content.push({
                 type: 'paragraph',
-                content: [{ type: 'text', text: more }],
+                content: [{ type: 'text', text }],
               })
-              drafts.put({ ...rest, doc, rev: rev + 1 })
+              drafts.put({ ...rest, title, doc, rev: rev + 1 })
             }
             tx.oncomplete = () => {
               open.result.close()
@@ -1842,7 +1861,24 @@ test.describe('a signed-in writer on a draft written signed out', () => {
             tx.onerror = () => fail(tx.error)
           }
         }),
-      [address.split('/').pop()!, 'From the other tab.']
+      [address.split('/').pop()!, name, more]
+    )
+  }
+
+  test('the desk: a draft that has changed in another tab since is not added, and she is told', async ({
+    context,
+    page,
+  }) => {
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    await holdSecondRead(page)
+    await page.goto('/write')
+    await expect(page.getByText('1 draft on this device')).toBeVisible()
+    await changeElsewhere(
+      page,
+      address,
+      'The late ferry',
+      'From the other tab.'
     )
     await page.getByRole('button', { name: 'Add to your account' }).click()
     await expect(
@@ -1852,6 +1888,35 @@ test.describe('a signed-in writer on a draft written signed out', () => {
     ).toBeVisible()
     expect((await account()).articles).toHaveLength(0)
     // The desk shows the new words by now: this press is for them.
+    await expect(
+      page.getByRole('link', { name: /The late ferry/ })
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Add to your account' }).click()
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual([`${WORDS}\nFrom the other tab.`])
+    await expect(page.getByText('was not added')).toHaveCount(0)
+  })
+
+  test('the desk: a change in another tab that the desk already shows is added with one press', async ({
+    context,
+    page,
+  }) => {
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    const readAgain = await holdSecondRead(page)
+    await page.goto('/write')
+    await expect(page.getByText('1 draft on this device')).toBeVisible()
+    await changeElsewhere(
+      page,
+      address,
+      'The late ferry',
+      'From the other tab.'
+    )
+    await readAgain()
+    await expect(
+      page.getByRole('link', { name: /The late ferry/ })
+    ).toBeVisible()
     await page.getByRole('button', { name: 'Add to your account' }).click()
     await expect
       .poll(async () => (await account()).articles.map((a) => words(a.content)))
