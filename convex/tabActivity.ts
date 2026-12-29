@@ -214,7 +214,7 @@ export const getMyTabTips = query({
 })
 
 /**
- * The writer's tab earnings, summed over every pair that pays the caller's
+ * The writer's tab earnings, summed over the caller's own pairs on their
  * verified address in this epoch from the contract the answer names (amounts
  * of two tokens never add up): settled gross, the platform fee and the
  * writer's net from indexed `TabSettled` events, what still waits for
@@ -229,18 +229,33 @@ export const getMyTabEarnings = query({
   handler: async (ctx) => {
     const caller = await me(ctx)
     if (!caller) return null
-    const { chainEpoch, tabContractId } = caller.chain
-    const rows = tabContractId
-      ? await ctx.db
-          .query('tabVouchers')
-          .withIndex('by_writer_chain', (q) =>
-            q
-              .eq('writerAddress', caller.address)
-              .eq('chainEpoch', chainEpoch)
-              .eq('tabContractId', tabContractId)
-          )
-          .take(VOUCHER_SCAN + 1)
-      : []
+    const {
+      chainEpoch,
+      tabContractId,
+      network,
+      tokenContractId: token,
+    } = caller.chain
+    // Another writer can also verify this address. Their pending vouchers
+    // and indexed earnings must not appear in this account's history.
+    const rows =
+      tabContractId && token
+        ? await ctx.db
+            .query('tabVouchers')
+            .withIndex('by_writer_chain', (q) =>
+              q
+                .eq('writerAddress', caller.address)
+                .eq('chainEpoch', chainEpoch)
+                .eq('tabContractId', tabContractId)
+                .eq('authorId', caller.userId)
+            )
+            .filter((q) =>
+              q.and(
+                q.eq(q.field('network'), network),
+                q.eq(q.field('tokenContractId'), token)
+              )
+            )
+            .take(VOUCHER_SCAN + 1)
+        : []
     const incomplete = rows.length > VOUCHER_SCAN
     const vouchers = incomplete ? rows.slice(0, VOUCHER_SCAN) : rows
     let settledGross = BigInt(0)
@@ -272,7 +287,6 @@ export const getMyTabEarnings = query({
         shortfallNet += BigInt(row.pendingNet)
       }
     }
-    const token = caller.chain.tokenContractId
     const earnings = await ctx.db
       .query('authorEarnings')
       .withIndex('by_user', (q) => q.eq('userId', caller.userId))
