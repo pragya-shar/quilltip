@@ -342,6 +342,37 @@ describe('a money button that comes by itself', () => {
     expect(sent).toBe(1)
   })
 
+  it('counts the hold from a first frame that comes 900 ms after the content', async () => {
+    const put = await review(57_000, 3_000, null)
+    press(put + 500)
+    expect(sent).toBe(0)
+    frame(put + 900)
+    press(put + 1_250)
+    expect(sent).toBe(0)
+    press(put + 1_350)
+    expect(sent).toBe(1)
+  })
+
+  // A hidden page draws no frame and takes no press. Its first frame comes
+  // as the reader is back.
+  it('counts the hold from the first frame of a page that was hidden for a minute', async () => {
+    const put = await review(58_000, 3_000, null)
+    const back = put + 60_000
+    frame(back)
+    press(back + SETTLE_MS - 1)
+    expect(sent).toBe(0)
+    press(back + SETTLE_MS)
+    expect(sent).toBe(1)
+  })
+
+  it('takes a press on Cancel before the first frame', async () => {
+    const put = await review(59_000, 3_000, null)
+    press(put + 10)
+    press(put + 500, { on: 'cancel' })
+    expect(cancelled).toBe(1)
+    expect(sent).toBe(0)
+  })
+
   it.each(['key', 'assistive'] as const)(
     'lets a click of the kind "%s" through before the first frame',
     async (by) => {
