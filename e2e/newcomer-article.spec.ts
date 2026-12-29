@@ -2763,7 +2763,8 @@ test('on the writer’s page the bar comes long after the page: a tap as it come
   await page.goto(
     `${ARTICLE_PATH}?run=${run}&page=writer&arrive=real&dock=late`
   )
-  const button = bar(page).locator('.qt-tip__button')
+  // Both buttons are in the page. This is the one a signed-in reader sees.
+  const button = bar(page).locator('button.qt-tip__button')
   await button.tap()
   // The page itself was in view for longer than its limit by then.
   expect(
@@ -2773,6 +2774,8 @@ test('on the writer’s page the bar comes long after the page: a tap as it come
         performance.getEntriesByName('first-contentful-paint')[0]!.startTime
     )
   ).toBeGreaterThan(WITH_PAGE_MS)
+  await page.waitForTimeout(500)
+  expect((await sent(page, run)).accepted).toEqual([])
   await expect(bar(page)).toContainText('Nothing sent')
   await page.waitForTimeout(WITH_PAGE_MS)
   expect((await sent(page, run)).accepted).toEqual([])
