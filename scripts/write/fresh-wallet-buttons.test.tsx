@@ -124,12 +124,13 @@ beforeEach(() => {
   frames = new Map()
 })
 
-afterEach(() => {
-  // The hook notes keys for the whole page: end one a case left down.
-  window.dispatchEvent(new Event('blur'))
+afterEach(async () => {
+  vi.useRealTimers()
+  // The hook notes keys for the whole page: let the task of the last one
+  // end.
+  await new Promise<void>((done) => setTimeout(done, 0))
   act(() => root.unmount())
   host.remove()
-  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
