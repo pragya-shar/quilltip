@@ -2784,6 +2784,49 @@ test('after a double tap and a closed passkey, the next tip is for what the bar 
   ).toBeVisible()
 })
 
+test('another line, then none, then a line again: the button, its description and what a press tips change together, and choosing sends nothing', async ({
+  page,
+}, info) => {
+  const GATE = 'You cannot write a person next to a tap at a gate.'
+  await signedOut(page, runOf(info))
+  const says = async (name: string, description: string) => {
+    await expect(tip(page)).toHaveAccessibleName(name)
+    await expect(tip(page)).toHaveAccessibleDescription(description)
+  }
+  await tapLine(page, PESOS)
+  await says('Tip this line $1', `${LINE} ${FINE} ${PESOS}`)
+  await tapLine(page, GATE)
+  await says('Tip this line $1', `${LINE} ${FINE} ${GATE}`)
+  await page.keyboard.press('Escape')
+  await expect(who(page)).toHaveText(WHOLE)
+  // With no line the bar rests as the reader reads on. Its link opens it.
+  await page.evaluate(() => scrollBy({ top: 200, behavior: 'instant' }))
+  await expect(rest(page)).toBeVisible()
+  await openBar(page)
+  await says('Tip Tomás $1', `${WHOLE} ${FINE}`)
+  await tapLine(page, PESOS)
+  await says('Tip this line $1', `${LINE} ${FINE} ${PESOS}`)
+  await tapLine(page, GATE)
+  await says('Tip this line $1', `${LINE} ${FINE} ${GATE}`)
+  await page.waitForTimeout(600)
+  expect((await asks(page)).active).toEqual([])
+  expect((await sent(page, runOf(info))).requests).toBe(0)
+
+  // The press is for the line that the button spoke of last.
+  await tip(page).tap()
+  await expect.poll(async () => (await asks(page)).active).toEqual([true])
+  await answer(page, 'make')
+  await expect(receipt(page).getByRole('heading')).toHaveText(
+    'Sent $1 to Tomás Reyes',
+    { timeout: 15_000 }
+  )
+  const { requests, accepted } = await sent(page, runOf(info))
+  expect(requests).toBe(1)
+  expect(accepted).toMatchObject([
+    { cents: 100, target: { kind: 'passage', passage: { text: GATE } } },
+  ])
+})
+
 test('many lines chosen, one challenge asked for', async ({ page }, info) => {
   await cold(page, runOf(info))
   const lines = page.locator('#read-body p')
