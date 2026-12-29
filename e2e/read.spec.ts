@@ -2280,7 +2280,7 @@ test('a line shared with no answer carries its words as its place', async ({
     (await receiptShareCalls(page)).map(({ url }) => url)
   await expect.poll(calls).toHaveLength(1)
   const [url] = await calls()
-  const [article, words] = url!.split('#:~:text=')
+  const [article, words] = url!.split('#top:~:text=')
   expect(article).toBe(new URL(ARTICLE_PATH, page.url()).href)
   expect(decodeURIComponent(words!)).toBe(LINES.gate)
 })

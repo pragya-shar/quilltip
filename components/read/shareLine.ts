@@ -66,7 +66,9 @@ const WORDS_MAX = 900
  * The article's own link with the line's words as its place (a text
  * fragment). The reader's page may be older than the article, so a paragraph
  * number could open at another sentence; the browser looks for these words
- * and, where they are gone, opens the article at its top. A fragment is
+ * and, where they are gone, opens the article at its top. `#top` is what the
+ * page itself can see: like any anchor, it keeps a reader who was here before
+ * from being taken back to their own place (`shouldRestore`). A fragment is
  * never sent to a server.
  */
 export function wordsHref(articleHref: string, words: string): string {
@@ -77,7 +79,7 @@ export function wordsHref(articleHref: string, words: string): string {
       '%2D'
     )
     if (text && text.length <= WORDS_MAX)
-      return `${articleHref}#:~:text=${text}`
+      return `${articleHref}#top:~:text=${text}`
   } catch {
     // Half a character: no words to look for.
   }

@@ -97,7 +97,7 @@ const settle = async () => {
 
 const pathOf = (code: string) => `${location.origin}/p/${code}`
 const fallback = () =>
-  `${location.origin}/tomas/the-ledger#:~:text=She%20wrote%20down%20every%20coin%20she%20ever%20gave%20away.`
+  `${location.origin}/tomas/the-ledger#top:~:text=She%20wrote%20down%20every%20coin%20she%20ever%20gave%20away.`
 
 describe('the words as a place', () => {
   const at = (words: string) => wordsHref('/tomas/the-ledger', words)
@@ -108,16 +108,16 @@ describe('the words as a place', () => {
       'What did she say? “Nothing #1,” he wrote: 50% of it.',
       'Zażółć gęślą jaźń.',
     ]) {
-      const [page, fragment] = at(words).split('#:~:text=')
+      const [page, fragment] = at(words).split('#top:~:text=')
       expect(page).toBe('/tomas/the-ledger')
       expect(fragment).not.toMatch(/[-,&#]/)
       expect(decodeURIComponent(fragment!)).toBe(words)
     }
-    expect(at(' two\n lines ')).toBe('/tomas/the-ledger#:~:text=two%20lines')
+    expect(at(' two\n lines ')).toBe('/tomas/the-ledger#top:~:text=two%20lines')
   })
 
   it('is the article alone for words no link can hold', () => {
-    expect(at('a'.repeat(900))).toContain('#:~:text=')
+    expect(at('a'.repeat(900))).toContain('#top:~:text=')
     for (const words of ['a'.repeat(901), '', ' ', 'half a \ud83d'])
       expect(at(words), words.slice(0, 9)).toBe('/tomas/the-ledger')
   })
