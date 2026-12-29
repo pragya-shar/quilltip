@@ -7,9 +7,11 @@
  *   of its fees, and at least one gift. While tips wait, what they can still
  *   use of that half today is kept for them. Every other grant has the rest,
  *   and the other half as soon as no tip waits.
- * - The queue: at most `QUEUE_DAYS` such days, and at most half of what the
- *   practice treasury can pay above its floor. Counted again at every save,
- *   so no tip is saved that Quilltip already knows it cannot send.
+ * - The queue: at most `QUEUE_DAYS` such days, at most half of the gifts the
+ *   practice treasury can pay above its floor, and at most half of the new
+ *   accounts the sponsor can pay above its own. Counted again at every save,
+ *   so no tip is saved that Quilltip already knows it cannot send. A tip that
+ *   waits already is never ended by it.
  *
  * The day's practice money is the smaller of the setting and the Tab's own
  * daily limit, as the last readiness check read it.
@@ -17,6 +19,7 @@
 import type { Doc } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
 import { isWaiting, savedTipsEnabled, type SavedRow } from './chain/savedTip'
+import { commitStroops } from './sponsor/policy'
 import {
   GRANT_FEE_COMMIT,
   feeBudgetAllows,
@@ -35,6 +38,7 @@ const min = (a: bigint, b: bigint) => (a < b ? a : b)
 const max = (a: bigint, b: bigint) => (a > b ? a : b)
 
 type Practice = Pick<Doc<'signerReadiness'>, 'spendable' | 'grantLimits'> | null
+type Sponsor = Pick<Doc<'signerReadiness'>, 'spendable'> | null
 
 /** The practice treasury's last check: the Tab's limits and what it can pay. */
 function practiceRow(ctx: QueryCtx) {
@@ -187,20 +191,28 @@ export async function savedGiftHasRoom(
   )
 }
 
-/** How many tips may wait at once, by the settings and the last check. */
+/** How many tips may wait at once, by the settings and the last checks. */
 export function queueLimit(
   cfg: PracticeSettings,
   gift: bigint,
-  practice: Practice
+  practice: Practice,
+  sponsor: Sponsor
 ): number {
-  // What the treasury can pay was not read: nothing may wait for it.
-  const spendable = practice?.spendable
-  if (spendable === undefined || gift <= ZERO) return 0
+  // What one of the two can pay was not read: nothing may wait for it.
+  if (
+    practice?.spendable === undefined ||
+    sponsor?.spendable === undefined ||
+    gift <= ZERO
+  )
+    return 0
   const perDay = min(
     moneyShare(cfg.dailyBudgetStroops, gift, practice) / gift,
     feeShare(cfg.dailyFeeBudgetStroops) / GRANT_FEE_COMMIT
   )
-  const payable = BigInt(spendable) / TWO / (gift + GRANT_FEE_COMMIT)
+  const gifts = BigInt(practice.spendable) / TWO / (gift + GRANT_FEE_COMMIT)
+  // Each saved tip is a newcomer's, whose account is still to be made.
+  const accounts = BigInt(sponsor.spendable) / TWO / commitStroops('deploy')
+  const payable = min(gifts, accounts)
   return Number(max(ZERO, min(BigInt(QUEUE_DAYS) * perDay, payable)))
 }
 
@@ -214,11 +226,12 @@ export async function saveRoom(
     cfg: PracticeSettings
     gift: bigint
     practice: Practice
+    sponsor: Sponsor
     now: number
   }
 ): Promise<{ ok: boolean; perConnection: number }> {
   const { cfg, gift } = o
-  const limit = queueLimit(cfg, gift, o.practice)
+  const limit = queueLimit(cfg, gift, o.practice, o.sponsor)
   const perConnection = Math.max(1, Math.floor(limit / 4))
   const no = { ok: false, perConnection }
   if (limit === 0 || !giftFits(cfg, gift, o.practice)) return no

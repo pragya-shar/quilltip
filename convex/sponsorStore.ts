@@ -1040,7 +1040,7 @@ export const recordReadiness = internalMutation({
         keyCap: v.string(),
       })
     ),
-    /** What the practice treasury can pay above its floor, if read. */
+    /** What the service's account can pay above its floor, if read. */
     spendable: v.optional(v.string()),
     lastCall: v.optional(v.boolean()),
   },

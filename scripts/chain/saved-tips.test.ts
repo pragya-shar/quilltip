@@ -22,6 +22,8 @@ const net = vi.hoisted(() => ({
   deployFee: 900_000,
   /** The balance the practice treasury has. */
   balance: '',
+  /** What the sponsor has: it pays for each new account. */
+  sponsorBalance: BigInt(0),
   /** The Tab's own daily limit. */
   dailyCap: '',
   readerCap: '',
@@ -48,6 +50,7 @@ const net = vi.hoisted(() => ({
     this.giftFee = 1_300_000
     this.deployFee = 900_000
     this.balance = '30000000000'
+    this.sponsorBalance = BigInt('30000000000')
     this.dailyCap = '26400000000'
     this.readerCap = '3300000000'
     this.keyCap = '3300000000'
@@ -81,8 +84,10 @@ vi.mock('../../convex/passkeyDeploy', async (importOriginal) => {
       { rowId }
     )) as { contractId: string; attempts: number } | null
     if (!target) return
+    const poor = net.sponsorBalance < BigInt(1_000_000_000)
     const over = net.deployFee > 1_500_000
-    if (!over) {
+    if (!over && !poor) {
+      net.sponsorBalance -= BigInt(net.deployFee)
       net.accounts.push(target.contractId)
       net.onDeployed?.()
     }
@@ -90,15 +95,20 @@ vi.mock('../../convex/passkeyDeploy', async (importOriginal) => {
       rowId,
       contractId: target.contractId,
       attempt: target.attempts,
-      outcome: over
-        ? { kind: 'failed', error: 'SPONSOR_FEE_OVER_CAP', retry: true }
-        : {
-            kind: 'deployed',
-            txHash: 'de'.repeat(32),
-            ledger: 7_000_000,
-            birthWasmHash: '22'.repeat(32),
-            birthConstructorArgsHash: '33'.repeat(32),
-          },
+      outcome:
+        over || poor
+          ? {
+              kind: 'failed',
+              error: poor ? 'SPONSOR_LOW_BALANCE' : 'SPONSOR_FEE_OVER_CAP',
+              retry: true,
+            }
+          : {
+              kind: 'deployed',
+              txHash: 'de'.repeat(32),
+              ledger: 7_000_000,
+              birthWasmHash: '22'.repeat(32),
+              birthConstructorArgsHash: '33'.repeat(32),
+            },
       salt: '11'.repeat(32),
       deployer: null,
     })
@@ -184,21 +194,27 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
     async getAccount(id: string) {
       return new m.Account(id, '1')
     }
-    async getAccountEntry() {
-      return { balance: net.balance }
+    async getAccountEntry(id: string) {
+      const sponsor = id === process.env.SPONSOR_PUBLIC_KEY
+      return { balance: sponsor ? String(net.sponsorBalance) : net.balance }
+    }
+    async getLedgerEntries() {
+      return { entries: [{}], latestLedger: LEDGER }
     }
     async getHealth() {
       return { status: 'healthy', latestLedger: LEDGER }
     }
     async simulateTransaction(tx: { operations: { func?: unknown }[] }) {
       const { name, args } = callOf(tx)
-      const map = (o: Record<string, bigint>) =>
+      const map = (o: Record<string, bigint | string>) =>
         m.xdr.ScVal.scvMap(
           Object.entries(o).map(
             ([k, v]) =>
               new m.xdr.ScMapEntry({
                 key: m.xdr.ScVal.scvSymbol(k),
-                val: m.nativeToScVal(v, { type: 'i128' }),
+                val: m.nativeToScVal(v, {
+                  type: typeof v === 'string' ? 'address' : 'i128',
+                }),
               })
           )
         )
@@ -210,7 +226,10 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
               reader_cap: BigInt(net.readerCap),
             })
           : name === 'config'
-            ? map({ min_deposit: BigInt(10_000_000) })
+            ? map({
+                min_deposit: BigInt(10_000_000),
+                token: process.env.TOKEN_CONTRACT_ID!,
+              })
             : name === 'has_role' || name === 'grant_session'
               ? m.nativeToScVal(0, { type: 'u32' })
               : m.xdr.ScVal.scvVoid()
@@ -218,7 +237,12 @@ vi.mock('@stellar/stellar-sdk', async (importOriginal) => {
         net.probes.push(m.Address.fromScVal(args[1]!).toString())
         await net.onSimulated?.()
       }
-      const fee = name === 'grant_session' ? net.giftFee : 100_000
+      const fee =
+        name === 'grant_session'
+          ? net.giftFee
+          : name === 'other'
+            ? net.deployFee
+            : 100_000
       return {
         _parsed: true,
         id: '1',
@@ -311,6 +335,7 @@ import {
   practiceConfig,
 } from '../../convex/lib/practiceConfig'
 import { tokensFor } from '../../convex/lib/practiceTokens'
+import { commitStroops } from '../../convex/lib/sponsor/policy'
 import {
   applyPairSettlement,
   centsToStroops,
@@ -409,9 +434,9 @@ const articleDoc = (text: string) => ({
 async function world(over: Record<string, string> = {}): Promise<World> {
   net.reset()
   sentGifts.length = 0
-  const treasury = Keypair.fromRawEd25519Seed(
-    Buffer.from(new Uint8Array(32).fill(71))
-  )
+  const [treasury, sponsor] = [71, 72].map((n) =>
+    Keypair.fromRawEd25519Seed(Buffer.from(new Uint8Array(32).fill(n)))
+  ) as [Keypair, Keypair]
   for (const [k, v] of Object.entries({
     STELLAR_RPC_URL: 'http://127.0.0.1:9',
     TAB_PRE_GRANT_WASM: '',
@@ -424,6 +449,10 @@ async function world(over: Record<string, string> = {}): Promise<World> {
     PRACTICE_MAX_TREASURY_STROOPS: '900000000000',
     PRACTICE_INDEX_WAIT_MS: '0',
     SPONSOR_ENABLED: 'true',
+    SPONSOR_PUBLIC_KEY: sponsor.publicKey(),
+    SPONSOR_SECRET: sponsor.secret(),
+    SPONSOR_ACCOUNT_WASM_HASH: '44'.repeat(32),
+    SPONSOR_ACCOUNT_VERIFIER: TAB,
     ...over,
   }))
     vi.stubEnv(k, v)
@@ -599,18 +628,7 @@ async function checks(w: World, o: { price?: number } = {}) {
     })
   })
   await w.t.action(internal.practice.checkReadiness, {})
-  await w.t.mutation(internal.sponsorStore.recordReadiness, {
-    service: 'sponsor',
-    ready: true,
-    failed: [],
-    warnings:
-      net.deployFee > 1_500_000
-        ? ['deploy_fee_over_cap']
-        : net.deployFee > 1_200_000
-          ? ['deploy_fee_near_cap']
-          : [],
-    fingerprint: 'sponsor',
-  })
+  await w.t.action(internal.sponsor.checkReadiness, {})
 }
 
 /** The network's fee rises over the caps, and the checks see it. */
@@ -3347,7 +3365,7 @@ describe('the money kept for saved tips and for everyone else', () => {
     expect(await half(GIFT * BigInt(4))).toBe(GIFT)
   })
 
-  it('the queue is as long as two days’ share, the fees, and half of what the treasury can pay', () => {
+  it('the queue is as long as two days’ share, the fees, and half of what the treasury and the sponsor can pay', () => {
     const cfg = {
       dailyBudgetStroops: BigInt('26400000000'),
       dailyFeeBudgetStroops: BigInt(750_005_000),
@@ -3359,8 +3377,9 @@ describe('the money kept for saved tips and for everyone else', () => {
       readerCap: '3300000000',
       keyCap: '3300000000',
     }
+    const PLENTY = { spendable: '900000000000' }
     const limit = (spendable: string | undefined, over = {}) =>
-      queueLimit({ ...cfg, ...over }, GIFT, { spendable, grantLimits })
+      queueLimit({ ...cfg, ...over }, GIFT, { spendable, grantLimits }, PLENTY)
     // Plenty in the treasury: half of the day's fees decide, for two days.
     const fees = (stroops: number) =>
       limit('900000000000', { dailyFeeBudgetStroops: BigInt(stroops) })
@@ -3373,14 +3392,133 @@ describe('the money kept for saved tips and for everyone else', () => {
     expect(limit('900000000000', { dailyBudgetStroops: GIFT })).toBe(2)
     // The Tab's own daily limit counts when it is the smaller one.
     expect(
-      queueLimit(cfg, GIFT, {
-        spendable: '900000000000',
-        grantLimits: {
-          ...grantLimits,
-          dailyCap: (GIFT * BigInt(4)).toString(),
+      queueLimit(
+        cfg,
+        GIFT,
+        {
+          ...PLENTY,
+          grantLimits: {
+            ...grantLimits,
+            dailyCap: (GIFT * BigInt(4)).toString(),
+          },
         },
-      })
+        PLENTY
+      )
     ).toBe(4)
+    // The sponsor pays for each new account: half of what it can.
+    const sponsored = (spendable: string | undefined) =>
+      queueLimit(cfg, GIFT, { ...PLENTY, grantLimits }, { spendable })
+    expect(sponsored('900000000000')).toBe(50)
+    expect(sponsored('15001000')).toBe(5)
+    expect(sponsored('15000999')).toBe(4)
+    expect(sponsored('3000199')).toBe(0)
+    expect(sponsored('0')).toBe(0)
+    expect(sponsored(undefined)).toBe(0)
+    expect(queueLimit(cfg, GIFT, { ...PLENTY, grantLimits }, null)).toBe(0)
+  })
+
+  describe('what the sponsor can pay', () => {
+    const FLOOR = BigInt(1_000_000_000)
+    /** The most one new account may cost it. */
+    const ACCOUNT = commitStroops('deploy')
+    const sponsorRow = (w: World) =>
+      w.t.run(
+        async (ctx) =>
+          (await ctx.db.query('signerReadiness').collect()).find(
+            (x) => x.service === 'sponsor'
+          )!
+      )
+    /** The row as a check from before this number left it. */
+    const unread = (w: World) =>
+      w.t.run(async (ctx) => {
+        const row = (await ctx.db.query('signerReadiness').collect()).find(
+          (x) => x.service === 'sponsor'
+        )!
+        await ctx.db.patch(row._id, { spendable: undefined })
+      })
+
+    it('no more tips wait than half of the accounts it can pay: the next reader has no offer', async () => {
+      const { w } = await highWorld()
+      net.sponsorBalance = FLOOR + ACCOUNT * BigInt(3)
+      await checks(w)
+      const [one, two, three] = [
+        await newcomer(w),
+        await newcomer(w),
+        await newcomer(w),
+      ]
+      expect((await offerFor(w, one)).mode).toBe('save')
+      await saved(w, one)
+      for (const next of [two, three]) {
+        expect((await offerFor(w, next)).mode).toBe('none')
+        expect(await errorCode(save(w, next))).toBe('SAVED_TIP_CLOSED')
+      }
+      await feesLow(w)
+      for (let i = 0; i < 3; i++) await pass(w)
+      expect((await mine(w, one))?.state).toBe('sent')
+      expect((await all(w)).receipts).toHaveLength(1)
+      expect(net.accounts).toEqual([one.address])
+      expect((await sponsorRow(w)).ready).toBe(true)
+    })
+
+    it('each check reads it: above the floor, and never less than nothing', async () => {
+      const w = await world()
+      const after = async (balance: bigint) => {
+        net.sponsorBalance = balance
+        await checks(w)
+        const { ready, failed, spendable } = await sponsorRow(w)
+        return { ready, failed, spendable }
+      }
+      expect(await after(FLOOR + ACCOUNT)).toEqual({
+        ready: true,
+        failed: [],
+        spendable: ACCOUNT.toString(),
+      })
+      expect(await after(FLOOR)).toEqual({
+        ready: true,
+        failed: [],
+        spendable: '0',
+      })
+      expect(await after(FLOOR - BigInt(1))).toEqual({
+        ready: false,
+        failed: ['below_floor'],
+        spendable: '0',
+      })
+    })
+
+    it('not read yet: no new tip is saved, and one that waits stays, and is sent', async () => {
+      const { w, r } = await highWorld()
+      await saved(w, r)
+      await unread(w)
+      const other = await newcomer(w)
+      expect((await offerFor(w, other)).mode).toBe('none')
+      expect(await errorCode(save(w, other))).toBe('SAVED_TIP_CLOSED')
+      await pass(w)
+      expect((await mine(w, r))?.state).toBe('saved')
+      await feesLow(w)
+      await unread(w)
+      await pass(w)
+      expect((await mine(w, r))?.state).toBe('sent')
+      expect((await all(w)).receipts).toHaveLength(1)
+    })
+
+    it('less than before: every tip that waits stays, and is sent once it is paid again', async () => {
+      const { w, r } = await highWorld()
+      const other = await newcomer(w)
+      await saved(w, r)
+      await saved(w, other)
+      net.sponsorBalance = FLOOR - BigInt(1)
+      await feesLow(w)
+      await pass(w)
+      expect((await mine(w, r))?.state).toBe('saved')
+      expect((await mine(w, other))?.state).toBe('saved')
+      await nothingSent(w)
+      net.sponsorBalance = FLOOR + ACCOUNT * BigInt(2)
+      await checks(w)
+      for (let i = 0; i < 3; i++) await pass(w)
+      expect((await mine(w, r))?.state).toBe('sent')
+      expect((await mine(w, other))?.state).toBe('sent')
+      expect((await all(w)).receipts).toHaveLength(2)
+    })
   })
 
   it('a full queue saves nothing more, and says so in the offer', async () => {
@@ -4443,16 +4581,16 @@ describe('each step asked by itself', () => {
         })
       )
     const roomToSave = (w: World, over: Fields = {}) =>
-      w.t.run(async (ctx) =>
-        saveRoom(ctx, {
+      w.t.run(async (ctx) => {
+        const rows = await ctx.db.query('signerReadiness').collect()
+        return saveRoom(ctx, {
           cfg: { ...practiceConfig(), ...over },
           gift: GIFT,
-          practice: (await ctx.db.query('signerReadiness').collect()).find(
-            (x) => x.service === 'practice'
-          )!,
+          practice: rows.find((x) => x.service === 'practice')!,
+          sponsor: rows.find((x) => x.service === 'sponsor')!,
           now: Date.now(),
         })
-      )
+      })
     const kept = (w: World, o: { daily?: bigint; feeBudget?: bigint } = {}) =>
       w.t.run(async (ctx) => {
         const asked = {
