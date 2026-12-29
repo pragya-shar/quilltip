@@ -507,9 +507,7 @@ export const tippedWords = query({
       if (newest === null) return false
       if (newest === undefined) return null
       // Of a part paid tip no event is kept, and an old one can lack it.
-      return receipt.status === 'SETTLED' && receipt.settledEventId
-        ? receipt.settledEventId < newest
-        : null
+      return receipt.settledEventId ? receipt.settledEventId < newest : null
     }
 
     for (const receipt of result.page) {

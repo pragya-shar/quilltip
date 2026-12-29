@@ -173,6 +173,9 @@ async function check(t: T, s: Seeded): Promise<WordsEntry[]> {
   expect(
     big(sum.units.arrived) + big(sum.units.either) + big(sum.units.paid)
   ).toBe(big(e.baseUnits.available) + big(e.baseUnits.collected))
+  expect(big(sum.units.coming) + big(sum.units.waiting)).toBe(
+    big(e.baseUnits.pendingAndOnHold)
+  )
   if (sum.either === 0) {
     expect(sum.arrived).toBe(e.availableCents)
     expect(sum.paid).toBe(e.collectedCents)

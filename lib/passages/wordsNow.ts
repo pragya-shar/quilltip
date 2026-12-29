@@ -13,7 +13,6 @@
  */
 import {
   identifyRange,
-  LEGACY_PASSAGE_PREFIX,
   sentenceRange,
   type CanonicalText,
   type PassageIndex,
@@ -29,7 +28,8 @@ export type MarkedWords = {
   text: string
   startOffset: number
   endOffset: number
-  /** The passage they were counted for (`passageIdOf`); null: not known. */
+  /** The passage they were counted for (`passageIdOf`, or a legacy id, which
+   * no sentence of now has); null: not known. */
   passageId: string | null
   /** The text has not changed since the words were marked. */
   sameVersion: boolean
@@ -82,10 +82,7 @@ export async function wordsNow(
       endOffset: marked.endOffset,
     }
   const text = solid(canonical.text)
-  const own =
-    marked.passageId && !marked.passageId.startsWith(LEGACY_PASSAGE_PREFIX)
-      ? marked.passageId
-      : null
+  const own = marked.passageId
   let places = 0
   const same: { startOffset: number; endOffset: number }[] = []
   for (
