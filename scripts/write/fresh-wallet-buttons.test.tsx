@@ -124,10 +124,13 @@ beforeEach(() => {
   frames = new Map()
 })
 
-afterEach(() => {
+afterEach(async () => {
+  vi.useRealTimers()
+  // The hook notes keys for the whole page: let the task of the last one
+  // end.
+  await new Promise<void>((done) => setTimeout(done, 0))
   act(() => root.unmount())
   host.remove()
-  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -383,6 +386,43 @@ describe('the wallet picker', () => {
     expect(connects).toEqual([])
     press(row('two'), drawn + SETTLE_MS)
     expect(connects).toEqual(['two'])
+  })
+
+  it('opens no wallet for Enter that went down before the list came and repeats on the first wallet', async () => {
+    // Enter is held on the button that opened the picker. The list comes,
+    // the focus goes to the first wallet, and the key repeats there.
+    clock = 180_000
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    )
+    const drawn = await listed(180_000, 3_000, [wallet('one', 'installed')])
+    const repeat = (at: number) => {
+      clock = at
+      row().dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          repeat: true,
+        })
+      )
+      const click = new MouseEvent('click', { bubbles: true, detail: 0 })
+      Object.defineProperty(click, 'timeStamp', { value: at })
+      act(() => {
+        row().dispatchEvent(click)
+      })
+    }
+    repeat(drawn + 30)
+    repeat(drawn + 500)
+    expect(connects).toEqual([])
+
+    // The key comes up; its next press is its own.
+    clock = drawn + 600
+    row().dispatchEvent(
+      new KeyboardEvent('keyup', { key: 'Enter', bubbles: true })
+    )
+    await new Promise<void>((done) => setTimeout(done, 0))
+    press(row(), drawn + 700, 'key')
+    expect(connects).toEqual(['one'])
   })
 
   it('lets a key press through at once', async () => {

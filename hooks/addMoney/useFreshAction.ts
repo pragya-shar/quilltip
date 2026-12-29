@@ -50,9 +50,11 @@ export const FRESH_MS = 400
  * The keys: Enter and Space count from the moment the key went down, too.
  * Space clicks as it comes up, and Enter clicks again while it is held: a
  * key that went down before what this button asks was put in the page chose
- * what was there then, and its click does nothing. While such a key is down,
- * no key's click passes: a click does not name its key. A click with no key
- * down and no pointer (a screen reader, switch control) passes at once.
+ * what was there then, and its click does nothing. A click is a key's only
+ * in the task of that key's own event, where the browser makes it. So a
+ * click with no key and no pointer (a screen reader, switch control) passes
+ * at once, also while a key is down or came up unseen (a Mac browser sends
+ * no keyup for a key that comes up while Cmd is down).
  */
 export function useFreshAction<T extends HTMLElement>(
   shown: string | null
@@ -92,16 +94,26 @@ type Guard = {
 }
 const guards = new Set<Guard>()
 
-/** A press under way: when it went down, and whether it has come up. */
-type Press = { at: number; up: boolean }
-/** The pointers now down, or up with no click yet, by their ids. */
-const pointers = new Map<number, Press>()
+/** The pointers now down, or up with no click yet, by their ids: when each
+ * went down, and whether it has come up. */
+const pointers = new Map<number, { at: number; up: boolean }>()
 /** The pointer that came up last, and the one that went down last. */
 let lastUp: number | null = null
 let lastDown: number | null = null
-/** Enter and Space now down, or up in the task still running: Space clicks
- * as it comes up, in that same task. */
-const keys = new Map<string, Press>()
+/** Enter and Space that are down: when each went down. A repeat keeps the
+ * time. */
+const keys = new Map<string, number>()
+/** When the key went down whose event the browser handles in this task:
+ * Enter clicks in the task of its keydown or of its keypress, Space in the
+ * task of its keyup. `null` in every other task. */
+let acting: number | null = null
+
+function acts(began: number) {
+  acting = began
+  setTimeout(() => {
+    acting = null
+  }, 0)
+}
 
 const idOf = (event: Event) => {
   const id = (event as Partial<PointerEvent>).pointerId
@@ -124,15 +136,6 @@ function pointerBegan(click: MouseEvent): number | null {
   return began
 }
 
-/** When the key that made a click went down: the earliest of the keys under
- * way, as a click does not name its key. `null` with no key under way. */
-function keyBegan(): number | null {
-  let began: number | null = null
-  for (const press of keys.values())
-    began = Math.min(began ?? press.at, press.at)
-  return began
-}
-
 function swallow(event: MouseEvent) {
   const { target } = event
   // The press's own time: a busy page can handle it after the hold.
@@ -146,7 +149,7 @@ function swallow(event: MouseEvent) {
     clicked
   )
   // A pointer's click ends its press, also one made elsewhere.
-  const began = pointer ? pointerBegan(event) : keyBegan()
+  const began = pointer ? pointerBegan(event) : acting
   if (!(target instanceof Node)) return
   let hold: { from: number; until: number } | null = null
   for (const guard of guards)
@@ -207,28 +210,31 @@ if (typeof window !== 'undefined') {
       if (key !== 'Enter' && key !== ' ') return
       // A repeat keeps the time its key went down. One whose start the page
       // did not see began before every button now on it.
-      if (!event.repeat) keys.set(key, { at: pressedAt(event), up: false })
-      else if (!keys.has(key)) keys.set(key, { at: 0, up: false })
+      if (!event.repeat) keys.set(key, pressedAt(event))
+      else if (!keys.has(key)) keys.set(key, 0)
+      acts(keys.get(key)!)
+    },
+    true
+  )
+  // A button makes Enter's click from the keypress, and Chrome takes that as
+  // an input of its own: it can come in a later task than the keydown.
+  window.addEventListener(
+    'keypress',
+    (event) => {
+      const began = event.key === 'Enter' ? keys.get('Enter') : undefined
+      if (began !== undefined) acts(began)
     },
     true
   )
   window.addEventListener(
     'keyup',
     (event) => {
-      const { key } = event
-      const press = keys.get(key)
-      if (!press) return
-      press.up = true
-      // After this task the press is over, with or without a click.
-      setTimeout(() => {
-        if (keys.get(key) === press) keys.delete(key)
-      }, 0)
+      const began = keys.get(event.key)
+      if (began === undefined) return
+      keys.delete(event.key)
+      acts(began)
     },
     true
   )
-  // A key that is down when the window loses focus comes up unseen.
-  window.addEventListener('blur', (event) => {
-    if (event.target === event.currentTarget) keys.clear()
-  })
   window.addEventListener('click', swallow, true)
 }

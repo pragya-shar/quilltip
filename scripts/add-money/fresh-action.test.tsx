@@ -268,15 +268,15 @@ beforeEach(() => {
   frames = new Map()
 })
 
-afterEach(() => {
+afterEach(async () => {
   // The hook notes presses for the whole page: end what a case left under
-  // way.
+  // way, and let the task of its last key end.
   for (const pointerId of [0, 1, 2]) {
     const event = new Event('pointercancel')
     Object.defineProperty(event, 'pointerId', { value: pointerId })
     window.dispatchEvent(event)
   }
-  window.dispatchEvent(new Event('blur'))
+  await new Promise<void>((done) => setTimeout(done, 0))
   act(() => root.unmount())
   host.remove()
   vi.unstubAllGlobals()
@@ -620,9 +620,11 @@ describe('a press that began before the money button took the element under it',
       : host.querySelector('button')!
     ).dispatchEvent(event)
   }
-  /** Enter or Space goes down or comes up on the button. */
+  /** Enter or Space goes down or comes up on the button; `keypress`: the
+   * character of a key that is down, from which a button makes Enter's
+   * click. */
   const key = (
-    type: 'keydown' | 'keyup',
+    type: 'keydown' | 'keypress' | 'keyup',
     at: number,
     name: 'Enter' | ' ',
     repeat = false
@@ -716,12 +718,80 @@ describe('a press that began before the money button took the element under it',
     expect(sent).toBe(1)
   })
 
+  // Chrome takes a key as two inputs, the key and then its character, and
+  // can handle them in two tasks. The button makes Enter's click from the
+  // second.
+  it('sends nothing for Enter that went down on Close when its keypress comes a task later, on the money button', async () => {
+    const close = await waiting(500_000)
+    key('keydown', 505_000, 'Enter')
+    await later()
+    await reviewed(505_020, close)
+    key('keypress', 505_030, 'Enter')
+    send('click', 505_030, 'money', 0)
+    expect(sent).toBe(0)
+    expect(cancelled).toBe(0)
+  })
+
+  it('sends nothing for a held Enter whose repeats each bring their keypress a task later', async () => {
+    const close = await waiting(510_000)
+    key('keydown', 515_000, 'Enter')
+    await later()
+    await reviewed(515_050, close)
+    for (const at of [515_500, 515_540, 517_000]) {
+      key('keydown', at, 'Enter', true)
+      await later()
+      key('keypress', at, 'Enter', true)
+      send('click', at, 'money', 0)
+      await later()
+    }
+    expect(sent).toBe(0)
+
+    key('keyup', 517_100, 'Enter')
+    await later()
+    key('keydown', 517_200, 'Enter')
+    await later()
+    key('keypress', 517_200, 'Enter')
+    send('click', 517_200, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  it('takes Enter that went down on the money button, with its keypress a task later', async () => {
+    const close = await waiting(520_000)
+    await reviewed(525_050, close)
+    key('keydown', 525_100, 'Enter')
+    await later()
+    key('keypress', 525_101, 'Enter')
+    send('click', 525_101, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
   it('sends nothing for a key that repeats on the money button and went down before the page noted keys', async () => {
     const close = await waiting(340_000)
+    // No Enter is known to be down.
+    key('keyup', 340_500, 'Enter')
+    await later()
     await reviewed(345_050, close)
     key('keydown', 345_500, 'Enter', true)
     send('click', 345_500, 'money', 0)
     expect(sent).toBe(0)
+  })
+
+  it('sends nothing for Space that went down on one amount and comes up on another under the same button', async () => {
+    const drawn = await review(400_000, 3_000)
+    const money = host.querySelector('button')
+    key('keydown', drawn + 2_000, ' ')
+    await show({ step: 'review', shown: 'review|25' }, drawn + 2_050)
+    frame(drawn + 2_050)
+    expect(host.querySelector('button')).toBe(money)
+    key('keyup', drawn + 2_600, ' ')
+    send('click', drawn + 2_601, 'money', 0)
+    expect(sent).toBe(0)
+
+    await later()
+    key('keydown', drawn + 3_000, ' ')
+    key('keyup', drawn + 3_080, ' ')
+    send('click', drawn + 3_080, 'money', 0)
+    expect(sent).toBe(1)
   })
 
   it('takes Space at once when it went down on the money button', async () => {
@@ -744,16 +814,19 @@ describe('a press that began before the money button took the element under it',
     expect(sent).toBe(1)
   })
 
-  it('holds Enter on the money button too while Space that went down on Close is still down', async () => {
+  it('takes Enter that goes down on the money button while Space from Close is still down, and still holds that Space', async () => {
     const close = await waiting(390_000)
     key('keydown', 395_000, ' ')
     await reviewed(395_050, close)
+    await later()
     key('keydown', 395_300, 'Enter')
     send('click', 395_300, 'money', 0)
+    expect(sent).toBe(1)
     key('keyup', 395_380, 'Enter')
+    await later()
     key('keyup', 395_600, ' ')
     send('click', 395_601, 'money', 0)
-    expect(sent).toBe(0)
+    expect(sent).toBe(1)
   })
 
   it('takes an assistive click at once after a Space press that ended with no click', async () => {
@@ -767,12 +840,55 @@ describe('a press that began before the money button took the element under it',
     expect(sent).toBe(1)
   })
 
-  it('takes an assistive click at once after the window lost a key that was down', async () => {
+  it('takes an assistive click at once while Space that went down on Close is still down', async () => {
     const close = await waiting(370_000)
     key('keydown', 375_000, ' ')
     await reviewed(375_050, close)
-    window.dispatchEvent(new Event('blur'))
+    await later()
     send('click', 375_101, 'money', 0)
+    expect(sent).toBe(1)
+
+    // The key itself is still held when it comes up.
+    key('keyup', 375_600, ' ')
+    send('click', 375_601, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  // A Mac browser sends no keyup for a key that comes up while Cmd is
+  // down. So after Cmd+Enter anywhere on the page, the page never sees
+  // Enter come up.
+  const cmdEnter = (at: number) => {
+    clock = at
+    for (const name of ['Meta', 'Enter'])
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: name,
+          metaKey: true,
+          bubbles: true,
+        })
+      )
+    document.body.dispatchEvent(
+      new KeyboardEvent('keyup', { key: 'Meta', bubbles: true })
+    )
+  }
+
+  it('takes a screen reader’s click long after Cmd+Enter whose Enter came up unseen', async () => {
+    const close = await waiting(410_000)
+    cmdEnter(411_000)
+    await later()
+    await reviewed(415_050, close)
+    send('click', 435_000, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  it('takes Space pressed anew long after Cmd+Enter whose Enter came up unseen', async () => {
+    const close = await waiting(440_000)
+    cmdEnter(441_000)
+    await later()
+    await reviewed(445_050, close)
+    key('keydown', 465_000, ' ')
+    key('keyup', 465_080, ' ')
+    send('click', 465_081, 'money', 0)
     expect(sent).toBe(1)
   })
 })
