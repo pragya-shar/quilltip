@@ -23,6 +23,7 @@ import { WriterAction } from './WriterAction'
 import { WriterShare } from './WriterShare'
 import { OwnLines } from './OwnLines'
 import { OwnNothingPublished } from './OwnNothingPublished'
+import { NoDock } from './NoDock'
 import { WriterDock } from './WriterDock'
 import { OthersOnly } from './OthersOnly'
 
@@ -197,7 +198,9 @@ export function WriterView({
             firstName={writer.firstName}
             newest={articles[0]?.id === tipArticle.id}
           />
-        ) : null}
+        ) : (
+          <NoDock userId={writer.userId} />
+        )}
       </div>
     </PushedScreen>
   )

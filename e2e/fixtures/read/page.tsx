@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import '../../../system/system.css'
@@ -21,7 +22,7 @@ import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { VisiblePair } from '../../../lib/auth/privateView'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
 import { ARTICLE, LINES } from './article'
-import { useFixturePair } from './convex-react'
+import { useFixturePair, useFixtureSession } from './convex-react'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
 import { RouteBoundary, UnguardedRead } from './routeBoundary'
@@ -306,7 +307,8 @@ const writerLinksShown = writerLinks(query.getAll('links')).map((href) => ({
 }))
 
 // `?page=writer`: the writer's page, as a reader sees it, its dock tipping
-// this article (the newest one), and two older articles under it.
+// this article (the newest one), and two older articles under it. `&newer=1`:
+// one more came out since, and the dock is for that one.
 function writerView() {
   const read = toReadArticle(articleFixture, Date.UTC(2026, 10, 28))
   const newest: WriterArticle = {
@@ -337,6 +339,17 @@ function writerView() {
       publishedIso: '2026-10-02',
     })
   )
+  const newer: WriterArticle = {
+    ...newest,
+    id: `${read.id.slice(0, -1)}9` as WriterArticle['id'],
+    slug: 'the-key-nobody-asked-for',
+    title: 'The key nobody asked for',
+    href: `${read.writer.href}/the-key-nobody-asked-for`,
+    first: 'It hung by the door for years.',
+    published: 'Nov 27',
+    publishedIso: '2026-11-27',
+  }
+  const articles = [...(query.has('newer') ? [newer] : []), newest, ...older]
   return (
     <WriterView
       writer={{
@@ -353,16 +366,24 @@ function writerView() {
         // `?sample=yes`: an account Quilltip made to test the site.
         ...(query.get('sample') === 'yes' && { sample: true as const }),
       }}
-      articles={[newest, ...older]}
+      articles={articles}
       more={false}
-      shown={3}
+      shown={articles.length}
       lines={[]}
-      tipArticle={newest}
+      tipArticle={articles[0]!}
       nothingToTip={false}
       tipTerms={tipTerms}
     />
   )
 }
+
+/** The writer page: whose session this browser holds, known before the
+ * sign-in is confirmed, as the app's provider gives it. */
+const Session = ({ children }: { children: ReactNode }) => (
+  <VisiblePair.Provider value={useFixtureSession()}>
+    {children}
+  </VisiblePair.Provider>
+)
 
 function FixtureVisiblePair({ children }: { children: React.ReactNode }) {
   const pair = useFixturePair()
@@ -386,7 +407,7 @@ const page = (
             {/* `?route=unguarded`: inside the stand-in for Next's boundary,
                 with a live read that has none of its own (routeBoundary). */}
             {query.get('page') === 'writer' ? (
-              writerView()
+              <Session>{writerView()}</Session>
             ) : query.get('route') === 'unguarded' ? (
               <RouteBoundary>
                 <UnguardedRead />

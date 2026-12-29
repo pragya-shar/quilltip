@@ -20,6 +20,7 @@ import {
 } from '@/shell/firstTipBar'
 import { openSavedTip } from '@/shell/savedTip'
 import { showToast } from '@/system/toast'
+import { isPointerClick, pressedAt } from '@/system/pressGuard'
 import type { ChosenLine } from './LineEngine'
 import type { Asking, FirstTipBar } from './firstTipKit'
 import FirstTipHandoff from './FirstTipHandoff'
@@ -339,6 +340,31 @@ const wordsInView = () =>
  * tap, or the repeats of a held Enter. */
 export const SAME_PRESS_MS = 400
 
+/** Until when a pointer's click is the rest of the press the sheet took. */
+let gestureOver = 0
+
+/**
+ * The sheet takes the press made at `at` (`pressedAt`). A double tap is two
+ * presses, and the second lands on what came under the finger: the sheet's
+ * own button, which asks for a passkey, or the page around the sheet, which
+ * closes it. So the rest of that gesture does nothing, wherever it lands. A
+ * key's click, and an assistive technology's, always work.
+ */
+function tookPress(at = Infinity) {
+  if (at === Infinity) return
+  gestureOver = at + SAME_PRESS_MS
+  window.addEventListener('click', restOfPress, true)
+}
+
+function restOfPress(event: MouseEvent) {
+  const at = pressedAt(event)
+  if (at >= gestureOver)
+    return window.removeEventListener('click', restOfPress, true)
+  if (!isPointerClick(event, at)) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+}
+
 /** What the bar says while a press waits for its challenge: a later press,
  * or Escape, ends the wait with nothing sent. Short enough for one line on
  * a 360 px phone, so the bar keeps its height. */
@@ -463,7 +489,7 @@ export function pressReady(
    * for this tip (null: no price came), or sign-in with the tip kept. */
   const answer = (
     here: Waited,
-    { tip, toSignIn }: ReturnType<typeof prepareReadSignIn>
+    { tip, from, toSignIn }: ReturnType<typeof prepareReadSignIn>
   ) => {
     if (here.stopped) {
       // Stopped by a later press or Escape: said as a closed passkey is,
@@ -482,8 +508,11 @@ export function pressReady(
     done(null)
     // Another page by now: the press was for what is no longer here.
     if (here.left) return
-    if (theirs) showToast({ title: words.signedIn })
-    else if (!openFirstTip(tip, details)) toSignIn()
+    if (theirs) return void showToast({ title: words.signedIn })
+    tookPress(asked.madeAt)
+    // The sheet's own sign-in ends on the page that was pressed (`from`).
+    if (!openFirstTip(tip, { ...details, ...(from ? { from } : {}) }))
+      toSignIn()
   }
   if (tip)
     void challengeAtPress(onStop).then((here) => {
@@ -608,6 +637,7 @@ export function openPress(
   if (firstTipSaved())
     return openSavedTip(intent.kind === 'tip' ? intent.articleId : null)
   pressedOn(passage)
+  tookPress(article.madeAt)
   // The sheet takes this tap, and with it a press that still waits (its price
   // came to the button meanwhile): nothing opens a second time.
   underWay?.stop?.(false)
@@ -626,6 +656,7 @@ export function openPress(
         anchor: passage?.anchor ?? null,
         articleTitle: article.title,
         payTo: article.payTo,
+        ...(article.from ? { from: article.from } : {}),
         ...(signedIn ? { signedIn: true } : {}),
       })
 }

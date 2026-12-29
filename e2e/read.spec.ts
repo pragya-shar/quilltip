@@ -1145,6 +1145,33 @@ test('the tip bar works by keyboard: amount, then tip', async ({ page }) => {
   await expect(tippedRow(page).locator('span').first()).toBeFocused()
 })
 
+for (const [reader, query] of [
+  ['signed in', ''],
+  ['signed out', '&pay=signed-out&offer=high'],
+]) {
+  test(`${reader}: a shared line's Tip button is reached with Tab alone`, async ({
+    page,
+  }) => {
+    test.skip(touch(page), 'Keyboard on the desktop projects')
+    await open(page, `&shared=line${query}`)
+    const button = page
+      .locator('.qt-read__dock .qt-tip__button')
+      .filter({ visible: true })
+    await expect(button).toHaveAccessibleName('Tip this line $1')
+    // Safari on a Mac stops only at a control that says it is a stop. Another
+    // engine can stop at every one, so the page is asked as well.
+    await expect(button).toHaveAttribute('tabindex', '0')
+    await page.locator('#read-body').focus()
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.press('Tab')
+      if (await button.evaluate((el) => el === document.activeElement)) break
+    }
+    await expect(button).toBeFocused()
+    // Reached, not pressed.
+    expect((await server(page)).requests).toBe(0)
+  })
+}
+
 test('reading on puts the receipt away, and a tap on the page does too', async ({
   page,
 }) => {
@@ -8426,4 +8453,43 @@ test('a tip pressed before the scripts for another amount is not sent and the ba
     timeout: 8000,
   })
   expect((await server(page)).accepted).toHaveLength(0)
+})
+
+test("the writer's page has its tip bar at once, and keeps it through a slow sign-in", async ({
+  page,
+}) => {
+  await page.goto(`${ARTICLE_PATH}?run=${run}&page=writer&auth=delay-2500`)
+  const bar = page.locator('.qt-read__dock')
+  const button = bar.locator('button.qt-tip__button')
+  await expect(button).toBeVisible()
+  await button.evaluate((el) => Object.assign(el, { first: true }))
+  await expect(page.getByRole('button', { name: /^Follow/ })).toBeVisible()
+  expect(await button.evaluate((el) => 'first' in el)).toBe(true)
+  await expect(page.getByRole('button', { name: 'Edit profile' })).toHaveCount(
+    0
+  )
+})
+
+test("a writer's own page offers them no tip, not even before the sign-in stands", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const seen: string[] = []
+    Object.assign(window, { seen })
+    new MutationObserver(() => {
+      if (document.querySelector('.qt-read__dock')) seen.push('bar')
+    }).observe(document, { childList: true, subtree: true })
+  })
+  await page.goto(
+    `${ARTICLE_PATH}?run=${run}&page=writer&follow=own&auth=delay-1500`
+  )
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit profile' })).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Lines readers tipped' })
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Follow/ })).toHaveCount(0)
+  expect(
+    await page.evaluate(() => (window as unknown as { seen: string[] }).seen)
+  ).toEqual([])
 })

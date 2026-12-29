@@ -668,6 +668,9 @@ export function signInFixture() {
   settleStore()
   authListeners.forEach((listener) => listener())
 }
+/** The session token's pair, known before the sign-in is confirmed. */
+export const useFixtureSession = () =>
+  useSyncExternalStore(subscribeAuth, () => session)
 export const useConvexAuth = () =>
   useSyncExternalStore(
     subscribeAuth,

@@ -2,7 +2,7 @@
 
 import '../newcomer.css'
 import { useEffect, useMemo } from 'react'
-import { parseIntent } from '@/lib/auth/intent'
+import { parseIntent, tipIntent } from '@/lib/auth/intent'
 import { registerAfterSignIn } from '@/lib/auth/afterSignIn'
 import { afterSignInSheet } from '@/components/signin/afterSignInSheet'
 
@@ -33,6 +33,8 @@ export type FirstTipProps =
       articleTitle?: unknown
       /** The writer's payee as the page shows it. */
       payTo?: unknown
+      /** The page the press was made on, when it is not the article's. */
+      from?: unknown
       /** Opened for a signed-in press whose practice key was refused. */
       refused?: unknown
       /** That press's reader, as the press read them. */
@@ -199,6 +201,16 @@ export function FirstTip({
   const saves = offer?.mode === 'save'
   const gift = offer ? short(offer.gift) : null
 
+  // Pressed on the writer page: an ordinary sign-in ends on that page, whose
+  // dock takes this amount back for this article. Never a chosen line, nor
+  // another article's tip under way: those wait for their own page.
+  const kept =
+    props?.from === window.location.pathname &&
+    pressed?.articleId === intent.articleId &&
+    !intent.passage
+      ? (tipIntent({ ...intent, path: window.location.pathname }) ?? intent)
+      : intent
+
   const toSignIn = (mode: 'sign-in' | 'create') => {
     close()
     // "I have an account": a reader with practice money on another phone
@@ -208,7 +220,7 @@ export function FirstTip({
       mode === 'sign-in'
         ? registerAfterSignIn(practiceHereAfterSignIn(live))
         : null
-    openSignIn(intent, { mode })
+    openSignIn(kept, { mode })
     if (remove) afterSignInSheet(remove)
   }
   const toWallet = () => {
@@ -223,7 +235,7 @@ export function FirstTip({
       },
     })
     close()
-    openSignIn(intent, { mode: 'create' })
+    openSignIn(kept, { mode: 'create' })
     afterSignInSheet(() => {
       remove()
       if (signedIn) sheetStack.open('add-money', { need: intent.amount })

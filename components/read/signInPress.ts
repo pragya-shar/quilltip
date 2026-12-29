@@ -20,6 +20,7 @@ export function prepareReadSignIn({
   ceiling,
   short,
   away,
+  at,
   next,
   unasked,
 }: {
@@ -29,8 +30,12 @@ export function prepareReadSignIn({
   ceiling: Money | null
   short: (amount: Money) => Money
   away: boolean
+  /** The page at the press. This code may come after the reader left it. */
+  at: string
   next: () => void
   unasked: boolean
+  /** When the button was pressed (`pressedAt`); Infinity: not said. */
+  madeAt?: number
 }) {
   const { id: articleId, href: path, writer } = article
   const tip =
@@ -47,16 +52,21 @@ export function prepareReadSignIn({
           writer: writer.name,
         })
       : null
-  const intent = away
-    ? null
-    : kind === 'tip'
-      ? tip
-      : passage && keepIntent({ path, articleId, passage })
+  const intent =
+    kind === 'tip' ? tip : passage && keepIntent({ path, articleId, passage })
+  // Away from the article (the writer page), the sheet closes on this page,
+  // so its dock takes the amount back (components/writer/KeptOffer.tsx).
+  const from = away ? at : undefined
   return {
     tip,
+    from,
     toSignIn() {
+      // Pressed on a page that is gone: nothing opens over the next one.
+      if (window.location.pathname !== at) return
       if (!unasked) {
-        if (openSignIn(intent ?? undefined)) return
+        const here = from && tip ? tipIntent({ ...tip, path: from }) : intent
+        if (openSignIn(here ?? undefined)) return
+        // The sign-in page returns to the article.
         if (intent) {
           saveIntent(intent)
           saveReturnTop(path)
@@ -71,8 +81,9 @@ export function prepareReadSignIn({
  * Answers a press that needs an account. A newcomer's tip (`newcomer`, with
  * that path on) opens the first-tip sheet: a passkey, then this tip; also
  * away from the article (the writer page's dock), where the sheet hands the
- * tip to this bar, for the article it names, so nothing needs resuming. Else
- * sign-in, as before. `release` lets the pressed look go.
+ * tip to this bar, for the article it names. Else sign-in; so does "I have
+ * an account" in that sheet, and the offer comes back here (`from`).
+ * `release` lets the pressed look go.
  *
  * A newcomer's press on a button that stated no price is not sign-in with the
  * tip lost: it waits for the price, and the sheet states it. If the code for
@@ -85,10 +96,12 @@ export function answerPress(
   release: () => void,
   signedIn: Parameters<FirstTipBar['open']>[5]
 ) {
-  const { tip, toSignIn } = prepareReadSignIn(asked)
+  const { tip, from, toSignIn } = prepareReadSignIn(asked)
   const article = {
     title: asked.article.title,
     payTo: asked.article.writer.payTo,
+    from,
+    madeAt: asked.madeAt,
   }
   if (tip && newcomer?.open(tip, passage, article, toSignIn, release, signedIn))
     return
