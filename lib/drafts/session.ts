@@ -399,7 +399,7 @@ export class DraftSession {
       doc: record.doc,
     }
     this.loading = loading
-    this.learn(record)
+    this.learn()
     this.holdOpen(record.localId)
   }
 
@@ -543,11 +543,12 @@ export class DraftSession {
     return slot
   }
 
-  /** Remembers the texts a record says this device sent. A draft without an
-   * owner does not say to which account. */
-  private learn(record: DraftRecord) {
-    if (record.ownerId === null) return
-    for (const fp of record.sentFingerprints ?? []) this.sent.add(fp)
+  /** Remembers the texts the record says this device sent. A draft without
+   * an owner does not say to which account: its list goes. (An empty list:
+   * the store keeps its own when none is given.) */
+  private learn() {
+    if (this.record.ownerId === null) this.record.sentFingerprints = []
+    for (const fp of this.record.sentFingerprints ?? []) this.sent.add(fp)
   }
 
   /** Whether the account's copy is older than the one this editor's base
@@ -889,7 +890,7 @@ export class DraftSession {
     if (userId !== this.userId && this.record.ownerId === null) {
       this.pending = null
       this.sent.clear()
-      delete this.record.sentFingerprints
+      this.record.sentFingerprints = []
     }
     this.userId = userId
     this.account = account
@@ -1106,7 +1107,7 @@ export class DraftSession {
     this.slotTaken = false
     this.ownRev = 0
     this.foreignRev = stored.rev
-    this.learn(stored)
+    this.learn()
     this.checkOpening(stored.doc)
     this.onReplace(this.editorDoc, this.record.title)
     this.onChange()

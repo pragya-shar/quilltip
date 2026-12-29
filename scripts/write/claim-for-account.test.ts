@@ -36,6 +36,8 @@ import {
   type SessionOptions,
 } from '../../lib/drafts/session'
 import {
+  EMERGENCY_KEY,
+  OWN_EMERGENCY_KEY,
   newLocalId,
   revEntry,
   unownedAccountCopy,
@@ -739,17 +741,25 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
   })
 
   it.each([
-    ['refused', false],
-    ['refused, and the page loaded again as B', true],
+    ['in the same page', false, false],
+    ['in the same page, which ends before its save goes', false, true],
+    ['after a reload', true, false],
+    ['after a reload, in a page that ends before its save goes', true, true],
   ])(
-    '4p. A’s add is %s, and B adds the draft: B’s earlier article made from it keeps its words, and so does the draft',
-    async (_, again) => {
+    '4p. A’s add is refused, and B adds the draft %s: B’s earlier article made from it keeps its words, and so does the draft',
+    async (_, loadedAsB, ends) => {
       const made = await makeSignedOutDraft('older words')
       const { store, storage, localId } = made
       let { session } = made
       const accounts = {
         uA: new FakeAccount('uA'),
         uB: new FakeAccount('uB', 501),
+      }
+      const load = async () => {
+        session = await DraftSession.open(
+          { store, storage, userId: 'uB', account: accounts.uB },
+          { kind: 'local', localId }
+        )
       }
       // B made an article from this draft before this device was cleared.
       await accounts.uB.save({
@@ -766,15 +776,24 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
       accounts.uA.mode = 'refuse'
       session.setAccount('uA', accounts.uA)
       expect(await session.addToAccount({ forAccount: 'uA' })).toBe(false)
-      if (again) {
+      if (loadedAsB) {
         await session.close()
-        session = await DraftSession.open(
-          { store, storage, userId: 'uB', account: accounts.uB },
-          { kind: 'local', localId }
-        )
+        await load()
       }
       session.setAccount('uB', accounts.uB)
-      await session.addToAccount()
+      if (ends) {
+        // The device has the draft as B's, and the page ends there: what it
+        // sends is never written down, and never goes.
+        const never = () => new Promise<never>(() => {})
+        const update = vi.spyOn(store, 'update').mockImplementation(never)
+        void session.addToAccount()
+        await tick(100)
+        update.mockRestore()
+        expect(accounts.uB.calls).toHaveLength(1)
+        expect((await store.get(localId))?.ownerId).toBe('uB')
+        await load()
+        session.retryNow()
+      } else await session.addToAccount()
       await tick(60_000)
       expect(documentWords(session.editorDoc)).toBe('words typed now')
       expect(session.status).toEqual({ kind: 'saved' })
@@ -830,6 +849,105 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     expect(own.map((r) => [r.ownerId, documentWords(r.doc)])).toEqual([
       ['uB', 'from tab one'],
     ])
+    expect(emergencyCopies(storage)).toEqual([])
+  })
+
+  it.each([
+    ['A’s copy in the first place', false],
+    ['B’s copy in the first place', true],
+  ])(
+    '4q. two accounts’ copies of the same words in the slot, %s: what A has goes, what B lacks is kept as B’s',
+    async (_, firstIsB) => {
+      const { store, storage, localId, tab1 } = await twoTabsOneClaimed()
+      expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+      const ofA = (await store.get(localId))!
+      const ofB = { ...ofA, ownerId: 'uB', serverId: null, syncedRev: null }
+      const own = `${OWN_EMERGENCY_KEY}${localId}`
+      const [first, second] = firstIsB ? [ofB, ofA] : [ofA, ofB]
+      storage.setItem(EMERGENCY_KEY, JSON.stringify(first))
+      storage.setItem(own, JSON.stringify(second))
+      await recoverEmergency(store, storage)
+      expect(await store.get(localId)).toEqual(ofA)
+      expect(
+        (await store.list())
+          .filter((r) => r.localId !== localId)
+          .map((r) => [r.ownerId, documentWords(r.doc)])
+      ).toEqual([['uB', 'from tab one']])
+      expect(emergencyCopies(storage)).toEqual([])
+    }
+  )
+
+  it.each([
+    ['saved there', true],
+    ['not saved there yet', false],
+  ])(
+    '4r. the page closed before the store heard that A has the draft (%s): it is A’s when it opens again',
+    async (_, saved) => {
+      const { store, storage, localId } =
+        await makeSignedOutDraft('from tab one')
+      const unowned = (await store.get(localId))!
+      const ofA = {
+        ...unowned,
+        ownerId: 'uA',
+        serverId: saved ? 'a00001' : null,
+        syncedRev: saved ? unowned.rev : null,
+      }
+      expect(emergencyWrite(ofA, storage)).toBe('written')
+      await recoverEmergency(store, storage)
+      expect(await store.list()).toHaveLength(1)
+      expect(await store.get(localId)).toMatchObject({
+        ownerId: 'uA',
+        serverId: ofA.serverId,
+        syncedRev: ofA.syncedRev,
+      })
+      expect(emergencyCopies(storage)).toEqual([])
+    }
+  )
+
+  it.each([
+    ['A has them: nothing more is kept', true, []],
+    ['A lacks them: they are kept as A’s', false, [['uA', 'from tab one']]],
+  ])(
+    '4s. later words with no account in the store, and A’s own copy of the same words in the slot (%s)',
+    async (_, saved, kept) => {
+      const { store, storage, localId } =
+        await makeSignedOutDraft('from tab one')
+      const before = (await store.get(localId))!
+      const later = { ...before, rev: before.rev + 2 }
+      expect(await store.write(later, before.rev)).toMatchObject({ ok: true })
+      const now = await store.get(localId)
+      const ofA = {
+        ...before,
+        ownerId: 'uA',
+        serverId: saved ? 'a00001' : null,
+        syncedRev: saved ? before.rev : null,
+      }
+      expect(emergencyWrite(ofA, storage)).toBe('written')
+      await recoverEmergency(store, storage)
+      expect(await store.get(localId)).toEqual(now)
+      expect(
+        (await store.list())
+          .filter((r) => r.localId !== localId)
+          .map((r) => [r.ownerId, documentWords(r.doc)])
+      ).toEqual(kept)
+      expect(emergencyCopies(storage)).toEqual([])
+    }
+  )
+
+  it('4t. an earlier editor’s backup that waits for its writer stays as it is beside the writer’s own copy of the same words', async () => {
+    const { store, storage, localId } = await makeSignedOutDraft('old backup')
+    const unowned = (await store.get(localId))!
+    const waiting = {
+      ...unowned,
+      localId: 's-a00001',
+      awaitsOwner: 'a00001',
+    }
+    expect(await store.remove(localId)).toBe(true)
+    expect(await store.write(waiting, null)).toMatchObject({ ok: true })
+    const { awaitsOwner: _waits, ...taken } = waiting
+    writeEmergency({ ...taken, ownerId: 'uA' }, storage)
+    await recoverEmergency(store, storage)
+    expect(await store.list()).toEqual([waiting])
     expect(emergencyCopies(storage)).toEqual([])
   })
 
