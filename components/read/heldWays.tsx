@@ -92,14 +92,6 @@ function openNoKeyChoices(
   sheetStack.open(NO_KEY_TIP_SHEET, props)
 }
 
-/** The way on where a first tip's own steps did not load (the writer page):
- * the article has them, with the same tip button. */
-const onArticle = (at: string) => (
-  <Button variant="primary" block href={at}>
-    Open the article to tip
-  </Button>
-)
-
 const offersRefill = (way: DockAddMoney | undefined): way is DockRefill =>
   !!way && typeof way == 'object' && 'refill' in way
 
@@ -158,7 +150,6 @@ function device({
   way,
   addMoney,
   cannot,
-  at,
   waiting,
   setUp,
   onPress,
@@ -169,8 +160,6 @@ function device({
   way: true | string | null | undefined | false
   addMoney: DockAddMoney | undefined
   cannot: boolean
-  /** Where this phone's key step runs, when not here. */
-  at: string | undefined
   waiting: boolean
   setUp: string | undefined
   onPress: (opener: Element) => void
@@ -191,7 +180,6 @@ function device({
         {way}
       </p>
     )
-  if (way && at && !cannot) return onArticle(at)
   const words = cannot || way ? label : (setUp ?? 'Set up to tip')
   return (
     <Button
@@ -216,7 +204,6 @@ function funds({
   amount,
   addMoney = 'add',
   gift,
-  at,
   onGift,
 }: {
   need: Money | null
@@ -227,8 +214,6 @@ function funds({
   /** Practice money from a first tip left opening (a reload): it may still
    * land, or its grant was never asked for. */
   gift: 'unasked' | 'on-way' | null
-  /** Where that grant is asked for, when not here. */
-  at: string | undefined
   onGift: (opener: Element) => void
 }) {
   if (gift === 'unasked')
@@ -246,8 +231,6 @@ function funds({
         {amount ? `Tip ${amount}` : 'Tip'}
       </Button>
     )
-  if (at && document.documentElement.hasAttribute('data-gift-unasked'))
-    return onArticle(at)
   // No "Add money" while it may land.
   if (gift)
     return (

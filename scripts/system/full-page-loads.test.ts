@@ -57,8 +57,6 @@ const ALLOWED: Record<string, string> = {
     'the sign-in link with no script; with one, every press is handled',
   'system/gallery/Gallery.tsx: <a href=':
     'the gallery index, to a place on this page',
-  'components/writer/WriterDock.tsx: location.reload(':
-    'a reload the reader asked for ("Try again"): a tip waits in this tab, and the code that asks about its article did not load',
   'components/writer/WriterView.tsx: <a href=':
     "the writer's own website and social pages, other sites",
   'components/write/sheets/WalletPickerSheet.tsx: <a href=':

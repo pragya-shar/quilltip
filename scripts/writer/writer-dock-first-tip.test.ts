@@ -56,9 +56,6 @@ vi.mock('@/shell/balance', () => ({
     status: 'ready',
   }),
 }))
-vi.mock('@/hooks/auth/useAuthPhase', () => ({
-  useAuthPhase: () => 'signed-out',
-}))
 vi.mock('@/shell/signIn', () => ({
   openSignIn: (intent: unknown) => {
     world.signIn.push(intent)
@@ -223,7 +220,7 @@ describe("the writer page's dock, signed out, with the first-tip path on", () =>
     // The first control drawn, whenever it is drawn.
     let first: Element | null = host.querySelector('a.qt-read__signin')
     await act(async () => {
-      await import('@/components/writer/dockCode')
+      await import('@/components/read/firstTipKit')
     })
     await flush()
     first ??= host.querySelector('a.qt-read__signin')
@@ -235,9 +232,9 @@ describe("the writer page's dock, signed out, with the first-tip path on", () =>
 
   it('opens the first-tip sheet for the dock’s article, not sign-in', async () => {
     act(() => root.render(createElement(WriterDock, PROPS)))
-    // The kit arrives after the page (the dock's own import of its code).
+    // The kit arrives after the page (the dock's own import of it).
     await act(async () => {
-      await import('@/components/writer/dockCode')
+      await import('@/components/read/firstTipKit')
     })
     await flush()
     await flush()

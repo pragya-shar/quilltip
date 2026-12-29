@@ -101,8 +101,7 @@ const figure = (cents: number) => (exact ? money(cents) : convertedMoney(cents))
 const taken: string[] = []
 
 let state = {
-  // `cents=`: the amount the button starts at.
-  cents: Number(params.get('cents') ?? 100),
+  cents: 100,
   // Short of the $1 default when blocked on the balance. Nothing: all of the
   // practice money tipped, on a phone that holds no key (`practiceLeft=0`).
   available:

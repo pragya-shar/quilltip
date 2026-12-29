@@ -624,7 +624,7 @@ describe('away from the article (the writer page dock)', () => {
     }
   })
 
-  it('sign-in carries the tip, and away from the article the page to come back to', async () => {
+  it('sign-in carries no intent away from the article, and one on it', async () => {
     const { sheetStack } = await import('@/shell/sheetStack')
     const opened: Record<string, unknown>[] = []
     vi.spyOn(sheetStack, 'open').mockImplementation(((
@@ -639,18 +639,12 @@ describe('away from the article (the writer page dock)', () => {
     render({ live: signedOutLive(), passage: null, away: false })
     signIn()
     await vi.waitFor(() => expect(opened).toHaveLength(1))
-    const article = opened[0]!.intent as { kind: string; path: string }
-    expect(article.kind).toBe('tip')
-    expect(article.path).not.toBe(window.location.pathname)
+    expect((opened[0]!.intent as { kind: string }).kind).toBe('tip')
     render({ away: true })
     await new Promise((done) => setTimeout(done, 450))
     signIn()
     await vi.waitFor(() => expect(opened).toHaveLength(2))
-    // The same tip, and the page the reader stands on.
-    expect(opened[1]!.intent).toEqual({
-      ...article,
-      path: window.location.pathname,
-    })
+    expect(opened[1]!.intent).toBeUndefined()
     vi.restoreAllMocks()
   })
 

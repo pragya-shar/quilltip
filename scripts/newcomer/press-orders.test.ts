@@ -64,16 +64,13 @@ const asked = vi.hoisted(() => {
 /** The page the bar is on: its flow, once its code has loaded. */
 const page = vi.hoisted(() => ({
   arm: async (): Promise<unknown> => null,
-  open: (_tip: unknown, _options?: unknown): void => {},
+  open: (_tip: unknown): void => {},
   toasts: 0,
 }))
 vi.mock('@/shell/firstTipBar', async (original) => ({
   ...((await original()) as object),
   armFirstTip: () => page.arm(),
-  openFirstTip: (tip: unknown, options: unknown) => (
-    page.open(tip, options),
-    true
-  ),
+  openFirstTip: (tip: unknown) => (page.open(tip), true),
 }))
 vi.mock('@/system/toast', () => ({ showToast: () => void page.toasts++ }))
 vi.mock('@/components/read/FirstTipHandoff', () => ({ default: () => null }))
@@ -678,7 +675,6 @@ describe('a first tip is the one the pressed button named', () => {
             ceiling: chosen.amount as never,
             short: (amount) => ({ ...amount, display: amount.short! }),
             away: false,
-            at: chosen.path,
             next: () => fault('the sign-in page'),
             unasked: false,
           },
@@ -1144,9 +1140,6 @@ const payeeIntent = tipIntent({
 })!
 
 describe('the writer the page shows goes with the press', () => {
-  // The orders above may end with a reader signed in.
-  beforeEach(() => paymentsStore.setAuth('signed-out'))
-
   it('to the first-tip sheet the press opens', () => {
     const bar = {
       openFirstTip: vi.fn(() => true),
@@ -1169,65 +1162,6 @@ describe('the writer the page shows goes with the press', () => {
     })
   })
 
-  it('with the page the press was made on, when it is not the article', () => {
-    const bar = {
-      openFirstTip: vi.fn(() => true),
-      tipFromPracticeHere: vi.fn(),
-    }
-    openPress(
-      bar,
-      payeeIntent,
-      null,
-      { title: 'The ledger', payTo: null, from: '/tomas' },
-      () => {},
-      undefined
-    )
-    expect(bar.openFirstTip).toHaveBeenCalledWith(
-      payeeIntent,
-      expect.objectContaining({ from: '/tomas' })
-    )
-  })
-
-  it.each([
-    ['on the writer’s page: that page', true, { from: here.pathname }],
-    ['on the article: none', false, {}],
-  ])(
-    'when the press waited, and the sheet takes it, %s',
-    async (_name, away, from) => {
-      const open = vi.fn()
-      Object.assign(page, { open, arm: async () => null })
-      const taken = pressReady(
-        { current: null },
-        {
-          kind: 'tip',
-          article: {
-            id: 'a1',
-            href: '/tomas/ledger',
-            title: 'The ledger',
-            writer: { name: 'Tomás Reyes', payTo: 'GWRITERPAYEE' },
-          } as never,
-          passage: null,
-          ceiling: { cents: 100, display: '$1.00', short: '$1' } as never,
-          short: (amount) => ({ ...amount, display: amount.short! }),
-          away,
-          at: here.pathname,
-          next: () => {},
-          unasked: false,
-        },
-        null,
-        () => () => {},
-        () => {}
-      )
-      expect(taken).toBe(true)
-      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1))
-      expect(open).toHaveBeenCalledWith(payeeIntent, {
-        articleTitle: 'The ledger',
-        payTo: 'GWRITERPAYEE',
-        ...from,
-      })
-    }
-  )
-
   it('to a ready press', () => {
     const press = vi.fn((_tip: unknown, _options: unknown) => true)
     const pressed = pressReady(
@@ -1244,7 +1178,6 @@ describe('the writer the page shows goes with the press', () => {
         ceiling: { cents: 100, display: '$1.00', short: '$1' } as never,
         short: (amount) => ({ ...amount, display: amount.short! }),
         away: false,
-        at: '/tomas/ledger',
         next: () => {},
         unasked: false,
       },
