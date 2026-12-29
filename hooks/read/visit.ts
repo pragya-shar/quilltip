@@ -42,7 +42,10 @@ export type Visit = {
   reader?: 'top' | 'text'
   place?: VisitPlace
   /** The article had no place in the list when `place` was noted, and got
-   * none by it: so nobody took one away since. */
+   * none by it: so nobody took one away since. It does not see that another
+   * tab saved a place for this article later and the reader removed it there.
+   * A reload here then still goes to this tab's own line, and nothing comes
+   * back into the list. */
   alone?: true
 }
 
