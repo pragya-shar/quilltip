@@ -1,12 +1,14 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { ClearHistory } from './ClearHistory'
 import { AccountBoundary } from './AccountBoundary'
 import { FailedNotice } from './FailedNotice'
 import { ReadingSection } from './ReadingSection'
 import { ShelfWithAccount } from './ShelfWithAccount'
 import { offerUndo, undoFromKey } from './undo'
 import {
+  SHELF_CHANGED,
   readShelfPlaces,
   removePlace,
   restorePlace,
@@ -20,7 +22,13 @@ function usePlaces(): ReadingPlace[] | undefined {
     const read = () => setPlaces(readShelfPlaces())
     read()
     window.addEventListener('storage', read)
-    return () => window.removeEventListener('storage', read)
+    window.addEventListener('pageshow', read)
+    window.addEventListener(SHELF_CHANGED, read)
+    return () => {
+      window.removeEventListener('storage', read)
+      window.removeEventListener('pageshow', read)
+      window.removeEventListener(SHELF_CHANGED, read)
+    }
   }, [])
   return places
 }
@@ -52,14 +60,15 @@ export function ShelfView() {
 
   const removeReading = (place: ReadingPlace) => {
     const removed = removePlace(place.articleId)
-    window.dispatchEvent(new Event('storage'))
+    window.dispatchEvent(new Event(SHELF_CHANGED))
     if (!removed) return
     offerUndo({
+      reading: true,
       title: 'Removed from Reading',
       description: removed.title,
       undo: () => {
         restorePlace(removed)
-        window.dispatchEvent(new Event('storage'))
+        window.dispatchEvent(new Event(SHELF_CHANGED))
       },
     })
   }
@@ -72,16 +81,20 @@ export function ShelfView() {
       <div className="qt-shelf__body">
         <FailedNotice onRetry={retry} />
         {reading}
+        <ClearHistory />
       </div>
     )
   return (
-    <AccountBoundary key={attempt} onError={() => setThrew(true)}>
-      <ShelfWithAccount
-        places={places}
-        now={now}
-        reading={reading}
-        onRetry={retry}
-      />
-    </AccountBoundary>
+    <>
+      <AccountBoundary key={attempt} onError={() => setThrew(true)}>
+        <ShelfWithAccount
+          places={places}
+          now={now}
+          reading={reading}
+          onRetry={retry}
+        />
+      </AccountBoundary>
+      <ClearHistory />
+    </>
   )
 }

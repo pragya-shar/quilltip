@@ -21,6 +21,7 @@ import {
   cookieIds,
   markOpened,
   readPlaces,
+  readingGeneration,
   savePlace,
 } from '@/hooks/read/readingPlace'
 import {
@@ -162,6 +163,7 @@ describe('sign-out clears browser-wide reading data synchronously at the press',
     markSignedIn(localStorage)
     seedReaderState('article-a', 'Article A', '/a/article-a', 240)
 
+    const previous = readingGeneration()
     let resolveServer!: () => void
     const serverWait = new Promise<void>((r) => (resolveServer = r))
     const signOut = vi.fn(() => serverWait)
@@ -175,6 +177,7 @@ describe('sign-out clears browser-wide reading data synchronously at the press',
     )
     try {
       // Synchronously in the same task, before the server has answered:
+      expect(readingGeneration()).toBe(previous + 1)
       expect(readPlaces()).toEqual([])
       expect(readReadingProgress()).toEqual([])
       expect(localStorage.getItem(READING_PLACE_KEY)).toBeNull()
@@ -210,6 +213,12 @@ describe('sign-out clears browser-wide reading data synchronously at the press',
       await pending.catch(() => {})
     }
 
+    // The second press and A's delayed reply must not invalidate B's visit.
+    expect(readingGeneration()).toBe(previous + 1)
+    expect(visit()).toMatchObject({
+      reader: 'text',
+      place: { ratio: 0.45, offset: 0.3 },
+    })
     // B's session and B's reading data survive untouched; A's never return.
     expect(localStorage.getItem(TOKEN)).toBe(jwt('user-b|s2'))
     expect(readPlaces().map((p) => p.articleId)).toEqual(['article-b'])

@@ -296,3 +296,28 @@
     margin: var(--qt-space-3) var(--qt-space-1) 0;
   }
 }
+
+@layer surfaces {
+  .qt-shelf__privacy {
+    margin-block-start: var(--qt-space-6);
+    padding-block-start: var(--qt-space-3);
+    border-block-start: 1px solid var(--qt-line);
+    color: var(--qt-ink-2);
+    font-size: var(--qt-text-ui);
+    overflow-wrap: anywhere;
+  }
+  .qt-shelf__privacy p {
+    margin: 0 0 var(--qt-space-2);
+    line-height: var(--qt-lh-read);
+  }
+  .qt-shelf__privacy #shelf-forget {
+    color: var(--qt-ink);
+    font-weight: var(--qt-weight-ui-strong);
+  }
+  .qt-shelf__decide {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--qt-space-2);
+    margin-block-start: var(--qt-space-3);
+  }
+}

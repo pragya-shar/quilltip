@@ -47,7 +47,7 @@ import {
   useResumedIntent,
   useResumedIntentWithAccount,
 } from '@/hooks/read/useResumedIntent'
-import { noteVisit } from '@/hooks/read/visit'
+import { noteVisit, visit } from '@/hooks/read/visit'
 import { takeLiveArrival } from './liveArrival'
 import { holdBandIn, loadMotion, type BandHold } from './bandHold'
 import {
@@ -521,12 +521,14 @@ export function LineEngine({
     onPassage(passage ? lineOf(passage) : null)
   }, [passage, onPassage, lineOf])
 
-  // Today's opening skips what this browser opened (`qt_opened`).
-  useEffect(() => markOpened(article.id), [article.id])
-
   // This visit has its name before a sheet opens over the page: the sheet's
-  // entry takes it along.
-  useEffect(() => noteVisit(), [article.id])
+  // entry takes it along. Today's opening skips what this browser opened
+  // (`qt_opened`): a page from before a clear or a sign-out that loads again
+  // is no new opening (`back`), until the reader reads on (`onSave`).
+  useEffect(() => {
+    noteVisit()
+    if (!visit()?.back) markOpened(article.id)
+  }, [article.id])
 
   // `?live=1` and the publish token are read once and cleared, for every
   // visitor; the arrival runs only for the author (see liveArrival.ts).
@@ -800,6 +802,7 @@ export function LineEngine({
         updatedAt: Date.now(),
         finished: position.ratio >= FINISHED_AT,
       })
+      if (visit()?.back) markOpened(article.id)
     },
     [article.href, article.id, article.title, noteHere]
   )

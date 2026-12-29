@@ -1,3 +1,4 @@
+import { readingGeneration } from '@/hooks/read/readingPlace'
 import { dismissToast, showToast, toastStore } from '@/system/toast'
 
 /**
@@ -5,22 +6,33 @@ import { dismissToast, showToast, toastStore } from '@/system/toast'
  * toast shows (6 s with an action), by tap or Ctrl or Cmd+Z. The newest
  * removal is the one undone. Undo never exists for money.
  */
-let pending: { toast: number; undo: () => void } | null = null
+let pending: { reading: boolean; toast: number; undo: () => void } | null = null
 
 toastStore.subscribe((items) => {
   if (pending && !items.some((item) => item.id === pending!.toast))
     pending = null
 })
 
+export function forgetReadingUndo() {
+  if (pending?.reading) {
+    const { toast } = pending
+    pending = null
+    dismissToast(toast)
+  }
+}
+
 export function offerUndo(input: {
+  reading?: boolean
   title: string
   description: string
   undo: () => void
 }) {
   if (pending) dismissToast(pending.toast)
+  const generation = input.reading ? readingGeneration() : undefined
   const undo = () => {
     pending = null
-    input.undo()
+    if (generation === undefined || generation === readingGeneration())
+      input.undo()
   }
   const toast = showToast({
     title: input.title,
@@ -28,7 +40,7 @@ export function offerUndo(input: {
     tone: 'done',
     action: { label: 'Undo', onAction: undo },
   })
-  pending = { toast, undo }
+  pending = { toast, undo, reading: input.reading === true }
 }
 
 /** Ctrl or Cmd+Z: undoes the newest removal while its toast shows. True
