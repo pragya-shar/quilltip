@@ -11,6 +11,7 @@ import {
   type PasskeyStage,
 } from '@/lib/drafts/passkeyTips'
 import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
+import { useFreshAction } from '@/hooks/addMoney/useFreshAction'
 import { useSettlingPresses } from '@/hooks/write/useSettlingPresses'
 import {
   useTurnOnTips,
@@ -124,6 +125,18 @@ export function PasskeyTips({
   })
   // A second tap never presses what the answer put in the first one's place.
   const settle = useSettlingPresses<HTMLDivElement>(tips.state)
+  // The request becomes ready by itself, some time after the press that
+  // prepared it, and the same button then opens the passkey prompt: a press
+  // that was on its way does not open it. Cancel and the presses that only
+  // prepare are never held by this.
+  const fresh = useFreshAction<HTMLButtonElement & HTMLAnchorElement>(
+    view?.action?.kind === 'turn-on' &&
+      !view.action.waits &&
+      !view.busy &&
+      !retrying
+      ? `passkey-tips|${articleId}`
+      : null
+  )
   // While the passkey is asked for again, keep the earlier line's room and
   // button label so nothing moves up under a second tap.
   const [lastWords, setLastWords] = useState<string | null>(null)
@@ -198,6 +211,7 @@ export function PasskeyTips({
             block
             loading={view.busy || retrying}
             unavailable={view.action?.kind === 'turn-on' && view.action.waits}
+            ref={fresh}
             onClick={press}
           >
             {view.action?.label ??
