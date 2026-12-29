@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { landOnWords } from '@/components/read/landWords'
 import { textVersion, wordsAnchor } from '@/lib/passages/textVersion'
 
+vi.mock('@/components/read/landWords.css', () => ({}))
+
 const TEXT = 'A slow river turns. 👩‍🚀 waits by the bank.'
 
 /** The article's text, in two blocks as the page draws them. */
