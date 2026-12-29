@@ -2,7 +2,11 @@
 
 import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { isPointerClick, pressedAt } from '@/system/pressGuard'
-import { SETTLE_MS } from './useSettlingPresses'
+
+/** How long a button that came by itself takes no pointer's press: the time
+ * of the sheets' own guards (their `SETTLE_MS`), kept here so that a page
+ * with only this guard loads neither copy of them. */
+export const FRESH_MS = 400
 
 /**
  * A guard for one button that asks a wallet or sends money, and that comes
@@ -12,7 +16,7 @@ import { SETTLE_MS } from './useSettlingPresses'
  * and a press that lands on its button in the same moment opens the wallet.
  * Nobody can have read an amount that was not on the screen.
  *
- * So, for `SETTLE_MS` from the frame that draws `shown`, a pointer's press on
+ * So, for `FRESH_MS` from the frame that draws `shown`, a pointer's press on
  * the button does nothing, however long the wait before it was. `shown` names
  * what the button would do: the step and the amount it asks for, never a
  * figure that moves with a price. Another `shown` under the same button (the
@@ -23,7 +27,7 @@ import { SETTLE_MS } from './useSettlingPresses'
  * Only this button: the sheet's Cancel, its Close and its scrim are not held
  * here. A keyboard or assistive click always passes (the shell's own test of
  * a pointer click, `isPointerClick`), and so does every press after
- * `SETTLE_MS`. The sheet's longer holds stay as they are; the later end
+ * `FRESH_MS`. The sheet's longer holds stay as they are; the later end
  * counts.
  *
  * The frame: the hold starts as the content is put in the page, and starts
@@ -61,7 +65,7 @@ export function useFreshAction<T extends HTMLElement>(
   }, [])
   useLayoutEffect(() => {
     if (shown === null) return
-    const start = () => (until.current = performance.now() + SETTLE_MS)
+    const start = () => (until.current = performance.now() + FRESH_MS)
     start()
     if (typeof requestAnimationFrame !== 'function') return
     const frame = requestAnimationFrame(start)

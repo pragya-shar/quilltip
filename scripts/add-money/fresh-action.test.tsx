@@ -9,11 +9,12 @@
 import { act, createElement, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useFreshAction } from '@/hooks/addMoney/useFreshAction'
+import { FRESH_MS, useFreshAction } from '@/hooks/addMoney/useFreshAction'
 import {
   SETTLE_MS,
   useSettlingPresses,
 } from '@/hooks/addMoney/useSettlingPresses'
+import { SETTLE_MS as WRITE_SETTLE_MS } from '@/hooks/write/useSettlingPresses'
 import { SELF_CLOSE_HOLD_MS, resetPresses } from '@/system/pressGuard'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -275,6 +276,11 @@ afterEach(() => {
 })
 
 describe('a money button that comes by itself', () => {
+  it('holds for the time of the sheets’ own guards, in the Pocket and in Write', () => {
+    expect(FRESH_MS).toBe(SETTLE_MS)
+    expect(FRESH_MS).toBe(WRITE_SETTLE_MS)
+  })
+
   it.each([200, 700, 950, 1_050, 3_000])(
     'holds an early pair of presses and takes one made later, with the review %i ms after the press that opened the sheet',
     async (wait) => {
