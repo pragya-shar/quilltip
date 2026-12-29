@@ -101,12 +101,15 @@ describe('a signed-out page that came with no price', () => {
     ['the bar’s code first', [{ bar: true }, { bar: true, shell: true }]],
     ['the shell’s code first', [{ shell: true }, { bar: true, shell: true }]],
     ['both at once', [{ bar: true, shell: true }]],
-  ])('%s: the engine is asked, once, with no sentence chosen', async (_, pages) => {
-    for (const page of pages) await draw({ ...page, unpriced: true })
-    expect(loads).toBe(1)
-    await draw({ bar: true, shell: true, unpriced: true, line: true })
-    expect(loads).toBe(1)
-  })
+  ])(
+    '%s: the engine is asked, once, with no sentence chosen',
+    async (_, pages) => {
+      for (const page of pages) await draw({ ...page, unpriced: true })
+      expect(loads).toBe(1)
+      await draw({ bar: true, shell: true, unpriced: true, line: true })
+      expect(loads).toBe(1)
+    }
+  )
 
   it('signed out only known later: asked then', async () => {
     auth.now = { isAuthenticated: false, isLoading: true }

@@ -2956,8 +2956,13 @@ describe('the price on a signed-out button', () => {
       expect(link().textContent!.trim()).toBe('Tip this line $1')
       act(() => void link().dispatchEvent(at('click', came + after)))
       await flush()
-      expect({ sheet: opened.calls, passkey: passkey.press.mock.calls.length }).toEqual(
-        end === 'the passkey' ? { sheet: 0, passkey: 1 } : { sheet: 1, passkey: 0 }
+      expect({
+        sheet: opened.calls,
+        passkey: passkey.press.mock.calls.length,
+      }).toEqual(
+        end === 'the passkey'
+          ? { sheet: 0, passkey: 1 }
+          : { sheet: 1, passkey: 0 }
       )
     })
   })

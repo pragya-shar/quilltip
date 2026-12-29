@@ -521,7 +521,8 @@ export type TipController = {
    * any other phase. */
   tipAgain?(): Promise<void>
   reset(): void
-  /** False while the balance, the device or the article check is loading. */
+  /** False while the balance, the device or the article check is loading;
+   * signed out, while the price (`signedOut`) has not been read here yet. */
   ready: boolean
   /** Signed in and the payments code is still loading: show the control. */
   warming: boolean
