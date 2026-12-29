@@ -328,8 +328,82 @@ describe('a money button that comes by itself', () => {
     expect(sent).toBe(1)
   })
 
-  it('counts from the content while no frame comes', async () => {
+  // A busy page: the review is in the page and not yet drawn, and the reader
+  // presses what the old picture shows.
+  it('holds every pointer’s press until the first frame, however late that comes', async () => {
     const put = await review(50_000, 3_000, null)
+    press(put + SETTLE_MS)
+    press(put + 470, { down: put + 410 })
+    expect(sent).toBe(0)
+    frame(put + 500)
+    press(put + 500 + SETTLE_MS - 1)
+    expect(sent).toBe(0)
+    press(put + 500 + SETTLE_MS)
+    expect(sent).toBe(1)
+  })
+
+  it('counts the hold from a first frame that comes 900 ms after the content', async () => {
+    const put = await review(57_000, 3_000, null)
+    press(put + 500)
+    expect(sent).toBe(0)
+    frame(put + 900)
+    press(put + 1_250)
+    expect(sent).toBe(0)
+    press(put + 1_350)
+    expect(sent).toBe(1)
+  })
+
+  // A hidden page draws no frame and takes no press. Its first frame comes
+  // as the reader is back.
+  it('counts the hold from the first frame of a page that was hidden for a minute', async () => {
+    const put = await review(58_000, 3_000, null)
+    const back = put + 60_000
+    frame(back)
+    press(back + SETTLE_MS - 1)
+    expect(sent).toBe(0)
+    press(back + SETTLE_MS)
+    expect(sent).toBe(1)
+  })
+
+  it('takes a press on Cancel before the first frame', async () => {
+    const put = await review(59_000, 3_000, null)
+    press(put + 10)
+    press(put + 500, { on: 'cancel' })
+    expect(cancelled).toBe(1)
+    expect(sent).toBe(0)
+  })
+
+  it('lets an assistive click through before the first frame', async () => {
+    const put = await review(52_000, 3_000, null)
+    press(put + 10, { by: 'assistive' })
+    expect(sent).toBe(1)
+  })
+
+  // The focus is on the button already, and the busy page still shows what
+  // was there before.
+  it('holds a key that goes down before the first frame, and takes a new one from that frame on', async () => {
+    const put = await review(53_000, 3_000, null)
+    press(put + 10, { by: 'key' })
+    press(put + 450, { by: 'key' })
+    expect(sent).toBe(0)
+    frame(put + 500)
+    press(put + 500, { by: 'key' })
+    expect(sent).toBe(1)
+  })
+
+  it('counts from the content where the page has no frames', async () => {
+    vi.stubGlobal('requestAnimationFrame', undefined)
+    const put = await review(54_000, 3_000, null)
+    press(put + SETTLE_MS - 1)
+    expect(sent).toBe(0)
+    press(put + SETTLE_MS)
+    expect(sent).toBe(1)
+  })
+
+  it('holds a button that lost what it asks before its frame from the content, not for ever', async () => {
+    const put = await review(56_000, 3_000, null)
+    await show({ step: 'review', shown: null }, put + 100)
+    expect(frames.size).toBe(0)
     press(put + SETTLE_MS - 1)
     expect(sent).toBe(0)
     press(put + SETTLE_MS)
@@ -803,7 +877,7 @@ describe('a press that began before the money button took the element under it',
     expect(sent).toBe(1)
   })
 
-  it('takes Space that went down once the review was in the page, before the frame that draws it', async () => {
+  it('sends nothing for Space that went down once the review was in the page, before the frame that draws it', async () => {
     const close = await waiting(380_000)
     await render('review', 385_050)
     expect(host.querySelector('button')).toBe(close)
@@ -811,6 +885,37 @@ describe('a press that began before the money button took the element under it',
     frame(385_150)
     key('keyup', 385_200, ' ')
     send('click', 385_200, 'money', 0)
+    expect(sent).toBe(0)
+
+    await later()
+    key('keydown', 385_300, ' ')
+    key('keyup', 385_380, ' ')
+    send('click', 385_380, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  // The focus was on Close. The busy page has the review and has not drawn
+  // it yet.
+  it('sends nothing for Enter that goes down on the review before the frame that draws it, also by its repeats', async () => {
+    const close = await waiting(530_000)
+    await render('review', 535_050)
+    expect(host.querySelector('button')).toBe(close)
+    key('keydown', 535_100, 'Enter')
+    key('keypress', 535_100, 'Enter')
+    send('click', 535_100, 'money', 0)
+    frame(535_600)
+    for (const at of [535_650, 535_683]) {
+      key('keydown', at, 'Enter', true)
+      key('keypress', at, 'Enter', true)
+      send('click', at, 'money', 0)
+    }
+    expect(sent).toBe(0)
+
+    key('keyup', 535_700, 'Enter')
+    await later()
+    key('keydown', 535_800, 'Enter')
+    key('keypress', 535_800, 'Enter')
+    send('click', 535_800, 'money', 0)
     expect(sent).toBe(1)
   })
 
