@@ -534,7 +534,7 @@ describe('the writer’s tips by their words', () => {
           { eventId: theirs, userId: otherAuthorId },
         ]
         if (swap) rows.reverse()
-        const ids = []
+        const ids: Id<'tabClaims'>[] = []
         for (const row of rows) ids.push(await recordPayout(t, s, row))
         expect((await all(t, s)).map((e) => e.out)).toEqual([out])
         await t.run(async (ctx) => {
