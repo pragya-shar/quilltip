@@ -19,6 +19,7 @@
  * An entry is never a record of payment: the screens show it as "Sending"
  * and take every figure from the server once it answers.
  */
+import { EARLIER_OUTBOX_KEY, OUTBOX_KEY } from './storedTips'
 import type { PassageRef, TipMeta } from './types'
 
 export type SignedSubmit = {
@@ -157,13 +158,8 @@ export const NO_ANSWER_MS = 15_000
  * Far beyond any prepare window, so the server's answer has ended it first.
  */
 export const OUTBOX_MAX_AGE_MS = 24 * 60 * 60 * 1000
-const KEY = 'quilltip-balance-tips'
-/**
- * The name earlier versions wrote. A tab of one that is still open sends
- * every entry it finds here by itself, so this version writes no tip here:
- * it only takes over what it finds, in its place.
- */
-const EARLIER_KEY = 'quilltip-balance-outbox'
+const KEY = OUTBOX_KEY
+const EARLIER_KEY = EARLIER_OUTBOX_KEY
 
 type Store = Pick<Storage, 'getItem' | 'setItem'>
 
@@ -188,6 +184,14 @@ export type Outbox = {
    * not the article title, the writer's name or the line's text.
    */
   leaveAtSignOut(): void
+  /**
+   * What stays of other people's tips once the page knows who is here
+   * (`reader`; null: nobody): every entry, for its own reader's return, but
+   * none of its words. No page sends it any more, because nobody can be
+   * asked to send a tip that does not say what it is for: the server is
+   * asked how it ended, and closes it if it is still open.
+   */
+  clearOthers(reader: string | null): void
   subscribe(listener: () => void): () => void
   /** A stable value per change, for `useSyncExternalStore`. */
   version(): number
@@ -204,6 +208,34 @@ function isEntry(value: unknown): value is OutboxEntry {
     typeof e.createdAt === 'number'
   )
 }
+
+/**
+ * What a tip's outcome needs: its ids, amount, target offsets and voucher.
+ * Not the article's title, the writer's name or the line's text. The share
+ * code goes too: it says whose link the reader came by. So does the payout
+ * address: nothing more is signed for it.
+ */
+function withoutWords(entry: OutboxEntry): OutboxEntry {
+  const { shareCode: _code, payTo: _payTo, submit, ...rest } = entry
+  const { shareCode: _signedCode, ...signed } = submit ?? {}
+  return {
+    ...rest,
+    ...(submit ? { submit: signed as SignedSubmit } : {}),
+    meta: { articleTitle: '', writerName: '', href: null },
+    passage: entry.passage ? { ...entry.passage, text: '' } : null,
+  }
+}
+
+const hasWords = ({ meta, passage, payTo, shareCode, submit }: OutboxEntry) =>
+  !!(
+    meta?.articleTitle ||
+    meta?.writerName ||
+    meta?.href ||
+    passage?.text ||
+    payTo ||
+    shareCode ||
+    submit?.shareCode
+  )
 
 function defaultStore(): Store | null {
   try {
@@ -395,27 +427,29 @@ export function createOutbox(
           return entries
             .filter((e) => e.submit)
             .map((e) => {
-              // The share code goes too: it says whose link the reader came
-              // by. So does the payout address: nothing more is signed for
-              // it. And the load: when its reader is back, the tip is only
+              // The load goes too: when its reader is back, the tip is only
               // asked about.
-              const {
-                shareCode: _code,
-                payTo: _payTo,
-                load: _load,
-                ...rest
-              } = e
-              const submit = e.submit
-                ? (({ shareCode: _c, ...s }) => s)(e.submit)
-                : undefined
-              return {
-                ...rest,
-                ...(submit ? { submit } : {}),
-                meta: { articleTitle: '', writerName: '', href: null },
-                passage: e.passage ? { ...e.passage, text: '' } : null,
-              }
+              const { load: _load, ...rest } = withoutWords(e)
+              return rest
             })
         })
+    },
+    clearOthers: (reader) => {
+      for (const key of [KEY, EARLIER_KEY]) {
+        // Nobody sends it, in the words of the version that wrote it
+        // (`takeOver`). The load stays: its lock says when the page that
+        // may still have it is done.
+        const unsent = key === KEY ? 'taken' : 'waiting'
+        change(key, (entries) =>
+          entries.some(
+            (e) => e.userId !== reader && (hasWords(e) || !e[unsent])
+          )
+            ? entries.map((e) =>
+                e.userId === reader ? e : { ...withoutWords(e), [unsent]: true }
+              )
+            : entries
+        )
+      }
     },
     subscribe: (listener) => {
       listeners.add(listener)

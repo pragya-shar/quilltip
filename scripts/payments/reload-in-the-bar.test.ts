@@ -144,7 +144,11 @@ vi.mock('convex/react', async () =>
     usePaginatedQuery: () => reads.page,
     useMutation: (fn: unknown) => {
       const name = getFunctionName(fn as never)
-      return async (args: { requestIds: string[]; requestId: string }) => {
+      return async (args: {
+        requestIds: string[]
+        prepareIds?: string[]
+        requestId: string
+      }) => {
         if (name === 'tabs:prepareTip' || name === 'tabs:submitTip') {
           server.calls.push({ name, args })
           return new Promise(() => {})
@@ -157,7 +161,10 @@ vi.mock('convex/react', async () =>
         if (name !== 'tabs:checkTipRequests')
           throw new Error(`never called here: ${name}`)
         server.asked.push(args.requestIds)
-        return args.requestIds.map(
+        return [
+          ...args.requestIds,
+          ...(args.prepareIds ?? []).map((id) => `prepare:${id}`),
+        ].map(
           (requestId) =>
             (server.answers.get(requestId) as RequestAnswer | undefined) ?? {
               requestId,
@@ -407,6 +414,57 @@ describe('while the server is asked about a tip of an earlier load', () => {
     }
     expect(server.sends).toEqual([])
   })
+})
+
+describe('a tip whose words went while somebody else, or nobody, was here', () => {
+  const voucher = {
+    prepareId: 'prepared',
+    receipt: {},
+    signature: 'signature',
+  } as unknown as NonNullable<OutboxEntry['submit']>
+  type Case = [
+    string,
+    Line,
+    Partial<OutboxEntry>,
+    (entry: OutboxEntry) => object,
+    string,
+  ]
+  it.each<Case>([
+    ['unsigned', null, {}, () => ({ state: 'open' }), EARLIER_NOT_SENT],
+    ['unsigned, a line', LINE, {}, () => ({ state: 'none' }), EARLIER_NOT_SENT],
+    [
+      'signed',
+      null,
+      { submit: voucher },
+      () => ({ state: 'closed', code: 'TAB_NOT_ACCEPTED' }),
+      EARLIER_FAILED,
+    ],
+    ['signed, a line', LINE, { submit: voucher }, receiptOf, EARLIER_SENT],
+  ])(
+    '%s: it still holds its own button, and ends on the server’s answer',
+    async (_n, passage, over, of, words) => {
+      server.reachable = false
+      const entry = left({ passage: passage as never, ...over })
+      createOutbox().clearOthers(null)
+      expect(JSON.stringify(createOutbox().list(server.user))).not.toMatch(
+        /ledger|Tomás|Line A/
+      )
+      answer(entry, of(entry))
+      server.answers.set('prepare:prepared', {
+        requestId: 'prepare:prepared',
+        ...of(entry),
+      })
+      await draw({ line: passage })
+      await tick(1_000)
+      expect(held()).toBe(EARLIER_CHECKING)
+      server.reachable = true
+      await tick(60_000)
+      expect(held()).toBeNull()
+      expect(said()).toBe(words)
+      expect(server.sends).toEqual([])
+      expect(createOutbox().list(server.user)).toEqual([])
+    }
+  )
 })
 
 describe('the end of a tip of an earlier load, in the bar of its article', () => {
