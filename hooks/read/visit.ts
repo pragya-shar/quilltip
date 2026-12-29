@@ -41,6 +41,9 @@ export type Visit = {
    * the text. Not there while it is only where it landed. */
   reader?: 'top' | 'text'
   place?: VisitPlace
+  /** The article had no place in the list when `place` was noted, and got
+   * none by it: so nobody took one away since. */
+  alone?: true
 }
 
 const isVisit = (value: unknown): value is Visit =>

@@ -41,6 +41,7 @@ import {
   type ChosenPassage,
   type SelectionActivation,
 } from '@/hooks/read/usePassageSelection'
+import { SCROLL_KEYS } from '@/hooks/read/readerScroll'
 import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import type { ReadingPosition } from '@/lib/articles/readingProgress'
 import {
@@ -120,6 +121,20 @@ function anchorTop(block: Element): number {
 
 const scrollPadding = () =>
   parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+
+/** Where the text is seen now: under the header while that shows, over the
+ * tip bar. */
+function textRoom() {
+  const header = document.querySelector('.qt-pushed__header:not([data-hidden])')
+  const bar = document.querySelector('.qt-read__dock')?.getBoundingClientRect()
+  return {
+    top: Math.max(0, header?.getBoundingClientRect().bottom ?? 0),
+    bottom: Math.min(
+      window.innerHeight,
+      bar?.height ? bar.top : window.innerHeight
+    ),
+  }
+}
 
 /** With no header above: at the page's scroll padding, or as much nearer to
  * the top of the screen as the whole line needs. */
@@ -282,17 +297,6 @@ function checkMove(span: PaintedSpan, from: number, to: number) {
 }
 
 let stopFollowing: (() => void) | null = null
-
-/** Keys that scroll the page: the reader taking the page over. */
-const SCROLL_KEYS = new Set([
-  'ArrowUp',
-  'ArrowDown',
-  'PageUp',
-  'PageDown',
-  'Home',
-  'End',
-  ' ',
-])
 
 /**
  * After the bar has drawn the rows a choice adds: two frames later, and
@@ -480,7 +484,7 @@ export function LineEngine({
     keepInViewSoon(chosen)
   }, [])
   const { passage, cursor, clear, choose, selectionMatches } =
-    usePassageSelection(body, { onChoose, enabled: !locked })
+    usePassageSelection(body, { onChoose, enabled: !locked, room: textRoom })
   const passageNow = useRef(passage)
   passageNow.current = passage
   // A line let go is no longer kept above the bar.

@@ -6,6 +6,8 @@ import {
   saveReadingProgress,
   type ReadingPosition,
 } from '@/lib/articles/readingProgress'
+import { movedFromPut } from '@/components/read/landedBefore'
+import { FINISHED_AT } from './readingPlace'
 import { atTop } from './atTop'
 import { ownScroll } from './ownScroll'
 import {
@@ -14,7 +16,7 @@ import {
   scrollDeltaFor,
   shouldRestore,
 } from './readingPosition'
-import { clearVisits, visit } from './visit'
+import { clearVisits, noteVisit, visit } from './visit'
 import {
   readingGeneration,
   readingWasCleared,
@@ -44,6 +46,11 @@ type Options = {
   onRestored?: () => void
   /** Called with each place saved, for stores beside this one. */
   onSave?: (position: ReadingPosition) => void
+  /**
+   * In place of `onSave` while the reader has not come above the end that the
+   * page landed at: for Back and a reload of this visit, and for no store.
+   */
+  onStay?: (position: ReadingPosition) => void
   /**
    * The saved sentence to return to, when there is one: it is on the reading
    * line after the return, whatever the width, the font or the images above
@@ -100,6 +107,7 @@ export function useReadingPosition(
     body,
     onRestored,
     onSave,
+    onStay,
     sentence,
     gap,
     there,
@@ -126,6 +134,7 @@ export function useReadingPosition(
       (previous || entry?.back || entry?.place) &&
       onSave &&
       !watching &&
+      !entry?.alone &&
       placesReadable()
     )
     const here = forgotVisit ? undefined : previous
@@ -152,6 +161,8 @@ export function useReadingPosition(
     let frame = 0
     let saveTimer: ReturnType<typeof setTimeout> | undefined
     let pending: ReadingPosition | undefined
+    /** That place is for `onStay`. */
+    let staying = false
     let imageTimer: ReturnType<typeof setTimeout> | undefined
     let imageWaitExpired = false
     let restoredWhileWaiting = false
@@ -160,6 +171,11 @@ export function useReadingPosition(
     let relaidFrame = 0
     let height: number | undefined
     let moved = false
+    let moveFrom: number | undefined
+    // When the address lands at the end, going up to start reading must
+    // not count as finishing. Wait until the end is ahead of the reader.
+    let leftLanding: string | undefined
+    let fromEnd = false
     // Where the page was at its last scroll that was not the browser's own,
     // and in which visit: a link inside the page can begin one of its own.
     let last = 0
@@ -219,10 +235,18 @@ export function useReadingPosition(
     }
 
     const save = () => {
-      if (pending && current(true)) {
+      if (pending && current(true) && staying) {
+        if (location.pathname === path) {
+          onStay?.(pending)
+          noteVisit({ alone: watching ? undefined : true })
+        }
+      } else if (pending && current(true)) {
         // Save the canonical place first. A late scroll cannot add a
         // twenty-first id when the view is already on the next article.
-        if (location.pathname === path) onSave?.(pending)
+        if (location.pathname === path) {
+          onSave?.(pending)
+          if (visit()?.alone) noteVisit({ alone: undefined })
+        }
         if (onSave) watching = hasPlace(readPlaces())
         if (!onSave || watching) saveReadingProgress(pending)
       }
@@ -275,6 +299,40 @@ export function useReadingPosition(
       if (!stay) noteScroll()
       if (restoring) return
       if (stay) return stay()
+      const entry = visit()
+      const landing =
+        entry?.put === undefined ? undefined : `${entry.id} ${entry.put}`
+      if (leftLanding !== landing) {
+        leftLanding = undefined
+        fromEnd = false
+      }
+      // After a reload the visit says that they left the landing. It has no
+      // place above the end where they have not been there yet.
+      const left =
+        entry?.reader === 'text' && !((entry.place?.ratio ?? 1) < FINISHED_AT)
+      if (entry?.put !== undefined && !leftLanding && (!entry.reader || left)) {
+        // Decide before onScrolled can mark a touch as reading. A smooth
+        // landing can pause along the way, or land again for a late font.
+        if (!left && !movedFromPut(moved && moveFrom === entry.put)) {
+          clearTimeout(saveTimer)
+          clearTimeout(stopTimer)
+          pending = undefined
+          moved = false
+          return
+        }
+        // A scrollbar can come back to this very spot before the next
+        // pause. From here on even that spot is the reader's own.
+        leftLanding = landing
+        // The browser can combine the landing with the first real scroll.
+        // Use the landing's height even when it sent no event of its own.
+        const box = body()?.getBoundingClientRect()
+        fromEnd = Boolean(
+          box?.height &&
+          window.innerHeight - box.top + entry.put - window.scrollY >=
+            FINISHED_AT * box.height
+        )
+      }
+      if (atTop()) fromEnd = false
       onScrolled?.(atTop(), false)
       clearTimeout(stopTimer)
       stopTimer = setTimeout(() => {
@@ -289,6 +347,8 @@ export function useReadingPosition(
       if ((relaid || other) && !moved) return
       const next = positionIn(id, bounds, window.innerHeight)
       if (!next) return
+      staying = fromEnd && next.ratio >= FINISHED_AT
+      if (!staying) fromEnd = false
       pending = next
       clearTimeout(saveTimer)
       saveTimer = setTimeout(save, 150)
@@ -318,6 +378,7 @@ export function useReadingPosition(
       if (!moved) current(true)
       waitingForReader = false
       moved = true
+      moveFrom = visit()?.put
     }
     window.addEventListener('wheel', onMove, passive)
     window.addEventListener('touchmove', onMove, passive)

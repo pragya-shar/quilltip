@@ -1,7 +1,7 @@
 import { rangeAt, textNodes } from '@/hooks/read/passageOffsets'
 import { READING_LINE } from '@/hooks/read/readingPosition'
 import { parseWordsAnchor, textVersion } from '@/lib/passages/textVersion'
-import { markLanded, markPut } from './landedBefore'
+import { landHere, markLanded } from './landedBefore'
 import { readerReadOn } from './readingInput'
 import './landWords.css'
 
@@ -59,7 +59,7 @@ export function landOnWords(root: HTMLElement, from?: number): boolean {
       top: words().getBoundingClientRect().top - top,
       behavior: 'instant',
     })
-    markPut()
+    landHere()
     if (from !== undefined) focusText(root)
   }
   mark(root, words)
