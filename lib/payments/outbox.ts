@@ -213,28 +213,30 @@ function isEntry(value: unknown): value is OutboxEntry {
  * What a tip's outcome needs: its ids, amount, target offsets and voucher.
  * Not the article's title, the writer's name or the line's text. The share
  * code goes too: it says whose link the reader came by. So does the payout
- * address: nothing more is signed for it.
+ * address, also of a signed tip: nothing more is signed for it.
  */
 function withoutWords(entry: OutboxEntry): OutboxEntry {
-  const { shareCode: _code, payTo: _payTo, submit, ...rest } = entry
+  const { shareCode: _code, payTo: _payTo, submit, signBase, ...rest } = entry
   const { shareCode: _signedCode, ...signed } = submit ?? {}
   return {
     ...rest,
     ...(submit ? { submit: signed as SignedSubmit } : {}),
+    ...(signBase ? { signBase: { ...signBase, writer: '' } } : {}),
     meta: { articleTitle: '', writerName: '', href: null },
     passage: entry.passage ? { ...entry.passage, text: '' } : null,
   }
 }
 
-const hasWords = ({ meta, passage, payTo, shareCode, submit }: OutboxEntry) =>
+const hasWords = (entry: OutboxEntry) =>
   !!(
-    meta?.articleTitle ||
-    meta?.writerName ||
-    meta?.href ||
-    passage?.text ||
-    payTo ||
-    shareCode ||
-    submit?.shareCode
+    entry.meta?.articleTitle ||
+    entry.meta?.writerName ||
+    entry.meta?.href ||
+    entry.passage?.text ||
+    entry.payTo ||
+    entry.signBase?.writer ||
+    entry.shareCode ||
+    entry.submit?.shareCode
   )
 
 function defaultStore(): Store | null {

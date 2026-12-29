@@ -51,6 +51,8 @@ const signed = {
   signature: 'sig',
   shareCode: 'code',
 } as unknown as NonNullable<OutboxEntry['submit']>
+/** What it was signed on: the payout address again, and what its end needs. */
+const signBase = { keyId: 7, cumulative: '5', expiresAt: NOW + 1_000 }
 const open = (store: ReturnType<typeof storage>) =>
   createOutbox(store, () => NOW)
 const ids = (entries: OutboxEntry[]) => entries.map((e) => e.requestId)
@@ -144,6 +146,7 @@ describe('a sign-out', () => {
     const full = (id: string) =>
       entry(id, {
         submit: signed,
+        signBase: { ...signBase, writer: 'GWRITER' },
         load: 'mark',
         payTo: 'GWRITER',
         shareCode: 'code',
@@ -161,6 +164,7 @@ describe('a sign-out', () => {
       const raw = store.getItem(name)!
       for (const secret of ['the words', 'GWRITER', 'code', '"A"', 'mark'])
         expect(raw).not.toContain(secret)
+      expect(store.at(name)[0]!.signBase).toEqual({ ...signBase, writer: '' })
     }
     expect(
       outbox.list('reader').map((kept) => entryFor(kept, 'reader|s', 'mark'))
@@ -173,6 +177,7 @@ describe('other people’s tips', () => {
     entry(id, {
       userId,
       submit: signed,
+      signBase: { ...signBase, writer: 'GWRITER' },
       load: 'mark',
       payTo: 'GWRITER',
       shareCode: 'code',
@@ -187,12 +192,13 @@ describe('other people’s tips', () => {
     'keep no words under either name when %s is here, and stay',
     (_n, here) => {
       const store = storage()
-      const tips = (name: string) => [
-        full(`${name}-signed`, 'reader'),
-        entry(`${name}-unsigned`, { load: 'mark' }),
+      // The earlier version wrote no load of the page.
+      const tips = (name: string, load?: string) => [
+        { ...full(`${name}-signed`, 'reader'), load },
+        entry(`${name}-unsigned`, { load }),
       ]
       store.setItem(OLD, JSON.stringify(tips('old')))
-      store.setItem(NEW, JSON.stringify(tips('new')))
+      store.setItem(NEW, JSON.stringify(tips('new', 'mark')))
       const outbox = open(store)
       outbox.clearOthers(here)
       for (const name of [OLD, NEW])
@@ -209,6 +215,7 @@ describe('other people’s tips', () => {
         articleId: 'article',
         load: 'mark',
         submit: { prepareId: 'prep', signature: 'sig' },
+        signBase: { ...signBase, writer: '' },
         passage: { text: '', startOffset: 1, endOffset: 9 },
       })
       // No page sends them, not even the one they were pressed on. An
@@ -250,6 +257,19 @@ describe('other people’s tips', () => {
     outbox.clearOthers(null)
     outbox.clearOthers('here')
     expect([writes, outbox.version()]).toEqual([0, before])
+  })
+
+  it('with nothing left but the payout address it was signed on: that goes too', () => {
+    const store = storage()
+    const bare = { ...entry('new'), meta: { articleTitle: '', writerName: '' } }
+    store.setItem(
+      NEW,
+      JSON.stringify([
+        { ...bare, taken: true, signBase: { ...signBase, writer: 'GWRITER' } },
+      ])
+    )
+    open(store).clearOthers(null)
+    expect(store.getItem(NEW)).not.toContain('GWRITER')
   })
 
   it('that a sign-out left are not sent either', () => {
