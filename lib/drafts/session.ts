@@ -590,12 +590,13 @@ export class DraftSession {
     const list = [...this.sent]
     this.record.sentFingerprints = list
     const mine = { ...this.snapshot(), ownerId: forAccount }
-    let anothers = false
+    // One answer for each version held, as in `told`.
+    const anothers: boolean[] = []
     await this.store.update(localId, (r) => {
-      anothers = takesFromOwner(r, mine)
+      anothers.push(takesFromOwner(r, mine))
       return sentIn(r, mine, sending, list)
     })
-    return !anothers
+    return !anothers.length || anothers.includes(false)
   }
 
   /** Whether the record stored here is another draft than this editor's: of
@@ -1685,16 +1686,19 @@ export class DraftSession {
     write: (stored: DraftRecord, mine: DraftRecord) => DraftRecord | null
   ): Promise<void> {
     const mine = this.snapshot()
-    let othersWords = false
+    // One answer for each version held: with no database the slot can hold
+    // another tab's beside this editor's.
+    const othersWords: boolean[] = []
     await this.store.update(this.record.localId, (stored) => {
-      othersWords =
+      const others =
         claimOwner !== null &&
         stored.ownerId === null &&
         !holdsVersion(mine, stored) &&
         revEntry(stored) !== this.writing
-      return othersWords ? null : write(stored, mine)
+      othersWords.push(others)
+      return others ? null : write(stored, mine)
     })
-    if (!othersWords) return
+    if (!othersWords.length || othersWords.includes(false)) return
     if (this.ownRev !== 0) this.record.askedToAdd = true
     else this.record.ownerId = null
     this.record.serverId = null

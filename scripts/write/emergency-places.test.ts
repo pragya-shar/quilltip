@@ -577,3 +577,91 @@ describe('an editor that closes while the store does not answer', () => {
     expect(places(storage)).toEqual([])
   })
 })
+
+/**
+ * One draft open in two tabs, in a browser that gives no database: the slot
+ * is the only store and holds a version of each tab. What the account says of
+ * the first tab's draft is asked about each version, in either order.
+ */
+describe('an account’s answer while another tab’s version of the draft is held too', () => {
+  const still = { setTimeout: () => 0, clearTimeout: () => {} }
+  const pass = async (ms: number) => {
+    await settle()
+    await vi.advanceTimersByTimeAsync(ms)
+    await settle()
+  }
+  const texts = (records: DraftRecord[]) =>
+    records.map((r) => `${r.ownerId}: ${documentWords(r.doc)}`).sort()
+
+  /** The writer adds the draft while the account does not answer; the other
+   * tab writes in the same draft, and its page ends. */
+  async function twoTabs(silent: 'hang' | 'refuse', other: string | null) {
+    const storage = new MemoryStorage()
+    const store = await openDeviceStore({ indexedDB: null, storage })
+    const localId = newLocalId()
+    const account = new FakeAccount('u1')
+    account.mode = silent
+    const open = (timers?: typeof still) =>
+      DraftSession.open(
+        { store, storage, userId: null, account: null, timers },
+        { kind: 'local', localId }
+      )
+    const mine = await open()
+    mine.change({ title: 'T', doc: doc('start') })
+    await pass(5_000)
+    const theirs = await open(still as never)
+    mine.setAccount('u1', account)
+    void mine.addToAccount({ forAccount: 'u1' })
+    await settle()
+    if (other) {
+      const second = new FakeAccount(other, 1_000)
+      second.mode = 'hang'
+      theirs.setAccount(other, second)
+      void theirs.addToAccount({ forAccount: other })
+    }
+    theirs.change({ doc: doc('start', 'theirs') })
+    expect(theirs.pageHidden()).toBe(true)
+    expect(texts(emergencyCopies(storage))).toEqual(
+      ['u1: start', `${other}: start theirs`].sort()
+    )
+    expect(emergencyCopies(storage).map((r) => r.localId)).toEqual([
+      localId,
+      localId,
+    ])
+    return { storage, localId, account, mine }
+  }
+  const saved = (account: FakeAccount) =>
+    [...account.rows.values()].map((r) => documentWords(r.content as never))
+
+  it('the draft stays its writer’s, and their next words go to their account', async () => {
+    const { storage, localId, account, mine } = await twoTabs('hang', null)
+    account.mode = 'ok'
+    account.release()
+    await pass(5_000)
+    expect(mine.record.ownerId).toBe('u1')
+    mine.change({ doc: doc('start', 'mine') })
+    await pass(60_000)
+    expect(mine.localId).toBe(localId)
+    expect(mine.status.kind).toBe('saved')
+    expect(saved(account)).toEqual(['start mine'])
+    // The other tab's words belong to nobody still, and hold none of theirs.
+    expect(texts(emergencyCopies(storage))).toEqual([
+      'null: start theirs',
+      'u1: start mine',
+    ])
+  })
+
+  it('a version another account has does not make a second draft of this one', async () => {
+    const { storage, localId, account, mine } = await twoTabs('refuse', 'u2')
+    account.mode = 'ok'
+    void mine.addToAccount({ forAccount: 'u1' })
+    await pass(5_000)
+    expect(mine.localId).toBe(localId)
+    expect(mine.notice).toBeNull()
+    expect(saved(account)).toEqual(['start'])
+    expect(texts(emergencyCopies(storage))).toEqual([
+      'u1: start',
+      'u2: start theirs',
+    ])
+  })
+})
