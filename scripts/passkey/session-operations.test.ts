@@ -63,6 +63,8 @@ const typed = {
   'activity/mineOnArticle': true,
   'activity/mineDirect': true,
   'activity/sent': true,
+  'activity/tippedWords': true,
+  'activity/wordsNow': true,
   'supporters/mine': true,
   'tabActivity/getTabSettlement': true,
   'tabActivity/getMyTabTips': true,

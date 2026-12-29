@@ -9,6 +9,7 @@ Lengths use UTF-16 code units, counted after the field is cleaned or folded.
 | Handle and lookup handle  | 30 units  |
 | Account and profile email | 254 units |
 | Profile photo URL         | 512 units |
+| Profile links             | 4 of 200  |
 
 The limits apply when a source field is created or changed, including
 authentication and internal writes. Password signup trims the email and
@@ -17,6 +18,12 @@ signup takes no email or display name and assigns a bounded handle.
 Profile editing uses the same name limit. A profile photo requires a
 verified image upload owned by the caller. The storage URL is trimmed
 and checked before creating a reference or updating the profile.
+
+A profile link is a full `https:` address of a public host, without a user
+name, a password or a port. The form, `users.updateProfile` and the writer
+page use one rule (`lib/profile/writerLinks.ts`). `writerPage.page` returns
+the links only with a published article, as it does the payout address; no
+other public read returns them. No server opens a link.
 
 Sign-in, reset and session renewal leave unchanged legacy values in place.
 Reset mail goes to the stored password account address. A redeemed code

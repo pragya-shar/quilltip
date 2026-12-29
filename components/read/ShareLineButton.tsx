@@ -23,9 +23,12 @@ export function ShareLineButton({
     <IconButton
       icon={ShareIcon}
       label="Share"
+      // Safari's Tab passes over a button that does not say it is a stop.
+      tabIndex={0}
       onClick={() => {
         const props: ShareLineProps = {
           articleId: article.id,
+          contentVersion: article.version.contentVersion ?? 0,
           passage: {
             startOffset: line.startOffset,
             endOffset: line.endOffset,
@@ -34,9 +37,7 @@ export function ShareLineButton({
           writerName: writtenBy(article),
           credit: article.credit,
           articleTitle: article.title,
-          fallbackHref: line.anchor
-            ? `${article.href}#${line.anchor}`
-            : article.href,
+          articleHref: article.href,
         }
         sheetStack.open(SHARE_SHEET, props)
       }}

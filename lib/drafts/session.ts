@@ -807,7 +807,7 @@ export class DraftSession {
   }
 
   /** The sentence chosen in Read it (kept on this device). */
-  setShareLine(shareLine: { text: string } | null) {
+  setShareLine(shareLine: DraftRecord['shareLine']) {
     if (this.closed || this.locked || this.gone) return
     this.ownWords()
     this.record.shareLine = shareLine

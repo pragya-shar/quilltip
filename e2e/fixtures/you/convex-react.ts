@@ -34,6 +34,15 @@ export function useQuery(ref: Ref, args?: Record<string, unknown> | 'skip') {
 const NO_ANSWERS: Record<string, undefined> = {}
 export const useQueries = () => NO_ANSWERS
 
+/** The balance's tipped words, a list read in pages: none is answered here. */
+const NO_PAGE = {
+  results: [],
+  status: 'LoadingFirstPage' as const,
+  isLoading: true,
+  loadMore: () => {},
+}
+export const usePaginatedQuery = () => NO_PAGE
+
 export function useMutation(ref: Ref) {
   const name = getFunctionName(ref)
   return useCallback(

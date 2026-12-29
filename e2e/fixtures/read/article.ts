@@ -112,6 +112,41 @@ export const CONTENT = {
   ],
 }
 
+/** Words a writer is taken to (`#w-…`). The sentence stands twice. */
+export const WORDS = {
+  heading: 'What it cost',
+  acrossBreak: 'one name eachand no total',
+  twice: 'Nobody waved, e\u0301 basta 🚢.',
+  rtl: 'كتبت لك من الميناء.',
+} as const
+
+/** The same article with more of it (`?body=words`): a line across a hard
+ * break, one sentence that stands twice, and a line of right-to-left text. */
+export const WORDS_CONTENT = {
+  type: 'doc',
+  content: [
+    ...CONTENT.content.slice(0, 5),
+    {
+      type: 'heading',
+      attrs: { level: 2 },
+      content: [text(WORDS.heading)],
+    },
+    {
+      type: 'paragraph',
+      content: [
+        text('She kept it short: one name each'),
+        { type: 'hardBreak' },
+        text('and no total. '),
+        text(`${WORDS.twice} It was late.`),
+      ],
+    },
+    p(text(WORDS.rtl)),
+    ...CONTENT.content.slice(5, 12),
+    p(text(`${WORDS.twice} It was early.`)),
+    ...CONTENT.content.slice(12),
+  ],
+}
+
 export const ARTICLE = {
   // A document id's shape: the money layer's `tipTargetOf` checks it.
   _id: 'k57rdfxtrartc1e0000000000000000001',

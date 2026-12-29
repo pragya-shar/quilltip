@@ -4,8 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Share beside Keep: one press opens the chosen line's Share sheet with
-// the line, its writer and article, and the article's own link with the
-// line's anchor as the fallback address.
+// the line, its writer and article, and the article's own address, for a
+// link without a code.
 const opened: { id: string; props: unknown }[] = []
 vi.mock('@/shell/sheetStack', () => ({
   sheetStack: {
@@ -30,7 +30,7 @@ const article = {
   title: 'The ledger',
   href: '/tomas/the-ledger',
   tippable: true,
-  version: 1,
+  version: { contentVersion: 3 },
   writer: {
     name: 'Tomás Reyes',
     firstName: 'Tomás',
@@ -61,11 +61,9 @@ afterEach(() => {
   host.remove()
 })
 
-function pressShare(
-  chosen: typeof line | (Omit<typeof line, 'anchor'> & { anchor: null })
-) {
+function pressShare(chosen: typeof line, of = article) {
   act(() =>
-    root.render(createElement(ShareLineButton, { article, line: chosen }))
+    root.render(createElement(ShareLineButton, { article: of, line: chosen }))
   )
   const button = host.querySelector('button')!
   expect(button.getAttribute('aria-label')).toBe('Share')
@@ -73,13 +71,14 @@ function pressShare(
 }
 
 describe('Share beside Keep', () => {
-  it('opens the Share sheet with the line and the anchored fallback', () => {
+  it('opens the Share sheet with the line and the article’s own address', () => {
     pressShare(line)
     expect(opened).toEqual([
       {
         id: SHARE_SHEET,
         props: {
           articleId: 'a1',
+          contentVersion: 3,
           passage: {
             startOffset: 120,
             endOffset: 168,
@@ -87,17 +86,17 @@ describe('Share beside Keep', () => {
           },
           writerName: 'Tomás Reyes',
           articleTitle: 'The ledger',
-          fallbackHref: '/tomas/the-ledger#s-3-1',
+          articleHref: '/tomas/the-ledger',
         },
       },
     ])
   })
 
-  it('falls back to the article itself when the line has no anchor', () => {
-    pressShare({ ...line, anchor: null })
-    expect((opened[0]!.props as { fallbackHref: string }).fallbackHref).toBe(
-      '/tomas/the-ledger'
-    )
+  it('says 0 for an article from before versions, never nothing', () => {
+    pressShare(line, { ...(article as object), version: {} } as never)
+    expect(
+      (opened[0]!.props as { contentVersion?: number }).contentVersion
+    ).toBe(0)
   })
 
   it('is a declared sheet of the read package, titled for a line', () => {

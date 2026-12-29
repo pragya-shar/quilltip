@@ -10,12 +10,13 @@ import { Text } from '@/system/components/Text'
 import { ShareIcon } from '@/system/icons'
 import {
   SHARE_LINE_AGAIN,
+  SHARE_LINE_CHANGED,
   SHARE_LINE_NOTE,
   SHARE_LINE_NO_LINK,
   shareLineText,
   type ShareLineProps,
 } from '../shareLine'
-import { useLineAddress } from '../useLineAddress'
+import { useLineAddress, type LineAddress } from '../useLineAddress'
 
 /** Whether this browser can open the system share sheet. */
 function canShare(): boolean {
@@ -42,12 +43,21 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
   // press shares at once.
   const [again, setAgain] = useState(false)
 
-  const shareAt = (url: string, afterWait: boolean) =>
+  const shareAt = ({ url, changed }: LineAddress, afterWait: boolean) =>
     navigator
-      .share({
-        url,
-        text: shareLineText(props.passage.text, props.writerName, props.credit),
-      })
+      .share(
+        // Not the old words, once the article is known to have others there.
+        changed
+          ? { url }
+          : {
+              url,
+              text: shareLineText(
+                props.passage.text,
+                props.writerName,
+                props.credit
+              ),
+            }
+      )
       .catch((error: unknown) => {
         // The reader's own cancel says nothing. Copy link stays either way.
         if (afterWait && (error as Error)?.name !== 'AbortError') setAgain(true)
@@ -59,12 +69,19 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
     if (address !== null) return void shareAt(address, false)
     if (making || failed) return
     setMaking(true)
-    void make().then((url) => {
+    void make().then((made) => {
       setMaking(false)
-      if (url !== null) void shareAt(url, true)
+      if (made !== null) void shareAt(made, true)
     })
   }
-  const said = failed ? SHARE_LINE_NO_LINK : again ? SHARE_LINE_AGAIN : ''
+  // That the link is another one comes before that it is ready.
+  const said = failed
+    ? SHARE_LINE_NO_LINK
+    : address?.changed
+      ? SHARE_LINE_CHANGED
+      : again
+        ? SHARE_LINE_AGAIN
+        : ''
 
   return (
     <div className="qt-share">
@@ -80,35 +97,45 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
           </Text>
         </figcaption>
       </figure>
-      <Text as="p" size="ui-s" tone="ink-2">
-        {said || SHARE_LINE_NOTE}
-      </Text>
-      {/* Present from the start, so the words are heard when they come. */}
-      <span className="qt-visually-hidden" role="status">
-        {said}
-      </span>
-      <div className="qt-share__actions" data-count={share ? 2 : 1}>
-        {share ? (
-          <Button
-            variant="primary"
-            block
-            icon={ShareIcon}
-            unavailable={failed ? SHARE_LINE_NO_LINK : false}
-            loading={making}
-            onClick={onShare}
-          >
-            Share
-          </Button>
+      {said ? null : (
+        <Text as="p" size="ui-s" tone="ink-2">
+          {SHARE_LINE_NOTE}
+        </Text>
+      )}
+      <div className="qt-share__foot">
+        {/* What went wrong stays with the buttons it is about. */}
+        {said ? (
+          <Text as="p" size="ui-s" tone="ink-2">
+            {said}
+          </Text>
         ) : null}
-        <CopyLinkChoice
-          href={address}
-          make={failed ? undefined : make}
-          unavailable={failed ? SHARE_LINE_NO_LINK : undefined}
-          primary={!share}
-          confirm="label"
-        >
-          Copy link
-        </CopyLinkChoice>
+        {/* Present from the start, so the words are heard when they come. */}
+        <span className="qt-visually-hidden" role="status">
+          {said}
+        </span>
+        <div className="qt-share__actions" data-count={share ? 2 : 1}>
+          {share ? (
+            <Button
+              variant="primary"
+              block
+              icon={ShareIcon}
+              unavailable={failed ? SHARE_LINE_NO_LINK : false}
+              loading={making}
+              onClick={onShare}
+            >
+              Share
+            </Button>
+          ) : null}
+          <CopyLinkChoice
+            href={address?.url ?? null}
+            make={failed ? undefined : async () => (await make())?.url ?? null}
+            unavailable={failed ? SHARE_LINE_NO_LINK : undefined}
+            primary={!share}
+            confirm="label"
+          >
+            Copy link
+          </CopyLinkChoice>
+        </div>
       </div>
     </div>
   )

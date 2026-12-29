@@ -165,6 +165,8 @@ export function screenKey(session: DraftSession | null): string {
     session.record.ownerId,
     session.refusedForAnother,
     session.record.shareLine?.text ?? null,
+    session.record.shareLine?.startOffset ?? null,
+    session.record.shareLine?.occurrences ?? null,
   ])
 }
 

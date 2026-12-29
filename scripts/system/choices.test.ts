@@ -302,6 +302,95 @@ describe('Choices', () => {
     vi.useRealTimers()
   })
 
+  it('with another address, or none, offers and confirms no earlier one', async () => {
+    const OTHER = 'https://quilltip.test/a/sample'
+    const field = () => host.querySelector('input')
+    for (const [props, offered] of [
+      [{ href: OTHER }, OTHER],
+      [{ href: null, unavailable: 'No link.' }, null],
+      // The same address drawn again changes nothing.
+      [{ href: ADDRESS }, ADDRESS],
+    ] as const) {
+      const draw = (props: object) =>
+        act(() =>
+          root.render(
+            createElement(
+              CopyLinkChoice,
+              { confirm: 'label', ...props },
+              'Copy link'
+            )
+          )
+        )
+      // A copy that worked before it.
+      setClipboard('works')
+      draw({ href: ADDRESS })
+      await press(buttonNamed('Copy link'))
+      draw(props)
+      const words = offered === ADDRESS ? LINK_COPIED : 'Copy link'
+      expect(buttonNamed(words)).toBeTruthy()
+      expect(host.querySelector('[aria-live]')!.textContent).toBe(
+        offered === ADDRESS ? LINK_COPIED : ''
+      )
+      act(() => root.render(null))
+
+      // A copy refused before it: the field keeps the reader, or gives the
+      // focus to the button as it goes.
+      setClipboard('refuses')
+      draw({ href: ADDRESS })
+      await press(buttonNamed('Copy link'))
+      expect(document.activeElement).toBe(field())
+      draw(props)
+      expect(field()?.value ?? null).toBe(offered)
+      expect(document.activeElement).toBe(
+        offered ? field() : buttonNamed('Copy link')
+      )
+      if (offered) expect(field()!.selectionEnd).toBe(offered.length)
+      act(() => root.render(null))
+
+      // A copy refused after it: the other way to copy does not put the
+      // earlier address on the clipboard.
+      let refuse!: () => void
+      writeText = vi.fn(
+        () =>
+          new Promise((_, reject) => (refuse = () => reject(new Error('no'))))
+      )
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      })
+      setSelectionCopy(true)
+      draw({ href: ADDRESS })
+      await press(buttonNamed('Copy link'))
+      draw(props)
+      await act(async () => {
+        refuse()
+        await Promise.resolve()
+      })
+      expect(execCommand).toHaveBeenCalledTimes(offered === ADDRESS ? 1 : 0)
+      setSelectionCopy(false)
+      act(() => root.render(null))
+    }
+    // With a toast as the confirmation, none comes for the earlier address.
+    let finish = () => {}
+    writeText = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)))
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const draw = (href: string) =>
+      act(() =>
+        root.render(createElement(CopyLinkChoice, { href }, 'Copy link'))
+      )
+    draw(ADDRESS)
+    await press(buttonNamed('Copy link'))
+    draw(OTHER)
+    await act(async () => {
+      finish()
+      await Promise.resolve()
+    })
+    expect(toastStore.get()).toEqual([])
+  })
+
   it('ignores presses while its address is being made', async () => {
     act(() =>
       root.render(createElement(CopyLinkChoice, { href: null }, 'Copy link'))

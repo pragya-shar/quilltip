@@ -420,7 +420,17 @@ const writerNameSamples: Record<string, string> = {
   'fixture-writer-hindi': 'अनुपमा श्रीवास्तव',
   'fixture-writer-arabic': 'ليلى أحمد منصور',
   'fixture-writer-with-long-handle': 'Fixture Writer',
+  'fixture-writer-links': 'Nora Vale',
 }
+
+/** The links of /fixture-writer-links, as stored. The last one could never be
+ * saved: the page must not draw it. */
+export const FIXTURE_LINKS = [
+  'https://nora.example/',
+  'https://social.example/@noravale',
+  'https://a-long-name-for-a-small-magazine-of-short-stories.example/writers/nora-vale?from=quilltip&page=all#about',
+  'javascript:alert(1)',
+]
 
 function writerNameSample(handle: unknown) {
   return typeof handle === 'string' && Object.hasOwn(writerNameSamples, handle)
@@ -446,6 +456,7 @@ function writerPageFixture(args: QueryArgs) {
       avatarSmall: null,
       // As its user read: no verified address.
       payTo: null,
+      ...(handle === 'fixture-writer-links' ? { links: FIXTURE_LINKS } : {}),
     },
     articles: rows.slice(0, limit).map((article) => {
       // As the query: the opening, else the fallback, else no sentence.

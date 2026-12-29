@@ -530,7 +530,11 @@ export function LineEngine({
 
   // `?live=1` and the publish token are read once and cleared, for every
   // visitor; the arrival runs only for the author (see liveArrival.ts).
+  const arrivalChecked = useRef<string | null>(null)
   useEffect(() => {
+    // Replaying this effect would consume the token twice and hide the card.
+    if (arrivalChecked.current === article.id) return
+    arrivalChecked.current = article.id
     onArrival(takeLiveArrival(article.id))
   }, [article.id, onArrival])
 
@@ -542,10 +546,16 @@ export function LineEngine({
   // script (Read more) use `#s-{p}-0`.
   useEffect(() => {
     placedOnReturn = false
-    const goToSentence = () => {
+    const goToSentence = (from?: number) => {
       if (placedOnReturn) return
-      const anchor = parseReadAnchor(location.hash)
       const root = body()
+      // `#w-…`: words the writer was tipped for, with code of its own.
+      if (root && location.hash.startsWith('#w-'))
+        void import('./landWords').then(
+          (words) => words.landOnWords(root, from),
+          () => {}
+        )
+      const anchor = parseReadAnchor(location.hash)
       if (!anchor || !root) return
       const block = document.getElementById(readAnchor(anchor.paragraph))
       if (!block || !root.contains(block)) return
@@ -568,7 +578,7 @@ export function LineEngine({
     // Back on an entry that landed before, the reader stays where they were;
     // that goes for Back and Forward inside the page too.
     const onHash = () => {
-      if (landedAt() === null) goToSentence()
+      if (landedAt() === null) goToSentence(window.scrollY)
     }
     let moved = staysPut()
     if (!moved) goToSentence()
@@ -837,6 +847,7 @@ export function LineEngine({
         markReader(top ? 'top' : 'text')
     },
     readOn: () => readerReadOn(body()),
+    touched: () => readerMoved(body()),
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,

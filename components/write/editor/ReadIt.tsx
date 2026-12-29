@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -22,8 +23,11 @@ import { checkLimits, limitReason } from '@/lib/drafts/limits'
 import { wordCount } from '@/lib/drafts/documentText'
 import { markSentence } from './markSentence'
 
-const same = (a: string, b: string) =>
-  a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim()
+import {
+  chooseSentence,
+  publishedSentence,
+  type ChosenSentence,
+} from '@/lib/drafts/shareLine'
 
 /** Why the reader cannot show this draft, in the writer's words. */
 function notShownBecause(
@@ -54,15 +58,17 @@ export function ReadIt({
 }: {
   title: string
   doc: JSONContent
-  shareLine: string | null
-  onChoose: (text: string) => void
+  shareLine: ChosenSentence | null
+  onChoose: (choice: ChosenSentence) => void
 }) {
   const rendered = useMemo(() => renderReadingHtml(doc), [doc])
   const body = useRef<HTMLDivElement>(null)
   const [sentences, setSentences] = useState<Passage[]>([])
   const [cursor, setCursor] = useState(-1)
 
-  useEffect(() => {
+  // A keyboard user can press End as soon as the reading view appears.
+  // Build the list before that first key instead of losing the input.
+  useLayoutEffect(() => {
     if (body.current) setSentences(lineSentences(body.current))
   }, [rendered.html])
 
@@ -70,16 +76,14 @@ export function ReadIt({
   useEffect(() => {
     const root = body.current
     if (!root) return
-    const found = shareLine
-      ? sentences.find((s) => same(s.text, shareLine))
-      : undefined
+    const found = shareLine ? publishedSentence(doc, shareLine) : undefined
     markSentence(
       root,
       found?.startOffset ?? 0,
       found?.endOffset ?? 0,
       'share-line'
     )
-  }, [sentences, shareLine])
+  }, [doc, shareLine])
 
   // The keyboard's place, drawn as a chosen line.
   useEffect(() => {
@@ -90,7 +94,8 @@ export function ReadIt({
   }, [sentences, cursor])
 
   const choose = (passage: Passage | undefined) => {
-    if (passage) onChoose(passage.text)
+    if (!passage) return
+    onChoose(chooseSentence(doc, passage))
   }
 
   // A tap chooses what a reader's tap there would choose: the reader's own

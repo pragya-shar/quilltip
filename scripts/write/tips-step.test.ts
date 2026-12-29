@@ -208,12 +208,12 @@ describe('the Tips step', () => {
     )
     // No system share sheet here: Copy link is the first action.
     expect(names.includes('Share the line')).toBe(false)
-    expect(names.indexOf('Copy link')).toBe(0)
+    expect(names.indexOf('Copy article link')).toBe(0)
     expect(names.indexOf('Turn on tips')).toBeGreaterThan(0)
     expect(names.at(-1)).toBe('Go to your article')
   })
 
-  it('published, with a system share sheet: Share the line comes first', async () => {
+  it('never offers to share a line without a chosen passage', async () => {
     Object.defineProperty(navigator, 'share', {
       value: async () => {},
       configurable: true,
@@ -224,7 +224,8 @@ describe('the Tips step', () => {
       const names = [...host.querySelectorAll('button')].map((b) =>
         (b.textContent ?? '').trim()
       )
-      expect(names.slice(0, 2)).toEqual(['Share the line', 'Copy link'])
+      expect(names[0]).toBe('Copy article link')
+      expect(names).not.toContain('Share the line')
       expect(names.at(-1)).toBe('Go to your article')
     } finally {
       Reflect.deleteProperty(navigator, 'share')
@@ -260,21 +261,25 @@ describe('sharing the published article', () => {
     ).toBe('closed')
   })
 
-  it('otherwise the address copied; with neither, said so', async () => {
+  it('never copies without a copy press if the share sheet fails', async () => {
     const copied: string[] = []
-    expect(
-      await shareArticle(
-        url,
-        { title: 'The shelf', line: null },
-        {
-          clipboard: { writeText: async (text) => void copied.push(text) },
-        }
-      )
-    ).toBe('copied')
-    expect(copied).toEqual([url])
-    expect(
-      await shareArticle(url, { title: 'The shelf', line: null }, {})
-    ).toBe('failed')
+    const clipboard = {
+      writeText: async (text: string) => void copied.push(text),
+    }
+    for (const platform of [
+      { clipboard },
+      {
+        clipboard,
+        share: async () => {
+          throw new Error('Unavailable')
+        },
+      },
+    ]) {
+      expect(
+        await shareArticle(url, { title: 'The shelf', line: null }, platform)
+      ).toBe('failed')
+    }
+    expect(copied).toEqual([])
     expect(shownAddress(url)).toBe('quilltip.example/kim/the-shelf')
   })
 

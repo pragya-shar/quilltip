@@ -70,6 +70,8 @@ type Options = {
    * and scrolled, before the view's own code has loaded.
    */
   readOn?: () => boolean
+  /** Whether the reader has touched the page: else, a scroll is not theirs. */
+  touched?: () => boolean
 }
 
 /**
@@ -97,6 +99,7 @@ export function useReadingPosition(
     visited,
     onScrolled,
     readOn,
+    touched,
   }: Options
 ) {
   useEffect(() => {
@@ -112,6 +115,7 @@ export function useReadingPosition(
         hash: location.hash,
         navigationType: navigation?.type,
         aimed: new URLSearchParams(location.search).has('highlight'),
+        placed: !atTop() && !touched?.(),
         sameVisit: Boolean(here),
       })
         ? saved
@@ -129,9 +133,15 @@ export function useReadingPosition(
     let relaidFrame = 0
     let height: number | undefined
     let moved = false
-    let on = visit()?.id
-    // Where the page was at its last scroll that was not the browser's own.
-    let last = window.scrollY
+    // Where the page was at its last scroll that was not the browser's own,
+    // and in which visit: a link inside the page can begin one of its own.
+    let last = 0
+    let on: string | undefined
+    const noteScroll = () => {
+      last = window.scrollY
+      on = visit()?.id
+    }
+    noteScroll()
     let stay: (() => void) | undefined
     let holdTimer: ReturnType<typeof setTimeout> | undefined
     // Whether Back closes a sheet with this step: it gives its focus back.
@@ -171,9 +181,7 @@ export function useReadingPosition(
     const onStep = () => {
       clearTimeout(saveTimer)
       save()
-      const from = on
-      on = visit()?.id
-      if (!on || on !== from) return letGo()
+      if (!on || on !== visit()?.id) return letGo()
       closing = Boolean(document.querySelector('dialog[open]'))
       // Not where the page is now: for an address with a paragraph, Safari
       // goes to that paragraph before it says that there was a step.
@@ -191,7 +199,7 @@ export function useReadingPosition(
     const onScroll = () => {
       if (location.pathname !== path) return
       if (moved) letGo()
-      if (!stay) last = window.scrollY
+      if (!stay) noteScroll()
       if (restoring) return
       if (stay) return stay()
       onScrolled?.(atTop(), false)
@@ -266,7 +274,7 @@ export function useReadingPosition(
     }
     function finish() {
       restoring = false
-      last = window.scrollY
+      noteScroll()
       if (announced) return letGo()
       announced = true
       if (here)

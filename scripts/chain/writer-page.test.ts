@@ -95,6 +95,20 @@ describe('the writer page read', () => {
     expect(page!.more).toBe(false)
   })
 
+  it('gives the writer’s links with a published article only', async () => {
+    const t = convexTest(schema, modules)
+    const { authorId, ids } = await writer(t, [
+      { slug: 'one', publishedAt: 1_000 },
+    ])
+    const links = ['https://noor.example/', 'https://social.example/@noor']
+    const read = async () =>
+      (await t.query(api.writerPage.page, { username: 'noor' }))!.writer
+    await t.run((ctx) => ctx.db.patch(authorId, { links }))
+    expect((await read()).links).toEqual(links)
+    await t.run((ctx) => ctx.db.patch(ids[0]!, { published: false }))
+    expect(await read()).not.toHaveProperty('links')
+  })
+
   it('gives the verified payout address the article read gives, for the dock’s tip', async () => {
     const t = convexTest(schema, modules)
     const { authorId } = await writer(t, [{ slug: 'one', publishedAt: 1_000 }])

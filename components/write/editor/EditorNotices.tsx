@@ -33,6 +33,7 @@ export function EditorNotices({
   rowTrouble,
   rowStopped,
   onReadAgain,
+  notPublished,
   published,
   upload,
   onKeepEditing,
@@ -51,6 +52,9 @@ export function EditorNotices({
   /** Reading it was tried a few times and stopped. */
   rowStopped: boolean
   onReadAgain: () => void
+  /** Publish was pressed, the writer signed in for it, and the account did
+   * not take the draft. */
+  notPublished: boolean
   /** The article, when this draft is published. */
   published: { articleId: string; title: string } | null
   upload: UploadState
@@ -85,6 +89,11 @@ export function EditorNotices({
           Nothing was published. This draft stays on this device, kept for the
           account you pressed Publish with. Sign in with that account to see it
           again.
+        </Notice>
+      ) : null}
+      {notPublished && status.kind !== 'locked' ? (
+        <Notice tone="failure" live title="Not published">
+          Press Publish to try again.
         </Notice>
       ) : null}
       {notice?.kind === 'held' ? (

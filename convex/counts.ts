@@ -432,7 +432,7 @@ export const mySharedLines = query({
         passageId: row.passageId,
         readers: row.readers,
         code: share.code,
-        line: currentLineText(share, found.article, found.text),
+        line: await currentLineText(share, found.article, found.text),
         articleTitle: found.article.title,
         writerName: found.writerName,
         href: found.href,

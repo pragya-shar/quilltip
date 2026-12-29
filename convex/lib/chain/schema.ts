@@ -473,6 +473,13 @@ export const tabTables = {
     .index('by_account_article', ['tabAccountId', 'articleId', 'acceptedAt'])
     /** A writer's receipts by time, for the writer's earnings list. */
     .index('by_author_accepted', ['authorId', 'acceptedAt'])
+    /** One article's receipts by time, for its writer's list of the words
+     * readers tipped (`activity.tippedWords`). Read only. */
+    .index('by_epoch_article_accepted', [
+      'chainEpoch',
+      'articleId',
+      'acceptedAt',
+    ])
     .index('by_status_created', ['status', 'createdAt'])
     .index('by_client_ref', ['clientRef'])
     .index('by_request', ['requestId'])

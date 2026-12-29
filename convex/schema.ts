@@ -57,6 +57,9 @@ export default defineSchema({
     name: v.optional(v.string()),
     bio: v.optional(v.string()),
     avatar: v.optional(v.string()),
+    // The writer's own links, cleaned (lib/profile/writerLinks.ts). Public
+    // only on the page of a writer with a published article.
+    links: v.optional(v.array(v.string())),
 
     // Authentication
     hashedPassword: v.optional(v.string()),

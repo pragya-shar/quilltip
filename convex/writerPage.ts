@@ -54,6 +54,9 @@ export const page = query({
         /** Where a tip is paid. Null without an article on this page: a
          * reader's wallet is not published by their name. */
         payTo: v.union(v.string(), v.null()),
+        /** The writer's own links, under the rule of `payTo`: left out
+         * without an article on this page, and when there is none. */
+        links: v.optional(v.array(v.string())),
         /** Set for a test account: the page opens from its link, and asks
          * search engines to leave it out. */
         unlisted: v.optional(v.literal(true)),
@@ -125,6 +128,7 @@ export const page = query({
         avatar: user.avatar ?? null,
         avatarSmall: await smallPhoto(ctx, user),
         payTo: rows.length > 0 ? verifiedStellarAddress(user) : null,
+        ...(rows.length > 0 && user.links?.length ? { links: user.links } : {}),
         ...(user.isTestAccount ? { unlisted: true as const } : {}),
         ...(rows.some((row) => row.by) ? { sample: true as const } : {}),
       },

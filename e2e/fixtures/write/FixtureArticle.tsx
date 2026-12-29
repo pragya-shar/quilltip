@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import LiveArrival from '../../../components/write/liveArrival'
+import { LiveArrivalSlot } from '../../../components/read/LiveArrivalSlot'
+import { useVisibleQuery } from '../../../lib/convex/useQueryState'
+import { api } from '../../../lib/convex/api'
 import { takeLiveArrival } from '../../../components/read/liveArrival'
 import { JUST_PUBLISHED_KEY } from '../../../lib/drafts/justPublished'
 import type { Id } from '../../../convex/_generated/dataModel'
@@ -24,18 +26,27 @@ export function FixtureArticle({ path }: { path: string }) {
     }
     if (takeLiveArrival(articleId)) setArrival({ articleId })
   }, [])
+  const id = arrival?.articleId as Id<'articles'> | undefined
+  const published = useVisibleQuery(
+    api.articles.getArticleById,
+    id ? { id } : 'skip'
+  )
   return (
     <article className="qt-page" data-fixture-article={path}>
       <h1 id="read-title" ref={title}>
         Published at {path}
       </h1>
-      {arrival && title.current ? (
-        <LiveArrival
-          articleId={arrival.articleId as Id<'articles'>}
-          title={title.current}
-          href={path}
-          lineHref={(p, k) => `${path}#s-${p}-${k}`}
-          done={() => setArrival(null)}
+      {id && published?.author && title.current ? (
+        <LiveArrivalSlot
+          armed
+          own
+          article={{
+            id,
+            href: path,
+            version: { contentVersion: published.contentVersion },
+            writer: { id: published.author.id },
+          }}
+          onDone={() => setArrival(null)}
         />
       ) : null}
     </article>

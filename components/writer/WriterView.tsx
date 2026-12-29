@@ -1,6 +1,7 @@
 import '@/components/read/read.css'
 import './writer.css'
 import { SAMPLE_ACCOUNT_NOTE } from '@/lib/library/credit'
+import { ARTICLE_LINK_REL } from '@/lib/tiptap/sanitizeReadingDoc'
 import { AppLink } from '@/system/components/AppLink'
 import { Avatar } from '@/system/components/Avatar'
 import { Heading } from '@/system/components/Heading'
@@ -99,6 +100,21 @@ export function WriterView({
               <WriterAction writerId={writer.userId} name={writer.name} />
             </div>
           )}
+          {writer.links.length > 0 ? (
+            <ul
+              className="qt-writer__links"
+              aria-label={`Links ${writer.firstName} added`}
+            >
+              {writer.links.map((link) => (
+                <li key={link.href}>
+                  <a href={link.href} rel={ARTICLE_LINK_REL} dir="ltr">
+                    <span>{link.host}</span>
+                    {link.rest}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </header>
         <OwnLines userId={writer.userId}>{publicLines}</OwnLines>
         <section

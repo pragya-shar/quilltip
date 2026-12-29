@@ -64,6 +64,29 @@
     padding-inline-start: var(--qt-space-3);
   }
 
+  /* The writer's own links: the whole address, on as many lines as it
+   * needs. The host is the darker part, so it is what a reader sees first. */
+  .qt-writer__links {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: var(--qt-space-5);
+    max-width: 36rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--qt-text-ui);
+  }
+  .qt-writer__links a {
+    display: block;
+    padding-block: calc((var(--qt-hit) - 1lh) / 2);
+    color: var(--qt-ink-3);
+    text-decoration-color: var(--qt-line);
+    overflow-wrap: anywhere;
+  }
+  .qt-writer__links span {
+    color: var(--qt-ink);
+  }
+
   .qt-writer__section {
     margin-block-start: var(--qt-space-10);
   }

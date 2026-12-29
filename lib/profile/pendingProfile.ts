@@ -10,6 +10,8 @@ export type ProfileFields = {
   username: string
   /** The photo's address; null for none. */
   avatar: string | null
+  /** The writer's own links, in their order. */
+  links: string[]
 }
 
 export type PendingProfile = Partial<ProfileFields>

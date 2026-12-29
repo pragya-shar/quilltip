@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   JUST_PUBLISHED_MAX_AGE_MS,
   liveArrivalCheck,
 } from '@/components/read/liveArrival'
 import { loadLiveArrival } from '@/components/read/liveArrivalLoader'
+
+// Playwright loads the real sheet. Vitest does not run Next's CSS pipeline.
+vi.mock('@/components/write/write.css', () => ({}))
 
 const ID = 'article-1'
 const NOW = 1_000_000
@@ -72,7 +75,8 @@ describe('the arrival after a first publish', () => {
     ).toBe(false)
   })
 
-  it('has no arrival until the Write package ships its loader', () => {
-    expect(loadLiveArrival).toBeNull()
+  it('the real publish handoff can load the writer card', async () => {
+    const arrival = await loadLiveArrival()
+    expect(typeof arrival.default).toBe('function')
   })
 })

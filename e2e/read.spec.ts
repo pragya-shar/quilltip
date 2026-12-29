@@ -2223,10 +2223,331 @@ test("the receipt's Share sends the tipped line's own address, once per press, a
     {
       args: {
         passage: { startOffset: line.startOffset, endOffset: line.endOffset },
+        text: LINES.gate,
+        contentVersion: ARTICLE.contentVersion,
+        repeated: false,
       },
     },
   ])
   expect(cardReads).toEqual([])
+})
+
+/** The server's answer to a line whose place holds another sentence now. */
+async function lineChanged(
+  page: Page,
+  held?: Promise<void>,
+  code = 'LINE_CHANGED'
+) {
+  await page.route('**/api/mutations?*', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await held
+    await route.fulfill({
+      status: 409,
+      json: { data: { code } },
+    })
+  })
+}
+const LINE_CHANGED_SAID =
+  'The article has changed since you opened it. The link opens the article.'
+
+for (const [ended, options] of [
+  ['a cancelled share', { cancel: true }],
+  ['a refused share', { refuseOnce: true }],
+] as const)
+  test(`once another sentence stands at the line’s place, Share gives the article alone, and again after ${ended}`, async ({
+    page,
+  }) => {
+    await stubReceiptShare(page, options)
+    await lineChanged(page)
+    const card = await tippedLine(page)
+    // All that is handed over: no anchor, which names a place in the text
+    // too, and none of the old words.
+    const url = new URL(ARTICLE_PATH, page.url()).href
+    const twice = [false, true].map((duringPress) => ({
+      url,
+      fileCount: 0,
+      duringPress,
+    }))
+    const calls = () => receiptShareCalls(page)
+    await press(page, shareLine(card))
+    await expect.poll(calls).toEqual(twice.slice(0, 1))
+    await expect(shareFeedback(page)).toHaveText(LINE_CHANGED_SAID)
+    await press(
+      page,
+      card.getByRole('button', { name: /^Share (article|now)$/ })
+    )
+    await expect.poll(calls).toEqual(twice)
+    await expect(
+      card.getByRole('button', { name: 'Share article' })
+    ).not.toHaveAttribute('aria-busy', 'true')
+    await page.keyboard.press('Escape')
+    await expect(card).toHaveCount(0)
+
+    // The first of the sheet's shares ends as the receipt's did.
+    await page.evaluate(() => {
+      ;(
+        window as Window & { receiptShareCalls?: unknown[] }
+      ).receiptShareCalls!.length = 0
+    })
+    await tapLine(page, 'rarely remembers')
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Share', exact: true })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Share this line' })
+    const share = sheet.getByRole('button', { name: 'Share', exact: true })
+    await press(page, share)
+    await expect.poll(calls).toEqual(twice.slice(0, 1))
+    const said = sheet.locator('.qt-share').getByRole('status')
+    await expect(said).toHaveText(LINE_CHANGED_SAID)
+    await expect(
+      sheet.locator('.qt-share p', { hasText: LINE_CHANGED_SAID })
+    ).toBeVisible()
+    await expect(
+      sheet.getByText('The link opens the article at this line.')
+    ).toHaveCount(0)
+    await press(page, share)
+    await expect.poll(calls).toEqual(twice)
+    await expect(said).toHaveText(LINE_CHANGED_SAID)
+  })
+
+test('an answer that comes late: the next share has none of the old words', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, { cancel: true })
+  let answer!: () => void
+  await lineChanged(page, new Promise<void>((resolve) => (answer = resolve)))
+  const card = await tippedLine(page)
+  await press(page, shareLine(card))
+  const calls = () => receiptShareCalls(page)
+  // Not known yet: the article's link with the line's words.
+  await expect.poll(async () => (await calls()).length).toBe(1)
+  expect((await calls())[0]).toMatchObject({
+    url: expect.stringContaining('#top:~:text='),
+    text: `“${LINES.gate}” Tomás Reyes on Quilltip`,
+  })
+  await expect(shareFeedback(page)).toBeEmpty()
+  answer()
+  await expect(shareFeedback(page)).toHaveText(LINE_CHANGED_SAID)
+  await press(page, card.getByRole('button', { name: 'Share article' }))
+  await expect.poll(async () => (await calls()).length).toBe(2)
+  expect((await calls())[1]).toEqual({
+    url: new URL(ARTICLE_PATH, page.url()).href,
+    fileCount: 0,
+    duringPress: true,
+  })
+})
+
+for (const [code, said] of [
+  ['LINE_CHANGED', LINE_CHANGED_SAID],
+  ['NOT_FOUND', 'A link to this line cannot be made here.'],
+] as const)
+  test(`an answer that comes late, ${code}: the link to copy by hand has none of the old words, and the reader stays in the sheet`, async ({
+    page,
+  }) => {
+    // Large text on a small phone: what is said then takes the field's room.
+    if (touch(page)) {
+      await page.setViewportSize({ width: 320, height: 568 })
+      await textSize(page, 200)
+    }
+    await stubReceiptShare(page, { hold: true, rejectCopy: true })
+    let answer!: () => void
+    const held = new Promise<void>((resolve) => (answer = resolve))
+    await lineChanged(page, held, code)
+    await open(page)
+    // The words themselves in the upper part, clear of the bar: the paragraph
+    // is longer than a small phone.
+    const words = await pointAt(page, 'rarely remembers')
+    await page.evaluate(
+      (y) => window.scrollBy({ top: y - innerHeight / 3, behavior: 'instant' }),
+      words.y
+    )
+    await settled(page)
+    await tapLine(page, 'rarely remembers', { scroll: false })
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Share', exact: true })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Share this line' })
+    const copyLink = sheet.getByRole('button', { name: 'Copy link' })
+    await press(page, copyLink)
+    const field = sheet.getByLabel('Copy this link')
+    // Not known yet: the article's link with the line's words.
+    await expect
+      .poll(() => page.evaluate(() => 'dismissNativeShare' in window))
+      .toBe(true)
+    await endShare(page)
+    await expect(field).toHaveValue(/#top:~:text=/)
+    await expect(field).toBeFocused()
+    await expect(field).toBeInViewport({ ratio: 1 })
+    answer()
+    await expect(sheet.locator('.qt-share').getByRole('status')).toHaveText(
+      said
+    )
+    if (code === 'NOT_FOUND') {
+      await expect(field).toHaveCount(0)
+      await expect(copyLink).toBeFocused()
+      await expect(copyLink).toBeInViewport({ ratio: 1 })
+      return
+    }
+    const url = new URL(ARTICLE_PATH, page.url()).href
+    await expect(field).toHaveValue(url)
+    await expect(field).toBeFocused()
+    await expect(field).toBeInViewport({ ratio: 1 })
+    // Copy takes the whole of it.
+    await expect
+      .poll(() =>
+        field.evaluate((input: HTMLInputElement) =>
+          input.value.slice(input.selectionStart!, input.selectionEnd!)
+        )
+      )
+      .toBe(url)
+  })
+
+// The words scroll under the buttons: a long line, or large text, never puts
+// them below the screen.
+for (const [width, height, size] of [
+  [320, 568, 200],
+  [390, 664, 200],
+  [195, 332, 100],
+  [844, 390, 200],
+  [390, 664, 100],
+] as const)
+  test(`the share sheet opens with both buttons on the screen, ${width} by ${height} at ${size}%, and what went wrong beside them`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width, height })
+    if (size !== 100) await textSize(page, size)
+    await stubReceiptShare(page, {})
+    await lineChanged(page)
+    await open(page)
+    await tapLine(page, 'When I asked her why')
+    await press(
+      page,
+      page.locator('.qt-read__dock').getByRole('button', { name: 'Share' })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Share this line' })
+    await expect(sheet).toBeVisible()
+    await settled(page)
+    /** What a reader sees of it: each corner of its words' boxes is on the
+     * screen, with nothing over it. */
+    const seen = (target: Locator) =>
+      target.evaluate((element) => {
+        const range = document.createRange()
+        range.selectNodeContents(element)
+        const lines = [...range.getClientRects()].filter((r) => r.width > 1)
+        return (
+          lines.length > 0 &&
+          lines.every(({ left, right, top, bottom }) =>
+            [
+              [left + 1, top + 1],
+              [right - 1, bottom - 1],
+            ].every(([x, y]) => {
+              const at = document.elementFromPoint(x!, y!)
+              return !!at && (element.contains(at) || at.contains(element))
+            })
+          )
+        )
+      })
+    const share = sheet.getByRole('button', { name: 'Share', exact: true })
+    const copy = sheet.getByRole('button', { name: 'Copy link' })
+    for (const button of [share, copy]) {
+      await expect(button).toBeInViewport({ ratio: 1 })
+      await expect.poll(() => seen(button)).toBe(true)
+    }
+    // Each word on its button is whole.
+    for (const [button, words] of [
+      [share, 1],
+      [copy, 2],
+    ] as const)
+      expect(
+        await button.locator('.qt-button__label').evaluate((label) => {
+          const lines = new Set<number>()
+          const range = document.createRange()
+          range.selectNodeContents(label)
+          for (const { top } of range.getClientRects())
+            lines.add(Math.round(top))
+          return lines.size
+        })
+      ).toBeLessThanOrEqual(words)
+
+    // The rest of the words come up to the buttons, and stop above them.
+    const note = sheet.getByText('The link opens the article at this line.')
+    await note.evaluate((element) => element.scrollIntoView({ block: 'end' }))
+    await sheet.evaluate((dialog) => {
+      for (const part of dialog.querySelectorAll('*'))
+        if (part.scrollHeight > part.clientHeight)
+          part.scrollTop = part.scrollHeight
+    })
+    await expect.poll(() => seen(note)).toBe(true)
+    await expect(share).toBeInViewport({ ratio: 1 })
+    // Nothing scrolls sideways.
+    expect(
+      await sheet.evaluate((dialog) =>
+        [...dialog.querySelectorAll('.qt-modal__panel, .qt-modal__body')].every(
+          (part) => part.scrollWidth <= part.clientWidth
+        )
+      )
+    ).toBe(true)
+
+    // Back at the start of the line, a press that got no line says so where
+    // the reader looks.
+    await sheet.evaluate((dialog) => {
+      for (const part of dialog.querySelectorAll('*')) part.scrollTop = 0
+    })
+    await press(page, share)
+    const said = sheet.locator('p', { hasText: LINE_CHANGED_SAID })
+    await expect.poll(() => seen(said)).toBe(true)
+    await expect(share).toBeInViewport({ ratio: 1 })
+    await expect(copy).toBeInViewport({ ratio: 1 })
+  })
+
+test('a line shared with no answer carries its words as its place', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, {})
+  await page.route('**/api/mutations?*', (route) =>
+    route.request().method() === 'POST' ? route.abort() : route.continue()
+  )
+  const card = await tippedLine(page)
+  await press(page, shareLine(card))
+  const calls = async () =>
+    (await receiptShareCalls(page)).map(({ url }) => url)
+  await expect.poll(calls).toHaveLength(1)
+  const [url] = await calls()
+  const [article, words] = url!.split('#top:~:text=')
+  expect(article).toBe(new URL(ARTICLE_PATH, page.url()).href)
+  expect(decodeURIComponent(words!)).toBe(LINES.gate)
+})
+
+test('a line that stands twice says so, and with no answer shares the article alone', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, {})
+  const sent: unknown[] = []
+  await page.route('**/api/mutations?*', (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    sent.push(route.request().postDataJSON())
+    return route.abort()
+  })
+  const card = await tippedLine(page)
+  await page.evaluate((line) => {
+    const copy = document.createElement('p')
+    copy.append('It rained again. ', line)
+    document.getElementById('read-body')!.append(copy)
+  }, LINES.gate)
+  await press(page, shareLine(card))
+  await expect
+    .poll(async () => (await receiptShareCalls(page)).map(({ url }) => url))
+    .toEqual([new URL(ARTICLE_PATH, page.url()).href])
+  expect(sent).toMatchObject([
+    { name: 'shares:create', args: { text: LINES.gate, repeated: true } },
+  ])
 })
 
 test("the receipt's Share copies the address where there is no system share", async ({
@@ -3416,6 +3737,30 @@ test('Back from a link inside the page returns to where the reader was', async (
   ).toBeLessThan(4)
 })
 
+test('Back from links inside the page, twice in a row, returns each time to where the reader was', async ({
+  page,
+}) => {
+  await open(page)
+  await linesLoaded(page)
+  const at = () => page.evaluate(() => window.scrollY)
+  for (const [line, hash] of [
+    [LINES.bus, '#s-9-0'],
+    [LINES.quote, '#s-1-1'],
+  ] as const) {
+    await readOnFrom(page, line)
+    const left = await at()
+    await page.evaluate((to) => {
+      location.hash = to
+    }, hash)
+    await expect.poll(at).not.toBe(left)
+    await scrollQuiet(page)
+    expect(Math.abs((await at()) - left)).toBeGreaterThan(100)
+    await page.goBack()
+    await scrollQuiet(page)
+    expect(Math.abs((await at()) - left)).toBeLessThan(4)
+  }
+})
+
 test('a failed tip says nothing was charged and takes focus', async ({
   page,
 }) => {
@@ -3708,6 +4053,57 @@ test('a returning reader who scrolls before the lines load stays where they are,
     .poll(async () => (await savedPlace(page))!.when)
     .toBeGreaterThan(old.when)
   expect((await savedPlace(page))!.read).toBeLessThan(old.read)
+})
+
+/** Whether these words of the text are on the screen, whole. */
+const wordsInView = (page: Page, words: string) =>
+  page.evaluate((needle) => {
+    const body = document.getElementById('read-body')!
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent!.indexOf(needle)
+      if (at < 0) continue
+      const range = document.createRange()
+      range.setStart(node, at)
+      range.setEnd(node, at + needle.length)
+      const { top, bottom } = range.getBoundingClientRect()
+      return top >= 0 && bottom <= innerHeight
+    }
+    throw new Error(`"${needle}" is not in the text`)
+  }, words)
+
+test('an address that names words opens at them for a reader with a place, and the place stays kept', async ({
+  page,
+}) => {
+  await open(page)
+  await linesLoaded(page)
+  await page.evaluate(() => dispatchEvent(new WheelEvent('wheel')))
+  await pointAt(page, 'Read about the ledger tradition')
+  await placeHeld(page)
+  const old = (await savedPlace(page))!
+  // As a browser's own "Copy link to highlight" makes it: the page is not told
+  // of this part of its address. The text is there before the page's code, as
+  // the server sends it, and the browser goes to the words.
+  await open(
+    page,
+    `&hold-lines&words=1#:~:text=${encodeURIComponent(LINES.quote)}`
+  )
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(AT_TOP_PX)
+  await scrollQuiet(page)
+  const at = await page.evaluate(() => window.scrollY)
+  expect(await wordsInView(page, LINES.quote)).toBe(true)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.scrollY)).toBe(at)
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(0)
+  expect(await savedPlace(page)).toEqual(old)
+  // With no words in the address, the reader goes back to the place.
+  await open(page)
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
+  expect(await wordsInView(page, LINES.quote)).toBe(false)
 })
 
 test('a returning reader who only nudges the page before the lines load still goes to their place', async ({
@@ -4670,6 +5066,38 @@ test('by keyboard: the arrows move between sentences, Enter chooses, Escape lets
   expect((await server(page)).requests).toBe(0)
   await page.keyboard.press('Escape')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+})
+
+test("a shared line's Keep and Share are reached with Tab alone, and Share gets the focus back", async ({
+  page,
+}) => {
+  test.skip(touch(page), 'Keyboard on the desktop projects')
+  await open(page, '&shared=line')
+  const dock = page.locator('.qt-read__dock')
+  const keep = dock.getByRole('button', { name: 'Keep this line' })
+  const share = dock.getByRole('button', { name: 'Share', exact: true })
+  await expect(share).toBeVisible()
+  // Safari on a Mac stops only at a button that says it is a stop. Another
+  // engine can stop at every button, so the page is asked as well.
+  await expect(keep).toHaveAttribute('tabindex', '0')
+  await expect(share).toHaveAttribute('tabindex', '0')
+  await page.locator('#read-body').focus()
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Tab')
+    if (await keep.evaluate((el) => el === document.activeElement)) break
+  }
+  await expect(keep).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(share).toBeFocused()
+  await page.keyboard.press('Enter')
+  const sheet = page.getByRole('dialog', { name: 'Share this line' })
+  await expect(sheet).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  await expect(share).toBeFocused()
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.quote
+  )
 })
 
 test('kept lines come back on open, and ?highlight= lands on one with nothing chosen', async ({
@@ -5783,13 +6211,25 @@ test('a reader with ?live=1 sees nothing, and the parameter is gone', async ({
   ).toBeNull()
 })
 
+test('the payout wallet alone cannot open the writer card', async ({
+  page,
+}) => {
+  await arriveLive(
+    page,
+    { articleId: ARTICLE._id, age: 1000 },
+    '&pay=own-article'
+  )
+  await expect(page).not.toHaveURL(/[?&]live=/)
+  await expect(arrival(page)).toHaveCount(0)
+})
+
 test('the author arrives once: the slot runs, and Done, Escape and a reload end it', async ({
   page,
 }) => {
   await arriveLive(
     page,
     { articleId: ARTICLE._id, age: 1_000 },
-    '&pay=own-article'
+    '&pay=own-article&acct=writer'
   )
   await expect(page).not.toHaveURL(/[?&]live=/)
   await expect(arrival(page)).toContainText(`Live: ${ARTICLE._id}`)
@@ -5801,7 +6241,7 @@ test('the author arrives once: the slot runs, and Done, Escape and a reload end 
   await arriveLive(
     page,
     { articleId: ARTICLE._id, age: 1_000 },
-    '&pay=own-article'
+    '&pay=own-article&acct=writer'
   )
   await expect(arrival(page)).toBeVisible()
   await page.keyboard.press('Escape')
@@ -5811,7 +6251,7 @@ test('the author arrives once: the slot runs, and Done, Escape and a reload end 
   await arriveLive(
     page,
     { articleId: ARTICLE._id, age: 1_000 },
-    '&pay=own-article'
+    '&pay=own-article&acct=writer'
   )
   await expect(arrival(page)).toBeVisible()
   await page.reload()
@@ -5827,7 +6267,7 @@ test('a stale or wrong-article token does nothing', async ({ page }) => {
     { articleId: 'another-article', age: 0 },
     null,
   ]) {
-    await arriveLive(page, token, '&pay=own-article')
+    await arriveLive(page, token, '&pay=own-article&acct=writer')
     await expect(page).not.toHaveURL(/[?&]live=/)
     await expect(arrival(page)).toHaveCount(0)
   }
@@ -7785,69 +8225,4 @@ test('a tip pressed before the scripts for another amount is not sent and the ba
     timeout: 8000,
   })
   expect((await server(page)).accepted).toHaveLength(0)
-})
-
-test('only the writer sees amount-ranked passages and can change time ranges', async ({
-  page,
-}) => {
-  await open(page)
-  const section = page.getByRole('region', { name: 'Passage tips' })
-  await expect(page.locator('#read-body')).toHaveAttribute(
-    'aria-describedby',
-    'read-keys'
-  )
-  await expect(section).toHaveCount(0)
-  await open(page, '&pay=signed-out&acct=writer')
-  await expect(page.locator('#read-body')).toHaveAttribute(
-    'aria-describedby',
-    'read-keys'
-  )
-  await expect(section).toHaveCount(0)
-
-  await open(page, '&acct=writer')
-  await expect(section).toBeVisible()
-  const list = section.getByRole('list', { name: 'Top tipped passages' })
-  const rows = list.getByRole('listitem')
-  await expect(rows).toHaveCount(2)
-  await expect(rows.nth(0)).toContainText('green cloth')
-  await expect(rows.nth(0)).toContainText('2 tips')
-  await expect(rows.nth(0)).toContainText('2 dollars 50')
-  await expect(rows.nth(1)).toContainText('1 tip')
-  const widths = await list
-    .locator('.qt-passage-heat__track span')
-    .evaluateAll((bars) => bars.map((bar) => (bar as HTMLElement).style.width))
-  expect(widths).toEqual(['100%', '30%'])
-
-  const month = section.getByRole('button', { name: '30 days' })
-  await month.focus()
-  await page.keyboard.press('Enter')
-  await expect(month).toBeFocused()
-  await expect(month).toHaveAttribute('aria-pressed', 'true')
-  await expect(rows).toHaveCount(1)
-
-  await section.getByRole('button', { name: '7 days' }).click()
-  await expect(section).toContainText('No passage tips in this period.')
-  await expect(list).toHaveCount(0)
-})
-
-test('incomplete passage stats use lower bounds for counts and amounts', async ({
-  page,
-}) => {
-  await open(page, '&acct=writer&heat=partial')
-  const section = page.getByRole('region', { name: 'Passage tips' })
-  await expect(section).toContainText('At least 2,000')
-  await expect(section).toContainText('At least 1,681')
-  await expect(section).toContainText('At least $1,383.25')
-  await expect(section).toContainText('At least 1,124 tips')
-})
-
-test('a passage time range refreshes as the hour changes', async ({ page }) => {
-  const now = new Date('2026-01-17T12:59:30Z')
-  await page.clock.install({ time: now })
-  await open(page, '&acct=writer&heat=rolling')
-  const section = page.getByRole('region', { name: 'Passage tips' })
-  await section.getByRole('button', { name: '7 days' }).click()
-  await expect(section.getByRole('listitem')).toHaveCount(1)
-  await page.clock.fastForward(60_000)
-  await expect(section).toContainText('No passage tips in this period.')
 })
