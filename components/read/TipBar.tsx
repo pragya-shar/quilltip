@@ -2101,8 +2101,9 @@ export function TipBar({
       ) : null}
       {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
       {/* Which line it is, for who hears the button and sees no mark. After
-          the terms: a long line does not push them out of hearing. */}
-      {cold && passage ? (
+          the terms: a long line does not push them out of hearing. Gone with
+          the button: a tip on its way may be for another line. */}
+      {cold && passage && !newcomerOpening ? (
         <p id={READ_CHOSEN_ID} hidden>
           {passage.text}
         </p>
