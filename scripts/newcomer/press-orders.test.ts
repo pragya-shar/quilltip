@@ -1144,6 +1144,9 @@ const payeeIntent = tipIntent({
 })!
 
 describe('the writer the page shows goes with the press', () => {
+  // The orders above may end with a reader signed in.
+  beforeEach(() => paymentsStore.setAuth('signed-out'))
+
   it('to the first-tip sheet the press opens', () => {
     const bar = {
       openFirstTip: vi.fn(() => true),
