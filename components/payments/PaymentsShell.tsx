@@ -26,6 +26,11 @@
  *
  * A page that reads signed out, with a session token stored and no refresh
  * token beside it, removes that token (lib/auth/rejectedToken.ts).
+ *
+ * Once it knows who is here, or that nobody is, no words of anybody else's
+ * tips stay in this browser (lib/payments/outbox.ts, `clearOthers`;
+ * lib/payments/leftTips.ts, `keepOnly`): a session can end with no sign-out,
+ * and another reader can come in its place.
  */
 import { useVisibleAuth } from '@/lib/auth/privateView'
 import {
@@ -34,6 +39,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentType,
 } from 'react'
 import { usePathname } from 'next/navigation'
@@ -42,7 +48,8 @@ import {
   REJECTED_TOKEN_WAIT_MS,
   tokenAlone,
 } from '@/lib/auth/rejectedToken'
-import { isTokenKey, paymentsStore } from '@/lib/payments/store'
+import { tipsStored } from '@/lib/payments/storedTips'
+import { isTokenKey, paymentsStore, readerOf } from '@/lib/payments/store'
 import { PaymentsBoundary } from './PaymentsBoundary'
 
 export const FIRST_RETRY_MS = 5_000
@@ -52,6 +59,14 @@ export const MAX_RETRY_MS = 5 * 60 * 1000
  * answer each attempt itself). */
 export const engineCode = {
   load: () => import('./PaymentsEngine'),
+}
+
+/** Who is here: a reader's id, or null for nobody. Undefined while the page
+ * does not know: the server's word and the stored token have to agree. */
+function readerHere(): string | null | undefined {
+  const { auth, session } = paymentsStore.get()
+  if (auth === 'signed-in') return readerOf(session) ?? undefined
+  return auth === 'signed-out' && session === null ? null : undefined
 }
 
 export function PaymentsShell() {
@@ -119,12 +134,35 @@ export function PaymentsShell() {
     // later, so the next load starts clean.
     const seen = tokenAlone()
     if (seen === null) return
-    const id = window.setTimeout(
-      () => dropRejectedToken(seen),
-      REJECTED_TOKEN_WAIT_MS
-    )
+    const id = window.setTimeout(() => {
+      if (dropRejectedToken(seen)) paymentsStore.readSession()
+    }, REJECTED_TOKEN_WAIT_MS)
     return () => window.clearTimeout(id)
   }, [isLoading, isAuthenticated])
+
+  const here = useSyncExternalStore(
+    paymentsStore.subscribe,
+    readerHere,
+    () => undefined
+  )
+  useEffect(() => {
+    if (here === undefined || !tipsStored()) return
+    void Promise.all([
+      import('@/lib/payments/outbox'),
+      import('@/lib/payments/leftTips'),
+    ])
+      .then(([{ createOutbox }, { leftTips }]) => {
+        // Read again: somebody may have signed in while this loaded, and
+        // the words of their own tips stay.
+        paymentsStore.readSession()
+        const now = readerHere()
+        if (now === undefined) return
+        createOutbox().clearOthers(now)
+        leftTips.keepOnly(paymentsStore.get().session)
+      })
+      // Not loaded: at the next load of a page.
+      .catch(() => {})
+  }, [here])
 
   const signedIn = isAuthenticated && !isLoading
   const load = !Engine && (signedIn || wanted)

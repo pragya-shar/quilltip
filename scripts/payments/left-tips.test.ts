@@ -161,6 +161,36 @@ describe('how long it is kept', () => {
     ])
   })
 
+  it.each([
+    ['another reader', 'reader-2|session-2', false],
+    ['nobody', null, false],
+    ['the session that asked', MINE, true],
+  ])('with %s here: only that session’s own', (_name, here, stays) => {
+    leftTips.leave(MINE, request({ highlight: LINE }))
+    leftTips.keepOnly(here)
+    expect(leftTips.has(MINE, 'r1')).toBe(stays)
+    expect(window.localStorage.getItem(KEY)?.includes(LINE.text) ?? false).toBe(
+      stays
+    )
+  })
+
+  it('one too old to be found goes from the browser too', () => {
+    leftTips.leave(MINE, request({ highlight: LINE }))
+    vi.setSystemTime(NOW + LEFT_LIFE_MS)
+    leftTips.keepOnly(MINE)
+    expect(window.localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('nothing is written, and nobody hears of it, when nothing goes', () => {
+    const heard = vi.fn()
+    const stop = leftTips.subscribe(heard)
+    leftTips.keepOnly(null)
+    leftTips.leave(MINE, request({ highlight: LINE }))
+    leftTips.keepOnly(MINE)
+    expect(heard).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
   it('a sign-out leaves nothing', () => {
     leftTips.leave(MINE, request())
     leftTips.clear()

@@ -545,7 +545,7 @@ describe('the real shell and engine', () => {
     expect(fake.sends).toHaveLength(0)
   })
 
-  it('never send A’s kept tip by itself after a switch away and back, only on a press', async () => {
+  it('never send A’s kept tip after a switch away and back: it lost its words, and is only asked about', async () => {
     unansweredOfA()
     writeToken(B)
     root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -555,29 +555,34 @@ describe('the real shell and engine', () => {
       timeout: 4000,
     })
     expect(paymentsStore.get().owner).toBeNull()
-    // The server answers for B: A's kept tip now waits for A.
     await serverAnswersFor(B)
     await vi.waitFor(() => expect(paymentsStore.get().owner).toBe(B))
+    // B is here: the browser keeps A's tip, and none of its words.
+    await vi.waitFor(() =>
+      expect(createOutbox().list('user-a')).toMatchObject([
+        {
+          requestId: 'left-from-before',
+          meta: { articleTitle: '', writerName: '', href: null },
+        },
+      ])
+    )
     // A comes back.
     await otherTabSignsIn(A)
     await serverAnswersFor(A)
-    await vi.waitFor(() => expect(figure()).toBe('≈ $2.54'), {
+    await vi.waitFor(() => expect(figure()).toBe('≈ $2.44'), {
       timeout: 4000,
     })
-    await pause(1500)
-    expect(fake.sends).toHaveLength(0)
-    // A sees it in Balance, waiting.
+    // A sees it in Balance, being checked: no Send on a tip that cannot say
+    // what it is for, and a press of one does nothing.
     const row = viewsOf(paymentsStore.get()).readerActivity.items.find(
       (i) => i.requestId === 'left-from-before'
     )
-    expect(row?.waiting).toBe(true)
-    // A press sends it, once, for A.
+    expect(row).toMatchObject({ checking: true, kept: true })
+    expect(row?.waiting).toBeUndefined()
     await act(async () => paymentsActions.sendWaiting('left-from-before'))
-    await vi.waitFor(() =>
-      expect(fake.sends).toEqual([
-        { requestId: 'left-from-before', userId: 'user-a' },
-      ])
-    )
+    await pause(1500)
+    expect(fake.sends).toHaveLength(0)
+    expect(createOutbox().list('user-a')).toHaveLength(1)
   })
 
   it.each([
