@@ -10,6 +10,7 @@
  *      press joins the existing server draft cleanly.
  *   4. Two tabs editing while waiting: server confirmation binds owner+id on
  *      the other tab's stored version without losing its words.
+ *      Typed after it (4b, 4c), tab 2's words are a draft of their own.
  *   5. Words typed while waiting for server confirmation: preserved and pushed
  *      in the next update with `forAccount`.
  *   6. Offline by hand (`addToAccount()` without `forAccount`): stays eager as
@@ -34,9 +35,11 @@ import {
 } from '../../lib/drafts/session'
 import {
   newLocalId,
+  revEntry,
   unownedAccountCopy,
   type DraftRecord,
 } from '../../lib/drafts/record'
+import { recoverEmergency, writeEmergency } from '../../lib/drafts/deviceStore'
 import { documentWords } from '../../lib/drafts/documentText'
 import { accountRefusal, makeAccountPort } from '../../hooks/write/accountPort'
 import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
@@ -244,6 +247,92 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     expect(unownedAccountCopy(stored!)).toBe(false)
     expect(documentWords(stored!.doc)).toContain('added in tab two')
     await tab2.close()
+  })
+
+  // The account's yes gives the stored draft an owner and an id, and no new
+  // revision: the other tab cannot see it by the revision.
+  it.each([
+    ['signed out', null],
+    ['signed in to the same account', 'uA'],
+    ['signed in to another account', 'uB'],
+  ])(
+    '4b. two tabs: tab 2, %s, types after the account confirmed: the account keeps its draft, and tab 2 keeps every word as a draft of its own',
+    async (_, who) => {
+      const {
+        store,
+        storage,
+        localId,
+        session: tab1,
+      } = await makeSignedOutDraft('from tab one')
+      const tab2 = await DraftSession.open(
+        { store, storage, userId: null, account: null },
+        { kind: 'local', localId }
+      )
+      const accounts = { uA: new FakeAccount('uA'), uB: new FakeAccount('uB') }
+      tab1.setAccount('uA', accounts.uA)
+      expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+      const { serverId } = tab1.record
+
+      if (who) tab2.setAccount(who, accounts[who as 'uA' | 'uB'])
+      tab2.change({ doc: doc('from tab one', 'typed later') })
+      await tick(60_000)
+      tab2.change({ doc: doc('from tab one', 'typed later', 'and more') })
+      await tick(60_000)
+
+      const all = await store.list()
+      expect(all.filter(unownedAccountCopy)).toEqual([])
+      const claimed = all.find((r) => r.localId === localId)
+      expect(claimed).toMatchObject({ ownerId: 'uA', serverId })
+      expect(documentWords(claimed!.doc)).toBe('from tab one')
+      const own = all.filter((r) => r.localId !== localId)
+      expect(own).toHaveLength(1)
+      expect(own[0]).toMatchObject({ ownerId: null, serverId: null })
+      expect(documentWords(own[0]!.doc)).toBe(
+        'from tab one typed later and more'
+      )
+      expect(tab2.record.localId).toBe(own[0]!.localId)
+      expect(tab2.notice?.kind).toBe('kept-both')
+      expect(tab2.status).toEqual({ kind: 'device' })
+      // Nothing of tab 2 reached an account.
+      expect(accounts.uA.creates).toBe(1)
+      expect(accounts.uB.rows.size).toBe(0)
+      await tab2.close()
+    }
+  )
+
+  it('4c. tab 2 closed with later words in the emergency copy: the next page keeps them beside the account’s draft', async () => {
+    const {
+      store,
+      storage,
+      localId,
+      session: tab1,
+    } = await makeSignedOutDraft('from tab one')
+    const before = (await store.get(localId))!
+    tab1.setAccount('uA', new FakeAccount('uA'))
+    expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+    const { serverId } = tab1.record
+
+    writeEmergency(
+      {
+        ...before,
+        doc: doc('from tab one', 'left in the slot'),
+        rev: before.rev + 1,
+        lineage: [...(before.lineage ?? []), revEntry(before)],
+      },
+      storage
+    )
+    await recoverEmergency(store, storage)
+
+    const all = await store.list()
+    expect(all.filter(unownedAccountCopy)).toEqual([])
+    expect(all.find((r) => r.localId === localId)).toMatchObject({
+      ownerId: 'uA',
+      serverId,
+    })
+    const own = all.filter((r) => r.localId !== localId)
+    expect(own).toHaveLength(1)
+    expect(own[0]).toMatchObject({ ownerId: null, serverId: null })
+    expect(documentWords(own[0]!.doc)).toBe('from tab one left in the slot')
   })
 
   it('5. words typed in this tab while waiting are preserved and synced with forAccount', async () => {

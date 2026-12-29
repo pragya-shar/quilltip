@@ -140,6 +140,19 @@ export function unownedAccountCopy(record: DraftRecord): boolean {
   )
 }
 
+/**
+ * Whether writing `record` over `stored` would take the draft from the
+ * account that has it. The account can confirm a draft (its owner and its id
+ * there) without a new revision, so another tab that opened it before does
+ * not see that by the revision. That tab's words are a version beside it.
+ */
+export function takesFromOwner(
+  stored: DraftRecord,
+  record: DraftRecord
+): boolean {
+  return stored.ownerId !== null && stored.ownerId !== record.ownerId
+}
+
 export function hasUnsyncedWords(record: DraftRecord): boolean {
   return record.syncedRev === null || record.syncedRev < record.rev
 }

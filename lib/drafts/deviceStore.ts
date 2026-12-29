@@ -25,6 +25,7 @@ import {
   newLocalId,
   parseRecord,
   revEntry,
+  takesFromOwner,
   unownedAccountCopy,
   type DraftRecord,
 } from './record'
@@ -263,6 +264,7 @@ function decide(
     return { conflict: stored }
   if (record.lineage?.length && !holdsVersion(record, stored))
     return { conflict: stored }
+  if (takesFromOwner(stored, record)) return { conflict: stored }
   return { put: merged(stored, record) }
 }
 
@@ -891,7 +893,12 @@ async function recoverCopy(
       return clearEmergencyIf(held, storage)
     // The slot was built on the stored version (it names it, sent or
     // stored): those words are older, and the slot's go in the draft.
-    if (held.rev > stored.rev && holdsVersion(held, stored)) {
+    // Not over an account's draft when they are no one's or another's.
+    if (
+      held.rev > stored.rev &&
+      holdsVersion(held, stored) &&
+      !takesFromOwner(stored, held)
+    ) {
       const result = await store.write(held, stored.rev)
       if (result.ok) return clearEmergencyIf(held, storage)
       if (result.reason === 'failed') return

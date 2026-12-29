@@ -73,6 +73,7 @@ import {
   isLocalId,
   localIdForServer,
   newLocalId,
+  takesFromOwner,
   unownedAccountCopy,
   type DraftCaret,
   type DraftRecord,
@@ -950,7 +951,11 @@ export class DraftSession {
       this.storedRev = result.record.rev
       if (this.ownRev <= snapshot.rev) this.ownRev = 0
       this.markSafe(snapshot)
-      if (!this.record.serverId && result.record.serverId)
+      if (
+        !this.record.serverId &&
+        result.record.serverId &&
+        !takesFromOwner(result.record, this.record)
+      )
         this.record.serverId = result.record.serverId
       // Later words are built on the stored version, which names the
       // versions this page put in the slot before it.
@@ -972,7 +977,8 @@ export class DraftSession {
       if (
         tries < 3 &&
         result.stored.rev < now.rev &&
-        holdsVersion(now, result.stored)
+        holdsVersion(now, result.stored) &&
+        !takesFromOwner(result.stored, now)
       ) {
         this.storedRev = result.stored.rev
         return this.writeDevice(tries + 1)
