@@ -282,28 +282,76 @@ test('links that were not saved go back, and a notice says so', async ({
   await expect(profileSheet(page).getByLabel('Link 1')).toHaveValue('')
 })
 
-test('the link fields fit a narrow phone in large text', async ({
-  page,
-}, info) => {
-  test.skip(!/-390$/.test(info.project.name), 'view set here')
-  await open(page)
-  await page.setViewportSize({ width: 320, height: 568 })
-  await page.evaluate(() => {
-    document.documentElement.style.fontSize = '200%'
+/** A photo of one point, for the cases that send one. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64'
+)
+
+for (const [font, wideFont] of FONTS)
+  test(`the link fields fit a narrow phone in large text and ${font}`, async ({
+    page,
+  }, info) => {
+    test.skip(!/-390$/.test(info.project.name), 'view set here')
+    await open(page)
+    if (wideFont) await setInAWideFont(page)
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    await openProfile(page)
+    const sheet = profileSheet(page)
+    for (let n = 1; n < 4; n++)
+      await tap(page, sheet.getByRole('button', { name: 'Add another link' }))
+    await sheet.getByLabel('Link 4').fill('http://kim.example')
+    await tap(page, sheet.getByRole('button', { name: 'Save' }))
+    await expect(sheet.getByLabel('Link 4')).toBeFocused()
+    await expect(
+      sheet.getByText('Enter a full link starting with https://')
+    ).toBeVisible()
+    expect(await pastTheEdge(page)).toEqual([])
+    expect(await unreadableWords(sheet.locator('.qt-you__links'))).toEqual([])
   })
-  await openProfile(page)
-  const sheet = profileSheet(page)
-  for (let n = 1; n < 4; n++)
-    await tap(page, sheet.getByRole('button', { name: 'Add another link' }))
-  await sheet.getByLabel('Link 4').fill('http://kim.example')
-  await tap(page, sheet.getByRole('button', { name: 'Save' }))
-  await expect(sheet.getByLabel('Link 4')).toBeFocused()
-  await expect(
-    sheet.getByText('Enter a full link starting with https://')
-  ).toBeVisible()
-  expect(await pastTheEdge(page)).toEqual([])
-  expect(await unreadableWords(sheet.locator('.qt-you__links'))).toEqual([])
-})
+
+for (const [font, wideFont] of FONTS)
+  test(`in large text and ${font} the photo's buttons stay on the page; at the usual size they are beside the picture`, async ({
+    page,
+  }, info) => {
+    test.skip(!/-390$/.test(info.project.name), 'view set here')
+    await open(page)
+    if (wideFont) await setInAWideFont(page)
+    await openProfile(page)
+    const row = profileSheet(page).locator('.qt-you__photo')
+    for (const photo of ['no photo', 'a photo']) {
+      if (photo === 'a photo') {
+        await row.locator('input[type="file"]').setInputFiles({
+          name: 'photo.png',
+          mimeType: 'image/png',
+          buffer: PNG,
+        })
+        await expect(
+          row.getByRole('button', { name: 'Remove photo' })
+        ).toBeVisible()
+      }
+      for (const width of [320, 390]) {
+        const at = `${photo} at ${width}`
+        await page.setViewportSize({ width, height: 844 })
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = '100%'
+        })
+        const picture = (await row.locator('.qt-avatar').boundingBox())!
+        const button = (await row.getByRole('button').first().boundingBox())!
+        expect(button.x, at).toBeGreaterThan(picture.x + picture.width)
+        expect(button.y, at).toBeLessThan(picture.y + picture.height)
+        expect(await pastTheEdge(page), at).toEqual([])
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = '200%'
+        })
+        expect(await pastTheEdge(page), `${at}, large`).toEqual([])
+        expect(await unreadableWords(row), `${at}, large`).toEqual([])
+      }
+    }
+  })
 
 test('a handle is checked as it is typed; reserved and taken ones cannot be saved', async ({
   page,
@@ -368,10 +416,6 @@ test('a new photo shows once it is stored; a failed upload says so and keeps the
   await open(page)
   await page.evaluate(() => window.__you.latency(800))
   await openProfile(page)
-  const png = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-    'base64'
-  )
   const choose = async () => {
     const chooser = page.waitForEvent('filechooser')
     await tap(
@@ -382,7 +426,7 @@ test('a new photo shows once it is stored; a failed upload says so and keeps the
     )
     await (
       await chooser
-    ).setFiles({ name: 'me.png', mimeType: 'image/png', buffer: png })
+    ).setFiles({ name: 'me.png', mimeType: 'image/png', buffer: PNG })
   }
   await choose()
   // While it uploads: the button is busy and nothing from this device shows.
