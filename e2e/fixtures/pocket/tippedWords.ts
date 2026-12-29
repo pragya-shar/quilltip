@@ -156,11 +156,16 @@ function entryOf(tip: Tip): WordsEntry {
   const paidNet = roundCents(net * share)
   const long = tip.words !== null && tip.words.length > 160
   return {
-    id: tip.id,
+    id: tip.id as WordsEntry['id'],
     requestId: null,
     role: 'writer',
     counterparty: { name: 'A reader', username: null },
-    article: { ...tip.article, slug: '', authorUsername: null },
+    article: {
+      id: tip.article.id as WordsEntry['article']['id'],
+      title: tip.article.title,
+      slug: '',
+      authorUsername: null,
+    },
     passage: long ? `${tip.words!.slice(0, 159)}…` : tip.words,
     ...(long ? { passageWhole: tip.words! } : {}),
     amountCents: tip.cents,
@@ -213,7 +218,7 @@ Object.assign(window, {
   wordsAsked,
   arriveWords: () => {
     entries = [
-      { ...entryOf({ ...TIPS[6]!, ago: 0, state: 'accepted' }), id: 'words-0' },
+      entryOf({ ...TIPS[6]!, id: 'words-0', ago: 0, state: 'accepted' }),
       ...entries,
     ]
     listeners.forEach((listener) => listener())
