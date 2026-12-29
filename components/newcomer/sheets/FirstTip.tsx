@@ -4,6 +4,7 @@ import '../newcomer.css'
 import { useEffect, useMemo } from 'react'
 import { parseIntent } from '@/lib/auth/intent'
 import { registerAfterSignIn } from '@/lib/auth/afterSignIn'
+import { supersededMessage } from '@/lib/auth/supersededCopy'
 import { afterSignInSheet } from '@/components/signin/afterSignInSheet'
 
 import { sheetStack } from '@/shell/sheetStack'
@@ -358,6 +359,29 @@ export function FirstTip({
         </div>
       )
     }
+
+    case 'superseded':
+      return (
+        <div className="qt-newcomer" data-view="superseded">
+          {to}
+          {line}
+          <p className="qt-newcomer__notice" id="qt-newcomer-superseded">
+            {supersededMessage('tip', view.reason, view.created)}
+          </p>
+          <div className="qt-newcomer__actions">
+            <Button
+              variant="primary"
+              size="l"
+              block
+              data-autofocus
+              aria-describedby="qt-newcomer-superseded"
+              onClick={close}
+            >
+              {words.keepReading}
+            </Button>
+          </div>
+        </div>
+      )
 
     case 'page-retired':
       return (

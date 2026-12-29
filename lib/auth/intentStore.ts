@@ -247,6 +247,17 @@ export function keepHandedIntent({ consume }: { consume: boolean }) {
   }
 }
 
+/** Returns the kind of the fresh kept intent without pulling full intent parsers. */
+export function readIntentKind(now = Date.now()): string | null {
+  const record = freshRecord(now)
+  const intent = record?.intent
+  if (typeof intent === 'object' && intent !== null) {
+    const kind = (intent as { kind?: unknown }).kind
+    if (typeof kind === 'string') return kind
+  }
+  return null
+}
+
 /**
  * Snapshots a fresh, not-yet-signed-in intent in JS memory for a single
  * `enter()` call so a same-account sign-in in another tab (whose `storage`

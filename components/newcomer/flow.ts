@@ -1,5 +1,5 @@
 import type { SignInIntent } from '@/lib/auth/intent'
-import { isMoved } from '@/lib/auth/moved'
+import { isMoved, type SupersededReason } from '@/lib/auth/moved'
 import { canSaveSignInStorage } from '@/lib/auth/storageProbe'
 import { FIRST_TIP_FOR_MS } from '@/lib/payments/firstTipRequest'
 import type { FirstTipRequest } from '@/lib/payments/types'
@@ -149,6 +149,9 @@ export type View =
    * refused: nothing is sent from here; only a full load goes on. The
    * saved passkey is kept for that load. */
   | { name: 'page-retired' }
+  /** Another tab settled a newer sign-in or sign-out before this press
+   * finished: nothing was sent, no grant or tip was requested. */
+  | { name: 'superseded'; reason: SupersededReason; created: boolean }
   /** The sheet is closed; the tip bar shows the rest. */
   | { name: 'away' }
 
@@ -1311,9 +1314,26 @@ export function createFlow(deps: Deps) {
     return { reader, readerGone, key }
   }
 
+  const supersededOf = (
+    error: unknown
+  ): { reason: SupersededReason; created: boolean } | null =>
+    error instanceof NewcomerError &&
+    error.kind === 'superseded' &&
+    error.detail.superseded
+      ? error.detail.superseded
+      : null
+
   /** A run that failed on the way: the sheet says what is known of it.
    * `unanswered`: said when the account is there and nothing answered. */
   const runFailed = (error: unknown, unanswered: Refusal = 'network') => {
+    const sup = supersededOf(error)
+    if (sup) {
+      barRefused(!!saving && 'unanswered')
+      dropRun(null)
+      set({ name: 'superseded', reason: sup.reason, created: sup.created })
+      ui.open(intent!)
+      return
+    }
     barRefused(!!saving && 'unanswered')
     lock.release()
     if (account) {
@@ -2515,6 +2535,17 @@ export function createFlow(deps: Deps) {
           // No passkey: a sheet opened while the prompt was up now holds
           // the tip, as an open after it would.
           takeAsked()
+          const sup = supersededOf(error)
+          if (sup) {
+            barRefused()
+            dropRun(null)
+            set({
+              name: 'superseded',
+              reason: sup.reason,
+              created: sup.created,
+            })
+            return
+          }
           if (kind === 'unsupported') {
             set({ name: 'unsupported', why: 'no' })
             return
@@ -2767,6 +2798,17 @@ export function createFlow(deps: Deps) {
             go()
           },
           (error) => {
+            const sup = supersededOf(error)
+            if (sup) {
+              barRefused()
+              dropRun(null)
+              set({
+                name: 'superseded',
+                reason: sup.reason,
+                created: sup.created,
+              })
+              return
+            }
             lock.release()
             // No prompt opened yet: the view the reader was on, unchanged.
             if (failureOf(error) === 'not-ready') set(before)
@@ -2879,6 +2921,17 @@ export function createFlow(deps: Deps) {
             go()
           },
           (error) => {
+            const sup = supersededOf(error)
+            if (sup) {
+              barRefused()
+              dropRun(null)
+              set({
+                name: 'superseded',
+                reason: sup.reason,
+                created: sup.created,
+              })
+              return
+            }
             lock.release()
             const kind = failureOf(error)
             // No prompt opened yet (its challenge was on its way): the view
@@ -2947,7 +3000,18 @@ export function createFlow(deps: Deps) {
           ui.close()
           goOn(runId)
         },
-        () => {
+        (error) => {
+          const sup = supersededOf(error)
+          if (sup) {
+            barRefused()
+            dropRun(null)
+            set({
+              name: 'superseded',
+              reason: sup.reason,
+              created: sup.created,
+            })
+            return
+          }
           lock.release()
           set(before)
         }

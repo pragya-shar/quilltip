@@ -1,7 +1,15 @@
 'use client'
 
 import './signin.css'
-import { useEffect, useState, type ReactNode } from 'react'
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useConvex } from 'convex/react'
 import type { GatedConvexClient } from '@/components/providers/AuthSessionProvider'
 import { hasAuthToken } from '@/shell/prePaint'
@@ -14,11 +22,19 @@ import {
 } from '@/shell/signOut/note'
 import { useAuthPhase } from '@/hooks/auth/useAuthPhase'
 import type { AuthMode } from '@/lib/auth/authErrors'
-import { keepHandedIntent } from '@/lib/auth/intentStore'
+import { keepHandedIntent, readIntentKind } from '@/lib/auth/intentStore'
 import { sameSitePath } from '@/lib/auth/returnPath'
+import {
+  surfaceForIntentKind,
+  takeKeptSignInEmail,
+  type SupersededSurface,
+} from '@/lib/auth/supersededCopy'
+import { tokenAccount } from '@/lib/auth/tokenSubject'
 import { SignInForm } from './SignInForm'
 import type { GoBackPlan } from './goBack'
 import { useGoBack } from './useGoBack'
+
+const AnotherAccountPanel = lazy(() => import('./AnotherAccountPanel'))
 
 /** How long a held session token may keep the form hidden while auth has
  * not answered; after that the form shows, so a slow backend never leaves
@@ -34,6 +50,17 @@ const HEADINGS: Record<AuthMode, string> = {
 function storageEmpty(): boolean {
   try {
     return !hasAuthToken(window.localStorage)
+  } catch {
+    return false
+  }
+}
+
+/** True only when storage holds a readable account token (never on damaged
+ * or unreadable tokens, which still trigger FreshSignInRequired). */
+function hasReadableStoredAccount(url: string): boolean {
+  try {
+    const key = `__convexAuthJWT_${url.replace(/[^a-zA-Z0-9]/g, '')}`
+    return tokenAccount(window.localStorage.getItem(key)) !== null
   } catch {
     return false
   }
@@ -92,6 +119,26 @@ export function SignInPage({
   // sign-in made here hands over to the form's own return.
   const [arrivedSignedIn, setArrivedSignedIn] = useState<boolean | null>(null)
   const [waitedLong, setWaitedLong] = useState(false)
+  const [anotherAccount, setAnotherAccount] = useState(false)
+  const [keptEmail, setKeptEmail] = useState('')
+  const [supersededSurface, setSupersededSurface] =
+    useState<SupersededSurface>('plain')
+  const typedEmailRef = useRef('')
+  const signingInHereRef = useRef(false)
+  const checkOtherAccount = useCallback(
+    () => hasReadableStoredAccount(convex.url),
+    [convex.url]
+  )
+  const onEmailChange = useCallback((value: string) => {
+    typedEmailRef.current = value
+  }, [])
+  const onSigningInChange = useCallback((active: boolean) => {
+    signingInHereRef.current = active
+  }, [])
+  const onAnotherAccountPresent = useCallback((emailValue: string) => {
+    typedEmailRef.current = emailValue
+    setAnotherAccount(true)
+  }, [])
   useEffect(() => {
     if (arrivedSignedIn === null && phase !== 'loading')
       setArrivedSignedIn(phase === 'signed-in')
@@ -103,7 +150,50 @@ export function SignInPage({
     // A kept intent the sheet did not hand to this page is not this
     // sign-in's: dropped. A handed one is kept for this visit only.
     keepHandedIntent({ consume: true })
+    setSupersededSurface(surfaceForIntentKind(readIntentKind()))
+    const email = takeKeptSignInEmail()
+    if (email) {
+      typedEmailRef.current = email
+      setKeptEmail(email)
+    }
   }, [])
+  // Another tab signs in while this /signin tab stands open: show a clear
+  // choice without naming the other account or silently landing as them.
+  useEffect(() => {
+    if (arrivedSignedIn !== false || reloadingSignIn) return
+    const sync = () => {
+      if (signingInHereRef.current) return
+      const present = hasReadableStoredAccount(convex.url)
+      setAnotherAccount((was) => {
+        if (was && !present && typedEmailRef.current)
+          setKeptEmail(typedEmailRef.current)
+        return present
+      })
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== window.localStorage) return
+      if (
+        event.key === null ||
+        event.key ===
+          `__convexAuthJWT_${convex.url.replace(/[^a-zA-Z0-9]/g, '')}`
+      )
+        sync()
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') sync()
+    }
+    const onShow = (event: PageTransitionEvent) => {
+      if (event.persisted) sync()
+    }
+    window.addEventListener('storage', onStorage)
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('pageshow', onShow)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('pageshow', onShow)
+    }
+  }, [arrivedSignedIn, reloadingSignIn, convex.url])
   useEffect(() => {
     const id = window.setTimeout(() => setWaitedLong(true), HELD_WAIT_MS)
     return () => window.clearTimeout(id)
@@ -158,7 +248,19 @@ export function SignInPage({
         data-state={state}
         aria-busy={state !== 'ready' || undefined}
       >
-        {leaving ? null : (
+        {leaving ? null : anotherAccount ? (
+          <Suspense fallback={null}>
+            <AnotherAccountPanel
+              destination={destination}
+              signInUrl={
+                typeof window === 'undefined'
+                  ? '/signin'
+                  : `${window.location.pathname}${window.location.search}`
+              }
+              typedEmail={typedEmailRef.current}
+            />
+          </Suspense>
+        ) : (
           <>
             <SignInForm
               initialMode={initialMode}
@@ -166,6 +268,12 @@ export function SignInPage({
               onModeChange={setMode}
               onSignedIn={() => goBack('push')}
               returnTo={destination}
+              supersededSurface={supersededSurface}
+              initialEmail={keptEmail || undefined}
+              onEmailChange={onEmailChange}
+              onSigningInChange={onSigningInChange}
+              hasAnotherAccount={checkOtherAccount}
+              onAnotherAccountPresent={onAnotherAccountPresent}
             />
           </>
         )}

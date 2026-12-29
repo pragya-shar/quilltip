@@ -6,6 +6,10 @@ import {
   SignInStorageUnavailable,
   isSuperseded,
 } from '@/lib/auth/moved'
+import {
+  supersededMessage,
+  type SupersededSurface,
+} from '@/lib/auth/supersededCopy'
 import { SIGN_IN_STORAGE_UNAVAILABLE } from '@/lib/auth/storageProbe'
 import { isMoved, useSignIn } from './useSignIn'
 import {
@@ -27,7 +31,7 @@ export type PasswordAuthResult =
  * "confirming" until the backend answers the new token. Creating an
  * account asks for nothing else and sends no money.
  */
-export function usePasswordAuth() {
+export function usePasswordAuth(surface: SupersededSurface = 'plain') {
   const signIn = useSignIn()
   const [pending, setPending] = useState(false)
   const running = useRef(false)
@@ -74,14 +78,7 @@ export function usePasswordAuth() {
             failure: {
               field: null,
               code: 'SUPERSEDED_SIGN_IN',
-              message:
-                error.reason === 'signed-out'
-                  ? error.created
-                    ? 'Your account was created, but this browser was signed out. Sign in to use it.'
-                    : 'This browser was signed out before your sign-in finished. Try again.'
-                  : error.created
-                    ? 'Your account was created, but this browser is signed in to another account now.'
-                    : 'This browser is signed in to another account now.',
+              message: supersededMessage(surface, error.reason, error.created),
             },
           }
         // The page loads afresh instead: nothing goes on here.
@@ -99,7 +96,7 @@ export function usePasswordAuth() {
         setPending(false)
       }
     },
-    [signIn]
+    [signIn, surface]
   )
   return { submit, pending }
 }

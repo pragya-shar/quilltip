@@ -648,7 +648,7 @@ async function editorWithWords(
   return reader
 }
 
-test('a sign-in form left open while another tab signs in as X: submitting Y there signs nothing in; that page loads afresh, as X, and the other page stays as it is', async ({
+test('a sign-in form left open while another tab signs in as X: shows the another-account choice without naming X; Continue loads afresh as X with zero signIn calls, and the other page stays as it is', async ({
   page,
   context,
 }) => {
@@ -657,16 +657,25 @@ test('a sign-in form left open while another tab signs in as X: submitting Y the
   const wireA = await watchWire(a)
   const wireB = await watchWire(page)
 
-  // A: the sign-in page, opened signed out. B: signs in as X.
+  // A: the sign-in page, opened signed out, with Y typed into it. B: signs in as X.
   await a.goto('/signin')
   await expect(a.getByLabel('Email')).toBeVisible()
+  await a.getByLabel('Email').fill(Y.email)
+  await a.getByLabel('Password', { exact: true }).fill(Y.password)
+
   await page.goto('/signin?returnTo=%2Fpocket')
   await signInWithForm(page, X)
   await page.waitForURL((url) => url.pathname === '/pocket')
   named(await storedAccount(page), 'X')
-  // A takes X's session from storage, and its form stays.
-  await expect.poll(() => as(wireA.account()), { timeout: 15_000 }).toBe('X')
-  await expect(a.getByLabel('Email')).toBeVisible()
+
+  // A reacts immediately with the explicit choice without naming X or silently navigating.
+  await expect(
+    a.getByText('This browser is signed in to another account now.')
+  ).toBeVisible({ timeout: 15_000 })
+  await expect(a.getByLabel('Email')).toHaveCount(0)
+  await expect(
+    a.getByRole('button', { name: 'Sign out first', exact: true })
+  ).toBeVisible()
 
   await markPage(a)
   await markPage(page)
@@ -676,7 +685,13 @@ test('a sign-in form left open while another tab signs in as X: submitting Y the
   page.on('load', () => (loadsB += 1))
   const fromA = wireA.log.length
   const fromB = wireB.log.length
-  await signInWithForm(a, Y)
+
+  await a
+    .getByRole('button', {
+      name: 'Continue with the signed-in account',
+      exact: true,
+    })
+    .click()
 
   // A signs nothing in: it loads afresh, still as X.
   await expect
@@ -3435,6 +3450,702 @@ test.describe('Release 72: kept press bound to its account', () => {
     } finally {
       releaseSignIn?.()
       await ctx2.close()
+    }
+
+    // 2b. Late A answer arrives BEFORE reload after Tab 2 signed in as B:
+    //     B wins (latest press wins), A's dropped session ends on server,
+    //     Tab 1 shows exact Follow superseded notice, and both tabs reload as B.
+    const ctx2b = await browser.newContext()
+    let release2b: (() => void) | null = null
+    try {
+      const tab1 = await ctx2b.newPage()
+      const held = await holdSignInResponse(tab1)
+      release2b = held.release
+
+      await tab1.goto(`/${article.writerUsername}`)
+      await tab1
+        .getByRole('button', { name: `Follow ${article.writerName}` })
+        .click()
+      const form = tab1
+        .locator('form')
+        .filter({ has: tab1.getByLabel('Email') })
+      await expect(form).toBeVisible({ timeout: 15_000 })
+      const haveAccount = tab1.getByRole('button', {
+        name: 'I have an account',
+        exact: true,
+      })
+      if (await haveAccount.isVisible().catch(() => false)) {
+        await haveAccount.click()
+      }
+      await signInWithShownForm(tab1, accA)
+      await expect.poll(() => held.seen(), { timeout: 15_000 }).toBe(true)
+
+      const tab2 = await ctx2b.newPage()
+      await tab2.goto('/signin?returnTo=%2Fyou')
+      await signInWithShownForm(tab2, accB)
+      await tab2.waitForURL((url) => url.pathname === '/you', {
+        timeout: 20_000,
+      })
+      const tokenB2 = await tab2.evaluate(
+        (key) => localStorage.getItem(key),
+        tokenKey()
+      )
+      expect(accountOf(tokenB2)).toBe(accountOf(tokensB.token))
+      const tab2Loads = { count: 0 }
+      tab2.on('load', () => (tab2Loads.count += 1))
+
+      // Release A's late response while both tabs stay open.
+      held.release()
+      await expect(
+        tab1.getByText(
+          'This browser is signed in to another account now. The follow was not added.'
+        )
+      ).toBeVisible({ timeout: 15_000 })
+      expect(await storedAccount(tab1)).toBe(accountOf(tokensB.token))
+      expect(await storedAccount(tab2)).toBe(accountOf(tokensB.token))
+      expect(tab2Loads.count).toBe(0)
+      const droppedA = held.token()
+      expect(droppedA).toBeTruthy()
+      await expect
+        .poll(() => sessionAlive(droppedA!), { timeout: 15_000 })
+        .toBe(false)
+      expect(await sessionAlive(tokenB2!)).toBe(true)
+
+      await tab1.reload()
+      await tab2.reload()
+      await expect(
+        tab1.getByRole('button', { name: `Follow ${article.writerName}` })
+      ).toBeVisible({ timeout: 15_000 })
+      expect(await storedAccount(tab1)).toBe(accountOf(tokensB.token))
+      expect(await storedAccount(tab2)).toBe(accountOf(tokensB.token))
+      expect(
+        await clientB.query(api.follows.state, {
+          writerId: article.writerId as never,
+        })
+      ).toEqual({ following: false })
+      await tab2.close()
+      await tab1.close()
+    } finally {
+      release2b?.()
+      await ctx2b.close()
+    }
+  })
+
+  async function sessionAlive(token: string): Promise<boolean> {
+    const client = new ConvexHttpClient(CONVEX_URL!)
+    client.setAuth(token)
+    try {
+      const user = await client.query(api.users.getCurrentUser, {})
+      return user !== null
+    } catch {
+      return false
+    }
+  }
+
+  async function holdSignInResponse(page: Page, which = 1) {
+    let seenCount = 0
+    let capturedToken: string | null = null
+    let heldMessage: string | Buffer | null = null
+    let sendToClient: ((msg: string | Buffer) => void) | null = null
+    let released = false
+    const signInIds = new Set<number>()
+
+    await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+      const server = ws.connectToServer()
+      ws.onMessage((message) => {
+        if (typeof message === 'string') {
+          try {
+            const parsed = JSON.parse(message) as {
+              type?: string
+              udfPath?: string
+              requestId?: number
+            }
+            if (
+              parsed.type === 'Action' &&
+              parsed.udfPath === 'auth:signIn' &&
+              typeof parsed.requestId === 'number'
+            ) {
+              signInIds.add(parsed.requestId)
+            }
+          } catch {
+            // Non-JSON frame.
+          }
+        }
+        server.send(message)
+      })
+      server.onMessage((message) => {
+        if (typeof message === 'string') {
+          try {
+            const parsed = JSON.parse(message) as {
+              type?: string
+              requestId?: number
+              success?: boolean
+              result?: { tokens?: { token?: string } }
+            }
+            if (
+              parsed.type === 'ActionResponse' &&
+              typeof parsed.requestId === 'number' &&
+              signInIds.has(parsed.requestId)
+            ) {
+              signInIds.delete(parsed.requestId)
+              seenCount += 1
+              if (seenCount === which) {
+                capturedToken = parsed.result?.tokens?.token ?? null
+                if (!released) {
+                  heldMessage = message
+                  sendToClient = (m) => {
+                    try {
+                      ws.send(m)
+                    } catch {
+                      // Socket closed.
+                    }
+                  }
+                  return
+                }
+              }
+            }
+          } catch {
+            // Non-JSON frame.
+          }
+        }
+        ws.send(message)
+      })
+    })
+
+    return {
+      seen: () => seenCount >= which,
+      token: () => capturedToken,
+      release: () => {
+        released = true
+        if (heldMessage !== null && sendToClient) {
+          const msg = heldMessage
+          heldMessage = null
+          sendToClient(msg)
+        }
+      },
+    }
+  }
+
+  test('latest press wins: two real tabs in both orders, wrong password in Tab 2 never drops Tab 1, sign-out drops earlier sign-in, and same account keeps intent once', async ({
+    browser,
+  }) => {
+    const writerAcc = await newAccount()
+    const article = await publishArticleInfo(writerAcc)
+    const accA = await newAccount()
+    const accB = await newAccount()
+    const idA = accountOf((await sessionOf(accA)).token)!
+    const idB = accountOf((await sessionOf(accB)).token)!
+
+    // Part 1: Both orders (first held, second finishes -> second always wins).
+    for (const [first, second, expectedId] of [
+      [accA, accB, idB],
+      [accB, accA, idA],
+    ] as const) {
+      const ctx = await browser.newContext()
+      let release: (() => void) | null = null
+      try {
+        const tab1 = await ctx.newPage()
+        const held = await holdSignInResponse(tab1)
+        release = held.release
+
+        await tab1.goto('/signin?returnTo=%2Fyou')
+        await signInWithShownForm(tab1, first)
+        await expect.poll(() => held.seen(), { timeout: 15_000 }).toBe(true)
+
+        const tab2 = await ctx.newPage()
+        await tab2.goto('/signin?returnTo=%2Fyou')
+        await signInWithShownForm(tab2, second)
+        await tab2.waitForURL((url) => url.pathname === '/you', {
+          timeout: 20_000,
+        })
+        const winnerJwt = await tab2.evaluate(
+          (key) => localStorage.getItem(key),
+          tokenKey()
+        )
+        expect(accountOf(winnerJwt)).toBe(expectedId)
+        let tab2Loads = 0
+        tab2.on('load', () => (tab2Loads += 1))
+
+        held.release()
+        await expect(
+          tab1.getByText('This browser is signed in to another account now.')
+        ).toBeVisible({ timeout: 15_000 })
+        expect(await storedAccount(tab1)).toBe(expectedId)
+        expect(await storedAccount(tab2)).toBe(expectedId)
+        expect(tab2Loads).toBe(0)
+        const droppedJwt = held.token()!
+        expect(droppedJwt).toBeTruthy()
+        await expect
+          .poll(() => sessionAlive(droppedJwt), { timeout: 15_000 })
+          .toBe(false)
+        expect(await sessionAlive(winnerJwt!)).toBe(true)
+
+        await tab1.reload()
+        await tab2.reload()
+        expect(await storedAccount(tab1)).toBe(expectedId)
+        expect(await storedAccount(tab2)).toBe(expectedId)
+      } finally {
+        release?.()
+        await ctx.close()
+      }
+    }
+
+    // Part 2: Wrong password in Tab 2 never settles and never drops Tab 1's valid sign-in.
+    {
+      const ctx = await browser.newContext()
+      let release: (() => void) | null = null
+      try {
+        const tab1 = await ctx.newPage()
+        const held = await holdSignInResponse(tab1)
+        release = held.release
+        await tab1.goto('/signin?returnTo=%2Fyou')
+        await signInWithShownForm(tab1, accA)
+        await expect.poll(() => held.seen(), { timeout: 15_000 }).toBe(true)
+
+        const tab2 = await ctx.newPage()
+        await tab2.goto('/signin?returnTo=%2Fyou')
+        await signInWithShownForm(tab2, {
+          email: accB.email,
+          password: 'WrongPassword999!',
+        })
+        await expect(
+          tab2.getByText(
+            /wrong email or password|didn’t match|couldn’t sign you in/i
+          )
+        ).toBeVisible({ timeout: 15_000 })
+
+        held.release()
+        await tab1.waitForURL((url) => url.pathname === '/you', {
+          timeout: 20_000,
+        })
+        expect(await storedAccount(tab1)).toBe(idA)
+      } finally {
+        release?.()
+        await ctx.close()
+      }
+    }
+
+    // Part 3: Sign-out press in Tab 2 drops Tab 1's earlier in-flight sign-in.
+    {
+      const ctx = await browser.newContext()
+      let release: (() => void) | null = null
+      try {
+        const tab1 = await ctx.newPage()
+        const held = await holdSignInResponse(tab1)
+        release = held.release
+        await tab1.goto('/signin?returnTo=%2Fyou')
+        await signInWithShownForm(tab1, accA)
+        await expect.poll(() => held.seen(), { timeout: 15_000 }).toBe(true)
+
+        const tab2 = await ctx.newPage()
+        await tab2.goto('/signin?returnTo=%2Fyou')
+        await signInWithShownForm(tab2, accB)
+        await tab2.waitForURL((url) => url.pathname === '/you', {
+          timeout: 20_000,
+        })
+        await tab2
+          .getByRole('button', { name: 'Sign out', exact: true })
+          .click()
+        await expect
+          .poll(() => storedAccount(tab2), { timeout: 15_000 })
+          .toBeNull()
+
+        held.release()
+        await expect(
+          tab1.getByText(
+            'This browser was signed out before your sign-in finished. Try again.'
+          )
+        ).toBeVisible({ timeout: 15_000 })
+        expect(await storedAccount(tab1)).toBeNull()
+        await expect
+          .poll(() => sessionAlive(held.token()!), { timeout: 15_000 })
+          .toBe(false)
+      } finally {
+        release?.()
+        await ctx.close()
+      }
+    }
+
+    // Part 4: Same account in both tabs preserves kept Follow intent once and ends duplicate session.
+    {
+      const accC = await newAccount()
+      const tokensC = await sessionOf(accC)
+      const clientC = new ConvexHttpClient(CONVEX_URL!)
+      clientC.setAuth(tokensC.token)
+      const ctx = await browser.newContext()
+      let release: (() => void) | null = null
+      try {
+        const tab1 = await ctx.newPage()
+        const held = await holdSignInResponse(tab1)
+        release = held.release
+
+        await tab1.goto(`/${article.writerUsername}`)
+        await tab1
+          .getByRole('button', { name: `Follow ${article.writerName}` })
+          .click()
+        const haveAccount = tab1.getByRole('button', {
+          name: 'I have an account',
+          exact: true,
+        })
+        if (await haveAccount.isVisible().catch(() => false)) {
+          await haveAccount.click()
+        }
+        await signInWithShownForm(tab1, accC)
+        await expect.poll(() => held.seen(), { timeout: 15_000 }).toBe(true)
+
+        const tab2 = await ctx.newPage()
+        await tab2.goto('/signin?returnTo=%2Fyou')
+        await signInWithShownForm(tab2, accC)
+        await tab2.waitForURL((url) => url.pathname === '/you', {
+          timeout: 20_000,
+        })
+        const keptJwt = await tab2.evaluate(
+          (key) => localStorage.getItem(key),
+          tokenKey()
+        )
+
+        held.release()
+        await expect
+          .poll(
+            async () =>
+              (
+                await clientC.query(api.follows.state, {
+                  writerId: article.writerId as never,
+                })
+              ).following,
+            { timeout: 20_000 }
+          )
+          .toBe(true)
+        await expect
+          .poll(() => sessionAlive(held.token()!), { timeout: 15_000 })
+          .toBe(false)
+        expect(
+          await tab2.evaluate((key) => localStorage.getItem(key), tokenKey())
+        ).toBe(keptJwt)
+        expect(await sessionAlive(keptJwt!)).toBe(true)
+      } finally {
+        release?.()
+        await ctx.close()
+      }
+    }
+  })
+
+  test('latest press wins: open /signin Sign out first keeps email only, EMAIL_IN_USE superseded never claims account created, and sign-up superseded on Publish keeps guest draft after sign-out', async ({
+    browser,
+  }) => {
+    const accA = await newAccount()
+    const accB = await newAccount()
+    const idB = accountOf((await sessionOf(accB)).token)!
+
+    // Part 1: Open /signin?returnTo=%2Fyou -> Tab 2 signs in as A -> Sign out first keeps B's email, clears password, never auto-submits.
+    {
+      const ctx = await browser.newContext()
+      try {
+        const tab1 = await ctx.newPage()
+        await tab1.goto('/signin?returnTo=%2Fyou')
+        await tab1.getByLabel('Email').fill(accB.email)
+        await tab1.getByLabel('Password', { exact: true }).fill(accB.password)
+
+        const tab2 = await ctx.newPage()
+        await tab2.goto('/signin?returnTo=%2Fpocket')
+        await signInWithShownForm(tab2, accA)
+        await tab2.waitForURL((url) => url.pathname === '/pocket', {
+          timeout: 20_000,
+        })
+        const jwtA = await tab2.evaluate(
+          (key) => localStorage.getItem(key),
+          tokenKey()
+        )
+
+        await expect(
+          tab1.getByText('This browser is signed in to another account now.')
+        ).toBeVisible({ timeout: 15_000 })
+        await tab1
+          .getByRole('button', { name: 'Sign out first', exact: true })
+          .click()
+        await expect(tab1.getByLabel('Email')).toBeVisible({ timeout: 20_000 })
+        expect(new URL(tab1.url()).searchParams.get('returnTo')).toBe('/you')
+        await expect(tab1.getByLabel('Email')).toHaveValue(accB.email)
+        await expect(tab1.getByLabel('Password', { exact: true })).toHaveValue(
+          ''
+        )
+        expect(await storedAccount(tab1)).toBeNull()
+        await expect
+          .poll(() => sessionAlive(jwtA!), { timeout: 15_000 })
+          .toBe(false)
+
+        // Manual sign-in as B succeeds cleanly afterwards.
+        await tab1.getByLabel('Password', { exact: true }).fill(accB.password)
+        await tab1.getByRole('button', { name: 'Sign in', exact: true }).click()
+        await tab1.waitForURL((url) => url.pathname === '/you', {
+          timeout: 20_000,
+        })
+        expect(await storedAccount(tab1)).toBe(idB)
+      } finally {
+        await ctx.close()
+      }
+    }
+
+    // Part 2: EMAIL_IN_USE fallback superseded never claims "Your account was created".
+    {
+      const ctx = await browser.newContext()
+      let release: (() => void) | null = null
+      try {
+        const tab1 = await ctx.newPage()
+        // Action #1 is signUp (throws EMAIL_IN_USE); Action #2 is signIn fallback.
+        const held = await holdSignInResponse(tab1, 2)
+        release = held.release
+        await tab1.goto('/signin?mode=create')
+        const form = tab1
+          .locator('form')
+          .filter({ has: tab1.getByLabel('Email') })
+        await expect(form).toBeVisible({ timeout: 15_000 })
+        const createBtn = form.getByRole('button', {
+          name: 'Create account',
+          exact: true,
+        })
+        if (!(await createBtn.isVisible().catch(() => false))) {
+          await tab1
+            .getByRole('button', { name: 'Create an account', exact: true })
+            .click()
+        }
+        await form.getByLabel('Email').fill(accA.email)
+        await form.getByLabel('Password', { exact: true }).fill(accA.password)
+        await form
+          .getByRole('button', { name: 'Create account', exact: true })
+          .click()
+        await expect.poll(() => held.seen(), { timeout: 15_000 }).toBe(true)
+
+        const tab2 = await ctx.newPage()
+        await tab2.goto('/signin?returnTo=%2Fyou')
+        await signInWithShownForm(tab2, accB)
+        await tab2.waitForURL((url) => url.pathname === '/you', {
+          timeout: 20_000,
+        })
+
+        held.release()
+        await expect(
+          tab1.getByText('This browser is signed in to another account now.')
+        ).toBeVisible({ timeout: 15_000 })
+        await expect(tab1.getByText(/Your account was created/)).toHaveCount(0)
+        expect(await storedAccount(tab1)).toBe(idB)
+      } finally {
+        release?.()
+        await ctx.close()
+      }
+    }
+
+    // Part 3: Sign-up superseded by sign-out on Publish keeps guest draft on device.
+    {
+      const freshEmail = `newcomer-${randomBytes(6).toString('hex')}@example.test`
+      const freshPass = `Aa1${randomBytes(12).toString('hex')}`
+      const ctx = await browser.newContext()
+      let release: (() => void) | null = null
+      try {
+        const tab1 = await ctx.newPage()
+        const held = await holdSignInResponse(tab1)
+        release = held.release
+
+        await tab1.goto('/write/new')
+        await tab1.getByLabel('Title').fill('Guest words surviving sign-out')
+        await tab1.getByRole('textbox', { name: 'Article' }).click()
+        await tab1.keyboard.type('These guest words stay on this device.')
+        await expect(tab1.locator('.qt-write__status-text')).toHaveText(
+          'On this device',
+          { timeout: 15_000 }
+        )
+        const draftPath = new URL(tab1.url()).pathname
+
+        await tab1.getByRole('button', { name: 'Publish', exact: true }).click()
+        const publishSheet = tab1.getByRole('dialog', {
+          name: 'Publish',
+          exact: true,
+        })
+        const existing = publishSheet.getByRole('button', {
+          name: 'I have an account',
+          exact: true,
+        })
+        await expect(existing).toBeVisible({ timeout: 15_000 })
+        await tab1.waitForTimeout(500)
+        await existing.click({ timeout: 15_000 })
+        await expect(publishSheet).toBeHidden({ timeout: 15_000 })
+        const form = tab1
+          .locator('form')
+          .filter({ has: tab1.getByLabel('Email') })
+        await expect(form).toBeVisible({ timeout: 15_000 })
+        const createSwitch = tab1.getByRole('button', {
+          name: 'Create an account',
+          exact: true,
+        })
+        if (await createSwitch.isVisible().catch(() => false)) {
+          await createSwitch.click()
+        }
+        await form.getByLabel('Email').fill(freshEmail)
+        await form.getByLabel('Password', { exact: true }).fill(freshPass)
+        await form
+          .getByRole('button', { name: 'Create account', exact: true })
+          .click()
+        await expect.poll(() => held.seen(), { timeout: 15_000 }).toBe(true)
+
+        // Tab 2 signs in as B and then signs out.
+        const tab2 = await ctx.newPage()
+        await tab2.goto('/signin?returnTo=%2Fyou')
+        await signInWithShownForm(tab2, accB)
+        await tab2.waitForURL((url) => url.pathname === '/you', {
+          timeout: 20_000,
+        })
+        await tab2
+          .getByRole('button', { name: 'Sign out', exact: true })
+          .click()
+        await expect
+          .poll(() => storedAccount(tab2), { timeout: 15_000 })
+          .toBeNull()
+
+        held.release()
+        await expect(
+          tab1.getByText(
+            'Your account was created, but this browser was signed out. Nothing was published, and your words stay on this device.'
+          )
+        ).toBeVisible({ timeout: 15_000 })
+        expect(await storedAccount(tab1)).toBeNull()
+
+        // Reload the draft URL: the guest words stayed intact on this device.
+        await tab1.goto(draftPath)
+        await expect(tab1.getByLabel('Title')).toHaveValue(
+          'Guest words surviving sign-out',
+          { timeout: 15_000 }
+        )
+        await expect(
+          tab1.getByRole('textbox', { name: 'Article' })
+        ).toContainText('These guest words stay on this device.')
+      } finally {
+        release?.()
+        await ctx.close()
+      }
+    }
+  })
+
+  test('latest press wins: disconnected signed-out tab with queued signIn(A) never retires Tab 2 session B on reconnect', async ({
+    browser,
+  }) => {
+    const accA = await newAccount()
+    const accB = await newAccount()
+    const idB = accountOf((await sessionOf(accB)).token)!
+
+    const ctx = await browser.newContext()
+    let releaseOutgoing!: () => void
+    const outgoingHeld = new Promise<void>((r) => (releaseOutgoing = r))
+    try {
+      const tab1 = await ctx.newPage()
+      let sawSignIn = false
+      const authFramesWhileHeld: string[] = []
+      let droppedA: string | null = null
+      const signInIds = new Set<number>()
+
+      await tab1.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+        const server = ws.connectToServer()
+        let holding = false
+        const queued: Array<string | Buffer> = []
+        ws.onMessage((message) => {
+          if (holding) {
+            if (
+              typeof message === 'string' &&
+              message.includes('"type":"Authenticate"') &&
+              !message.includes('"tokenType":"None"')
+            ) {
+              authFramesWhileHeld.push(message)
+            }
+            queued.push(message)
+            return
+          }
+          if (
+            typeof message === 'string' &&
+            !sawSignIn &&
+            message.includes('"type":"Action"') &&
+            message.includes('"udfPath":"auth:signIn"')
+          ) {
+            try {
+              const parsed = JSON.parse(message) as { requestId?: number }
+              if (typeof parsed.requestId === 'number')
+                signInIds.add(parsed.requestId)
+            } catch {
+              // ignore
+            }
+            sawSignIn = true
+            holding = true
+            queued.push(message)
+            void outgoingHeld.then(() => {
+              holding = false
+              for (const pending of queued.splice(0)) {
+                try {
+                  server.send(pending)
+                } catch {
+                  // socket closed
+                }
+              }
+            })
+            return
+          }
+          server.send(message)
+        })
+        server.onMessage((message) => {
+          if (typeof message === 'string') {
+            try {
+              const parsed = JSON.parse(message) as {
+                type?: string
+                requestId?: number
+                result?: { tokens?: { token?: string } }
+              }
+              if (
+                parsed.type === 'ActionResponse' &&
+                typeof parsed.requestId === 'number' &&
+                signInIds.has(parsed.requestId)
+              ) {
+                droppedA = parsed.result?.tokens?.token ?? null
+              }
+            } catch {
+              // ignore
+            }
+          }
+          ws.send(message)
+        })
+      })
+
+      await tab1.goto('/signin?returnTo=%2Fyou')
+      await signInWithShownForm(tab1, accA)
+      await expect.poll(() => sawSignIn, { timeout: 15_000 }).toBe(true)
+
+      // Tab 2 signs in cleanly as B while Tab 1's Action(auth:signIn) is still queued.
+      const tab2 = await ctx.newPage()
+      await tab2.goto('/signin?returnTo=%2Fyou')
+      await signInWithShownForm(tab2, accB)
+      await tab2.waitForURL((url) => url.pathname === '/you', {
+        timeout: 20_000,
+      })
+      const tokenB = await tab2.evaluate(
+        (key) => localStorage.getItem(key),
+        tokenKey()
+      )
+      expect(accountOf(tokenB)).toBe(idB)
+      // Give Tab 1 time to receive Tab 2's storage event while Action(auth:signIn) is held.
+      await tab1.waitForTimeout(500)
+      expect(authFramesWhileHeld).toEqual([])
+
+      releaseOutgoing()
+      await expect(
+        tab1.getByText('This browser is signed in to another account now.')
+      ).toBeVisible({ timeout: 15_000 })
+      expect(await storedAccount(tab1)).toBe(idB)
+      // B's original session on the server MUST remain alive (never SESSION_RETIRED!).
+      expect(await sessionAlive(tokenB!)).toBe(true)
+      if (droppedA) {
+        await expect
+          .poll(() => sessionAlive(droppedA!), { timeout: 15_000 })
+          .toBe(false)
+      }
+    } finally {
+      releaseOutgoing?.()
+      await ctx.close()
     }
   })
 })

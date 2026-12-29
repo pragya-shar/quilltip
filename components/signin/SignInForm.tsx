@@ -34,6 +34,10 @@ import {
   SIGN_IN_STORAGE_UNAVAILABLE,
   canSaveSignInStorage,
 } from '@/lib/auth/storageProbe'
+import {
+  supersededMessage,
+  type SupersededSurface,
+} from '@/lib/auth/supersededCopy'
 import { handOverIntent, markIntentSignedIn } from '@/lib/auth/intentStore'
 import { CONFIRM_MS, signInSession } from '@/lib/auth/session'
 import { isTokenKey, tokenKey, tokenPair } from '@/lib/payments/store'
@@ -93,6 +97,12 @@ export function SignInForm({
   returnTo,
   passkeyRegistration,
   createLabel = 'Create account',
+  supersededSurface = 'plain',
+  initialEmail,
+  onEmailChange,
+  onSigningInChange,
+  hasAnotherAccount,
+  onAnotherAccountPresent,
 }: {
   /** A closing sheet stays mounted through its exit animation. */
   open?: boolean
@@ -117,6 +127,18 @@ export function SignInForm({
   onSignedIn: () => void
   /** Where the person goes back to; carried to the reset page. */
   returnTo?: string
+  /** Surface context for superseded sign-in/sign-up wording. */
+  supersededSurface?: SupersededSurface
+  /** Email restored after "Sign out first" on /signin (never password). */
+  initialEmail?: string
+  /** Tracks typed email for "Sign out first" on /signin. */
+  onEmailChange?: (value: string) => void
+  /** True while this form is actively signing in or confirming a sign-in. */
+  onSigningInChange?: (active: boolean) => void
+  /** Synchronous check for a readable account already stored in this browser. */
+  hasAnotherAccount?: () => boolean
+  /** Called before submitting when another account is already stored here. */
+  onAnotherAccountPresent?: (typedEmail: string) => void
 }) {
   const [mode, setMode] = useState<AuthMode>(initialMode)
   const [errors, setErrors] = useState<FieldErrors>({})
@@ -159,7 +181,7 @@ export function SignInForm({
   useEffect(() => {
     if (answered !== undefined) rememberPasskeyRegistration(answered)
   }, [answered])
-  const { submit, pending: emailPending } = usePasswordAuth()
+  const { submit, pending: emailPending } = usePasswordAuth(supersededSurface)
   // A passkey sign-in on its way: the email form and the mode switch wait
   // for it, as the passkey waits for them.
   const [passkeyPending, setPasskeyPending] = useState(false)
@@ -177,7 +199,11 @@ export function SignInForm({
         // may start: its account would get what this one was for.
         blocked={emailPending || emailFlowActive}
         clearNote={emailSubmit}
-        onPending={setPasskeyPending}
+        supersededSurface={supersededSurface}
+        onPending={(active) => {
+          setPasskeyPending(active)
+          if (active) onSigningInChange?.(true)
+        }}
         onSignedIn={(account) => {
           if (interrupted.current) return
           setPasswordAttempt(false)
@@ -212,6 +238,14 @@ export function SignInForm({
   useEffect(() => {
     done.current = onSignedIn
   })
+  useEffect(() => {
+    onSigningInChange?.(pending || waiting || handedOver)
+  }, [onSigningInChange, pending, waiting, handedOver])
+  useEffect(() => {
+    if (!initialEmail || !email.current || email.current.value) return
+    email.current.value = initialEmail
+    onEmailChange?.(initialEmail)
+  }, [initialEmail, onEmailChange])
 
   // Signed in and confirmed by the backend: the after-sign-in steps run
   // (each bounded in time, none able to hold the person), anything they say
@@ -297,9 +331,15 @@ export function SignInForm({
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!open || pending || waiting) return
+    const typedEmail = email.current?.value ?? ''
+    if (onAnotherAccountPresent && hasAnotherAccount?.()) {
+      if (password.current) password.current.value = ''
+      onAnotherAccountPresent(typedEmail)
+      return
+    }
     setEmailSubmit((n) => n + 1)
     const values = {
-      email: email.current?.value ?? '',
+      email: typedEmail,
       password: password.current?.value ?? '',
     }
     const found = check(mode, values.email, values.password)
@@ -313,8 +353,10 @@ export function SignInForm({
       setFormError(SIGN_IN_STORAGE_UNAVAILABLE)
       return
     }
+    onSigningInChange?.(true)
     setPasswordAttempt(true)
     setEmailFlowActive(true)
+    let enteredWait = false
     try {
       const result = await submit(mode, values)
       if (!result || interrupted.current) return
@@ -326,6 +368,7 @@ export function SignInForm({
           created: mode === 'create',
         })
         noteSignedIn(result.account)
+        enteredWait = true
         setWaiting(true)
         return
       }
@@ -349,9 +392,11 @@ export function SignInForm({
       if (result.failure.code === 'email-in-use') {
         setMode('sign-in')
         onModeChange?.('sign-in')
-        if (signedInUserNow()) {
+        if (hasAnotherAccount?.() || signedInUserNow()) {
           if (password.current) password.current.value = ''
-          setFormError('This browser is signed in to another account now.')
+          setFormError(
+            supersededMessage(supersededSurface, 'another-account', false)
+          )
           return
         }
         const again = await submit('sign-in', values)
@@ -359,6 +404,7 @@ export function SignInForm({
         if (again.ok) {
           markIntentSignedIn(again.account)
           noteSignedIn(again.account)
+          enteredWait = true
           setWaiting(true)
           return
         }
@@ -391,6 +437,7 @@ export function SignInForm({
       } else setFormError(message)
     } finally {
       setEmailFlowActive(false)
+      if (!enteredWait) onSigningInChange?.(false)
     }
   }
 
@@ -483,9 +530,10 @@ export function SignInForm({
             password.current?.focus()
           }}
           error={errors.email}
-          onChange={() =>
-            errors.email && setErrors((e) => ({ ...e, email: undefined }))
-          }
+          onChange={() => {
+            if (errors.email) setErrors((e) => ({ ...e, email: undefined }))
+            onEmailChange?.(email.current?.value ?? '')
+          }}
         />
         {/* The password, its button and the other way in stay in view
             together above a keyboard: the shell's sheet keeps a
