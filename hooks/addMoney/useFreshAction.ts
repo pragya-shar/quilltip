@@ -33,9 +33,9 @@ export const FRESH_MS = 400
  * The frame: the hold starts as the content is put in the page, and its
  * `FRESH_MS` run from the first frame after that. A busy page draws that
  * frame late, and hands over first the presses made on the old picture: until
- * the frame no pointer's press counts, however long it takes. A hidden tab
- * draws none and takes no press; its frame comes as it is shown. Where the
- * page has no frames, the `FRESH_MS` run from the content.
+ * the frame no press counts, a pointer's or a key's, however long it takes.
+ * A hidden tab draws none and takes no press; its frame comes as it is
+ * shown. Where the page has no frames, all counts from the content.
  *
  * The press: its time is the finger going down, not coming up, and wherever
  * on the page it went down. A finger that went down in the hold and came up
@@ -52,8 +52,9 @@ export const FRESH_MS = 400
  *
  * The keys: Enter and Space count from the moment the key went down, too.
  * Space clicks as it comes up, and Enter clicks again while it is held: a
- * key that went down before what this button asks was put in the page chose
- * what was there then, and its click does nothing. A click is a key's only
+ * key that went down before the frame that draws what this button asks chose
+ * what was on the screen then, and its click does nothing. A key that goes
+ * down from that frame on passes at once. A click is a key's only
  * in the task of that key's own event, where the browser makes it. So a
  * click with no key and no pointer (a screen reader, switch control) passes
  * at once, also while a key is down or came up unseen (a Mac browser sends
@@ -75,34 +76,33 @@ export function useFreshAction<T extends HTMLElement>(
   }, [])
   useLayoutEffect(() => {
     if (shown === null) return
-    // A key counts from the content, a pointer from the frame that draws it.
-    const from = performance.now()
-    const start = (until: number) => {
-      hold.current = { from, until }
+    const put = performance.now()
+    // A key counts from `from`, a pointer from `FRESH_MS` after it.
+    const start = (from: number) => {
+      hold.current = { from, until: from + FRESH_MS }
     }
     if (typeof requestAnimationFrame !== 'function') {
-      start(from + FRESH_MS)
+      start(put)
       return
     }
-    // Until that frame no pointer's press counts: a busy page hands over a
-    // press made on the old picture before it draws the new one.
+    // Until the frame that draws it no press counts, a key's or a pointer's:
+    // a busy page hands over a press made on the old picture before it draws
+    // the new one.
     start(Infinity)
-    const frame = requestAnimationFrame(() =>
-      start(performance.now() + FRESH_MS)
-    )
+    const frame = requestAnimationFrame(() => start(performance.now()))
     return () => {
       cancelAnimationFrame(frame)
       // A frame that will not come now: what the button asks next starts its
       // own hold, and a button with nothing to ask is not held for ever.
-      if (hold.current.until === Infinity) start(from + FRESH_MS)
+      if (hold.current.from === Infinity) start(put)
     }
   }, [shown])
 
   return ref
 }
 
-/** A guarded button now in the page, and its hold: from the moment what it
- * now asks was put in the page, until a pointer's press counts. */
+/** A guarded button now in the page, and its hold: from the frame that draws
+ * what it now asks, until a pointer's press counts. */
 type Guard = {
   button: () => HTMLElement | null
   hold: () => { from: number; until: number }

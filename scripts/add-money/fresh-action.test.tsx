@@ -373,14 +373,23 @@ describe('a money button that comes by itself', () => {
     expect(sent).toBe(0)
   })
 
-  it.each(['key', 'assistive'] as const)(
-    'lets a click of the kind "%s" through before the first frame',
-    async (by) => {
-      const put = await review(52_000, 3_000, null)
-      press(put + 10, { by })
-      expect(sent).toBe(1)
-    }
-  )
+  it('lets an assistive click through before the first frame', async () => {
+    const put = await review(52_000, 3_000, null)
+    press(put + 10, { by: 'assistive' })
+    expect(sent).toBe(1)
+  })
+
+  // The focus is on the button already, and the busy page still shows what
+  // was there before.
+  it('holds a key that goes down before the first frame, and takes a new one from that frame on', async () => {
+    const put = await review(53_000, 3_000, null)
+    press(put + 10, { by: 'key' })
+    press(put + 450, { by: 'key' })
+    expect(sent).toBe(0)
+    frame(put + 500)
+    press(put + 500, { by: 'key' })
+    expect(sent).toBe(1)
+  })
 
   it('counts from the content where the page has no frames', async () => {
     vi.stubGlobal('requestAnimationFrame', undefined)
@@ -868,7 +877,7 @@ describe('a press that began before the money button took the element under it',
     expect(sent).toBe(1)
   })
 
-  it('takes Space that went down once the review was in the page, before the frame that draws it', async () => {
+  it('sends nothing for Space that went down once the review was in the page, before the frame that draws it', async () => {
     const close = await waiting(380_000)
     await render('review', 385_050)
     expect(host.querySelector('button')).toBe(close)
@@ -876,6 +885,37 @@ describe('a press that began before the money button took the element under it',
     frame(385_150)
     key('keyup', 385_200, ' ')
     send('click', 385_200, 'money', 0)
+    expect(sent).toBe(0)
+
+    await later()
+    key('keydown', 385_300, ' ')
+    key('keyup', 385_380, ' ')
+    send('click', 385_380, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  // The focus was on Close. The busy page has the review and has not drawn
+  // it yet.
+  it('sends nothing for Enter that goes down on the review before the frame that draws it, also by its repeats', async () => {
+    const close = await waiting(530_000)
+    await render('review', 535_050)
+    expect(host.querySelector('button')).toBe(close)
+    key('keydown', 535_100, 'Enter')
+    key('keypress', 535_100, 'Enter')
+    send('click', 535_100, 'money', 0)
+    frame(535_600)
+    for (const at of [535_650, 535_683]) {
+      key('keydown', at, 'Enter', true)
+      key('keypress', at, 'Enter', true)
+      send('click', at, 'money', 0)
+    }
+    expect(sent).toBe(0)
+
+    key('keyup', 535_700, 'Enter')
+    await later()
+    key('keydown', 535_800, 'Enter')
+    key('keypress', 535_800, 'Enter')
+    send('click', 535_800, 'money', 0)
     expect(sent).toBe(1)
   })
 
