@@ -4,8 +4,17 @@ import { useMutation } from 'convex/react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
+import { isRepeatedLine } from '@/hooks/read/repeatedLine'
 import { addressOnThisSite, isShareCode, sharePath } from '@/lib/share/landing'
+import { READ_BODY_ID } from './readIds'
 import { SHARE_CODE_WAIT_MS, wordsHref, type ShareLineProps } from './shareLine'
+
+/** Whether the line's words name more than one line here. A page that cannot
+ * tell says yes: then only the same version of the text gives a link. */
+function repeatedHere(words: string): boolean {
+  const body = document.getElementById(READ_BODY_ID)
+  return !body || isRepeatedLine(body, words)
+}
 
 /**
  * A line's own address, made on the reader's first Share or Copy link
@@ -13,9 +22,10 @@ import { SHARE_CODE_WAIT_MS, wordsHref, type ShareLineProps } from './shareLine'
  * (offline, an article too long to share, a rate limit) or a wait past
  * `SHARE_CODE_WAIT_MS` gives the article's own link with the line's words,
  * never its place on this page, which may be older than the article; nothing
- * is said about it, and nothing is counted. When the server says that another
- * sentence stands at the line's place now (`changed`), it gives the article's
- * own link alone. Only an address on this site is ever shared or copied: when
+ * is said about it, and nothing is counted. Words that stand twice on this
+ * page name no line, so that link is the article's alone. So it is when the
+ * server says that another sentence stands at the line's place now, or may
+ * (`changed`). Only an address on this site is ever shared or copied: when
  * the fallback would leave it too, the answer is null and the sheet says so.
  */
 export function useLineAddress(
@@ -41,7 +51,10 @@ export function useLineAddress(
     const { passage, articleHref } = props
     made.current ??= new Promise<{ path: string; stale?: true }>((resolve) => {
       // The first answer wins: the code, or the fallback after the wait.
-      const fallback = { path: wordsHref(articleHref, passage.text) }
+      const repeated = repeatedHere(passage.text)
+      const fallback = {
+        path: repeated ? articleHref : wordsHref(articleHref, passage.text),
+      }
       const timer = setTimeout(() => resolve(fallback), SHARE_CODE_WAIT_MS)
       const answer = (made: { path: string; stale?: true }) => {
         clearTimeout(timer)
@@ -55,6 +68,7 @@ export function useLineAddress(
         },
         text: passage.text,
         contentVersion: props.contentVersion,
+        repeated,
       }).then(
         ({ code }) =>
           answer(isShareCode(code) ? { path: sharePath(code) } : fallback),

@@ -24,7 +24,8 @@ export type ShareLineProps = {
   credit?: IslandArticle['credit']
   articleTitle: string
   /** The article's own address (`/{user}/{slug}`): shared with the line's
-   * words (`wordsHref`) when no code can be made. */
+   * words (`wordsHref`) when no code can be made, or alone where the words
+   * stand twice. */
   articleHref: string
 }
 

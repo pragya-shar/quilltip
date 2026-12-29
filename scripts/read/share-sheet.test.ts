@@ -73,6 +73,7 @@ beforeEach(() => {
   copied.length = 0
   setShare(true)
   history.replaceState(null, '', '/tomas/the-ledger')
+  article(`<p>The ledger was green. ${props.passage.text}</p>`)
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -83,6 +84,14 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+/** The article's text on this page. */
+function article(html: string) {
+  document.getElementById('read-body')?.remove()
+  document.body.insertAdjacentHTML(
+    'afterbegin',
+    `<div id="read-body">${html}</div>`
+  )
+}
 const open = () =>
   act(() => root.render(createElement(ShareLine, { props, close: () => {} })))
 const button = (name: string) =>
@@ -149,6 +158,7 @@ describe('the Share sheet of a line', () => {
       // to another sentence that stands there now.
       text: 'She wrote down every coin she ever gave away.',
       contentVersion: 3,
+      repeated: false,
     })
     expect(button('Share').getAttribute('aria-busy')).toBe('true')
     // A second press while it is made asks for nothing more.
@@ -209,6 +219,40 @@ describe('the Share sheet of a line', () => {
       await settle()
       expect(copied, code).toEqual([url])
       expect(created).toHaveLength(1)
+    }
+  })
+
+  it('says that the line stands twice here, and then shares no words as its place', async () => {
+    const line = props.passage.text
+    for (const [html, repeated] of [
+      [`<p>${line}</p><p>It rained. ${line}</p>`, true],
+      [`<p>${line}</p><h2>${line}</h2>`, true],
+      [`<ul><li><p>${line}</p></li><li><p>${line}</p></li></ul>`, true],
+      // The same words over a hard break, as the server reads them.
+      [
+        `<p>${line}</p><p>She wrote down<br>every coin she ever gave away.</p>`,
+        true,
+      ],
+      // Inside a longer sentence, or in a caption, they are not the line.
+      [`<p>${line}</p><p>He said: ${line}</p>`, false],
+      [`<p>${line}</p><figcaption>${line}</figcaption>`, false],
+      // With no text to look in, the page cannot tell.
+      [null, true],
+    ] as const) {
+      if (html === null) document.getElementById('read-body')!.remove()
+      else article(html)
+      shared = []
+      created = []
+      act(() => root.render(null))
+      open()
+      act(() => button('Share').click())
+      expect(created[0]!.args, html ?? 'no text').toMatchObject({ repeated })
+      created[0]!.reject(new Error('offline'))
+      await settle()
+      await settle()
+      expect(shared[0]!.url, html ?? 'no text').toBe(
+        repeated ? `${location.origin}/tomas/the-ledger` : fallback()
+      )
     }
   })
 

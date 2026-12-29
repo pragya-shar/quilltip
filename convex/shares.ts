@@ -15,7 +15,8 @@
  *   same place can hold another copy. Signed out, a share is one sentence.
  *   Signed-out and signed-in sharing have separate budgets, spent on a new
  *   row only. A page open since before an edit sends the words and the
- *   version it shows: when another sentence stands at its offsets now, the
+ *   version it shows, and whether the line occurs more than once in it: when
+ *   another sentence, or perhaps another copy, stands at its offsets now, the
  *   answer is `LINE_CHANGED` and no link, never a link to the other one.
  * - Before 29 December 2026 a signed-in share got a personal code per sharer.
  *   Those rows (`kind: 'personal'`, with `createdBy`) stay and resolve as
@@ -24,8 +25,9 @@
  *   crawlers fetch that page, so it reads a bounded number of documents and
  *   writes nothing. It answers `exact` or `moved` with the line's current
  *   text and place; `changed` with the article's address and no line when
- *   the line occurs more than once, or is gone (removed or reworded, also
- *   once its row is cleared), for as long as the row exists; and the same
+ *   the line occurs more than once, or did when it was shared and the text
+ *   has changed since, or is gone (removed or reworded, also once its row is
+ *   cleared), for as long as the row exists; and the same
  *   `null` for an unknown code, a row the sweep deleted, and an unpublished
  *   or deleted article. It never returns the stored quote or the sharer.
  * - The stored quote exists only to find the sentence again. It is cleared
@@ -67,6 +69,7 @@ import {
   passageMatchesAt,
   passageText,
   normalizePassageText,
+  passageIdOf,
   rangeOfSentences,
   sentenceRange,
   sentenceRangeText,
@@ -323,31 +326,53 @@ type Located =
   | { status: 'gone' }
 
 /**
+ * Whether a link names one of several copies of its line. Its passage id says
+ * so, in a link of any age: the id of a line that occurs once is made of its
+ * words alone, the id of a copy of its place too.
+ */
+async function isOneOfSeveral(
+  share: Doc<'shares'>,
+  quote: string
+): Promise<boolean> {
+  const alone = await passageIdOf(String(share.articleId), quote, {
+    ambiguous: false,
+    sentenceStart: 0,
+    sentenceEnd: 0,
+  })
+  return share.passageId !== alone
+}
+
+/**
  * Where a share's quote is in the current text. `exact`: found exactly once
  * at its stored sentences (or, at the same content version, at its stored
  * sentences among several). `moved`: found exactly once elsewhere. `changed`:
- * found more than once, so the line exists but cannot be told apart. `gone`:
- * not found word for word (removed, edited, or only a near match).
+ * the words exist but the line cannot be told apart: they are found more than
+ * once, or they were when it was shared and the text has another version now,
+ * so the one that is left may be the other copy. `gone`: not found word for
+ * word (removed, edited, or only a near match).
  */
-function locate(
+async function locate(
   share: Doc<'shares'>,
   article: Doc<'articles'>,
   text: Shareable
-): Located {
+): Promise<Located> {
   const quote = share.quote
   if (quote === null) return { status: 'gone' }
   const found = findPassage(text.index, quote, 2)
   if (found.length === 0) return { status: 'gone' }
+  const sameText = (article.contentVersion ?? null) === share.contentVersion
   if (found.length === 1) {
+    if (!sameText && (await isOneOfSeveral(share, quote)))
+      return { status: 'changed' }
     const [from, to] = found[0]!
     const stored = from === share.sentenceStart && to === share.sentenceEnd
     return { status: stored ? 'exact' : 'moved', from, to }
   }
   const { sentenceStart, sentenceEnd } = share
   if (
+    sameText &&
     sentenceStart !== null &&
     sentenceEnd !== null &&
-    (article.contentVersion ?? null) === share.contentVersion &&
     passageMatchesAt(text.index, quote, sentenceStart, sentenceEnd)
   ) {
     return { status: 'exact', from: sentenceStart, to: sentenceEnd }
@@ -362,13 +387,13 @@ function locate(
  * the article is past the size limits (`text` null). A cleared row has no
  * line.
  */
-export function currentLineText(
+export async function currentLineText(
   share: Doc<'shares'>,
   article: Doc<'articles'>,
   text: Shareable | null
-): string | null {
+): Promise<string | null> {
   if (share.quote === null || !text) return null
-  const located = locate(share, article, text)
+  const located = await locate(share, article, text)
   if (located.status !== 'exact' && located.status !== 'moved') return null
   return sentenceRangeText(text.sentences, located.from, located.to).slice(
     0,
@@ -437,7 +462,8 @@ export function showsWords(
  * alike), `ARTICLE_TOO_LONG` (with `maxSentences`), `INVALID_PASSAGE`,
  * `SINGLE_SENTENCE_ONLY` (signed out, more than one sentence),
  * `PASSAGE_TOO_LONG` (with `max`), `LINE_CHANGED` (the page sent its words or
- * its version, and another sentence, or none, stands at these offsets now),
+ * its version, and another sentence, or none, or perhaps another copy of the
+ * same one, stands at these offsets now),
  * `SHARING_NOT_CONFIGURED` (a new line, no secret), `RATE_LIMITED` (with
  * `retryAfterMs`). `ARTICLE_TOO_LONG` also carries `maxCharacters` and
  * `maxBreaks`. A quote is never shortened.
@@ -450,9 +476,13 @@ export const create = mutation({
      * older page) the words are not checked. */
     text: v.optional(v.string()),
     /** The version of the text the offsets were read in, 0 for an article
-     * with none. It decides only for a line that occurs more than once, whose
-     * words are the same at both places. Without it, it is not checked. */
+     * with none. It decides only for a line that occurs more than once, now
+     * or on the page, whose words are the same at both places. Without it, it
+     * is not checked. */
     contentVersion: v.optional(v.number()),
+    /** The line occurs more than once in the text the page shows. Only the
+     * page can know it once an edit has left one copy. */
+    repeated: v.optional(v.boolean()),
   },
   returns: v.object({ code: v.string() }),
   handler: async (ctx, args) => {
@@ -529,7 +559,7 @@ export const create = mutation({
     // this is the copy the page shows. Before an existing link is looked up,
     // which would be the other copy's.
     if (
-      ambiguous &&
+      (ambiguous || args.repeated === true) &&
       args.contentVersion !== undefined &&
       args.contentVersion !== (article.contentVersion ?? 0)
     ) {
@@ -631,8 +661,8 @@ export const create = mutation({
  * returns nothing that the public page does not show:
  * - `exact` or `moved`: the line's current text and place;
  * - `changed`: the article's address and no line, when the line occurs more
- *   than once or is gone, including a cleared row inside its retention (no
- *   text is searched for a cleared row);
+ *   than once, or did before an edit, or is gone, including a cleared row
+ *   inside its retention (no text is searched for a cleared row);
  * - `null` with no read for a malformed code (`shareCodeOf`);
  * - the same `null`, at the same reads, for an unknown code, a row the sweep
  *   deleted, and an unpublished or deleted article.
@@ -665,7 +695,7 @@ export const resolve = query({
     if (share.quote !== null && !text) return null
     // Gone (also before `reconcileArticle` or `sweep` cleared the row): the
     // article, with no line.
-    const located = text ? locate(share, article, text) : null
+    const located = text ? await locate(share, article, text) : null
     const author = await ctx.db.get(article.authorId)
     const username = author?.username ?? article.authorUsername
     const credit = await creditOf(ctx, article._id)
@@ -743,7 +773,10 @@ export const reconcileArticle = internalMutation({
     let cleared = 0
     for (const share of page.page) {
       if (share.quote === null && share.passageId === null) continue
-      if (live && (!text || locate(share, live, text).status !== 'gone')) {
+      if (
+        live &&
+        (!text || (await locate(share, live, text)).status !== 'gone')
+      ) {
         if (share.checkedAt < now)
           await ctx.db.patch(share._id, { checkedAt: now })
         continue
@@ -881,7 +914,7 @@ export const sweep = internalMutation({
         let status: Located['status'] | 'failed' = 'failed'
         if (entry.text !== 'failed') {
           try {
-            status = locate(share, article, entry.text).status
+            status = (await locate(share, article, entry.text)).status
           } catch (error) {
             console.error('share sweep: share check failed', {
               shareId: share._id,

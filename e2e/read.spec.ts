@@ -2220,6 +2220,7 @@ test("the receipt's Share sends the tipped line's own address, once per press, a
         passage: { startOffset: line.startOffset, endOffset: line.endOffset },
         text: LINES.gate,
         contentVersion: ARTICLE.contentVersion,
+        repeated: false,
       },
     },
   ])
@@ -2283,6 +2284,31 @@ test('a line shared with no answer carries its words as its place', async ({
   const [article, words] = url!.split('#top:~:text=')
   expect(article).toBe(new URL(ARTICLE_PATH, page.url()).href)
   expect(decodeURIComponent(words!)).toBe(LINES.gate)
+})
+
+test('a line that stands twice says so, and with no answer shares the article alone', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, {})
+  const sent: unknown[] = []
+  await page.route('**/api/mutations?*', (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    sent.push(route.request().postDataJSON())
+    return route.abort()
+  })
+  const card = await tippedLine(page)
+  await page.evaluate((line) => {
+    const copy = document.createElement('p')
+    copy.append('It rained again. ', line)
+    document.getElementById('read-body')!.append(copy)
+  }, LINES.gate)
+  await press(page, shareLine(card))
+  await expect
+    .poll(async () => (await receiptShareCalls(page)).map(({ url }) => url))
+    .toEqual([new URL(ARTICLE_PATH, page.url()).href])
+  expect(sent).toMatchObject([
+    { name: 'shares:create', args: { text: LINES.gate, repeated: true } },
+  ])
 })
 
 test("the receipt's Share copies the address where there is no system share", async ({
