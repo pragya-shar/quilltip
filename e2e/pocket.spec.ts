@@ -8249,8 +8249,10 @@ test.describe('thanks', () => {
     await expect(thanked).toHaveAttribute('aria-disabled', 'true')
     // (Safari takes focus off a button that is touched, so by key only.)
     if (!hasTouch()) await expect(thanked).toBeFocused()
-    await expect(first.locator('[aria-live="polite"]')).toHaveText('Thanked')
     await expect.poll(() => said(page)).toEqual(['writer-1'])
+    // Told, and then on the button only: nobody reads it twice.
+    await expect(first.locator('[aria-live="polite"]')).toHaveText('')
+    await expect(first.getByText('Thanked', { exact: true })).toHaveCount(1)
     expect(await heights(page, 'writer')).toEqual(before)
     // The tap did not open the row's receipt, and no other tip is thanked.
     await expect(page.getByRole('dialog', { name: 'Receipt' })).toHaveCount(0)
