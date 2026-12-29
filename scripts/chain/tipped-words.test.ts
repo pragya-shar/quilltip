@@ -683,6 +683,8 @@ describe('where the words stand now', () => {
     })),
   })
   const TEXT = HIGHLIGHT_PREFIX + HIGHLIGHT.text + UNICODE_PASSAGE
+  /** The end of one long word: 48 units, and what is left out. */
+  const BEFORE_PART = `…${'a'.repeat(45)}The`
 
   it('opens the article at the exact words, and says when it cannot', async () => {
     const { t, s, where, write } = await world()
@@ -693,12 +695,13 @@ describe('where the words stand now', () => {
     expect(place).toEqual({
       at: 'here',
       href: `${href}#w-${textVersion(TEXT)}-${PART.startOffset}-${PART.endOffset}`,
+      after: BEFORE_PART,
     })
     // An edit before the sentence: the words are found where they are now.
     const after = doc('One line 🚢.', TEXT)
     await write(after)
     const moved = await where(receiptId)
-    expect(moved?.at).toBe('here')
+    expect(moved).toMatchObject({ at: 'here', after: BEFORE_PART })
     const target = parseWordsAnchor(
       new URL((moved as { href: string }).href, 'https://x.test').hash
     )!
@@ -750,6 +753,11 @@ describe('where the words stand now', () => {
       expect(((await where(receiptId)) as { href: string }).href).toMatch(
         new RegExp(`-${startOffset}-${endOffset}$`)
       )
+    // And each place told apart by what stands before it.
+    expect(await where(tips[0]!.receiptId)).toMatchObject({ after: null })
+    expect(await where(tips[1]!.receiptId)).toMatchObject({
+      after: 'Row on. Rest.',
+    })
     // Two lines, each told apart from the other.
     const lines = wordsByArticle(await all(t, s), { inOrder: true })[0]!.lines
     expect(lines.map((l) => [l.words, l.again, l.tips[0]!.start])).toEqual(

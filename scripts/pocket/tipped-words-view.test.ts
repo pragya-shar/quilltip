@@ -1,9 +1,14 @@
+// @vitest-environment happy-dom
 /**
  * What the writer's list of tipped words makes of its tips
  * (lib/pocket/tippedWords.ts): exact figures with no rounding, each state by
  * itself, no asset added to another, and an order that keeps its places.
  */
+import { createElement as h } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { WordsFigures } from '@/components/pocket/words/WordsFigures'
+import { WordsGist } from '@/components/pocket/words/WordsGist'
 import {
   figuresOf,
   inShownOrder,
@@ -107,6 +112,79 @@ describe('the figures of a line', () => {
       '0.975 test USDC'
     )
     expect(testAmount({ token: null, units: '5' })).not.toMatch(/XLM|USDC/)
+  })
+})
+
+describe('a closed line', () => {
+  const units = (token: WordsEntry['baseUnits']['token'], net: string) => ({
+    baseUnits: { token, gross: net, net },
+    paidNetUnits: net,
+  })
+  /** Its short row, and the figures it opens to. */
+  function drawn(tips: WordsEntry[], newest: number | null = null) {
+    const figures = figuresOf(tips)
+    const gist = document.createElement('div')
+    gist.innerHTML = renderToStaticMarkup(
+      h(WordsGist, { figures, tips: tips.length, newest, open: false })
+    )
+    const text = (selector: string) =>
+      gist.querySelector(selector)?.textContent ?? null
+    const all = document.createElement('div')
+    all.innerHTML = renderToStaticMarkup(h(WordsFigures, { figures }))
+    return {
+      count: text('.qt-words__count'),
+      dollars: text('.qt-words__came .qt-money__digits'),
+      exact: text('.qt-words__came .qt-words__exact'),
+      states: text('.qt-words__came > :last-child'),
+      open: all.textContent,
+    }
+  }
+
+  it('has one figure for one state, and only the names for several', () => {
+    expect(drawn([tip(100), tip(10)])).toMatchObject({
+      count: '2 tips',
+      dollars: '$1.0725',
+      exact: null,
+      states: 'Arrived',
+    })
+    const mixed = drawn([tip(100), tip(10, { out: true })], 25)
+    expect(mixed).toMatchObject({
+      count: '2 of your newest 25 tips',
+      dollars: null,
+      exact: null,
+      states: 'Arrived, paid to you',
+    })
+    expect(mixed.open).toContain('$0.975')
+    expect(mixed.open).toContain('$0.0975')
+  })
+
+  it('never shows money that may not come as if it were earned', () => {
+    const short = tip(100, {
+      ...none,
+      unpaidCents: 100,
+      unpaidNetCents: 97.5,
+      state: 'not-paid',
+      notPaidReason: 'shortfall',
+    })
+    expect(drawn([short])).toMatchObject({
+      dollars: null,
+      exact: null,
+      states: 'Waiting for balance',
+    })
+  })
+
+  it('has the exact amount of a share too small for dollars, and never adds two assets', () => {
+    const small = { netCents: 0, paidNetCents: 0 }
+    const one = tip(0, { ...small, ...units('XLM', '3') })
+    expect(drawn([one])).toMatchObject({
+      dollars: null,
+      exact: '0.0000003 test XLM',
+      states: 'Arrived',
+    })
+    const both = drawn([one, tip(0, { ...small, ...units('USDC', '4') })])
+    expect(both).toMatchObject({ dollars: null, exact: null })
+    expect(both.open).toContain('0.0000003 test XLM')
+    expect(both.open).toContain('0.0000004 test USDC')
   })
 })
 

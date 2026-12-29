@@ -94,10 +94,36 @@
   .qt-words__line[data-open] .qt-words__press > svg {
     transform: rotate(180deg);
   }
-  .qt-words__earned {
+  /* How many tips leads; what they came to stands at the other side, and under
+   * it where both do not fit. */
+  .qt-words__gist {
     display: flex;
-    flex-direction: column;
-    gap: var(--qt-space-1);
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 var(--qt-space-3);
+    margin: 0;
+    font-size: var(--qt-text-ui);
+    line-height: var(--qt-lh-ui);
+  }
+  .qt-words__count {
+    font-weight: var(--qt-weight-ui-strong);
+    color: var(--qt-ink);
+  }
+  .qt-words__came {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--qt-space-2);
+    min-inline-size: 0;
+    color: var(--qt-ink-2);
+  }
+  .qt-words__where {
+    margin: 0;
+    font-size: var(--qt-text-ui-s);
+    line-height: var(--qt-lh-ui-s);
+    color: var(--qt-ink-2);
+    overflow-wrap: anywhere;
   }
   /* What, its dollars, and its exact amount: three columns while they fit in
    * the sheet, else each amount under its name. */
@@ -145,19 +171,13 @@
       flex-basis: 100%;
     }
   }
-  .qt-words__exact,
-  .qt-words__from {
+  .qt-words__exact {
     font-size: var(--qt-text-ui-s);
     line-height: var(--qt-lh-ui-s);
     color: var(--qt-ink-2);
-  }
-  .qt-words__exact {
     grid-column: 2;
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
-  }
-  .qt-words__from {
-    margin: 0;
   }
   .qt-words__open:not([hidden]) {
     display: flex;

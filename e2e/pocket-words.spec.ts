@@ -25,17 +25,25 @@ async function open(page: Page, query = '') {
   )
 }
 
-/** Each line as it is drawn: its words, its figures, and how many tips. */
+/** Each line as it is drawn: its words, how many tips, what they came to in
+ * short, and while it is open every figure. */
 const drawn = (scope: Locator) =>
   scope.locator('.qt-words__line').evaluateAll((lines) =>
     lines.map((line) => {
-      const text = (el: Element | null) =>
+      const text = (el: Element | null | undefined) =>
         (el as HTMLElement | null)?.innerText.replace(/\s+/g, ' ').trim() ?? ''
+      const came = line.querySelector('.qt-words__came')
       return [
         text(line.querySelector('.qt-words__words, .qt-words__whole')).slice(
           0,
           20
         ),
+        text(line.querySelector('.qt-words__count')),
+        ...(came
+          ? [
+              `${text(came.querySelector('.qt-money__digits'))} ${text(came.lastElementChild)}`.trim(),
+            ]
+          : []),
         ...[...line.querySelectorAll('.qt-words__figures > div')].map(
           (figure) =>
             [
@@ -44,12 +52,11 @@ const drawn = (scope: Locator) =>
               text(figure.querySelector('.qt-words__exact')),
             ].join(' ')
         ),
-        text(line.querySelector('.qt-words__earned > .qt-words__from')),
       ]
     })
   )
 
-test('each line has its own figures, each state by itself, and nothing is ranked or rounded', async ({
+test('the words and how many tips lead, and a figure stands there only for one state', async ({
   page,
 }) => {
   await open(page)
@@ -60,53 +67,98 @@ test('each line has its own figures, each state by itself, and nothing is ranked
     /رسائل من الميناء/,
   ])
   expect(await drawn(sheet)).toEqual([
-    [
-      'Nobody waved. That w',
-      'Arrived $0.24375 0.975 test XLM',
-      'Paid to you $0.0975 0.39 test XLM',
-      'On its way $0.0975 0.39 test XLM',
-      'From 3 tips',
-    ],
-    ['By the third winter ', 'Arrived $0.975 3.9 test XLM', 'From 1 tip'],
-    [
-      'Nobody waved. That w',
-      'Arrived or paid to you $0.04875 0.195 test XLM',
-      'From 1 tip',
-    ],
-    ['The whole article', 'Paid to you $0.00975 0.039 test XLM', 'From 1 tip'],
-    [
-      'She wrote the debts ',
-      'Waiting for balance $0.4875 1.95 test XLM',
-      'From 1 tip',
-    ],
-    [
-      'The whole article',
-      'Arrived $0.39 1.56 test XLM',
-      'Waiting for balance $0.585 2.34 test XLM',
-      'From 1 tip',
-    ],
-    ['كتبت لك من الميناء، ', 'Paid to you $1.95 7.8 test XLM', 'From 1 tip'],
+    ['Nobody waved. That w', '3 tips', 'Arrived, paid to you, on its way'],
+    ['By the third winter ', '1 tip', '$0.975 Arrived'],
+    ['Nobody waved. That w', '1 tip', '$0.04875 Arrived or paid to you'],
+    ['The whole article', '1 tip', '$0.00975 Paid to you'],
+    ['She wrote the debts ', '1 tip', 'Waiting for balance'],
+    ['The whole article', '1 tip', 'Arrived, waiting for balance'],
+    ['كتبت لك من الميناء، ', '1 tip', '$1.95 Paid to you'],
   ])
-  // The same words in two places say so, and no other line does.
-  const apart = sheet.getByText('Listed apart from the same words')
-  await expect(apart).toHaveCount(2)
-  await expect(lineOf(page, FARE, 0)).toContainText('Listed apart')
-  await expect(lineOf(page, FARE, 1)).toContainText('Listed apart')
   await expect(sheet).toContainText('Only you see this.')
   await expect(sheet).toContainText('Not listed: tips sent straight from')
   await expect(sheet).toContainText('Stellar testnet')
-  await expect(sheet).not.toContainText(/supporter|top|rank/i)
+  await expect(sheet).not.toContainText(/supporter|\btop\b|rank|available/i)
 })
 
-test('an open line says where its words are now, and asks for no other line', async ({
+test('an open line has every state by itself, exactly, and closes to its short row', async ({
+  page,
+}) => {
+  await open(page)
+  const sheet = sheetOf(page)
+  const presses = sheet.locator('.qt-words__press')
+  const closed = await drawn(sheet)
+  await expect(presses).toHaveCount(closed.length)
+  for (let nth = 0; nth < closed.length; nth++) {
+    await press(presses.nth(nth))
+    await expect(presses.nth(nth)).toHaveAttribute('aria-expanded', 'true')
+  }
+  expect(await drawn(sheet)).toEqual([
+    [
+      'Nobody waved. That w',
+      '3 tips',
+      'Arrived $0.24375 0.975 test XLM',
+      'Paid to you $0.0975 0.39 test XLM',
+      'On its way $0.0975 0.39 test XLM',
+    ],
+    ['By the third winter ', '1 tip', 'Arrived $0.975 3.9 test XLM'],
+    [
+      'Nobody waved. That w',
+      '1 tip',
+      'Arrived or paid to you $0.04875 0.195 test XLM',
+    ],
+    ['The whole article', '1 tip', 'Paid to you $0.00975 0.039 test XLM'],
+    [
+      'She wrote the debts ',
+      '1 tip',
+      'Waiting for balance $0.4875 1.95 test XLM',
+    ],
+    [
+      'The whole article',
+      '1 tip',
+      'Arrived $0.39 1.56 test XLM',
+      'Waiting for balance $0.585 2.34 test XLM',
+    ],
+    ['كتبت لك من الميناء، ', '1 tip', 'Paid to you $1.95 7.8 test XLM'],
+  ])
+  for (let nth = 0; nth < closed.length; nth++) await press(presses.nth(nth))
+  expect(await drawn(sheet)).toEqual(closed)
+})
+
+test('two lines with the same words each say which place they are', async ({
+  page,
+}) => {
+  await open(page)
+  const where = sheetOf(page).locator('.qt-words__where')
+  await expect(where).toHaveText([
+    'After “…and the ramp came down on the stones.”',
+    'After “…the night they brought my father home.”',
+  ])
+  await expect(lineOf(page, FARE, 0).locator('.qt-words__where')).toHaveCount(1)
+  await expect(lineOf(page, FARE, 1).locator('.qt-words__where')).toHaveCount(1)
+  // Tipped before an edit, the place is not guessed, and it is said once.
+  await open(page, '&tipped-place=twice')
+  const older = lineOf(page, FARE, 1)
+  const unknown =
+    'These words stand in more than one place in the article now. Which one was tipped is not known.'
+  await expect(older.locator('.qt-words__where')).toHaveText(unknown)
+  await press(older.locator('.qt-words__press'))
+  await expect(older.locator('.qt-words__place')).toHaveText('Read more')
+  await expect(older.getByText(unknown)).toHaveCount(1)
+})
+
+test('an open line says where its words are now, and only twin lines are asked for before', async ({
   page,
 }) => {
   await open(page)
   const asked = () =>
-    page.evaluate(
-      () => (window as unknown as { wordsAsked: string[] }).wordsAsked
+    page.evaluate(() =>
+      [
+        ...new Set((window as unknown as { wordsAsked: string[] }).wordsAsked),
+      ].sort()
     )
-  expect(await asked()).toEqual([])
+  // The two lines with the same words, to tell them apart.
+  expect(await asked()).toEqual(['words-1', 'words-6'])
   const place = async (line: Locator, words: string | null) => {
     await press(line.locator('.qt-words__press'))
     await expect(line.locator('.qt-words__press')).toHaveAttribute(
@@ -126,14 +178,10 @@ test('an open line says where its words are now, and asks for no other line', as
     'href',
     '/article#w-1abc-420-452'
   )
-  expect(await asked()).toEqual(['words-1'])
+  expect(await asked()).toEqual(['words-1', 'words-6'])
   await place(
     lineOf(page, 'By the third winter'),
     'The text around these words may have changed since this tip. Read more'
-  )
-  await place(
-    lineOf(page, FARE, 1),
-    'These words stand in more than one place in the article now. Read more'
   )
   const gone = await place(
     lineOf(page, 'She wrote the debts'),
@@ -148,8 +196,8 @@ test('an open line says where its words are now, and asks for no other line', as
   expect(await asked()).toEqual([
     'words-1',
     'words-2',
-    'words-6',
     'words-4',
+    'words-6',
     'words-8',
     'words-9',
   ])
@@ -188,8 +236,8 @@ test('a tip that arrives moves nothing under the writer’s finger', async ({
     (window as unknown as { arriveWords: () => void }).arriveWords()
   )
   const sea = lineOf(page, 'كتبت لك')
-  await expect(sea).toContainText('From 2 tips')
-  await expect(sea).toContainText('On its way')
+  await expect(sea).toContainText('2 tips')
+  await expect(sea).toContainText('Paid to you, on its way')
   expect((await target.boundingBox())!.y).toBe(before.y)
   expect((await drawn(sheetOf(page))).map(([words]) => words)).toEqual(order)
 })
@@ -199,17 +247,17 @@ test('while older tips are not read, each line says of how many it is, and they 
 }) => {
   await open(page, '&tipped-page=4')
   const sheet = sheetOf(page)
-  await expect(lineOf(page, FARE)).toContainText('From 2 of your newest 4 tips')
+  await expect(lineOf(page, FARE)).toContainText('2 of your newest 4 tips')
   const older = sheet.getByRole('button', { name: 'Show older tips' })
   await older.focus()
   await page.keyboard.press('Enter')
-  await expect(lineOf(page, FARE)).toContainText('From 3 of your newest 8 tips')
+  await expect(lineOf(page, FARE)).toContainText('3 of your newest 8 tips')
   await expect(older).toBeFocused()
   await page.keyboard.press('Enter')
   const end = sheet.getByText('That is all of them.')
   await expect(end).toBeFocused()
   await expect(older).toHaveCount(0)
-  await expect(lineOf(page, FARE)).toContainText('From 3 tips')
+  await expect(lineOf(page, FARE)).toContainText('3 tips')
   await expect(sheet).not.toContainText('of your newest')
 })
 
@@ -266,25 +314,32 @@ test('at 320 px and 200% text nothing is cut and every control has room', async 
     const body = sheet.querySelector('.qt-modal__body')!
     const { left, right } = body.getBoundingClientRect()
     if (body.scrollWidth > body.clientWidth) found.push('scrolls sideways')
-    for (const el of body.querySelectorAll('dt, dd, dd > *, p, button, a')) {
+    for (const el of body.querySelectorAll(
+      'dt, dd, dd > *, p, p > *, button, a'
+    )) {
       const box = el.getBoundingClientRect()
       if (!box.width || el.closest('.qt-visually-hidden, [hidden]')) continue
       if (box.left < left - 1 || box.right > right + 1)
         found.push(`outside: ${name(el)}`)
       if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth)
         found.push(`cut: ${name(el)}`)
+      // The whole row of a tip opens its receipt.
+      const target = (
+        el.matches('.qt-activity__link') ? el.closest('.qt-activity')! : el
+      ).getBoundingClientRect()
       if (
         el.matches('button, a') &&
         !el.closest('p') &&
-        (box.height < 44 || box.width < 44)
+        (target.height < 44 || target.width < 44)
       )
-        found.push(`small: ${name(el)} ${box.width}x${box.height}`)
+        found.push(`small: ${name(el)} ${target.width}x${target.height}`)
     }
     // No figure lies over another.
-    const figures = [...body.querySelectorAll('dd > *, dt')].map((el) => ({
-      el,
-      box: el.getBoundingClientRect(),
-    }))
+    const figures = [
+      ...body.querySelectorAll(
+        'dd > *, dt, .qt-words__count, .qt-words__came > *'
+      ),
+    ].map((el) => ({ el, box: el.getBoundingClientRect() }))
     for (const [i, a] of figures.entries())
       for (const b of figures.slice(i + 1))
         if (

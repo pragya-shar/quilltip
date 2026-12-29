@@ -260,6 +260,7 @@ const wordsNowOf = (receiptId: string): WordsPlaceView => {
       startOffset,
       endOffset: startOffset + entry.passage.length,
     })}`,
+    after: null,
   }
 }
 

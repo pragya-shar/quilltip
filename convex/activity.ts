@@ -16,6 +16,7 @@ import { v, type Infer } from 'convex/values'
 import type { Doc } from './_generated/dataModel'
 import { query, type QueryCtx } from './_generated/server'
 import { textVersion, wordsAnchor } from '../lib/passages/textVersion'
+import { wordsBefore } from '../lib/passages/wordsBefore'
 import { wordsNow as placeOf } from '../lib/passages/wordsNow'
 import { roundCents, tabShareCents } from './lib/authorEarnings'
 import { walletTipsEnabled } from './lib/chain/tipPrepare'
@@ -660,8 +661,13 @@ export const tippedWords = query({
 
 /** Where the words of one tip stand in the article now. */
 const wordsNowValidator = v.union(
-  /** `href` opens the article at the words. */
-  v.object({ at: v.literal('here'), href: v.string() }),
+  /** `href` opens the article at the words. `after`: the few words before
+   * them, to tell the place from another with the same words. */
+  v.object({
+    at: v.literal('here'),
+    href: v.string(),
+    after: v.union(v.string(), v.null()),
+  }),
   /** `href` opens the article at its top. `whole`: the tip was on the whole
    * article. `unknown`: the text is too large to look for words in. */
   v.object({
@@ -738,6 +744,7 @@ export const wordsNow = query({
     return {
       at: 'here',
       href: `${href}#${wordsAnchor({ version, startOffset, endOffset })}`,
+      after: wordsBefore(text.canonical, startOffset),
     }
   },
 })

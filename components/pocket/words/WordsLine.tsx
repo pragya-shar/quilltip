@@ -5,12 +5,16 @@ import { Icon } from '@/system/components/Icon'
 import { ExpandIcon } from '@/system/icons'
 import type { WordsLine as Line } from '@/lib/pocket/tippedWords'
 import { WordsFigures } from './WordsFigures'
+import { WordsGist } from './WordsGist'
+import { WordsPlace } from './WordsPlace'
 import { WordsTips } from './WordsTips'
+import { WordsWhere } from './WordsWhere'
 
 /**
- * One line of tipped words and what it earned. Pressing the words opens their
- * tips under them and shows the words whole. What an open line needs from the
- * server is read when it opens, and let go when it closes.
+ * One line of tipped words, how many tips it has, and in short what they came
+ * to. Pressing the words shows them whole, every figure and every tip. What
+ * an open line needs from the server is read when it opens, and let go when
+ * it closes.
  */
 export function WordsLine({
   line,
@@ -22,6 +26,8 @@ export function WordsLine({
   level: 3 | 4
 }) {
   const [open, setOpen] = useState(false)
+  // The newest tip when the line came: a later one asks nothing again.
+  const [first] = useState(line.tips[0]!.id)
   const id = useId()
   const Title = `h${level}` as const
   return (
@@ -44,18 +50,21 @@ export function WordsLine({
           <Icon icon={ExpandIcon} size={20} />
         </button>
       </Title>
-      {line.again ? (
-        <p className="qt-words__from">
-          Listed apart from the same words in another place or an earlier text.
-        </p>
-      ) : null}
-      <WordsFigures
+      {line.again ? <WordsWhere receiptId={first} /> : null}
+      <WordsGist
         figures={line.figures}
         tips={line.tips.length}
         newest={newest}
+        open={open}
       />
       <div id={id} className="qt-words__open" hidden={!open}>
-        {open ? <WordsTips tips={line.tips} /> : null}
+        {open ? (
+          <>
+            <WordsFigures figures={line.figures} />
+            <WordsPlace receiptId={first} said={line.again} />
+            <WordsTips tips={line.tips} />
+          </>
+        ) : null}
       </div>
     </li>
   )

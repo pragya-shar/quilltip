@@ -5,19 +5,8 @@ import { Button } from '@/system/components/Button'
 import { Skeleton } from '@/system/components/Skeleton'
 import { TextLink } from '@/system/components/TextLink'
 import { sheetStack } from '@/shell/sheetStack'
-import { useLiveWordsPlace } from '@/lib/pocket/liveTippedWords'
-import { usePocketSource } from '@/lib/pocket/source'
 import { goToWords, onThisPage } from './goToWords'
-
-/** Why no place is named, in what is known for certain. */
-const NO_PLACE = {
-  twice: 'These words stand in more than one place in the article now.',
-  changed: 'The text around these words may have changed since this tip.',
-  gone: 'These words are not in the article now.',
-  unknown: 'Quilltip cannot look for these words in this article.',
-  whole: null,
-  unpublished: 'This article is not published now.',
-} as const
+import { NO_PLACE, usePlace } from './usePlace'
 
 /**
  * The way from the tipped words to the same words in the article. When they
@@ -25,9 +14,14 @@ const NO_PLACE = {
  * at its top: it never points at words that may not be the ones. Read for the
  * one line that is open, because it reads the article.
  */
-export function WordsPlace({ receiptId }: { receiptId: string }) {
-  const source = usePocketSource()
-  const usePlace = source.useWordsPlace ?? useLiveWordsPlace
+export function WordsPlace({
+  receiptId,
+  said,
+}: {
+  receiptId: string
+  /** The line says itself why no place is known (./WordsWhere.tsx). */
+  said: boolean
+}) {
   const place = usePlace(receiptId)
   if (place === undefined)
     return (
@@ -58,7 +52,7 @@ export function WordsPlace({ receiptId }: { receiptId: string }) {
         <Button href={place.href}>Show these words in the article</Button>
       </div>
     )
-  const why = NO_PLACE[place.at]
+  const why = said ? null : NO_PLACE[place.at]
   const href =
     place.at === 'unpublished' || onThisPage(place.href) ? null : place.href
   if (!why && !href) return null

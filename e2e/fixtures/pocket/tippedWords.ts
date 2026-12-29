@@ -11,6 +11,8 @@ import type {
 //   ?tipped=  many (default: every state, three articles), one, none,
 //             dropped (none of the newest page can be listed), loading
 //   ?tipped-page=  the page size (default 25)
+//   ?tipped-place=twice  the older of two lines with the same words was
+//             tipped before an edit
 // `arriveWords()`: a tip arrives on the line that was tipped first.
 // `thanksHeld`, `wordsAsked`: what was read, by receipt id.
 
@@ -133,11 +135,22 @@ const TIPS: Tip[] = [
 
 /** What `wordsNow` answers for the newest tip of each line. */
 const PLACES: Record<string, WordsPlaceView> = {
-  'words-1': { at: 'here', href: '/article#w-1abc-420-452' },
+  'words-1': {
+    at: 'here',
+    href: '/article#w-1abc-420-452',
+    after: '…and the ramp came down on the stones.',
+  },
   'words-2': { at: 'changed', href: '/article' },
   'words-4': { at: 'gone', href: '/elsewhere' },
-  'words-6': { at: 'twice', href: '/article' },
-  'words-7': { at: 'here', href: '/article#w-1abc-0-36' },
+  'words-6':
+    params.get('tipped-place') === 'twice'
+      ? { at: 'twice', href: '/article' }
+      : {
+          at: 'here',
+          href: '/article#w-1abc-1310-1342',
+          after: '…the night they brought my father home.',
+        },
+  'words-7': { at: 'here', href: '/article#w-1abc-0-36', after: null },
   'words-8': { at: 'whole', href: '/elsewhere' },
   'words-9': { at: 'unpublished' },
 }

@@ -70,7 +70,7 @@ export default function TippedWordsBody({
     <div className="qt-pocket__sheet">
       <p className="qt-pocket__plain">
         {entries.length
-          ? 'Your share of each tip, by the words it was for. Only you see this.'
+          ? 'Your share of each tip, in test money, by the words it was for. Only you see this.'
           : more
             ? 'None of your newest tips can be listed here.'
             : 'No tips are listed here yet.'}
