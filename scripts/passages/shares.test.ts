@@ -496,8 +496,17 @@ describe('create', () => {
     const { t, ids, reader } = await setup()
     const { code } = await shareTide(t, ids.article)
     const before = await snapshot(t)
+    vi.advanceTimersByTime(1000)
     expect(await shareTide(reader, ids.article)).toEqual({ code })
     expect(await snapshot(t)).toEqual(before)
+    // Nor after an edit elsewhere: a line that occurs once is found by its
+    // words, whatever the version.
+    await edit(t, ids.article, doc(`A new first line. ${SHARED}`))
+    const edited = await snapshot(t)
+    vi.advanceTimersByTime(1000)
+    const start = 'A new first line. '.length
+    expect(await shareAt(reader, ids.article, start)).toEqual({ code })
+    expect(await snapshot(t)).toEqual(edited)
   })
 
   test('signed-out and signed-in sharing never spend each other’s budget', async () => {
@@ -732,6 +741,79 @@ describe('resolve', () => {
       status: 'exact',
       passage: { sentenceStart: 0, sentenceEnd: 0 },
     })
+  })
+
+  test('a repeated line, shared again after an edit, gets a link of its own; the old link stays at the article', async () => {
+    const twice = (end: string) =>
+      doc(`${SHARED} One more line.`, `${SHARED} ${end}`)
+    const { t, ids, reader, author } = await setup(twice('The end.'))
+    const second = sentencesOf(canonicalText(twice('The end.')))[2]!.start
+    const { code: old } = await shareAt(reader, ids.article, second)
+    const oldRow = await shareRow(t, old)
+    // At one version it is one link for everybody.
+    expect(await shareAt(author, ids.article, second)).toEqual({ code: old })
+    await edit(t, ids.article, twice('The last word.'))
+    const onlyArticle = { status: 'changed', passage: null }
+    expect(await t.query(api.shares.resolve, { code: old })).toMatchObject(
+      onlyArticle
+    )
+
+    const { code } = await shareAt(author, ids.article, second)
+    expect(code).not.toBe(old)
+    expect(await t.query(api.shares.resolve, { code })).toMatchObject({
+      status: 'exact',
+      passage: { sentenceStart: 2, sentenceEnd: 2, text: SHARED },
+    })
+    expect(await t.query(api.shares.resolve, { code: old })).toMatchObject(
+      onlyArticle
+    )
+    expect(await shareRow(t, old)).toEqual(oldRow)
+    // The code is the line's at this version, not the next one that is free.
+    const row = (await shareRow(t, code))!
+    expect(row.passageId).toBe(oldRow!.passageId)
+    expect(code).toBe(
+      await canonicalCode(
+        SECRET,
+        ids.article,
+        `${row.passageId}@${row.contentVersion}`,
+        0
+      )
+    )
+    // Everybody gets the new one, signed in or not, with no write.
+    const after = await snapshot(t)
+    vi.advanceTimersByTime(1000)
+    expect(await shareAt(reader, ids.article, second)).toEqual({ code })
+    expect(await shareAt(t, ids.article, second)).toEqual({ code })
+    expect(await snapshot(t)).toEqual(after)
+  })
+
+  test('a link of a repeated line never opens another copy that took its place', async () => {
+    const before = doc('Wait. The train is late.', 'Wait. The letter is here.')
+    const { t, ids, reader, author } = await setup(before)
+    const at = (content: unknown, sentence: number) =>
+      sentencesOf(canonicalText(content))[sentence]!.start
+    // The copy about the letter, the third sentence.
+    const { code: letter } = await shareAt(reader, ids.article, at(before, 2))
+    // Two opening sentences: the copy about the train is now the third.
+    const after = doc(
+      'Morning. It rains. Wait. The train is late.',
+      'Wait. The letter is here.'
+    )
+    await edit(t, ids.article, after)
+    const { code: train } = await shareAt(author, ids.article, at(after, 2))
+    expect(train).not.toBe(letter)
+    expect(await t.query(api.shares.resolve, { code: train })).toMatchObject({
+      status: 'exact',
+      passage: { sentenceStart: 2, sentenceEnd: 2, text: 'Wait.' },
+    })
+    expect(await t.query(api.shares.resolve, { code: letter })).toMatchObject({
+      status: 'changed',
+      passage: null,
+    })
+    // The same place, so the same passage id: only the version tells them apart.
+    const rows = [await shareRow(t, letter), await shareRow(t, train)]
+    expect(rows[0]!.passageId).toBe(rows[1]!.passageId)
+    expect(rows[0]!.contentVersion).not.toBe(rows[1]!.contentVersion)
   })
 
   test('unknown, malformed, unpublished and deleted all answer the same null; a removed line its article', async () => {

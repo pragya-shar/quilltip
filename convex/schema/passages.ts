@@ -11,7 +11,8 @@ export const passagesTables = {
     code: v.string(),
     /**
      * `canonical`: one row per line for everybody, its code keyed from the
-     * article and the passage with a server secret (`canonicalCode`).
+     * article and the passage with a server secret (`canonicalCode`). A line
+     * that occurs more than once has one row per version of the text.
      * `personal`: made by a signed-in person before 29 December 2026; a
      * random code per sharer. None is made any more; the links still work.
      */

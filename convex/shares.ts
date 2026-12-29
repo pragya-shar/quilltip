@@ -10,8 +10,11 @@
  *   keyed with a server secret, so any number of people sharing one line make
  *   one row and nobody can compute which lines were shared. The row does not
  *   say who shared, and two links to one line never show that one person made
- *   both. Signed out, a share is one sentence. Signed-out and signed-in
- *   sharing have separate budgets, spent on a new row only.
+ *   both. A line that occurs more than once gets a link per version of the
+ *   text (`contentVersion`): it is found by its place, and after an edit the
+ *   same place can hold another copy. Signed out, a share is one sentence.
+ *   Signed-out and signed-in sharing have separate budgets, spent on a new
+ *   row only.
  * - Before 29 December 2026 a signed-in share got a personal code per sharer.
  *   Those rows (`kind: 'personal'`, with `createdBy`) stay and resolve as
  *   before; no new one is made.
@@ -259,12 +262,14 @@ export function shareableOrWhy(
 
 /**
  * Generation `n` of a line's canonical code: HMAC-SHA-256 keyed with the
- * deployment's secret over the scheme, article id, passage id and generation.
+ * deployment's secret over the scheme, article id, line and generation. The
+ * line is its passage id, and with it the version of the text when the line
+ * occurs more than once.
  */
 export async function canonicalCode(
   secret: string,
   articleId: string,
-  passageId: string,
+  line: string,
   generation: number
 ): Promise<string> {
   const encoder = new TextEncoder()
@@ -279,7 +284,7 @@ export async function canonicalCode(
     'HMAC',
     key,
     encoder.encode(
-      `${CANONICAL_CODE_SCHEME}\n${articleId}\n${passageId}\n${generation}`
+      `${CANONICAL_CODE_SCHEME}\n${articleId}\n${line}\n${generation}`
     ) as BufferSource
   )
   return codeFromBytes(new Uint8Array(mac))
@@ -455,7 +460,7 @@ export const create = mutation({
     if (quote.length > MAX_SHARE_QUOTE) {
       throw new ConvexError({ code: 'PASSAGE_TOO_LONG', max: MAX_SHARE_QUOTE })
     }
-    const { passageId } = await identifyRange(
+    const { passageId, ambiguous } = await identifyRange(
       String(article._id),
       canonical,
       sentences,
@@ -477,6 +482,9 @@ export const create = mutation({
     // One canonical row per line, for everybody; an existing one costs no
     // write and no limit. Personal rows from before are passed over, so a
     // person who holds an old personal link gets the common one from now on.
+    // A line that occurs more than once has a row per version of the text: its
+    // id names a place, and after an edit that place can hold another copy. An
+    // older row is never moved, so its link cannot open the wrong one.
     const existing = await ctx.db
       .query('shares')
       .withIndex('by_article_passage_sharer', (q) =>
@@ -485,7 +493,13 @@ export const create = mutation({
           .eq('passageId', passageId)
           .eq('createdBy', undefined)
       )
-      .filter((q) => q.eq(q.field('kind'), 'canonical'))
+      .order('desc')
+      .filter((q) =>
+        q.and(
+          q.eq(q.field('kind'), 'canonical'),
+          !ambiguous || q.eq(q.field('contentVersion'), row.contentVersion)
+        )
+      )
       .first()
     if (existing) return { code: existing.code }
     const secret = shareCodeSecret()
@@ -524,12 +538,13 @@ export const create = mutation({
           ],
       now
     )
+    const line = ambiguous ? `${passageId}@${row.contentVersion}` : passageId
     let code: string | null = null
     for (let n = 0; n < CANONICAL_GENERATIONS && code === null; n++) {
       const candidate = await canonicalCode(
         secret,
         String(article._id),
-        passageId,
+        line,
         n
       )
       // A generation held by a cleared row, or by another line, is skipped.
