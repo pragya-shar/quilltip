@@ -416,7 +416,7 @@ test('a new photo shows once it is stored; a failed upload says so and keeps the
   await open(page)
   await page.evaluate(() => window.__you.latency(800))
   await openProfile(page)
-  const choose = async () => {
+  const choose = async (buffer = PNG) => {
     const chooser = page.waitForEvent('filechooser')
     await tap(
       page,
@@ -426,7 +426,7 @@ test('a new photo shows once it is stored; a failed upload says so and keeps the
     )
     await (
       await chooser
-    ).setFiles({ name: 'me.png', mimeType: 'image/png', buffer: PNG })
+    ).setFiles({ name: 'me.png', mimeType: 'image/png', buffer })
   }
   await choose()
   // While it uploads: the button is busy and nothing from this device shows.
@@ -454,6 +454,15 @@ test('a new photo shows once it is stored; a failed upload says so and keeps the
     'src',
     '/images/quilltip-logo.png'
   )
+
+  // A file the browser cannot open: it says so, and sends nothing.
+  await choose(Buffer.from('not a picture'))
+  await expect(
+    page.getByText(
+      'Your photo was not saved. This picture can’t be used. The file may be damaged. Choose another one.'
+    )
+  ).toBeVisible({ timeout: 5000 })
+  expect(await writes(page, 'uploads:updateUserAvatar')).toHaveLength(1)
 })
 
 test('sign out uses the shell’s sign-out and lands on Today', async ({

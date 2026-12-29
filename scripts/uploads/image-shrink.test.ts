@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AVATAR_UPLOAD,
   FLATTEN_COLOR,
+  UnreadableImageError,
   UnusableImageError,
   browserCodec,
   fitWithin,
@@ -63,7 +64,7 @@ const blob = (type: string, bytes: number) =>
 
 const unreadable: ImageCodec = {
   decode: async () => {
-    throw new Error('Could not read image.')
+    throw new UnreadableImageError()
   },
   encode: async () => null,
 }
@@ -175,6 +176,26 @@ describe('a profile photo', () => {
     })
     expect(out.type).toBe('image/jpeg')
     expect(out.name).toBe('me.jpg')
+  })
+
+  it('only a file that cannot be read is called so, not a slow browser or one with no JPEG', async () => {
+    const photo = file('me.png', 'image/png', 900_000)
+    const refusal = (codec: ImageCodec) =>
+      profilePhotoFile(photo, { codec }).then(
+        () => null,
+        (error: unknown) => error
+      )
+    expect(await refusal(unreadable)).toBeInstanceOf(UnreadableImageError)
+    const slow: ImageCodec = {
+      ...unreadable,
+      decode: () => Promise.reject(new Error('timed out')),
+    }
+    const noJpeg = codec(400, 400, () => blob('image/png', 5_000)).fake
+    for (const healthy of [slow, noJpeg]) {
+      const error = await refusal(healthy)
+      expect(error).toBeInstanceOf(UnusableImageError)
+      expect(error).not.toBeInstanceOf(UnreadableImageError)
+    }
   })
 
   it('a GIF that cannot be read or encoded is refused, never uploaded as it is', async () => {
@@ -291,7 +312,7 @@ describe('other uploads (article images)', () => {
   it('a picture that cannot be read rejects, and is not uploaded', async () => {
     await expect(
       shrinkImage(file('x.png', 'image/png', 10), BODY, { codec: unreadable })
-    ).rejects.toThrow('Could not read image.')
+    ).rejects.toThrow(UnreadableImageError)
   })
 
   it('a WebP the browser cannot encode stays the original WebP', async () => {

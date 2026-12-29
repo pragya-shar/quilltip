@@ -11,6 +11,7 @@ import { internal } from '../../convex/_generated/api'
 import schema from '../../convex/schema'
 import { UPLOAD_PATH } from '../../lib/security/uploadDestination'
 import { withoutDetails } from '../../lib/security/pictureDetails'
+import { PICTURE_REFUSED } from '../../lib/security/pictureRefusal'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -118,10 +119,14 @@ async function route() {
     .mutation(internal.uploadTickets.create, {
       tokenHash: Buffer.from(digest).toString('hex'),
     })
-  const send = (file: Buffer, type: string) =>
+  const send = (file: Buffer, type: string, length = file.length) =>
     t.fetch(UPLOAD_PATH, {
       method: 'POST',
-      headers: { 'X-Upload-Token': token, 'Content-Type': type },
+      headers: {
+        'X-Upload-Token': token,
+        'Content-Type': type,
+        'Content-Length': `${length}`,
+      },
       body: new Uint8Array(file),
     })
   const stored = async () => {
@@ -157,7 +162,20 @@ for (const [type, make] of [
 test('a file whose blocks cannot be followed is refused, and nothing of it is stored', async () => {
   const file = await photo('png')
   const { send, stored } = await route()
-  expect((await send(file.subarray(0, 60), 'image/png')).status).toBe(400)
+  const answer = await send(file.subarray(0, 60), 'image/png')
+  expect(answer.status).toBe(400)
+  // The page asks for another picture: it reads the code and no text.
+  expect(await answer.json()).toEqual({ code: PICTURE_REFUSED })
+  expect(answer.headers.get('Access-Control-Allow-Origin')).toBe('*')
+  expect(await stored()).toBeNull()
+})
+
+test('a whole picture that did not arrive whole is not called a bad picture', async () => {
+  const file = await photo('png')
+  const { send, stored } = await route()
+  const answer = await send(file.subarray(0, 60), 'image/png', file.length)
+  expect(answer.status).toBe(400)
+  expect(await answer.text()).not.toContain(PICTURE_REFUSED)
   expect(await stored()).toBeNull()
 })
 
@@ -251,6 +269,17 @@ test('a JPEG that was cut off stays as it was, with no end of its own', async ()
   const file = await halves().jpeg().toBuffer()
   const cut = file.subarray(0, -6)
   expect(clean(cut, 'image/jpeg')!.equals(cut)).toBe(true)
+})
+
+test('a JPEG cut off in a table between two scans is drawn as before', async () => {
+  const file = await halves().jpeg({ progressive: true }).toBuffer()
+  const scan = file.indexOf(Buffer.from([0xff, 0xda]))
+  const table = file.indexOf(Buffer.from([0xff, 0xc4]), scan)
+  expect(table).toBeGreaterThan(scan)
+  for (const more of [1, 2, 3, 4, 12]) {
+    const cut = file.subarray(0, table + more)
+    expect(clean(cut, 'image/jpeg')!.equals(cut), `${more}`).toBe(true)
+  }
 })
 
 test('a file with no picture in it is refused', async () => {

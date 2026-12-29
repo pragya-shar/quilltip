@@ -128,13 +128,19 @@ function jpeg(bytes: Bytes): Bytes[] | null {
     while (bytes[at] === 0xff) at++
     const kind = bytes[at++]
     if (kind === 0xd9) ended = true
+    if (kind === undefined) kept.push(new Uint8Array([0xff]))
     if (kind === undefined || ended) break
     // Stuffing, a restart or a second start: no block follows.
     if (kind <= 0x01 || (kind >= 0xd0 && kind <= 0xd8)) continue
-    if (at + 2 > bytes.length) break
-    const length = viewOf(bytes).getUint16(at)
+    const length = at + 2 > bytes.length ? 2 : viewOf(bytes).getUint16(at)
     if (length < 2) return null
     const end = at + length
+    // Cut off inside a table between two scans: browsers draw what came before
+    // it, and draw it differently without this start of a table.
+    if (end > bytes.length) {
+      if (drawsJpeg(kind)) kept.push(cut(bytes, at - 2, bytes.length))
+      break
+    }
     const body = cut(bytes, at + 2, end)
     const whole = () => {
       kept.push(new Uint8Array([0xff, kind]), cut(bytes, at, end))
