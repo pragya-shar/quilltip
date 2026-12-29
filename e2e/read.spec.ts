@@ -3709,6 +3709,57 @@ test('a returning reader who scrolls before the lines load stays where they are,
   expect((await savedPlace(page))!.read).toBeLessThan(old.read)
 })
 
+/** Whether these words of the text are on the screen, whole. */
+const wordsInView = (page: Page, words: string) =>
+  page.evaluate((needle) => {
+    const body = document.getElementById('read-body')!
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.textContent!.indexOf(needle)
+      if (at < 0) continue
+      const range = document.createRange()
+      range.setStart(node, at)
+      range.setEnd(node, at + needle.length)
+      const { top, bottom } = range.getBoundingClientRect()
+      return top >= 0 && bottom <= innerHeight
+    }
+    throw new Error(`"${needle}" is not in the text`)
+  }, words)
+
+test('an address that names words opens at them for a reader with a place, and the place stays kept', async ({
+  page,
+}) => {
+  await open(page)
+  await linesLoaded(page)
+  await page.evaluate(() => dispatchEvent(new WheelEvent('wheel')))
+  await pointAt(page, 'Read about the ledger tradition')
+  await placeHeld(page)
+  const old = (await savedPlace(page))!
+  // As a browser's own "Copy link to highlight" makes it: the page is not told
+  // of this part of its address. The text is there before the page's code, as
+  // the server sends it, and the browser goes to the words.
+  await open(
+    page,
+    `&hold-lines&words=1#:~:text=${encodeURIComponent(LINES.quote)}`
+  )
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(AT_TOP_PX)
+  await scrollQuiet(page)
+  const at = await page.evaluate(() => window.scrollY)
+  expect(await wordsInView(page, LINES.quote)).toBe(true)
+  await page.evaluate(() => window.mountReadFixtureLines!())
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.scrollY)).toBe(at)
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(0)
+  expect(await savedPlace(page)).toEqual(old)
+  // With no words in the address, the reader goes back to the place.
+  await open(page)
+  await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
+  expect(await wordsInView(page, LINES.quote)).toBe(false)
+})
+
 test('a returning reader who only nudges the page before the lines load still goes to their place', async ({
   page,
 }) => {
