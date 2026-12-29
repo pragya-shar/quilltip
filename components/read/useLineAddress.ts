@@ -5,23 +5,23 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
 import { addressOnThisSite, isShareCode, sharePath } from '@/lib/share/landing'
-import { SHARE_CODE_WAIT_MS, type ShareLineProps } from './shareLine'
+import { SHARE_CODE_WAIT_MS, wordsHref, type ShareLineProps } from './shareLine'
 
 /**
  * A line's own address, made on the reader's first Share or Copy link
  * press (opening the sheet makes no share row), once per opening. A failure
  * (offline, an article too long to share, a rate limit) or a wait past
- * `SHARE_CODE_WAIT_MS` gives the article's own link with the line's anchor;
- * nothing is said about it, and nothing is counted. When the server says that
- * another sentence stands at the line's place now (`changed`), it gives the
- * article's own link alone: the anchor names a place too. Only an address on this
- * site is ever shared or copied: when the fallback would leave it too, the
- * answer is null and the sheet says so.
+ * `SHARE_CODE_WAIT_MS` gives the article's own link with the line's words,
+ * never its place on this page, which may be older than the article; nothing
+ * is said about it, and nothing is counted. When the server says that another
+ * sentence stands at the line's place now (`changed`), it gives the article's
+ * own link alone. Only an address on this site is ever shared or copied: when
+ * the fallback would leave it too, the answer is null and the sheet says so.
  */
 export function useLineAddress(
   props: Pick<
     ShareLineProps,
-    'articleId' | 'contentVersion' | 'passage' | 'fallbackHref'
+    'articleId' | 'contentVersion' | 'passage' | 'articleHref'
   > | null
 ) {
   const create = useMutation(api.shares.create)
@@ -38,10 +38,10 @@ export function useLineAddress(
   }, [])
   const make = () => {
     if (!props) return Promise.resolve(null)
-    const { passage, fallbackHref } = props
+    const { passage, articleHref } = props
     made.current ??= new Promise<{ path: string; stale?: true }>((resolve) => {
       // The first answer wins: the code, or the fallback after the wait.
-      const fallback = { path: fallbackHref }
+      const fallback = { path: wordsHref(articleHref, passage.text) }
       const timer = setTimeout(() => resolve(fallback), SHARE_CODE_WAIT_MS)
       const answer = (made: { path: string; stale?: true }) => {
         clearTimeout(timer)
@@ -61,7 +61,7 @@ export function useLineAddress(
         (error: { data?: { code?: unknown } } | null) =>
           answer(
             error?.data?.code === 'LINE_CHANGED'
-              ? { path: fallbackHref.split('#')[0]!, stale: true }
+              ? { path: articleHref, stale: true }
               : fallback
           )
       )
@@ -69,7 +69,7 @@ export function useLineAddress(
       const origin = window.location.origin
       const answer =
         addressOnThisSite(path, origin) ??
-        addressOnThisSite(fallbackHref, origin)
+        addressOnThisSite(articleHref, origin)
       if (mounted.current) {
         if (answer) setAddress(answer)
         else setFailed(true)

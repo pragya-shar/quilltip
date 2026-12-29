@@ -35,9 +35,7 @@ export function ShareLineButton({
           writerName: writtenBy(article),
           credit: article.credit,
           articleTitle: article.title,
-          fallbackHref: line.anchor
-            ? `${article.href}#${line.anchor}`
-            : article.href,
+          articleHref: article.href,
         }
         sheetStack.open(SHARE_SHEET, props)
       }}

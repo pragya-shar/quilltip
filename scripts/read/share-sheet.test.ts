@@ -32,6 +32,7 @@ const {
   SHARE_LINE_NO_LINK,
   SHARE_LINE_AGAIN,
   SHARE_LINE_CHANGED,
+  wordsHref,
 } = await import('@/components/read/shareLine')
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -47,7 +48,7 @@ const props = {
   },
   writerName: 'Tomás Reyes',
   articleTitle: 'The ledger',
-  fallbackHref: '/tomas/the-ledger#s-3-1',
+  articleHref: '/tomas/the-ledger',
 }
 let root: Root
 let host: HTMLDivElement
@@ -95,7 +96,32 @@ const settle = async () => {
 }
 
 const pathOf = (code: string) => `${location.origin}/p/${code}`
-const fallback = () => `${location.origin}/tomas/the-ledger#s-3-1`
+const fallback = () =>
+  `${location.origin}/tomas/the-ledger#:~:text=She%20wrote%20down%20every%20coin%20she%20ever%20gave%20away.`
+
+describe('the words as a place', () => {
+  const at = (words: string) => wordsHref('/tomas/the-ledger', words)
+
+  it('keeps every character of the words, and no mark of its own', () => {
+    for (const words of [
+      'A well-known, half-read line & more.',
+      'What did she say? “Nothing #1,” he wrote: 50% of it.',
+      'Zażółć gęślą jaźń.',
+    ]) {
+      const [page, fragment] = at(words).split('#:~:text=')
+      expect(page).toBe('/tomas/the-ledger')
+      expect(fragment).not.toMatch(/[-,&#]/)
+      expect(decodeURIComponent(fragment!)).toBe(words)
+    }
+    expect(at(' two\n lines ')).toBe('/tomas/the-ledger#:~:text=two%20lines')
+  })
+
+  it('is the article alone for words no link can hold', () => {
+    expect(at('a'.repeat(900))).toContain('#:~:text=')
+    for (const words of ['a'.repeat(901), '', ' ', 'half a \ud83d'])
+      expect(at(words), words.slice(0, 9)).toBe('/tomas/the-ledger')
+  })
+})
 
 describe('the Share sheet of a line', () => {
   it('makes nothing as it opens, and takes presses at once', () => {
@@ -144,7 +170,7 @@ describe('the Share sheet of a line', () => {
     expect(created).toHaveLength(1)
   })
 
-  it('shares the article link with the line’s anchor when no code comes', async () => {
+  it('shares the article link with the line’s words when no code comes', async () => {
     open()
     act(() => button('Share').click())
     created[0]!.reject(new Error('offline'))
@@ -272,7 +298,7 @@ describe('the Share sheet of a line', () => {
   })
 
   it('never shares an address off the site, and says why', async () => {
-    for (const fallbackHref of [
+    for (const articleHref of [
       '//evil.example/x',
       '/\\evil.example/x',
       'javascript:alert(1)',
@@ -281,7 +307,7 @@ describe('the Share sheet of a line', () => {
       act(() =>
         root.render(
           createElement(ShareLine, {
-            props: { ...props, fallbackHref },
+            props: { ...props, articleHref },
             close: () => {},
           })
         )
@@ -290,7 +316,7 @@ describe('the Share sheet of a line', () => {
       created.at(-1)!.reject(new Error('offline'))
       await settle()
       await settle()
-      expect(shared, fallbackHref).toEqual([])
+      expect(shared, articleHref).toEqual([])
       expect(host.textContent).toContain(SHARE_LINE_NO_LINK)
       expect(host.querySelector('[role="status"]')!.textContent).toBe(
         SHARE_LINE_NO_LINK

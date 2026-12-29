@@ -2267,6 +2267,24 @@ test('once another sentence stands at the line’s place, Share gives the articl
   expect((await receiptShareCalls(page)).at(-1)!.url).toBe(article)
 })
 
+test('a line shared with no answer carries its words as its place', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, {})
+  await page.route('**/api/mutations?*', (route) =>
+    route.request().method() === 'POST' ? route.abort() : route.continue()
+  )
+  const card = await tippedLine(page)
+  await press(page, shareLine(card))
+  const calls = async () =>
+    (await receiptShareCalls(page)).map(({ url }) => url)
+  await expect.poll(calls).toHaveLength(1)
+  const [url] = await calls()
+  const [article, words] = url!.split('#:~:text=')
+  expect(article).toBe(new URL(ARTICLE_PATH, page.url()).href)
+  expect(decodeURIComponent(words!)).toBe(LINES.gate)
+})
+
 test("the receipt's Share copies the address where there is no system share", async ({
   page,
 }) => {
