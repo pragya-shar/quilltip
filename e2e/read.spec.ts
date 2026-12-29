@@ -2259,7 +2259,7 @@ test('once another sentence stands at the line’s place, Share gives the articl
   await press(page, sheet.getByRole('button', { name: 'Share', exact: true }))
   const said =
     'The article has changed since you opened it. The link opens the article.'
-  await expect(sheet.getByRole('status')).toHaveText(said)
+  await expect(sheet.locator('.qt-share').getByRole('status')).toHaveText(said)
   await expect(sheet.locator('p', { hasText: said })).toBeVisible()
   await expect(
     sheet.getByText('The link opens the article at this line.')
