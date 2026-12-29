@@ -26,12 +26,13 @@ const whole = (text: string, at: number): boolean =>
  * half a character the page stays where it opened, with nothing marked.
  * Nothing is chosen, so the tip bar does not change. `from`: the scroll the
  * page was at when a link inside it asked for them; none for the address the
- * page opened with. A reader who has read on since is not moved.
+ * page opened with. A reader who has read on since is not moved. Answers
+ * whether the words are in this text; false for an address that names none.
  */
-export function landOnWords(root: HTMLElement, from?: number) {
+export function landOnWords(root: HTMLElement, from?: number): boolean {
   drop?.()
   const place = parseWordsAnchor(location.hash)
-  if (!place || !root.isConnected) return
+  if (!place || !root.isConnected) return false
   const { startOffset, endOffset } = place
   const text = textNodes(root)
     .map((node) => node.data)
@@ -42,7 +43,7 @@ export function landOnWords(root: HTMLElement, from?: number) {
     !whole(text, startOffset) ||
     !whole(text, endOffset)
   )
-    return
+    return false
   const words = () => rangeAt(root, startOffset, endOffset)
   const stay = readerReadOn(root, from)
   markLanded()
@@ -62,6 +63,7 @@ export function landOnWords(root: HTMLElement, from?: number) {
     if (from !== undefined) focusText(root)
   }
   mark(root, words)
+  return true
 }
 
 /**
