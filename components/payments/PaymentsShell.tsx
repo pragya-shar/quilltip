@@ -28,9 +28,9 @@
  * token beside it, removes that token (lib/auth/rejectedToken.ts).
  *
  * Once it knows who is here, or that nobody is, no words of anybody else's
- * unanswered tips stay in this browser (lib/payments/outbox.ts,
- * `clearOthers`): a session can end with no sign-out, and another reader can
- * come in its place.
+ * tips stay in this browser (lib/payments/outbox.ts, `clearOthers`;
+ * lib/payments/leftTips.ts, `keepOnly`): a session can end with no sign-out,
+ * and another reader can come in its place.
  */
 import { useVisibleAuth } from '@/lib/auth/privateView'
 import {
@@ -147,13 +147,18 @@ export function PaymentsShell() {
   )
   useEffect(() => {
     if (here === undefined || !tipsStored()) return
-    void import('@/lib/payments/outbox')
-      .then(({ createOutbox }) => {
+    void Promise.all([
+      import('@/lib/payments/outbox'),
+      import('@/lib/payments/leftTips'),
+    ])
+      .then(([{ createOutbox }, { leftTips }]) => {
         // Read again: somebody may have signed in while this loaded, and
         // the words of their own tips stay.
         paymentsStore.readSession()
         const now = readerHere()
-        if (now !== undefined) createOutbox().clearOthers(now)
+        if (now === undefined) return
+        createOutbox().clearOthers(now)
+        leftTips.keepOnly(paymentsStore.get().session)
       })
       // Not loaded: at the next load of a page.
       .catch(() => {})

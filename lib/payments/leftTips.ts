@@ -17,9 +17,8 @@
  * Only an id and what it is for: no key, no voucher. Any control's send takes
  * it off before the tip is signed (`take`).
  */
+import { LEFT_TIPS_KEY as KEY } from './storedTips'
 import type { Cents, FirstTipRequest, PassageRef, TipTarget } from './types'
-
-const KEY = 'qt:first-tip:left'
 
 /** Past this age nothing the server made for the request is left: a prepare
  * holds its tip for six minutes, and the last ask left minutes after the
@@ -153,6 +152,22 @@ export const leftTips = {
     const all = read()
     const rest = all.filter((left) => left.requestId !== requestId)
     if (rest.length !== all.length) write(rest)
+  },
+  /**
+   * Only the tips this session asked for stay (null: nobody is here). No
+   * other session can press one of the others again, and each of them holds
+   * the line it was for.
+   */
+  keepOnly(session: string | null) {
+    const own = read().filter((left) => left.session === session)
+    try {
+      const raw = globalThis.localStorage.getItem(KEY)
+      // Also those too old to be found: they still hold their line.
+      if ((raw ?? '[]') === JSON.stringify(own)) return
+    } catch {
+      // Not readable: this page's own list is still cut.
+    }
+    write(own)
   },
   /** Sign-out, or another reader here. */
   clear() {

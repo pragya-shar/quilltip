@@ -3,7 +3,9 @@
  * The words of an unanswered tip (the article's title, the writer's name, the
  * line) belong to the reader who pressed it. The real `PaymentsShell`, over a
  * stand-in sign-in state: once the page knows who is here, everybody else's
- * entries in this browser have none, and the entries themselves stay.
+ * entries in this browser have none, and the entries themselves stay. A first
+ * tip that was stopped before it was signed goes whole: only its own session
+ * could press it again.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -18,6 +20,7 @@ import {
   pressedOn,
   type OutboxEntry,
 } from '../../lib/payments/outbox'
+import { leftTips } from '../../lib/payments/leftTips'
 import { paymentsStore } from '../../lib/payments/store'
 import { A, A_AGAIN, B, storageEvent, writeToken } from './sessionToken'
 ;(
@@ -182,6 +185,36 @@ describe('the words of a tip go, and the tip stays,', () => {
     })
     await vi.waitFor(onlyForItsOutcome)
   })
+})
+
+describe('a first tip that was stopped before it was signed', () => {
+  const LEFT = 'qt:first-tip:left'
+  const leave = (pair: string) =>
+    leftTips.leave(pair, {
+      requestId: `left-by-${pair}`,
+      articleId: 'article',
+      amountCents: 100,
+      highlight: { text: `line of ${pair}`, startOffset: 3, endOffset: 9 },
+      madeAt: { wall: Date.now(), steady: null },
+    })
+  it.each([
+    ['nobody', 'signed-out', null, false],
+    ['another account', 'signed-in', B, false],
+    ['its own session', 'signed-in', A, true],
+  ] as const)(
+    'with %s here, alone in the browser',
+    async (_name, says, token, stays) => {
+      leave(A)
+      await page('loading', token)
+      expect(window.localStorage.getItem(LEFT)).toContain(`line of ${A}`)
+      await page(says)
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50))
+      })
+      expect(!!window.localStorage.getItem(LEFT)).toBe(stays)
+      expect(leftTips.has(A, `left-by-${A}`)).toBe(stays)
+    }
+  )
 })
 
 describe('the words of a tip stay', () => {
