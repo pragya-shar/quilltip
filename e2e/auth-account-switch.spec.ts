@@ -2942,6 +2942,10 @@ test.describe('Release 72: kept press bound to its account', () => {
         await writePage
           .getByRole('button', { name: 'Publish', exact: true })
           .click()
+        // The Publish sheet offers a passkey first; the form comes after this.
+        await writePage
+          .getByRole('button', { name: 'I have an account', exact: true })
+          .click()
         await submitSignInSheet(writePage, accA)
         await expect
           .poll(async () => await draftTitles(tokensA), { timeout: 20_000 })
