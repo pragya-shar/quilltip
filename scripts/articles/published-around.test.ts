@@ -402,3 +402,93 @@ test('with 4,000 articles of test accounts the walk ends, and keeps inside the l
   // The stand-in database looks through every row for each question, so this
   // case takes seconds of its own. What the walk costs is counted above.
 }, 30_000)
+
+test.each([1, 2, 5])(
+  'with %i listed and 42 test articles, a shared read preserves both links and skips hidden texts',
+  async (count) => {
+    const t = newTest()
+    const { shown, hidden } = await t.run(async (ctx) => {
+      const testers = []
+      for (let i = 0; i < 15; i++)
+        testers.push(await writer(ctx, 'test' + i, true))
+      const hidden = await shelf(ctx, testers, 42, 9000)
+      const shown = await shelf(
+        ctx,
+        [await writer(ctx, 'noor', false)],
+        count,
+        100
+      )
+      for (const id of [...shown, ...hidden]) {
+        const article = (await ctx.db.get(id))!
+        await ctx.db.patch(id, {
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: 'Opening ' + article.slug + '. ' + 'x'.repeat(9000),
+                  },
+                ],
+              },
+            ],
+          },
+          writerNotes: 'Private outline',
+        })
+      }
+      return { shown, hidden }
+    })
+    const shared = await t.query(async (ctx) => {
+      const items = await ctx.runQuery(api.articles.getReadNextArticles, {})
+      const metrics = await ctx.meta.getTransactionMetrics()
+      return {
+        items,
+        bytes: metrics.bytesRead.used,
+        documents: metrics.documentsRead.used,
+      }
+    })
+    expect(shared.items.map((r) => r.id)).toEqual(shown.slice(0, 3))
+    expect(JSON.stringify(shared.items)).not.toContain('Private outline')
+    let separate = 0
+    const ids = [...shown, hidden[0]!, hidden[27]!]
+    for (const articleId of ids) {
+      const previous = await t.query(api.articles.getReadNextArticles, {
+        articleId,
+      })
+      const visible = shared.items
+        .filter((row) => row.id !== articleId)
+        .slice(0, 2)
+      expect(visible).toEqual(previous)
+      separate += (await readNext(t, articleId)).bytes
+    }
+    console.info('Read next', {
+      count,
+      visits: ids.length,
+      separate,
+      shared: shared.bytes,
+      sparse: ids.length * shared.bytes,
+    })
+    expect(shared.bytes).toBeLessThan(separate)
+  }
+)
+
+test('the shared list follows current public status, account flags and the author’s latest handle', async () => {
+  const t = newTest()
+  const { by, ids } = await t.run(async (ctx) => {
+    const by = await writer(ctx, 'mira', false)
+    return { by, ids: await shelf(ctx, [by], 4, 100) }
+  })
+  const ask = () => t.query(api.articles.getReadNextArticles, {})
+  expect((await ask()).map((row) => row.id)).toEqual(ids.slice(0, 3))
+  await t.run(async (ctx) => {
+    await ctx.db.patch(ids[0]!, { published: false })
+    await ctx.db.patch(by, { username: 'mira-new' })
+  })
+  const changed = await ask()
+  expect(changed.map((row) => row.id)).toEqual(ids.slice(1))
+  expect(changed.every((row) => row.username === 'mira-new')).toBe(true)
+  await t.run((ctx) => ctx.db.patch(by, { isTestAccount: true }))
+  expect(await ask()).toEqual([])
+})
