@@ -553,3 +553,36 @@ test('only a word start points to a sentence, including after a false match', ()
     'Where is my ticket?'
   )
 })
+
+test.each([
+  ['Lenora Reed', 'A day on the water', true],
+  ['Mira Reed', 'The ignorant sailor', true],
+  ['Anne-Nora Reed', 'A day on the water', false],
+  ['Mira Reed', 'Where Nora sailed', false],
+] as const)(
+  'a name or title containing part of a word should not hide a unique sentence: %s, %s',
+  async (name, title, atLine) => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const authorId = await writer(ctx, 'mira', name, false)
+      const id = await article(ctx, authorId, 'tide', 'harbour')
+      const lines = ['The sea was calm.', 'Nora sailed at dawn.']
+      await ctx.db.patch(id, {
+        title,
+        content: {
+          type: 'doc',
+          content: lines.map((text) => ({
+            type: 'paragraph',
+            content: [{ type: 'text', text }],
+          })),
+        },
+        searchContent: lines.join(' '),
+      })
+    })
+    const list = await t.query(api.search.find, { q: 'Nora' })
+    expect(list.articles[0]?.first).toBe(
+      atLine ? 'Nora sailed at dawn.' : 'The sea was calm.'
+    )
+    expect(list.articles[0]?.href.includes('#w-')).toBe(atLine)
+  }
+)

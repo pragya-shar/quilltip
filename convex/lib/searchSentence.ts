@@ -31,7 +31,7 @@ const comparable = (text: string) =>
 
 // The public index permits a prefix on the final word. An infix
 // elsewhere in the text may just be a coincidence with a matching tag.
-function atWord(text: string, needle: string) {
+export function atWord(text: string, needle: string) {
   for (
     let at = text.indexOf(needle);
     at >= 0;
@@ -52,7 +52,7 @@ export function sentenceSearch(query: string) {
     if (
       needle.length < 4 ||
       !/\p{L}/u.test(needle) ||
-      comparable(article.title).includes(needle) ||
+      atWord(comparable(article.title), needle) ||
       !fits(article.content)
     )
       return null

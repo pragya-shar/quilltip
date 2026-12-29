@@ -4,7 +4,7 @@ import { query, type QueryCtx } from './_generated/server'
 import { LIBRARY_TEXTS, pathOf } from '../lib/library/texts'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { creditOf, libraryIsOpen, textsToOpen } from './lib/articleCredit'
-import { sentenceSearch } from './lib/searchSentence'
+import { atWord, sentenceSearch } from './lib/searchSentence'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { getReadingRoomIndexState, token } from './lib/readingRoomIndex'
 import { loadTestAccountIds, withoutWriters } from './lib/testAccounts'
@@ -116,10 +116,10 @@ async function articlesFor(
     if (!writer || !username) continue
     // A bio often comes at the end. Readers looking for the writer
     // should start at the opening, even when their name is in the text.
-    const found =
-      terms.length && writerRank(writer, terms) !== undefined
-        ? null
-        : match(article)
+    const identity = folded([writer.name ?? '', username].join(' '))
+    const namesWriter =
+      terms.length > 0 && terms.every((term) => atWord(identity, term))
+    const found = namesWriter ? null : match(article)
     const opening = found ? null : openingOf(article.content)
     const first = opening?.paragraphs[0]
       ? firstSentence(opening.paragraphs[0])
