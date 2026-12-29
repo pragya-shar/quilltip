@@ -1,13 +1,17 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Id } from '@/convex/_generated/dataModel'
 import { AppLink } from '@/system/components/AppLink'
+import { Button } from '@/system/components/Button'
+import { Dock } from '@/shell/Dock'
+import { useBalanceReading } from '@/shell/balance'
 import { ReaderIsland } from '@/components/read/ReaderIsland'
 import type { IslandArticle } from '@/components/read/readModel'
 import type { TipFirstPaint } from '@/components/read/tipFirstPaint'
 import type { UseFirstTipBar } from '@/components/read/firstTipKit'
 import type { KeptOffer, Offer } from './KeptOffer'
+import { tipWaits } from './pressedTip'
 import { useOwnPage } from './useOwnPage'
 
 /** The dock's testnet line, the short form, always shown on this page. */
@@ -16,6 +20,9 @@ const TESTNET_SHORT = 'Stellar testnet. No cash value.'
 /** How long the dock waits for its code. Then it draws the bar without the
  * first tip, so a load that never ends leaves no page without one. */
 export const KIT_WAIT_MS = 3_000
+
+/** Looked at again on each draw: nothing tells of a change in it. */
+const never = () => () => {}
 
 type Kit = { useBar: UseFirstTipBar }
 
@@ -75,12 +82,24 @@ export function WriterDock({
   // so a bar drawn before it would be drawn again, and a press made on it
   // in between would be lost.
   const drawn = useOwnPage(userId) === false && kit !== undefined
+  // A tip pressed here before this sign-in, and not the code that offers it
+  // again: no tip button then, because it would not know the amount that was
+  // pressed. The way on is the article, until that code comes.
+  const signedIn = useBalanceReading().auth === 'signed-in'
+  const waits = useSyncExternalStore(never, tipWaits, () => false)
+  const unknown = signedIn && !Kept && waits
   return (
     <>
       {Kept ? (
         <Kept userId={userId} articleId={article.id} onOffer={setOffer} />
       ) : null}
-      {drawn ? (
+      {drawn && unknown ? (
+        <Dock className="qt-read__dock">
+          <Button variant="primary" block href={article.href}>
+            Open the article to tip
+          </Button>
+        </Dock>
+      ) : drawn ? (
         // One island per article: a press held for one writer's article is
         // never sent for another's, whatever the router keeps mounted.
         <ReaderIsland

@@ -881,6 +881,14 @@ export function TipBar({
       passage?.anchor ? `${article.href}#${passage.anchor}` : article.href,
     [article.href, passage]
   )
+  /** This bar is on screen: false once its page is left. */
+  const shown = useRef(false)
+  useEffect(() => {
+    shown.current = true
+    return () => {
+      shown.current = false
+    }
+  }, [])
   // A signed-out reader may press: the intent code loads now, after the
   // page, so a press never waits for it.
   useEffect(() => {
@@ -925,6 +933,7 @@ export function TipBar({
       ceiling: here?.amount ?? coldAmount ?? firstPaint.offer?.amount ?? null,
       short,
       away,
+      at: window.location.pathname,
       next: unasked ?? (() => router.push(href)),
       unasked: !!unasked,
     }
@@ -947,21 +956,25 @@ export function TipBar({
     const release = firstTip ? firstTip.hold(opener) : () => {}
     // The reader at the press: the key step starts only for them.
     const pair = pairNow()
+    // The reader may have left while the code came: this bar's press then
+    // opens nothing over the next page, and leads nowhere from it.
+    const left = () => !shown.current || window.location.pathname !== asked.at
     void intents().then(
       ({ answerPress }) =>
-        answerPress(
-          asked,
-          firstTip || null,
-          passage,
-          release,
-          here ? { pair, load: here.load } : !!unasked
-        ),
+        left()
+          ? release()
+          : answerPress(
+              asked,
+              firstTip || null,
+              passage,
+              release,
+              here ? { pair, load: here.load } : !!unasked
+            ),
       () => {
         // The sign-in code did not load: the press is not left pressed, and
         // the sign-in page answers it.
         release()
-        if (unasked) unasked()
-        else router.push(href)
+        if (!left()) asked.next()
       }
     )
   }

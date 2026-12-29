@@ -315,6 +315,18 @@ const pressed = (
   )
   if (signedIn) markIntentSignedIn(at)
 }
+/** The press on this page, the sheet it opens, and the sign-in there: what
+ * the sheet was given is kept, as the sheet keeps it. */
+const throughSignIn = async (session = 'reader-a|s1') => {
+  await act(async () => link()!.click())
+  await vi.waitFor(() => expect(world.signIn).toHaveLength(1))
+  expect(saveIntent(world.signIn.pop())).toBe(true)
+  markIntentSignedIn()
+  await act(async () => {
+    paymentsStore.setSession(session)
+    world.set({ auth: 'signed-in', own: false })
+  })
+}
 /** Nothing went out, and nothing opened by itself. */
 const quiet = () =>
   expect({
@@ -339,6 +351,7 @@ beforeEach(async () => {
   vi.resetModules()
   // Asked for anew in each case.
   vi.doMock('@/components/writer/dockCode', () => code())
+  vi.doUnmock('@/components/read/signInPress')
   ;({ paymentsStore } = await import('@/lib/payments/store'))
   vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
   window.history.replaceState(null, '', '/noor')
@@ -719,6 +732,139 @@ describe('the dock’s wait for its own code', () => {
     quiet()
   })
 
+  const toArticle = () =>
+    [...host.querySelectorAll('a')].find(
+      (a) => a.textContent?.trim() === 'Open the article to tip'
+    )
+  const ways: [string, () => () => Promise<Code>][] = [
+    ['refused', () => fails],
+    ['never here', () => never],
+  ]
+
+  // The reader pressed $1. Without the code that takes the offer back, the
+  // bar would start at an amount of its own.
+  it.each(ways)(
+    'code that is %s, through the sign-in: no tip button, but the way to the article',
+    async (_name, load) => {
+      vi.useFakeTimers()
+      code = load()
+      world.set({ choices: [200, 500] })
+      await show()
+      await pass(3_100)
+      await throughSignIn()
+      await pass(100)
+      expect(toArticle()?.getAttribute('href')).toBe('/noor/one')
+      expect(tipButton()).toBeUndefined()
+      expect(controls()).toEqual([])
+      await pass(30_000)
+      expect(tipButton()).toBeUndefined()
+      expect(world.setAmounts).toEqual([])
+      expect(readIntent()).toMatchObject({ amount: money1 })
+      quiet()
+    }
+  )
+
+  it.each(ways)(
+    'code that is %s, and a newer article since: no button for that one either',
+    async (_name, load) => {
+      vi.useFakeTimers()
+      code = load()
+      const draw = await show()
+      await pass(3_100)
+      await throughSignIn()
+      await draw({ article: NEWER })
+      await pass(100)
+      expect(toArticle()?.getAttribute('href')).toBe('/noor/two')
+      expect(tipButton()).toBeUndefined()
+      quiet()
+    }
+  )
+
+  it('code that is not here, after a page load too', async () => {
+    vi.useFakeTimers()
+    code = never
+    pressed()
+    paymentsStore.setSession('reader-a|s1')
+    world.set({ auth: 'signed-in' })
+    await show()
+    await pass(2_900)
+    expect(host.textContent).toBe('')
+    await pass(200)
+    expect(toArticle()).toBeDefined()
+    expect(tipButton()).toBeUndefined()
+    quiet()
+  })
+
+  it.each([
+    ['the same article', PIECE, 'Tip Noor $1', [], [100]],
+    ['a newer one', NEWER, 'Tip Noor $5', [GONE], []],
+  ] as const)(
+    'code that comes after the sign-in, and %s: the offer first, then the button',
+    async (_name, article, words, says, amounts) => {
+      vi.useFakeTimers()
+      const whole = await real()
+      let come = (_code: Code) => {}
+      const late = new Promise<Code>((resolve) => (come = resolve))
+      code = () => late
+      const draw = await show()
+      await pass(3_100)
+      await throughSignIn()
+      await draw({ article })
+      await pass(5_000)
+      expect(tipButton()).toBeUndefined()
+      await act(async () => come(whole))
+      await pass(100)
+      expect(toArticle()).toBeUndefined()
+      expect(tipButton()?.textContent).toBe(words)
+      expect(said()).toEqual(says)
+      expect(world.setAmounts).toEqual(amounts)
+      expect(readIntent()).toBeNull()
+      quiet()
+    }
+  )
+
+  it('code that comes after the reader chose an amount leaves that amount', async () => {
+    vi.useFakeTimers()
+    const whole = await real()
+    let come = (_code: Code) => {}
+    const late = new Promise<Code>((resolve) => (come = resolve))
+    code = () => late
+    paymentsStore.setSession('reader-a|s1')
+    world.set({ auth: 'signed-in' })
+    await show()
+    await pass(3_100)
+    await act(async () => world.set({ chosen: 200 }))
+    const control = tipButton()
+    expect(control?.textContent).toBe('Tip Noor $2')
+    await act(async () => come(whole))
+    await pass(100)
+    expect(tipButton()).toBe(control)
+    expect(control?.textContent).toBe('Tip Noor $2')
+    expect(world.setAmounts).toEqual([])
+    quiet()
+  })
+
+  it.each([
+    ['no sign-in followed it', () => pressed({}, { signedIn: false })],
+    ['it is old', () => pressed({}, { at: Date.now() - 31 * 60_000 })],
+    ['it was pressed on the article', () => pressed({ path: '/noor/one' })],
+    ['it cannot be read', () => sessionStorage.setItem(INTENT_KEY, '{"v":1')],
+  ])(
+    'a press that is not for this bar, because %s: the usual button',
+    async (_name, keep) => {
+      vi.useFakeTimers()
+      code = never
+      paymentsStore.setSession('reader-a|s1')
+      world.set({ auth: 'signed-in' })
+      keep()
+      await show()
+      await pass(3_100)
+      expect(tipButton()?.textContent).toBe('Tip Noor $5')
+      expect(toArticle()).toBeUndefined()
+      quiet()
+    }
+  )
+
   it('code that fails draws the bar at once', async () => {
     vi.useFakeTimers()
     code = fails
@@ -813,5 +959,88 @@ describe('the dock’s wait for its own code', () => {
     act(() => root.unmount())
     expect(vi.getTimerCount()).toBe(0)
     root = createRoot(host)
+  })
+})
+
+describe('a press whose sign-in code comes after the reader left', () => {
+  type Press = typeof import('@/components/read/signInPress')
+  let come: (code: Press) => void
+  let refuse: (error: Error) => void
+  let press: Press
+  beforeEach(async () => {
+    press = await vi.importActual<Press>('@/components/read/signInPress')
+    const late = new Promise<Press>((resolve, reject) => {
+      come = resolve
+      refuse = reject
+    })
+    // The bar asks for it once as it is drawn, and again at a press. Two
+    // askers of one refused mock would not both be refused, so the first
+    // gets a refusal of its own.
+    let asked = 0
+    vi.doMock('@/components/read/signInPress', () =>
+      asked++ ? late : Promise.reject(new Error('no code yet'))
+    )
+    code = fails
+  })
+  const answers = {
+    comes: () => come(press),
+    'is refused': () => refuse(new Error('no code')),
+  }
+  const leave = {
+    'to another writer’s page': async (
+      draw: Awaited<ReturnType<typeof show>>
+    ) => {
+      window.history.replaceState(null, '', '/ama')
+      await draw({ userId: 'user-ama' as never, article: NEWER })
+    },
+    'to another writer’s page, with this bar still drawn': async () =>
+      window.history.replaceState(null, '', '/ama'),
+    'to a page with no bar': async () => {
+      window.history.replaceState(null, '', '/pocket')
+      act(() => root.render(null))
+    },
+    'and came back to a new bar': async () => {
+      act(() => root.render(null))
+      await show()
+    },
+  }
+
+  it.each(
+    Object.keys(leave).flatMap((way) =>
+      Object.keys(answers).map((answer) => [way, answer] as const)
+    )
+  )(
+    '%s, and the code %s: no sheet, no page, nothing kept',
+    async (way, answer) => {
+      const draw = await show()
+      await settle()
+      await act(async () => link()!.click())
+      await leave[way as keyof typeof leave](draw)
+      const at = window.location.pathname
+      await act(async () => answers[answer as keyof typeof answers]())
+      await settle()
+      quiet()
+      expect(sessionStorage.getItem(INTENT_KEY)).toBeNull()
+      expect(window.location.pathname).toBe(at)
+    }
+  )
+
+  it('still on the page: the sheet, with the address of the press', async () => {
+    await show()
+    await settle()
+    await act(async () => link()!.click())
+    await act(async () => come(press))
+    await settle()
+    expect(world.signIn).toMatchObject([{ kind: 'tip', path: '/noor' }])
+  })
+
+  it('still on the page, and the code is refused: the sign-in page', async () => {
+    await show()
+    await settle()
+    await act(async () => link()!.click())
+    await act(async () => refuse(new Error('no code')))
+    await settle()
+    expect(world.pushed).toHaveLength(1)
+    expect(world.signIn).toEqual([])
   })
 })

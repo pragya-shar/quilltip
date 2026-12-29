@@ -1,7 +1,6 @@
 'use client'
 
 import {
-  useEffect,
   useLayoutEffect,
   useState,
   useSyncExternalStore,
@@ -69,7 +68,8 @@ export function KeptOffer({
     cents: number
     by: string | null
   } | null>(null)
-  useEffect(() => {
+  // Before the paint, as below.
+  useLayoutEffect(() => {
     if (phase !== 'signed-in') return
     const tip = takeIntent('tip', window.location.pathname)
     if (!tip || tip.passage) return

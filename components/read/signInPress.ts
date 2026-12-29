@@ -20,6 +20,7 @@ export function prepareReadSignIn({
   ceiling,
   short,
   away,
+  at,
   next,
   unasked,
 }: {
@@ -29,6 +30,8 @@ export function prepareReadSignIn({
   ceiling: Money | null
   short: (amount: Money) => Money
   away: boolean
+  /** The page at the press. This code may come after the reader left it. */
+  at: string
   next: () => void
   unasked: boolean
 }) {
@@ -51,11 +54,13 @@ export function prepareReadSignIn({
     kind === 'tip' ? tip : passage && keepIntent({ path, articleId, passage })
   // Away from the article (the writer page), the sheet closes on this page,
   // so its dock takes the amount back (components/writer/KeptOffer.tsx).
-  const from = away ? window.location.pathname : undefined
+  const from = away ? at : undefined
   return {
     tip,
     from,
     toSignIn() {
+      // Pressed on a page that is gone: nothing opens over the next one.
+      if (window.location.pathname !== at) return
       if (!unasked) {
         const here = from && tip ? tipIntent({ ...tip, path: from }) : intent
         if (openSignIn(here ?? undefined)) return
