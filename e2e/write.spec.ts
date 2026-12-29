@@ -2465,6 +2465,46 @@ test.describe('publishing', () => {
     ).toHaveLength(1)
   })
 
+  test('published sentence keeps keyboard focus after a good copy and a lost connection', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async () => {} },
+      })
+    })
+    await readyDraft(page, 'The rain stopped. It was quiet.')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await press(
+      page,
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    )
+    const copy = sheet.getByRole('button', { name: 'Copy line link' })
+    await copy.focus()
+    await copy.press('Enter')
+    const done = sheet.getByRole('button', { name: 'Line link copied' })
+    await expect(done).toBeFocused()
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'onLine', {
+        configurable: true,
+        value: false,
+      })
+      window.dispatchEvent(new Event('offline'))
+    })
+    await expect(sheet.getByText(/Check this line again/)).toHaveCount(0)
+    await expect(copy).toBeFocused()
+    await copy.press('Enter')
+    await expect(sheet.getByText(/couldn’t link to this line/)).toBeVisible()
+    await expect(copy).toBeFocused()
+    expect(
+      (await account()).calls.filter((c) => c.name === 'shares:create')
+    ).toHaveLength(1)
+  })
+
   test('published sentence keeps a manual copy and retry only while the edition is current', async ({
     context,
     page,
@@ -2503,6 +2543,7 @@ test.describe('publishing', () => {
     })
     expect(newer.ok).toBe(true)
     await expect(sheet.getByText(/Check this line again/)).toBeVisible()
+    await expect(copy).toBeFocused()
     await expect(field).toHaveCount(0)
     await press(page, copy)
     await expect(sheet.getByText(/couldn’t link to this line/)).toBeVisible()

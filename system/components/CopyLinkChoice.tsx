@@ -1,6 +1,12 @@
 'use client'
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { copyText } from '../clipboard'
 import { showToast } from '../toast'
 import { Button } from './Button'
@@ -40,6 +46,9 @@ type CopyLinkChoiceProps = {
   copiedLabel?: string
   /** The toast after a copy. Defaults to `COPY_LINK_TOAST`. */
   toast?: { title?: string; description?: string }
+  /** When the source withdraws its link, discard an open or delayed
+   * copy-by-hand fallback without replacing the button or losing focus. */
+  linkRevision?: number
   /** Told whether the copy worked. */
   onCopied?: (copied: boolean) => void
   children: ReactNode
@@ -57,6 +66,7 @@ export function CopyLinkChoice({
   primary,
   confirm = 'toast',
   copiedLabel = LINK_COPIED,
+  linkRevision = 0,
   toast,
   onCopied,
   children,
@@ -68,6 +78,17 @@ export function CopyLinkChoice({
   // The address copied last, for a copy by hand (made on the press when
   // `href` was null).
   const [copiedHref, setCopiedHref] = useState<string | null>(null)
+  const button = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
+  const revision = useRef(linkRevision)
+  useLayoutEffect(() => {
+    if (revision.current === linkRevision) return
+    revision.current = linkRevision
+    if (field.current && field.current === document.activeElement)
+      button.current?.focus({ preventScroll: true })
+    setByHand(false)
+    setCopiedHref(null)
+  }, [linkRevision])
+
   const waiting = href === null && !make && !unavailable
   const waitShown = useLateFlag(waiting)
   // The sheet can close while the browser copies: after that, nothing here
@@ -103,7 +124,7 @@ export function CopyLinkChoice({
     copying.current = true
     setBusy(true)
     const target = href ?? (await make!())
-    if (target === null) {
+    if (target === null || linkRevision !== revision.current) {
       copying.current = false
       if (mounted.current) setBusy(false)
       return
@@ -123,15 +144,16 @@ export function CopyLinkChoice({
           title: toast?.title ?? COPY_LINK_TOAST.title,
           description: toast?.description ?? COPY_LINK_TOAST.description,
         })
-    } else if (here) {
+    } else if (here && linkRevision === revision.current) {
       setByHand(true)
     }
-    onCopied?.(copied)
+    if (linkRevision === revision.current) onCopied?.(copied)
   }
 
   return (
     <div className="qt-choice">
       <Button
+        ref={button}
         variant={primary ? 'primary' : 'secondary'}
         block
         loading={busy || waitShown}

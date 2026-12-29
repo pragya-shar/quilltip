@@ -40,6 +40,7 @@ export function PublishedLinks({
   // A failed clipboard write can leave a copy-by-hand field. Remove
   // that address too as soon as its sentence is no longer verified.
   const [copyVersion, resetCopy] = useState(0)
+  const copied = useRef(false)
   const stopWatching = useRef<(() => void) | null>(null)
   const pending = useRef<Promise<string | null> | null>(null)
   const [sharing, setSharing] = useState(false)
@@ -68,6 +69,7 @@ export function PublishedLinks({
     if (!passage || contentVersion === undefined || !active())
       return Promise.resolve(null)
     setMessage('')
+    copied.current = false
     setMaking(true)
     const { startOffset, endOffset, text } = passage
     let expired = false
@@ -97,7 +99,13 @@ export function PublishedLinks({
           if (offered && live.current) {
             setReady(null)
             resetCopy((v) => v + 1)
-            setMessage('Check this line again before sharing.')
+            // A connection change after a confirmed copy says nothing
+            // about the validity of the link already on the clipboard.
+            setMessage(
+              copied.current && !convex.connectionState().isWebSocketConnected
+                ? ''
+                : 'Check this line again before sharing.'
+            )
           }
         }
         const check = () => {
@@ -112,7 +120,7 @@ export function PublishedLinks({
             if (resolved === undefined && !offered) return
             const line = resolved?.passage
             if (
-              resolved?.status !== 'exact' ||
+              (resolved?.status !== 'exact' && resolved?.status !== 'moved') ||
               resolved.article.id !== articleId ||
               resolved.article.contentVersion !== contentVersion ||
               !line ||
@@ -169,6 +177,7 @@ export function PublishedLinks({
 
   const share = async () => {
     if (sharing || pending.current || !passage) return
+    copied.current = false
     setSharing(true)
     setMessage('')
     const href = ready ?? (await make())
@@ -206,7 +215,10 @@ export function PublishedLinks({
       ) : null}
       {passage ? (
         <CopyLinkChoice
-          key={copyVersion}
+          linkRevision={copyVersion}
+          onCopied={(ok) => {
+            copied.current = ok
+          }}
           unavailable={sharing ? 'Sharing the line' : undefined}
           href={ready}
           make={make}

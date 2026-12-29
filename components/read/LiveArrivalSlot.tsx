@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ComponentType } from 'react'
 import { useVisibleAuth } from '@/lib/auth/privateView'
-import { useVisibleQuery } from '@/lib/convex/useQueryState'
+import { useQueryState } from '@/lib/convex/useQueryState'
 import { api } from '@/lib/convex/api'
 import { readAnchor } from '@/lib/tiptap/readAnchors'
 import { JUST_PUBLISHED_LINE_KEY } from './liveArrival'
@@ -50,8 +50,17 @@ export function LiveArrivalSlot({
   // writer may see this tab's line and publication actions.
   const { isAuthenticated } = useVisibleAuth()
   const check = armed && own && isAuthenticated
-  const viewer = useVisibleQuery(api.users.getCurrentUser, check ? {} : 'skip')
-  const run = check && !!viewer && viewer._id === article.writer.id
+  const viewer = useQueryState(api.users.getCurrentUser, check ? {} : 'skip')
+  const run =
+    check &&
+    viewer.status === 'success' &&
+    !!viewer.data &&
+    viewer.data._id === article.writer.id
+  // An optional writer card must never replace the article with an error.
+  const dismiss = check && viewer.status !== 'pending' && !run
+  useEffect(() => {
+    if (dismiss) onDone()
+  }, [dismiss, onDone])
   const [Arrival, setArrival] =
     useState<ComponentType<LiveArrivalProps> | null>(null)
 
