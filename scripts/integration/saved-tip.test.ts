@@ -426,12 +426,18 @@ async function checks({ t }: Pick<World, 't'>) {
     expect(account?.failed).toEqual([])
     expect(account?.warnings).not.toContain('deploy_not_simulated')
   } else {
+    // As the real check records it: without what the sponsor can pay, no tip
+    // is saved.
+    const { balance } = (await server.getAccountEntry(
+      sponsor.publicKey()
+    )) as unknown as { balance: unknown }
     await t.mutation(internal.sponsorStore.recordReadiness, {
       service: 'sponsor',
       ready: true,
       failed: [],
       warnings: [],
       fingerprint: 'sponsor',
+      spendable: String(balance),
     })
   }
 }
