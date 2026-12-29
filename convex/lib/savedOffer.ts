@@ -41,7 +41,7 @@ export async function savedOffer(
     return null
   }
   if (cfg.giftCents < HELD_TIP_CENTS) return null
-  const { way, highUntil, practice } = await firstTipWay(ctx)
+  const { way, highUntil, practice, sponsor } = await firstTipWay(ctx)
   if (
     way !== 'later' &&
     !(way === 'now' && o.pressed && o.now - highUntil <= WAY_GRACE_MS)
@@ -54,7 +54,13 @@ export async function savedOffer(
   if (!price) return null
   const gift = tokensFor(cfg.giftCents, price.priceUsd, cfg.marginPct)
   if (gift < centsToStroops(HELD_TIP_CENTS, price.priceUsd)) return null
-  const room = await saveRoom(ctx, { cfg, gift, practice, now: o.now })
+  const room = await saveRoom(ctx, {
+    cfg,
+    gift,
+    practice,
+    sponsor,
+    now: o.now,
+  })
   return room.ok
     ? { giftCents: cfg.giftCents, price, perConnection: room.perConnection }
     : null

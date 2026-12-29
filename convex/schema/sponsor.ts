@@ -284,8 +284,9 @@ export const sponsorTables = {
     /** When that last ended. */
     feeHighUntil: v.optional(v.number()),
     /**
-     * `practice` only, with saved first tips on: what the treasury could pay
-     * above its floor at this check, in base units.
+     * With saved first tips on only: what this service's account (the
+     * practice treasury or the sponsor) could pay above its floor at this
+     * check, in base units.
      */
     spendable: v.optional(v.string()),
   }).index('by_service', ['service']),

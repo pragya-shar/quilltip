@@ -497,10 +497,12 @@ describe('addresses linked before proof was required', () => {
     expect(
       await as(t, writer).query(api.walletLink.getMyWalletLink, {})
     ).toMatchObject({ address, state: 'unverified', verifiedAt: null })
-    const profile = await t.query(api.users.getUserByUsername, {
-      username: 'legacy',
-    })
-    expect(profile?.stellarAddress).toBeNull()
+    expect(
+      await t.query(api.articles.getArticleBySlug, {
+        username: 'legacy',
+        slug: 'words',
+      })
+    ).toMatchObject({ author: { stellarAddress: null } })
   })
 
   it('keep recorded v1 tips in the writer’s received list', async () => {
@@ -574,9 +576,11 @@ describe('addresses linked before proof was required', () => {
     ).toMatchObject({ ok: true })
     expect(address).not.toBe(key.publicKey())
     expect(
-      (await t.query(api.users.getUserByUsername, { username: 'legacy' }))
-        ?.stellarAddress
-    ).toBe(key.publicKey())
+      await t.query(api.articles.getArticleBySlug, {
+        username: 'legacy',
+        slug: 'words',
+      })
+    ).toMatchObject({ author: { stellarAddress: key.publicKey() } })
   })
 
   it('cannot be set by updateProfile; removing clears verification', async () => {

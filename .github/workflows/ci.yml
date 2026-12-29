@@ -874,6 +874,9 @@ jobs:
           # can need longer. The Linux job keeps the normal second, as the live
           # site has.
           DATABASE_UDF_USER_TIMEOUT_SECONDS: '10'
+          # It also stops the load of the server's modules in a push after four
+          # seconds. On this Mac that ended a run before its first case.
+          ISOLATE_ANALYZE_USER_TIMEOUT_SECONDS: '20'
           AUTH_E2E_SECRETS_FILE: ${{ runner.temp }}/auth-e2e-secrets.json
           AUTH_E2E_OUTPUT_DIR: ${{ runner.temp }}/auth-e2e-output
           AUTH_E2E_BACKEND_LOG: ${{ runner.temp }}/auth-e2e-backend.log

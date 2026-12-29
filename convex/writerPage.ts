@@ -51,6 +51,8 @@ export const page = query({
         avatar: v.union(v.string(), v.null()),
         /** The small copy of the photo, where there is one. */
         avatarSmall: v.union(v.string(), v.null()),
+        /** Where a tip is paid. Null without an article on this page: a
+         * reader's wallet is not published by their name. */
         payTo: v.union(v.string(), v.null()),
         /** Set for a test account: the page opens from its link, and asks
          * search engines to leave it out. */
@@ -122,7 +124,7 @@ export const page = query({
         bio: user.bio?.trim() || null,
         avatar: user.avatar ?? null,
         avatarSmall: await smallPhoto(ctx, user),
-        payTo: verifiedStellarAddress(user),
+        payTo: rows.length > 0 ? verifiedStellarAddress(user) : null,
         ...(user.isTestAccount ? { unlisted: true as const } : {}),
         ...(rows.some((row) => row.by) ? { sample: true as const } : {}),
       },

@@ -149,8 +149,6 @@ export const record = {
     recordLabel: null,
     contractAddress: NFT_CONTRACT,
     metadataUrl: 'https://quilltip.test/api/nft/7',
-    mintedBy: undefined,
-    currentOwner: undefined,
     ownerAddress: address ?? undefined,
     txHash: undefined,
     chainVerifiedAt: AT,
@@ -178,7 +176,6 @@ export const record = {
             avatar: undefined,
             stellarAddress: address,
           },
-    minterInfo: null,
     updatedAt: AT,
   }),
 }
@@ -240,7 +237,6 @@ const MINTED_FIELDS: Fields<Minted> = {
   owner: true,
   mintedAt: true,
   ownerInfo: true,
-  minterInfo: true,
   updatedAt: true,
 }
 const OWNER_FIELDS: Fields<NonNullable<Minted['ownerInfo']>> = {

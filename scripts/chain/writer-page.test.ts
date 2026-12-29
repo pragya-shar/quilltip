@@ -108,6 +108,29 @@ describe('the writer page read', () => {
     expect(page!.writer.payTo).toBe('G'.padEnd(56, 'A'))
   })
 
+  it.each([
+    ['nothing written', []],
+    ['only a draft', [{ slug: 'draft', published: false }]],
+  ])('gives no wallet address for an account with %s', async (_, articles) => {
+    const t = convexTest(schema, modules)
+    const { authorId } = await writer(t, articles)
+    const address = 'G'.padEnd(56, 'A')
+    await t.run((ctx) =>
+      ctx.db.patch(authorId, {
+        stellarAddressVerifiedAt: 2,
+        stellarAddressVerifiedNetwork: walletNetworkPassphrase(),
+      })
+    )
+    const page = await t.query(api.writerPage.page, { username: 'noor' })
+    expect(page).toMatchObject({ writer: { payTo: null }, articles: [] })
+    // The profile read by name never carries it, for a writer either.
+    const profile = await t.query(api.users.getUserByUsername, {
+      username: 'noor',
+    })
+    expect(profile?.username).toBe('noor')
+    expect(JSON.stringify([page, profile])).not.toContain(address)
+  })
+
   it('cuts the list at the limit and says there are more', async () => {
     const t = convexTest(schema, modules)
     await writer(

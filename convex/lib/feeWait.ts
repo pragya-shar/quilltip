@@ -88,19 +88,17 @@ export async function firstTipWay(ctx: QueryCtx): Promise<{
   way: 'now' | 'later' | 'none'
   highUntil: number
   practice: Row | null
+  sponsor: Row | null
 }> {
-  const rows = [
-    await readinessRow(ctx, 'sponsor'),
-    await readinessRow(ctx, 'practice'),
-  ]
-  const practice = rows[1] ?? null
+  const sponsor = await readinessRow(ctx, 'sponsor')
+  const practice = await readinessRow(ctx, 'practice')
   let way: 'now' | 'later' = 'now'
   let highUntil = 0
-  for (const row of rows) {
+  for (const row of [sponsor, practice]) {
     if (!row?.ready || has(row.warnings, UNKNOWN))
-      return { way: 'none', highUntil: 0, practice }
+      return { way: 'none', highUntil: 0, practice, sponsor }
     if (row.feeCalm !== undefined || has(row.warnings, OVER)) way = 'later'
     highUntil = Math.max(highUntil, row.feeHighUntil ?? 0)
   }
-  return { way, highUntil, practice }
+  return { way, highUntil, practice, sponsor }
 }

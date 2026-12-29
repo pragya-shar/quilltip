@@ -325,7 +325,6 @@ export function answerFixtureQuery(
                 username: FIXTURE_WRITER,
                 bio: 'Writes short stories about streets and the people on them.',
                 avatar: undefined,
-                stellarAddress: undefined,
                 articleCount: ARTICLES.length,
                 highlightCount: 0,
                 nftsCreated: 0,

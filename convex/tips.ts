@@ -2,9 +2,11 @@ import { historyTips } from './lib/moneyViews'
 import { getTipArticleSummary } from './lib/tipArticleSummary'
 import { v } from 'convex/values'
 import { internalQuery, query } from './_generated/server'
-import { paginationOptsValidator } from 'convex/server'
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+} from 'convex/server'
 import { getAuthUserId } from './lib/liveSession'
-import { enrichWithUser } from './lib/enrich'
 import { getStellarNetwork } from './lib/constants'
 import { verifiedStellarAddress } from './lib/walletVerification'
 import { readChainEnv } from './lib/chain/env'
@@ -24,6 +26,8 @@ import {
   ownTipFields,
   paidToExpectedAuthor,
   publicTipFields,
+  receivedTipFields,
+  receivedTipValidator,
   registeredTotals,
   withTipper,
   tipperKey,
@@ -186,6 +190,7 @@ export const listMySentTips = query({
  */
 export const getUserReceivedTips = query({
   args: {},
+  returns: v.array(receivedTipValidator),
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return []
@@ -201,18 +206,11 @@ export const getUserReceivedTips = query({
       .slice(0, LIST_LIMIT)
 
     return await Promise.all(
-      (await historyTips(ctx, tips, 'received')).map(async (tip) => {
-        const [tipper, sourceArticle] = await Promise.all([
-          enrichWithUser(ctx, tip.tipperId),
-          getTipArticleSummary(ctx, tip.articleId),
-        ])
-        return {
-          ...tip,
-          contractVersion: contractVersionOf(tip),
-          sourceArticle,
-          tipper,
-        }
-      })
+      (await historyTips(ctx, tips, 'received')).map(async (tip) => ({
+        _id: tip._id,
+        ...receivedTipFields(tip, userId),
+        sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
+      }))
     )
   },
 })
@@ -220,6 +218,7 @@ export const getUserReceivedTips = query({
 /** Paginated received tips of the caller, newest first (paid rows only). */
 export const listMyReceivedTips = query({
   args: { paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(receivedTipValidator),
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return { page: [], isDone: true, continueCursor: '' }
@@ -242,8 +241,8 @@ export const listMyReceivedTips = query({
           'received'
         )
       ).map(async (tip) => ({
-        ...ownTipFields(tip),
-        tipper: await withTipper(ctx.db, tip),
+        _id: tip._id,
+        ...receivedTipFields(tip, userId),
         sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
       }))
     )

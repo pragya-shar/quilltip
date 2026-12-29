@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { readFileSync } from 'node:fs'
-import { it, expect } from 'vitest'
+import { beforeAll, it, expect } from 'vitest'
 import type { api } from '../../convex/_generated/api'
 
 type Paths<T> = {
@@ -242,7 +242,24 @@ const typed = {
 } satisfies Record<Paths<typeof api>, true>
 
 const modules = import.meta.glob('../../convex/**/*.ts')
-it('matches public Convex and HTTP registrations in both directions', async () => {
+type Exports = Record<string, { isPublic?: boolean; isHttp?: boolean }>
+const loaded: [path: string, exports: Exports][] = []
+
+// Loaded before the case: on a busy machine the load of every server module
+// can take longer than CI gives one case.
+beforeAll(async () => {
+  for (const [path, load] of Object.entries(modules)) {
+    if (
+      path.includes('/_generated/') ||
+      path.endsWith('.d.ts') ||
+      path.endsWith('.config.ts')
+    )
+      continue
+    loaded.push([path, (await load()) as Exports])
+  }
+}, 60_000)
+
+it('matches public Convex and HTTP registrations in both directions', () => {
   const contract = readFileSync('scripts/auth/session-operations.md', 'utf8')
   const expected = Array.from(
     contract.matchAll(/^- `([\w/]+)` — (.+)$/gm),
@@ -252,22 +269,11 @@ it('matches public Convex and HTTP registrations in both directions', async () =
     [...Object.keys(typed), 'uploadHttp/options', 'uploadHttp/upload'].sort()
   ).toEqual(expected.sort())
   const registered: string[] = []
-  for (const [path, load] of Object.entries(modules)) {
-    if (
-      path.includes('/_generated/') ||
-      path.endsWith('.d.ts') ||
-      path.endsWith('.config.ts')
-    )
-      continue
-    const mod = (await load()) as Record<
-      string,
-      { isPublic?: boolean; isHttp?: boolean }
-    >
+  for (const [path, mod] of loaded)
     for (const [name, fn] of Object.entries(mod)) {
       if (fn?.isPublic || fn?.isHttp)
         registered.push(path.slice('../../convex/'.length, -3) + '/' + name)
     }
-  }
   expect(registered.sort()).toEqual(expected.sort())
   expect(readFileSync('convex/http.ts', 'utf8')).toContain(
     'auth.addHttpRoutes(http)'

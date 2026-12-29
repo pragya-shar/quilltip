@@ -74,6 +74,7 @@ import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
 import { readChainEnv, requireChainV2Enabled } from './lib/chain/env'
 import { requireProtectedKey } from './lib/chain/keyProtection'
+import { savedTipsEnabled } from './lib/chain/savedTip'
 import { calmFee } from './lib/feeWait'
 import { noteStage } from './lib/firstTipStages'
 import {
@@ -204,6 +205,9 @@ type Readiness = {
   failed: string[]
   warnings: string[]
   fingerprint: string
+  /** What the sponsor can pay above its floor, if read: with saved first
+   * tips on only (`lib/savedShare.ts`). */
+  spendable?: string
 }
 
 /** The public address the configured secret derives, or null when it does not parse. */
@@ -268,7 +272,8 @@ function probeDeploy(s: Settings) {
 
 /**
  * The readiness check itself. Records causes by name only; never the
- * secret, anything derived from it, a balance or an RPC answer.
+ * secret, anything derived from it, or an RPC answer. The one amount is what
+ * the sponsor can pay above its floor, with saved first tips on.
  */
 async function checkSigner(
   s: Settings,
@@ -295,12 +300,15 @@ async function checkSigner(
   }
   const key = Keypair.fromSecret(sponsorSecret())
   const net = server(s.rpcUrl)
+  let spendable: string | undefined
   try {
     const entry = await net.getAccountEntry(s.cfg.publicKey)
-    const balance = BigInt(
-      String((entry as unknown as { balance: unknown }).balance)
-    )
-    if (balance < s.cfg.minBalanceStroops) failed.push('below_floor')
+    const above =
+      BigInt(String((entry as unknown as { balance: unknown }).balance)) -
+      s.cfg.minBalanceStroops
+    if (above < BigInt(0)) failed.push('below_floor')
+    if (savedTipsEnabled())
+      spendable = (above > BigInt(0) ? above : BigInt(0)).toString()
   } catch {
     failed.push('account_unreadable')
   }
@@ -369,6 +377,7 @@ async function checkSigner(
     warnings,
     fingerprint: fp,
     lastCall: true,
+    ...(spendable !== undefined ? { spendable } : {}),
   }
 }
 
