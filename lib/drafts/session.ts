@@ -1687,7 +1687,8 @@ export class DraftSession {
   ): Promise<void> {
     const mine = this.snapshot()
     // One answer for each version held: with no database the slot can hold
-    // another tab's beside this editor's.
+    // another tab's beside this editor's. A second account's version says
+    // nothing about this draft.
     const othersWords: boolean[] = []
     await this.store.update(this.record.localId, (stored) => {
       const others =
@@ -1695,7 +1696,8 @@ export class DraftSession {
         stored.ownerId === null &&
         !holdsVersion(mine, stored) &&
         revEntry(stored) !== this.writing
-      othersWords.push(others)
+      if (stored.ownerId === null || stored.ownerId === mine.ownerId)
+        othersWords.push(others)
       return others ? null : write(stored, mine)
     })
     if (!othersWords.length || othersWords.includes(false)) return
