@@ -357,14 +357,26 @@ export function PaymentsEngine() {
     []
   )
   const owner = useStoreValue((s) => s.owner)
+  /** The pair the session token names, as last read. */
+  const named = useStoreValue((s) => s.session)
   const live = useStoreValue((s) => bindingHolds(s, pair))
   // Before any watcher publishes (their effects run after this layout
   // effect): the store holds this pair's figures, nobody else's. Claimed
   // whenever the store is unclaimed (another tab's sign-in cleared it) and
   // whenever the answer changes, so A, then B, then A again recovers.
+  // - Only once the shell says "signed in": saying it clears the store, and
+  //   the answer can be drawn together with it, so a claim made before is
+  //   lost and nothing would make it again. Nor for a reader who just
+  //   signed out.
+  // - Only for the pair the session token names, read again when it names
+  //   another: a claim for A would drop the press B has waiting here.
+  const signedIn = useStoreValue((s) => s.auth === 'signed-in')
   useLayoutEffect(() => {
-    if (pair && owner !== pair) paymentsActions.claim(pair)
-  }, [pair, owner])
+    if (!signedIn || !pair) return
+    if (named !== pair) paymentsStore.readSession()
+    if (paymentsStore.get().session === pair && owner !== pair)
+      paymentsActions.claim(pair)
+  }, [signedIn, pair, owner, named])
   const entries = useMemo(
     () =>
       userId && pair

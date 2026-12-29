@@ -1786,99 +1786,110 @@ describe('a grant before the passkey account is deployed', () => {
       expect(node.sent).toHaveLength(1)
     })
 
-    describe('the deploy beside the gift, recorded a moment after it', () => {
-      const inBound = () => Math.floor(Date.now() / 1000) + 60
-      /** The ask's answer, and how long after the deploy was signed (the
-       * gift goes at once) it came. */
-      async function answerAfterGift(
-        as: ReturnType<T['withIdentity']>,
-        t: T,
-        maxTime: number | undefined,
-        recordAfterMs: number | null
-      ) {
-        let signedAt = 0
-        const g = await askDuringTheWait(as, 4_000, async () => {
-          await deployCall(t, 'sent', maxTime ? { maxTime } : {})
-          signedAt = Date.now()
-          if (recordAfterMs === null) return
-          void vi
-            .waitFor(() => expect(node.sent).toHaveLength(1), {
-              timeout: 3_000,
-            })
-            .then(async () => {
-              await new Promise((r) => nodeSetTimeout(r, recordAfterMs))
-              await deployed(t)
-            })
-        })
-        return { g, afterSignMs: Date.now() - signedAt }
-      }
-
-      it('sent and inside its time bound: the answer waits for its record, and allows', async () => {
-        const { t, as } = await setup()
-        await notDeployed(t, 'deploying')
-        const { g } = await answerAfterGift(as, t, inBound(), 400)
-        expect(g.code).toBe('ALLOWED')
-        expect(node.sent).toHaveLength(1)
-      })
-
-      it('sent, and not recorded within the wait: answers pending once the wait is over, never later', async () => {
-        const { t, as } = await setup()
-        await notDeployed(t, 'deploying')
-        // The clock stands still once the gift is sent, and only the wait
-        // moves it: by each sleep it asks for, and 20 ms for each read.
-        const reads: number[] = []
-        const realNow = Date.now.bind(Date)
-        let clock: number | null = null
-        const now = vi.spyOn(Date, 'now').mockImplementation(() => {
-          if (node.sent.length > 0) clock ??= realNow()
-          return clock ?? realNow()
-        })
-        const timers = vi.mocked(globalThis.setTimeout)
-        const usual = timers.getMockImplementation()!
-        timers.mockImplementation(((run: () => void, ms?: number) => {
-          const asleep = reads.length > 0
-          if (!asleep || !ms || ms > 150) return usual(run, ms)
-          return nodeSetTimeout(() => {
-            clock! += ms
-            run()
-          }, 0)
-        }) as never)
-        onReplayRead.run = () => {
-          reads.push(clock!)
-          clock! += 20
+    describe.each([
+      ['on its way', 'pending'],
+      ['landed', 'sent'],
+    ] as const)(
+      'the deploy beside the gift, %s, recorded a moment after it',
+      (_state, status) => {
+        const inBound = () => Math.floor(Date.now() / 1000) + 60
+        /** The ask's answer, and how long after the deploy was signed (the
+         * gift goes at once) it came. */
+        async function answerAfterGift(
+          as: ReturnType<T['withIdentity']>,
+          t: T,
+          maxTime: number | undefined,
+          recordAfterMs: number | null
+        ) {
+          let signedAt = 0
+          const g = await askDuringTheWait(as, 4_000, async () => {
+            await deployCall(t, status, maxTime ? { maxTime } : {})
+            signedAt = Date.now()
+            if (recordAfterMs === null) return
+            void vi
+              .waitFor(() => expect(node.sent).toHaveLength(1), {
+                timeout: 3_000,
+              })
+              .then(async () => {
+                await new Promise((r) => nodeSetTimeout(r, recordAfterMs))
+                await deployed(t)
+              })
+          })
+          return { g, afterSignMs: Date.now() - signedAt }
         }
-        onTestFinished(() => {
-          onReplayRead.run = null
-          now.mockRestore()
-        })
-        const { g } = await answerAfterGift(as, t, inBound(), null)
-        const answeredAt = Date.now()
-        expect(g.code).toBe('PRACTICE_PENDING')
-        expect(node.sent).toHaveLength(1)
-        // A read at once, then one 150 ms after each: the last sleep is cut,
-        // so the last read starts at the bound, and nothing comes after it.
-        const start = reads[0]!
-        expect(reads.map((at) => at - start)).toEqual([
-          0, 170, 340, 510, 680, 850, 1_020, 1_190, 1_360, 1_500,
-        ])
-        expect(answeredAt - start).toBe(1_520)
-      })
 
-      it.each([
-        ['no time bound', undefined],
-        ['past its time bound', Math.floor(Date.now() / 1000) - 1],
-      ])(
-        'a deploy with %s cannot land soon: no wait, the answer is pending at once',
-        async (_name, maxTime) => {
+        it('inside its time bound: the answer waits for its record, and allows', async () => {
           const { t, as } = await setup()
           await notDeployed(t, 'deploying')
-          const { g, afterSignMs } = await answerAfterGift(as, t, maxTime, null)
+          const { g } = await answerAfterGift(as, t, inBound(), 400)
+          expect(g.code).toBe('ALLOWED')
+          expect(node.sent).toHaveLength(1)
+        })
+
+        it('not recorded within the wait: answers pending once the wait is over, never later', async () => {
+          const { t, as } = await setup()
+          await notDeployed(t, 'deploying')
+          // The clock stands still once the gift is sent, and only the wait
+          // moves it: by each sleep it asks for, and 20 ms for each read.
+          const reads: number[] = []
+          const realNow = Date.now.bind(Date)
+          let clock: number | null = null
+          const now = vi.spyOn(Date, 'now').mockImplementation(() => {
+            if (node.sent.length > 0) clock ??= realNow()
+            return clock ?? realNow()
+          })
+          const timers = vi.mocked(globalThis.setTimeout)
+          const usual = timers.getMockImplementation()!
+          timers.mockImplementation(((run: () => void, ms?: number) => {
+            const asleep = reads.length > 0
+            if (!asleep || !ms || ms > 150) return usual(run, ms)
+            return nodeSetTimeout(() => {
+              clock! += ms
+              run()
+            }, 0)
+          }) as never)
+          onReplayRead.run = () => {
+            reads.push(clock!)
+            clock! += 20
+          }
+          onTestFinished(() => {
+            onReplayRead.run = null
+            now.mockRestore()
+          })
+          const { g } = await answerAfterGift(as, t, inBound(), null)
+          const answeredAt = Date.now()
           expect(g.code).toBe('PRACTICE_PENDING')
           expect(node.sent).toHaveLength(1)
-          expect(afterSignMs).toBeLessThan(1_000)
-        }
-      )
-    })
+          // A read at once, then one 150 ms after each: the last sleep is cut,
+          // so the last read starts at the bound, and nothing comes after it.
+          const start = reads[0]!
+          expect(reads.map((at) => at - start)).toEqual([
+            0, 170, 340, 510, 680, 850, 1_020, 1_190, 1_360, 1_500,
+          ])
+          expect(answeredAt - start).toBe(1_520)
+        })
+
+        it.each([
+          ['no time bound', undefined],
+          ['past its time bound', Math.floor(Date.now() / 1000) - 1],
+        ])(
+          'a deploy with %s cannot land soon: no wait, the answer is pending at once',
+          async (_name, maxTime) => {
+            const { t, as } = await setup()
+            await notDeployed(t, 'deploying')
+            const { g, afterSignMs } = await answerAfterGift(
+              as,
+              t,
+              maxTime,
+              null
+            )
+            expect(g.code).toBe('PRACTICE_PENDING')
+            expect(node.sent).toHaveLength(1)
+            expect(afterSignMs).toBeLessThan(1_000)
+          }
+        )
+      }
+    )
 
     it('a send whose answer is lost: the ask follows its hash to the result, with no wait for the reconciler', async () => {
       const { t, as } = await setup()
