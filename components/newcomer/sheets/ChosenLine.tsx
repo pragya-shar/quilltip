@@ -16,7 +16,6 @@ const ROWS = 3
  */
 export function ChosenLine({ text }: { text: string }) {
   const box = useRef<HTMLParagraphElement>(null)
-  const [long, setLong] = useState(false)
   const [scrolls, setScrolls] = useState(false)
   const [more, setMore] = useState(false)
   useLayoutEffect(() => {
@@ -25,7 +24,12 @@ export function ChosenLine({ text }: { text: string }) {
     if (!line || !words) return
     const read = () => {
       const row = parseFloat(getComputedStyle(line).lineHeight)
-      setLong(words.getBoundingClientRect().height > (ROWS + 0.5) * row)
+      // On the element itself: a later render is too late for the sheet's
+      // focus (below).
+      line.toggleAttribute(
+        'data-long',
+        words.getBoundingClientRect().height > (ROWS + 0.5) * row
+      )
       const hidden = line.scrollHeight - line.clientHeight
       setScrolls(hidden > 1)
       setMore(hidden - line.scrollTop > 1)
@@ -37,8 +41,14 @@ export function ChosenLine({ text }: { text: string }) {
     sized.observe(line)
     sized.observe(words)
     line.addEventListener('scroll', read, { passive: true })
+    // A closed sheet has no rows to measure. As it opens it gives the focus,
+    // then moves it to its title if that button is not on the screen: measured
+    // in between, so that long words do not push the button off it.
+    const sheet = line.closest('dialog')
+    sheet?.addEventListener('focusin', read)
     return () => {
       sized.disconnect()
+      sheet?.removeEventListener('focusin', read)
       line.removeEventListener('scroll', read)
     }
   }, [text])
@@ -47,7 +57,6 @@ export function ChosenLine({ text }: { text: string }) {
       ref={box}
       className="qt-newcomer__line"
       dir="auto"
-      data-long={long ? '' : undefined}
       data-more={more ? '' : undefined}
       // Words that scroll need a keyboard stop, to be read to their end.
       tabIndex={scrolls ? 0 : undefined}
