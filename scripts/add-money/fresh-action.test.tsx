@@ -66,7 +66,7 @@ const AMOUNT = 'review|20'
 /** Presses the money button from a layout effect of the sheet's parent: in
  * the commit that puts the sheet in the page, after the sheet's own layout
  * effects and before any effect that runs later. No press can be earlier. */
-function PressAtOnce({ at, children }: { at: number; children: ReactNode }) {
+function PressAtOnce({ at, children }: { at: number; children?: ReactNode }) {
   useLayoutEffect(() => {
     press(at)
   }, [at])
