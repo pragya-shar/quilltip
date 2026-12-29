@@ -1,0 +1,282 @@
+/// <reference types="vite/client" />
+/**
+ * `earnings:movedWalletsCount`, the operator's count of accounts whose
+ * "Arrived" a payout to another account made wrong: eight numbers from one
+ * snapshot, or none.
+ */
+import { convexTest } from 'convex-test'
+import { expect, it } from 'vitest'
+import schema from '../../convex/schema'
+import { internal } from '../../convex/_generated/api'
+import type { Id } from '../../convex/_generated/dataModel'
+import { MOVED_PAIR_LIMIT, MOVED_ROW_LIMIT } from '../../convex/earnings'
+import { netOf } from '../../convex/lib/chain/tabLedger'
+import {
+  EPOCH,
+  LEDGER,
+  OTHER_WRITER,
+  TAB,
+  TOKEN,
+  WRITER,
+  earnings,
+  ev,
+  eventId,
+  ingest,
+  modules,
+  seed,
+  tip,
+  voucherRow,
+  withTabEnv,
+  type T,
+} from './tab-kit'
+
+withTabEnv()
+
+const big = BigInt
+const count = (t: T) => t.query(internal.earnings.movedWalletsCount, {})
+const ZERO = {
+  accounts: 0,
+  accountsCollectedAboveSettled: 0,
+  pairs: 0,
+  wallets: 0,
+  walletsOfTwoAccounts: 0,
+  payouts: 0,
+  payoutsWithAnotherAccount: 0,
+  payoutsOfNoAccount: 0,
+}
+/** The account holds this wallet from now; null: it holds none. */
+const holds = (t: T, userId: Id<'users'>, stellarAddress: string | null) =>
+  t.run((ctx) =>
+    ctx.db.patch(
+      userId,
+      stellarAddress
+        ? { stellarAddress, stellarAddressVerifiedAt: Date.now() }
+        : { stellarAddress: undefined, stellarAddressVerifiedAt: undefined }
+    )
+  )
+const settle = (to: number, gross: number, writer = WRITER) =>
+  ev.tabSettled({
+    cumulative: big(to),
+    paidAfter: big(to),
+    gross: big(gross),
+    writer,
+  })
+
+/** Each of two writers has a tip that arrived at the wallet they hold. */
+async function world() {
+  const t = convexTest(schema, modules)
+  const s = await seed(t)
+  await tip(t, s, { cents: 100 })
+  await tip(t, s, { cents: 10, articleId: s.otherArticleId })
+  // Accepted only: nothing arrived, so no wallet counts yet.
+  expect(await count(t)).toEqual({ ...ZERO, accounts: 2, pairs: 2 })
+  await ingest(
+    t,
+    settle(10_000_000, 10_000_000),
+    settle(1_000_000, 1_000_000, OTHER_WRITER)
+  )
+  return { t, s }
+}
+const PLAIN = { ...ZERO, accounts: 2, pairs: 2, wallets: 2 }
+
+it('counts nothing where each wallet stays with its account', async () => {
+  const empty = convexTest(schema, modules)
+  expect(await count(empty)).toEqual(ZERO)
+
+  const { t } = await world()
+  expect(await count(t)).toEqual(PLAIN)
+  await ingest(t, ev.claimed(WRITER, netOf(big(10_000_000))))
+  expect(await count(t)).toEqual({ ...PLAIN, payouts: 1 })
+})
+
+it('two accounts that changed wallets, each paid what the other earned', async () => {
+  const { t, s } = await world()
+  await holds(t, s.authorId, null)
+  await holds(t, s.otherAuthorId, WRITER)
+  await holds(t, s.authorId, OTHER_WRITER)
+  // A wallet that moved is no fault before a payout.
+  expect(await count(t)).toEqual(PLAIN)
+
+  await ingest(t, ev.claimed(WRITER, netOf(big(10_000_000))))
+  const paidOnce = {
+    ...PLAIN,
+    payouts: 1,
+    payoutsWithAnotherAccount: 1,
+    accountsCollectedAboveSettled: 1,
+  }
+  expect(await count(t)).toEqual(paidOnce)
+  // The one with too much is not above: it collected less than it earned.
+  await ingest(t, ev.claimed(OTHER_WRITER, netOf(big(1_000_000))))
+  const row = (await earnings(t, s.authorId))!
+  expect(row.collectedBaseUnits).toEqual({ [TOKEN]: '975000' })
+  const both = { ...paidOnce, payouts: 2, payoutsWithAnotherAccount: 2 }
+  const before = await t.run((ctx) => ctx.db.query('authorEarnings').collect())
+  expect(await count(t)).toEqual(both)
+  expect(await count(t)).toEqual(both)
+  expect(
+    await t.run((ctx) => ctx.db.query('authorEarnings').collect())
+  ).toEqual(before)
+
+  // A tip of the new holder arrives there too, from another reader's key.
+  const { _id, _creationTime, ...pair } = await voucherRow(t)
+  void [_id, _creationTime]
+  const add = (over: Partial<typeof pair>) =>
+    t.run((ctx) => ctx.db.insert('tabVouchers', { ...pair, ...over }))
+  const theirs = { authorId: s.otherAuthorId, keyId: 9 }
+  await add({ ...theirs, earnedNet: '0' })
+  expect(await count(t)).toEqual({ ...both, pairs: 3 })
+  await add({ ...theirs, keyId: 10, chainEpoch: `${EPOCH}-earlier` })
+  await add({ ...theirs, keyId: 11, tokenContractId: 'C-OTHER' })
+  expect(await count(t)).toEqual({ ...both, pairs: 5, wallets: 4 })
+  await add({ ...theirs, keyId: 12 })
+  await add({ ...theirs, keyId: 13 })
+  expect(await count(t)).toEqual({
+    ...both,
+    pairs: 7,
+    wallets: 4,
+    walletsOfTwoAccounts: 1,
+  })
+})
+
+it('a payout while nobody held the wallet, and none of a wallet without tips', async () => {
+  const { t, s } = await world()
+  await holds(t, s.authorId, null)
+  await ingest(
+    t,
+    ev.claimed(WRITER, netOf(big(10_000_000))),
+    // The treasury's own: no tip arrived for it.
+    ev.claimed(TAB, big(250_000))
+  )
+  expect(await count(t)).toEqual({ ...PLAIN, payoutsOfNoAccount: 1 })
+  // Of another contract, or handled: not one of these.
+  await t.run(async (ctx) => {
+    const events = await ctx.db.query('chainEvents').collect()
+    const own = events.find(
+      (e) => e.type === 'claimed' && e.topics[1] === WRITER
+    )!
+    await ctx.db.patch(own._id, { contractId: 'C-OTHER' })
+  })
+  expect(await count(t)).toEqual(PLAIN)
+  await t.run(async (ctx) => {
+    const events = await ctx.db.query('chainEvents').collect()
+    const own = events.find(
+      (e) => e.type === 'claimed' && e.topics[1] === WRITER
+    )!
+    await ctx.db.patch(own._id, { contractId: TAB, handled: 'pending' })
+  })
+  expect(await count(t)).toEqual(PLAIN)
+})
+
+it('an account above in one token only counts once', async () => {
+  const { t, s } = await world()
+  const set = (collectedBaseUnits: Record<string, string>) =>
+    t.run(async (ctx) => {
+      const row = await ctx.db
+        .query('authorEarnings')
+        .withIndex('by_user', (q) => q.eq('userId', s.authorId))
+        .unique()
+      await ctx.db.patch(row!._id, { collectedBaseUnits })
+    })
+  const above = async () => (await count(t)).accountsCollectedAboveSettled
+  await set({ [TOKEN]: '9750000' })
+  expect(await above()).toBe(0)
+  await set({ [TOKEN]: '9750001' })
+  expect(await above()).toBe(1)
+  await set({ [TOKEN]: '1', 'C-OTHER': '1', 'C-THIRD': '1' })
+  expect(await above()).toBe(1)
+})
+
+it.each([
+  ['authorEarnings', MOVED_ROW_LIMIT, 2],
+  ['tabVouchers', MOVED_PAIR_LIMIT, 2],
+  ['tabClaims', MOVED_ROW_LIMIT, 0],
+  ['chainEvents', MOVED_ROW_LIMIT, 0],
+] as const)(
+  'answers at the limit of %s, and gives no count one past it',
+  async (table, limit, there) => {
+    const { t, s } = await world()
+    await t.run(async (ctx) => {
+      const { _id, _creationTime, ...earned } = (await ctx.db
+        .query('authorEarnings')
+        .first())!
+      const {
+        _id: v,
+        _creationTime: c,
+        ...pair
+      } = (await ctx.db.query('tabVouchers').first())!
+      void [_id, _creationTime, v, c]
+      for (let i = there; i < limit; i++)
+        if (table === 'authorEarnings') await ctx.db.insert(table, earned)
+        else if (table === 'tabVouchers')
+          await ctx.db.insert(table, { ...pair, keyId: 100 + i })
+        else if (table === 'tabClaims')
+          await ctx.db.insert(table, claim(s.authorId, i))
+        else await ctx.db.insert(table, event(i))
+    })
+    const at = await count(t)
+    if (table !== 'chainEvents')
+      expect(
+        {
+          authorEarnings: at.accounts,
+          tabVouchers: at.pairs,
+          tabClaims: at.payouts,
+        }[table]
+      ).toBe(limit)
+    await t.run(async (ctx) => {
+      if (table === 'tabClaims')
+        return void (await ctx.db.insert(table, claim(s.authorId, limit)))
+      if (table === 'chainEvents')
+        return void (await ctx.db.insert(table, event(limit)))
+      const { _id, _creationTime, ...row } = (await ctx.db
+        .query(table)
+        .first())!
+      void [_id, _creationTime]
+      await ctx.db.insert(table, row as never)
+    })
+    await expect(count(t)).rejects.toThrow('Incomplete wallet count. No count.')
+  }
+)
+
+it('gives no count once it has read too much', async () => {
+  const { t } = await world()
+  await t.run(async (ctx) => {
+    const { _id, _creationTime, ...pair } = (await ctx.db
+      .query('tabVouchers')
+      .first())!
+    void [_id, _creationTime]
+    for (let i = 0; i < 64; i++)
+      await ctx.db.insert('tabVouchers', {
+        ...pair,
+        keyId: 100 + i,
+        signature: 'a'.repeat(200_000),
+      })
+  })
+  await expect(count(t)).rejects.toThrow('Incomplete wallet count. No count.')
+})
+
+const claim = (userId: Id<'users'>, i: number) => ({
+  network: 'TESTNET' as const,
+  chainEpoch: EPOCH,
+  eventId: eventId(LEDGER + 100 + i),
+  txHash: 'ef'.repeat(32),
+  ledger: LEDGER + 100 + i,
+  recipient: WRITER,
+  userId,
+  token: TOKEN,
+  amount: '1',
+  source: 'applied' as const,
+  createdAt: Date.now(),
+})
+const event = (i: number) => ({
+  network: 'TESTNET' as const,
+  chainEpoch: EPOCH,
+  eventId: eventId(LEDGER + 100 + i),
+  contractId: TAB,
+  ledger: LEDGER + 100 + i,
+  ledgerCloseTime: 0,
+  txHash: 'ef'.repeat(32),
+  type: 'claimed',
+  topics: ['claimed', WRITER],
+  data: { amount: '1' },
+  handled: 'done' as const,
+})

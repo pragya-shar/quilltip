@@ -332,3 +332,105 @@ export const registrationRequestsCount = internalQuery({
     }
   },
 })
+
+/** The most rows `movedWalletsCount` reads: of `authorEarnings`, of recorded
+ * payouts and of payout events each, and of balance pairs. */
+export const MOVED_ROW_LIMIT = 2_000
+export const MOVED_PAIR_LIMIT = 500
+
+/**
+ * For an operator (internal, counts only): whether a wallet that went from
+ * one account to another makes "Arrived" wrong for either of them.
+ *
+ * A payout takes everything that arrived for its wallet, and all of it is
+ * booked to the account that holds the wallet then. Where some of it was
+ * another account's, that one keeps it under "Arrived", and the holder has
+ * collected more than it earned:
+ *
+ * - `accountsCollectedAboveSettled`: accounts booked more than ever arrived
+ *   for them, in any token. Their "Arrived" stays zero until new tips pass
+ *   the difference.
+ * - `walletsOfTwoAccounts`: wallets, of the `wallets` where a tip arrived,
+ *   where tips of more than one account did.
+ * - `payoutsWithAnotherAccount`: recorded payouts of a wallet where tips of
+ *   an account that was not paid arrived too, before the payout or after it.
+ * - `payoutsOfNoAccount`: payouts of a wallet where tips arrived, booked to
+ *   nobody, as no single account held the wallet.
+ *
+ * All epochs, contracts and tokens, in one snapshot. It throws, with no
+ * count, when a table has more rows than its limit or at 7 MiB read: a part
+ * of an answer would look like the whole one.
+ */
+export const movedWalletsCount = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const counts = {
+      accounts: 0,
+      accountsCollectedAboveSettled: 0,
+      pairs: 0,
+      wallets: 0,
+      walletsOfTwoAccounts: 0,
+      payouts: 0,
+      payoutsWithAnotherAccount: 0,
+      payoutsOfNoAccount: 0,
+    }
+    const incomplete = () => new Error('Incomplete wallet count. No count.')
+    let read = 0
+    const within = async (rows: number, limit: number) => {
+      if (rows > limit) throw incomplete()
+      if (++read % 32 !== 0) return
+      const { bytesRead } = await ctx.meta.getTransactionMetrics()
+      if (bytesRead.used > 7 * 1024 * 1024) throw incomplete()
+    }
+    const key = (...parts: string[]) => JSON.stringify(parts)
+
+    for await (const row of ctx.db.query('authorEarnings')) {
+      await within(++counts.accounts, MOVED_ROW_LIMIT)
+      if (
+        Object.entries(row.collectedBaseUnits ?? {}).some(
+          ([token, collected]) =>
+            big(collected) > tabSettledOf(row, token).baseUnits
+        )
+      )
+        counts.accountsCollectedAboveSettled++
+    }
+
+    /** Whose tips arrived at a wallet, in one token of one epoch. */
+    const owners = new Map<string, Set<Id<'users'>>>()
+    /** The same wallets by the contract that holds the money. */
+    const held = new Set<string>()
+    for await (const pair of ctx.db.query('tabVouchers')) {
+      await within(++counts.pairs, MOVED_PAIR_LIMIT)
+      if (big(pair.earnedNet) <= ZERO) continue
+      const { chainEpoch, writerAddress } = pair
+      const wallet = key(chainEpoch, pair.tokenContractId, writerAddress)
+      owners.set(wallet, (owners.get(wallet) ?? new Set()).add(pair.authorId))
+      held.add(key(chainEpoch, pair.tabContractId, writerAddress))
+    }
+    counts.wallets = owners.size
+    for (const { size } of owners.values())
+      if (size > 1) counts.walletsOfTwoAccounts++
+
+    for await (const payout of ctx.db.query('tabClaims')) {
+      await within(++counts.payouts, MOVED_ROW_LIMIT)
+      const of = owners.get(
+        key(payout.chainEpoch, payout.token, payout.recipient)
+      )
+      if (of && [...of].some((account) => account !== payout.userId))
+        counts.payoutsWithAnotherAccount++
+    }
+
+    let events = 0
+    for await (const event of ctx.db
+      .query('chainEvents')
+      .withIndex('by_type_ledger', (q) => q.eq('type', 'claimed'))) {
+      await within(++events, MOVED_ROW_LIMIT)
+      if (
+        event.handled === 'orphan' &&
+        held.has(key(event.chainEpoch, event.contractId, `${event.topics[1]}`))
+      )
+        counts.payoutsOfNoAccount++
+    }
+    return counts
+  },
+})
