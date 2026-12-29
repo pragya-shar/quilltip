@@ -27,16 +27,17 @@ export function PocketActivityRow({
   item,
   now,
   thanks = null,
-  underWords = false,
+  underWords,
 }: {
   item: ActivityItem
   now: number
   thanks?: Thanks | null
   /** It stands under the words it was given for, so it does not repeat
-   * them. */
-  underWords?: boolean
+   * them. One that arrived says this: where its money is now. */
+  underWords?: string
 }) {
   const words = rowWords(item)
+  const short = words.short || (underWords ?? '')
   const reader = item.role === 'reader'
   // A tip kept through a sign-out has no writer or line: its title alone.
   const name = item.kept
@@ -58,12 +59,12 @@ export function PocketActivityRow({
   // Every row that shows a status says it in its name, before any amount:
   // the status sits outside the control, so a screen reader on Tab would
   // otherwise hear a tip that waits for the reader, or is on its way, as one
-  // that arrived. A tip that arrived shows no status, and says none.
+  // that arrived. A tip that arrived shows none, except under its words.
   const said = waiting
     ? ['waiting for balance']
     : zero
-      ? [words.short]
-      : [words.short, rowSpoken(amount, sign)]
+      ? [short]
+      : [short, rowSpoken(amount, sign)]
   const label = [name, ...said, 'open receipt'].filter(Boolean).join(', ')
   return (
     <ActivityRow
@@ -86,7 +87,7 @@ export function PocketActivityRow({
       amount={waiting || zero ? undefined : amount}
       direction={reader ? 'out' : 'in'}
       status={words.status}
-      statusText={words.short}
+      statusText={short}
       detail={
         !reader ? (
           `from a ${item.amount.display} tip`

@@ -211,6 +211,15 @@ test('a writer thanks one supporter from the line, once, by the same button as i
   await press(line.locator('.qt-words__press'))
   const rows = line.locator('.qt-pocket__rows > li')
   await expect(rows).toHaveCount(3)
+  // Each says where its money is, as the figures over it do.
+  await expect(rows.locator('.qt-activity__status')).toHaveText([
+    'On its way',
+    'Arrived',
+    'Paid to you',
+  ])
+  await expect(
+    rows.nth(1).getByRole('button', { name: /open receipt$/ })
+  ).toHaveAccessibleName(/^A reader, Arrived, plus /)
   const say = rows.nth(1).getByRole('button', { name: /^Say thanks/ })
   await expect(say).toHaveAccessibleName('Say thanks for the tip of 25 cents')
   await press(say)
@@ -247,18 +256,27 @@ test('while older tips are not read, each line says of how many it is, and they 
 }) => {
   await open(page, '&tipped-page=4')
   const sheet = sheetOf(page)
-  await expect(lineOf(page, FARE)).toContainText('2 of your newest 4 tips')
+  await expect(lineOf(page, FARE)).toContainText('2 tips among your newest 4')
+  // What is read so far is the least it can be, and never drawn as all of it.
+  const read = lineOf(page, 'By the third winter')
+  await expect(read.locator('.qt-words__came')).toHaveText(
+    /^At least.*\$0\.975.*Arrived$/
+  )
+  await press(read.locator('.qt-words__press'))
+  await expect(read.locator('dt')).toHaveText('Arrived, at least')
+  await press(read.locator('.qt-words__press'))
   const older = sheet.getByRole('button', { name: 'Show older tips' })
   await older.focus()
   await page.keyboard.press('Enter')
-  await expect(lineOf(page, FARE)).toContainText('3 of your newest 8 tips')
+  await expect(lineOf(page, FARE)).toContainText('3 tips among your newest 8')
   await expect(older).toBeFocused()
   await page.keyboard.press('Enter')
   const end = sheet.getByText('That is all of them.')
   await expect(end).toBeFocused()
   await expect(older).toHaveCount(0)
   await expect(lineOf(page, FARE)).toContainText('3 tips')
-  await expect(sheet).not.toContainText('of your newest')
+  await expect(sheet).not.toContainText(/your newest|at least/i)
+  await expect(read.locator('.qt-words__came')).toHaveText(/^\$0\.975/)
 })
 
 test('with nothing to list, the sheet says so and names what it leaves out', async ({

@@ -60,7 +60,7 @@ export function WordsLine({
       <div id={id} className="qt-words__open" hidden={!open}>
         {open ? (
           <>
-            <WordsFigures figures={line.figures} />
+            <WordsFigures figures={line.figures} atLeast={newest !== null} />
             <WordsPlace receiptId={first} said={line.again} />
             <WordsTips tips={line.tips} />
           </>

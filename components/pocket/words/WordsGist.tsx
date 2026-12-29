@@ -5,10 +5,10 @@ import { dollarsOf, STATE_NAMES } from './states'
 
 /**
  * How many tips a line of words has, and while it is closed what they came
- * to: one figure where all of them are in one state, else only the names of
- * the states. Two states are never one figure, and money that may never come
- * is not shown as earned. The open line has every figure. While older tips
- * are not read, the count says so: it is no total then.
+ * to: one figure where all of them are in one state and of one asset, else
+ * only the names of the states. Money that may never come is not shown as
+ * earned. The open line has every figure. While older tips are not read, the
+ * count and the figure say so: more can only add to them.
  */
 export function WordsGist({
   figures,
@@ -23,12 +23,11 @@ export function WordsGist({
   newest: number | null
   open: boolean
 }) {
-  // One state's figure, and none that adds two assets.
   const only =
     figures.length === 1 && figures[0]!.kind !== 'waiting' ? figures[0]! : null
   const dollars = only && dollarsOf(only)
-  const states = figures
-    .map(({ kind }, i) => {
+  const states = [...new Set(figures.map(({ kind }) => kind))]
+    .map((kind, i) => {
       const name = STATE_NAMES[kind]
       return i ? name[0]!.toLowerCase() + name.slice(1) : name
     })
@@ -38,16 +37,15 @@ export function WordsGist({
       <span className="qt-words__count">
         {newest === null
           ? tipsCount(tips)
-          : `${tips.toLocaleString('en-US')} of your newest ${tipsCount(newest)}`}
+          : `${tipsCount(tips)} among your newest ${newest.toLocaleString('en-US')}`}
       </span>
       {open ? null : (
         <span className="qt-words__came">
+          {only && newest !== null ? <span>At least</span> : null}
           {dollars ? (
             <MoneyFigure value={dollars} size="s" />
-          ) : only?.exact.length === 1 ? (
-            <span className="qt-words__exact">
-              {testAmount(only.exact[0]!)}
-            </span>
+          ) : only ? (
+            <span className="qt-words__exact">{testAmount(only)}</span>
           ) : null}
           <span>{states}</span>
         </span>

@@ -58,11 +58,7 @@ describe('the figures of a line', () => {
   it('sums whole parts of a cent, so many small shares lose nothing', () => {
     const tips = Array.from({ length: 1_000 }, () => tip(1))
     expect(figuresOf(tips)).toEqual([
-      {
-        kind: 'arrived',
-        cents: 975,
-        exact: [{ token: 'XLM', units: '975000' }],
-      },
+      { kind: 'arrived', token: 'XLM', cents: 975, units: '975000' },
     ])
     // The same sum in floating point is not that number.
     expect(tips.reduce((sum, t) => sum + t.netCents / 100, 0)).not.toBe(9.75)
@@ -96,12 +92,16 @@ describe('the figures of a line', () => {
     const units = (token: WordsEntry['baseUnits']['token'], net: string) =>
       tip(10, { baseUnits: { token, gross: net, net }, paidNetUnits: net })
     expect(
-      figuresOf([units('XLM', '5'), units('USDC', '7'), units(null, '9')])[0]!
-        .exact
+      figuresOf([
+        units('XLM', '5'),
+        units('USDC', '7'),
+        units(null, '9'),
+        units('USDC', '1'),
+      ])
     ).toEqual([
-      { token: 'XLM', units: '5' },
-      { token: 'USDC', units: '7' },
-      { token: null, units: '9' },
+      { kind: 'arrived', token: 'XLM', cents: 9.75, units: '5' },
+      { kind: 'arrived', token: 'USDC', cents: 19.5, units: '8' },
+      { kind: 'arrived', token: null, cents: 9.75, units: '9' },
     ])
   })
 
@@ -130,13 +130,20 @@ describe('a closed line', () => {
     const text = (selector: string) =>
       gist.querySelector(selector)?.textContent ?? null
     const all = document.createElement('div')
-    all.innerHTML = renderToStaticMarkup(h(WordsFigures, { figures }))
+    all.innerHTML = renderToStaticMarkup(
+      h(WordsFigures, { figures, atLeast: newest !== null })
+    )
     return {
       count: text('.qt-words__count'),
+      came: text('.qt-words__came'),
       dollars: text('.qt-words__came .qt-money__digits'),
       exact: text('.qt-words__came .qt-words__exact'),
       states: text('.qt-words__came > :last-child'),
-      open: all.textContent,
+      open: [...all.querySelectorAll('dl > div')].map((row) =>
+        ['dt', '.qt-money__digits', '.qt-words__exact']
+          .map((selector) => row.querySelector(selector)?.textContent ?? '')
+          .join(' | ')
+      ),
     }
   }
 
@@ -147,15 +154,37 @@ describe('a closed line', () => {
       exact: null,
       states: 'Arrived',
     })
-    const mixed = drawn([tip(100), tip(10, { out: true })], 25)
-    expect(mixed).toMatchObject({
-      count: '2 of your newest 25 tips',
+    expect(drawn([tip(100), tip(10, { out: true })])).toMatchObject({
       dollars: null,
       exact: null,
       states: 'Arrived, paid to you',
+      open: [
+        'Arrived | $0.975 | 0.0000975 test XLM',
+        'Paid to you | $0.0975 | 0.0000975 test XLM',
+      ],
     })
-    expect(mixed.open).toContain('$0.975')
-    expect(mixed.open).toContain('$0.0975')
+  })
+
+  it('says its figure is the least it can be while older tips are not read', () => {
+    const one = drawn([tip(100)], 25)
+    expect(one).toMatchObject({
+      count: '1 tip among your newest 25',
+      dollars: '$0.975',
+      states: 'Arrived',
+      open: ['Arrived, at least | $0.975 | 0.0000975 test XLM'],
+    })
+    expect(one.came).toMatch(/^At least/)
+    // Without a figure there is nothing it could be the least of.
+    const mixed = drawn([tip(100), tip(10, { out: true })], 1_000)
+    expect(mixed).toMatchObject({
+      count: '2 tips among your newest 1,000',
+      came: 'Arrived, paid to you',
+      dollars: null,
+      exact: null,
+    })
+    expect(mixed.open).toHaveLength(2)
+    for (const row of mixed.open) expect(row).toContain(', at least | ')
+    expect(drawn([tip(100)]).came).not.toContain('At least')
   })
 
   it('never shows money that may not come as if it were earned', () => {
@@ -173,7 +202,25 @@ describe('a closed line', () => {
     })
   })
 
-  it('has the exact amount of a share too small for dollars, and never adds two assets', () => {
+  it('never adds two assets, closed or open', () => {
+    const both = drawn([
+      tip(100, units('XLM', '39000000')),
+      tip(10, units('USDC', '975000')),
+      tip(100, units('XLM', '39000000')),
+    ])
+    expect(both).toMatchObject({
+      count: '3 tips',
+      dollars: null,
+      exact: null,
+      came: 'Arrived',
+      open: [
+        'Arrived | $1.95 | 7.8 test XLM',
+        'Arrived | $0.0975 | 0.0975 test USDC',
+      ],
+    })
+  })
+
+  it('has the exact amount of a share too small for dollars', () => {
     const small = { netCents: 0, paidNetCents: 0 }
     const one = tip(0, { ...small, ...units('XLM', '3') })
     expect(drawn([one])).toMatchObject({
@@ -183,8 +230,10 @@ describe('a closed line', () => {
     })
     const both = drawn([one, tip(0, { ...small, ...units('USDC', '4') })])
     expect(both).toMatchObject({ dollars: null, exact: null })
-    expect(both.open).toContain('0.0000003 test XLM')
-    expect(both.open).toContain('0.0000004 test USDC')
+    expect(both.open).toEqual([
+      'Arrived |  | 0.0000003 test XLM',
+      'Arrived |  | 0.0000004 test USDC',
+    ])
   })
 })
 

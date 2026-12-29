@@ -11,11 +11,12 @@ import type { WordsEntry } from '@/lib/pocket/tippedWords'
 import { warmSheet } from '@/shell/sheets/preload'
 import { PocketActivityRow } from '../PocketActivityRow'
 import { RECEIPT_SHEET } from '../sheetIds'
+import { stateOf } from './states'
 
 /**
  * The tips of one open line of words, as Pocket's own list shows them, each
- * with its receipt and its "Say thanks". Whether they were thanked is read for
- * these tips only.
+ * with its receipt and its "Say thanks", and in the state its figure above
+ * counts it in. Whether they were thanked is read for these tips only.
  */
 export function WordsTips({ tips }: { tips: readonly WordsEntry[] }) {
   const source = usePocketSource()
@@ -39,13 +40,13 @@ export function WordsTips({ tips }: { tips: readonly WordsEntry[] }) {
       data-role="writer"
       {...warmSheet(RECEIPT_SHEET)}
     >
-      {items.map((item) => (
+      {items.map((item, i) => (
         <li key={item.id}>
           <PocketActivityRow
             item={item}
             now={now}
             thanks={thanks.of(item.id)}
-            underWords
+            underWords={stateOf(tips[i]!)}
           />
         </li>
       ))}

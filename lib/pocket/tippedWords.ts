@@ -1,8 +1,8 @@
 /**
  * The writer's tips by the words they were given for, from the server's own
  * entries (`activity.tippedWords`). Pure: no clock, no read, no order by
- * money. Every figure is the writer's share, and each state has its own:
- * they are never added together, and tokens are never added together.
+ * money. Every figure is the writer's share, of one asset in one state: no
+ * two states and no two assets are ever added together.
  */
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
@@ -45,18 +45,20 @@ export type FigureKind = (typeof FIGURE_KINDS)[number]
 
 export type WordsFigure = {
   kind: FigureKind
+  /** The asset; null where its name is not known. */
+  token: TipTokenCode | null
   /** Exact, on the 1/10,000-cent grid of the running figures. */
   cents: number
-  /** Exact, per token, in base units. */
-  exact: { token: TipTokenCode | null; units: string }[]
+  /** Exact, in base units. */
+  units: string
 }
 
 /** An exact amount of test money: "0.39 test XLM". */
-export const testAmount = (figure: WordsFigure['exact'][number]): string =>
-  formatExactAmount(figure.units, figure.token).replace(
-    / (?=(?:XLM|USDC)$)/,
-    ' test '
-  )
+export const testAmount = ({
+  units,
+  token,
+}: Pick<WordsFigure, 'units' | 'token'>): string =>
+  formatExactAmount(units, token).replace(/ (?=(?:XLM|USDC)$)/, ' test ')
 
 type Part = { kind: FigureKind; cents: number; units: bigint }
 
@@ -89,31 +91,29 @@ export function partsOf(entry: WordsEntry): Part[] {
 /** The figures of some tips, in one order, and only those that are there. */
 export function figuresOf(entries: readonly WordsEntry[]): WordsFigure[] {
   const sums = new Map<
-    FigureKind,
-    { grid: number; units: Map<TipTokenCode | null, bigint> }
+    string,
+    Pick<WordsFigure, 'kind' | 'token'> & { grid: number; units: bigint }
   >()
   for (const entry of entries)
     for (const { kind, cents, units } of partsOf(entry)) {
-      const sum = sums.get(kind) ?? { grid: 0, units: new Map() }
-      sums.set(kind, sum)
+      const { token } = entry.baseUnits
+      const key = `${kind} ${token}`
+      const sum = sums.get(key) ?? { kind, token, grid: 0, units: ZERO }
+      sums.set(key, sum)
       // Summed as whole numbers of the grid, so a sum is exact.
       sum.grid += Math.round(cents * GRID)
-      const { token } = entry.baseUnits
-      sum.units.set(token, (sum.units.get(token) ?? ZERO) + units)
+      sum.units += units
     }
-  return FIGURE_KINDS.flatMap((kind) => {
-    const sum = sums.get(kind)
-    return sum
-      ? {
-          kind,
-          cents: sum.grid / GRID,
-          exact: [...sum.units].map(([token, units]) => ({
-            token,
-            units: units.toString(),
-          })),
-        }
-      : []
-  })
+  return FIGURE_KINDS.flatMap((state) =>
+    [...sums.values()]
+      .filter(({ kind }) => kind === state)
+      .map(({ kind, token, grid, units }) => ({
+        kind,
+        token,
+        cents: grid / GRID,
+        units: units.toString(),
+      }))
+  )
 }
 
 export type WordsLine = {

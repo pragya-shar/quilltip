@@ -118,9 +118,8 @@ function figures(entries: readonly WordsEntry[]) {
   }
   for (const f of figuresOf(entries)) {
     by[f.kind] = f.cents
-    expect(f.exact).toHaveLength(1)
-    expect(f.exact[0]!.token).toBe('XLM')
-    units[f.kind] = f.exact[0]!.units
+    expect(f.token).toBe('XLM')
+    units[f.kind] = f.units
   }
   return { ...by, units }
 }
