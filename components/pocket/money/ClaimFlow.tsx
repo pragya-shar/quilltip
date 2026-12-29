@@ -59,6 +59,7 @@ import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { withdrawalMoney } from '@/lib/pocket/withdrawal'
 import { feeOverWords, withdrawalFeeWords } from '@/lib/pocket/withdrawalFee'
 import { EARNINGS_PAID_IN_XLM, EARNINGS_WITHDRAW_LEAD } from '../copy'
+import { AskButton } from './AskButton'
 import { AwayBody, type Here } from './AwayBody'
 import { Rows } from './Rows'
 import { WalletChoice } from './WalletChoice'
@@ -745,9 +746,15 @@ export function ClaimFlow({
           </p>
         ) : null}
         <div className="qt-add__actions">
-          <Button variant="primary" size="l" block onClick={onWithdraw}>
+          <AskButton
+            asks={`review|${amount}|${address}`}
+            variant="primary"
+            size="l"
+            block
+            onClick={onWithdraw}
+          >
             Withdraw
-          </Button>
+          </AskButton>
           <Button variant="quiet" block onClick={close}>
             Not now
           </Button>

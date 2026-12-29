@@ -24,6 +24,7 @@ import {
 import { usePocketSource } from '@/lib/pocket/source'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
+import { AskButton } from './AskButton'
 import { WalletChoice } from './WalletChoice'
 
 type Step =
@@ -322,7 +323,8 @@ export function EarningsWalletFlow({
             </>
           )}
         </p>
-        <Button
+        <AskButton
+          asks={`link|${step.connection.address}`}
           variant="primary"
           size="l"
           block
@@ -330,7 +332,7 @@ export function EarningsWalletFlow({
           onClick={link}
         >
           {WALLET_WORDS.confirm}
-        </Button>
+        </AskButton>
         {cancelButton}
       </div>
     )

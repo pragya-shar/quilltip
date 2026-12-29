@@ -64,6 +64,7 @@ import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { START_WITHDRAWAL_CONFIRM, closingWords } from '../copy'
+import { AskButton } from './AskButton'
 import { Rows } from './Rows'
 import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
@@ -759,9 +760,15 @@ export function StartWithdrawalFlow({
           </p>
         ) : null}
         <div className="qt-add__actions">
-          <Button variant="primary" size="l" block onClick={onStart}>
+          <AskButton
+            asks={`review|${gate.own}|${address}`}
+            variant="primary"
+            size="l"
+            block
+            onClick={onStart}
+          >
             {START_WITHDRAWAL_CONFIRM}
-          </Button>
+          </AskButton>
           <Button variant="quiet" block onClick={close}>
             Not now
           </Button>

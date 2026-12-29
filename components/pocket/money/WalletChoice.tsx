@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/system/components/Button'
 import { Spinner } from '@/system/components/Spinner'
+import { useFreshAction } from '@/hooks/addMoney/useFreshAction'
 import type { WalletRow } from '@/lib/addMoney/services'
 
 /** "Opens wallet.xbull.app in a new window": a host name may wrap after
@@ -75,6 +76,9 @@ export function WalletChoice({
   useEffect(() => {
     if (rows) first.current?.focus({ preventScroll: true })
   }, [rows])
+  // A row opens a wallet, and the rows come once the wallets are read: a
+  // press on its way as they come opens none.
+  const list = useFreshAction<HTMLUListElement>(rows && 'wallets')
 
   if (failed)
     return (
@@ -99,7 +103,7 @@ export function WalletChoice({
       {usable.length === 0 ? (
         <p className="qt-add__body">No wallet can be used on this page.</p>
       ) : (
-        <ul className="qt-add__rows">
+        <ul className="qt-add__rows" ref={list}>
           {usable.map((row, i) => (
             <li key={row.id}>
               <button

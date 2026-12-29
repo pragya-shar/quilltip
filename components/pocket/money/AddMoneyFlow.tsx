@@ -88,6 +88,7 @@ import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { BALANCE_WITHDRAW_SHEET, type BalanceWithdrawProps } from '../sheetIds'
 import { LargeMoney } from '../LargeMoney'
 import { AmountStep } from './AmountStep'
+import { AskButton } from './AskButton'
 import { ReviewStep, type ReviewPress } from './ReviewStep'
 import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
@@ -948,7 +949,8 @@ export function AddMoneyFlow({
           </span>{' '}
           to your Quilltip account.
         </p>
-        <Button
+        <AskButton
+          asks={`link|${step.connection.address}`}
           variant="primary"
           size="l"
           block
@@ -956,7 +958,7 @@ export function AddMoneyFlow({
           onClick={link}
         >
           Confirm wallet
-        </Button>
+        </AskButton>
         {step.busy ? (
           <p className="qt-add__fine" role="status">
             {LINK_WAITING}
@@ -1163,6 +1165,7 @@ export function AddMoneyFlow({
           plan.verb
         )}
         againLabel={addQuickTipsAgainLabel(plan.verb)}
+        asks={`review|${prepared.amount}|${request.withQuickTips}|${prepared.reader.address}`}
         busy={step.busy}
         onPrimary={onPrimary}
         onChoice={(withQuickTips) => prepare({ ...request, withQuickTips })}

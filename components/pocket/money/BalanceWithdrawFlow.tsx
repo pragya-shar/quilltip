@@ -59,6 +59,7 @@ import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { BALANCE_END_WITHDRAWAL_LABEL, closingWords } from '../copy'
+import { AskButton } from './AskButton'
 import { Rows } from './Rows'
 import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
@@ -778,9 +779,15 @@ export function BalanceWithdrawFlow({
           </p>
         ) : null}
         <div className="qt-add__actions">
-          <Button variant="primary" size="l" block onClick={onWithdraw}>
+          <AskButton
+            asks={`review|${gate.amount}|${address}`}
+            variant="primary"
+            size="l"
+            block
+            onClick={onWithdraw}
+          >
             {BALANCE_END_WITHDRAWAL_LABEL}
-          </Button>
+          </AskButton>
           <Button variant="quiet" block onClick={close}>
             Not now
           </Button>
@@ -864,9 +871,15 @@ export function BalanceWithdrawFlow({
           </p>
         ) : null}
         <div className="qt-add__actions">
-          <Button variant="primary" size="l" block onClick={onWithdraw}>
+          <AskButton
+            asks={`review|${gate.amount}|${address}`}
+            variant="primary"
+            size="l"
+            block
+            onClick={onWithdraw}
+          >
             Withdraw {tokens(gate.amount)}
-          </Button>
+          </AskButton>
           <Button variant="quiet" block onClick={close}>
             Not now
           </Button>

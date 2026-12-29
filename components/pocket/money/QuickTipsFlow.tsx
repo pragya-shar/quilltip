@@ -58,6 +58,7 @@ import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { SLOW_MS, useSlow } from '@/hooks/addMoney/useSlow'
 import { useWentThrough } from '@/hooks/addMoney/useWentThrough'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
+import { AskButton } from './AskButton'
 import { Rows } from './Rows'
 import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
@@ -499,9 +500,15 @@ export function QuickTipsFlow({
         <p className="qt-add__fine">{LEDGER_FINE_PRINT}</p>
         <p className="qt-add__fine">{TURN_OFF_LATER}</p>
         <div className="qt-add__actions">
-          <Button variant="primary" size="l" block onClick={onPrimary}>
+          <AskButton
+            asks={`review|${step.prepared.key!.spendLimit}|${step.prepared.key!.validUntil}|${reading.address}`}
+            variant="primary"
+            size="l"
+            block
+            onClick={onPrimary}
+          >
             {label}
-          </Button>
+          </AskButton>
           <Button variant="quiet" block onClick={choseNotTo}>
             Not now
           </Button>
