@@ -535,7 +535,10 @@ test('signing out from there asks first about a saved tip, and Stay leaves the s
   await expect(button(page, 'Sign out')).toBeVisible()
   expect(await asked(page)).toEqual([])
   await tap(page, 'Sign out')
-  await page.waitForTimeout(SETTLE_MS + 50)
+  // "Sign out anyway" takes no pointer's press for a second after the
+  // question comes.
+  await expect(question).toBeVisible()
+  await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
   await question.getByRole('button', { name: 'Sign out anyway' }).tap()
   await leavesForYou(page)
 })

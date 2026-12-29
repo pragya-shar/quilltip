@@ -23,6 +23,7 @@ import { useSayThanks, useThanks } from '../../../hooks/payments/useThanks'
 import { useSupporterNumber } from '../../../hooks/payments/useSupporterNumber'
 import { money } from '../../../lib/payments/money'
 import { paymentsStore } from '../../../lib/payments/store'
+import { paymentsActions } from '../../../lib/payments/storeActions'
 import { tipCounts } from '../../../lib/payments/tipCounts'
 import type {
   ActivityItem,
@@ -152,7 +153,8 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //   ?open-start with ?open=balance-withdraw: the sheet at its first step,
 //               the start of the withdrawal
 //   ?waiting-tip  the reader's tip that is sending was kept unsent (an
-//               account switch): a $1 tip that goes only on their press
+//               account switch): a $1 tip that goes only on their press;
+//               `window.__sends()` lists the tips a press asked to send
 //   ?not-sent   a $1 tip that was under way when its page was left, and was
 //               not sent: told in this list alone, once
 //   ?no-record  the reader's tips that arrived have no public record yet
@@ -194,6 +196,19 @@ if (auth !== 'signed-out' || params.get('held') === 'yes')
 const session = auth === 'signed-in' ? 'person1|session1' : null
 paymentsStore.readSession = () => paymentsStore.setSession(session)
 paymentsStore.set({ auth, session })
+// The tips a press on a receipt's Send asked to send, in order.
+declare global {
+  interface Window {
+    __sends: () => string[]
+  }
+}
+const sends: string[] = []
+const sendWaiting = paymentsActions.sendWaiting
+paymentsActions.sendWaiting = (requestId) => {
+  sends.push(requestId)
+  sendWaiting(requestId)
+}
+window.__sends = () => [...sends]
 const actKind = params.get('act')
 const lateSheet = declaredSheet(params.get('late-sheet') ?? '')
 if (lateSheet) {
