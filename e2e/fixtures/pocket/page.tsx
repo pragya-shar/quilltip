@@ -80,6 +80,8 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //   ?auth=      signed-in (default), signed-out, loading
 //   ?cents=     one tip of this many cents on each side, arrived, and
 //               earnings of its share
+//   ?first=article|two  with ?scenario=first-tip: on the whole article,
+//                       or two tips on their way
 //   ?on-its-way= earnings of this many cents that have not arrived
 //   ?paid=      earnings of this many cents that were paid out already
 //   ?withdraw=  a withdrawal state or transition (./withdrawal)
@@ -300,6 +302,24 @@ if (params.has('writer'))
         : { name: 'Writer', username: null },
     })),
   }
+// `?first=article|two`: the first tip is on the whole article, or a second
+// one is on its way too.
+const firstTip = params.get('first')
+if (firstTip) {
+  const items = base.writer.items.filter((item) => item.status === 'sent')
+  base.writer = {
+    ...base.writer,
+    items:
+      firstTip === 'two'
+        ? [...items, { ...items[0]!, id: 'writer-first-2' }]
+        : items.map((item) => ({ ...item, passage: null })),
+  }
+  if (firstTip === 'two' && base.earnings.counts)
+    base.earnings = {
+      ...base.earnings,
+      counts: { ...base.earnings.counts, pending: 2 },
+    }
+}
 if (params.has('on-its-way') && base.earnings.status === 'ready')
   base.earnings = {
     ...base.earnings,
