@@ -512,8 +512,15 @@ export async function mutate(
     save()
     return true
   }
-  if (name === 'tabs:checkTipRequests')
-    return (args.requestIds as string[]).map((requestId) => {
+  if (name === 'tabs:checkTipRequests') {
+    // As the server: by request id, and by the id of a prepared row.
+    const asked = [
+      ...(args.requestIds as string[]),
+      ...((args.prepareIds as string[] | undefined) ?? []).map(
+        (id) => `prepare:${id}`
+      ),
+    ]
+    return asked.map((requestId) => {
       const row = state.prepared.find(
         (p) =>
           p.reader === user &&
@@ -536,6 +543,7 @@ export async function mutate(
         }
       return { requestId, state: row.closed ? 'closed' : 'open' }
     })
+  }
   if (name === 'tabs:submitTip') {
     state.calls.submit++
     save()
