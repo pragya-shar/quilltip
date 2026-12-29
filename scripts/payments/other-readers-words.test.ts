@@ -175,6 +175,13 @@ describe('the words of a tip go, and the tip stays,', () => {
     onlyForItsOutcome()
   })
 
+  it('when only an earlier version stored one here', async () => {
+    window.localStorage.setItem(OLD, JSON.stringify([tip(A)]))
+    await page('signed-in', B)
+    await vi.waitFor(() => expect(wordsOf(A)).toEqual([]))
+    expect(idsOf(A)).toEqual([`tip-of-${A}`])
+  })
+
   it('when another tab signs another account in', async () => {
     tipsOfA()
     await page('signed-in', A)
