@@ -454,6 +454,14 @@
   .qt-write__notices:empty {
     display: none;
   }
+  /* In large text on a phone the words go under the sign, and take the
+   * whole width: beside it, a word such as "published" is cut in two. */
+  .qt-write__notices .qt-notice {
+    flex-wrap: wrap;
+  }
+  .qt-write__notices .qt-notice__text {
+    flex-basis: 8rem;
+  }
   /* The whole save status, under the bar, while it holds. */
   .qt-write__status-line {
     margin: 0;
