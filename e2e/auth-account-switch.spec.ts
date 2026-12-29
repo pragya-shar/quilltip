@@ -2942,11 +2942,23 @@ test.describe('Release 72: kept press bound to its account', () => {
         await writePage
           .getByRole('button', { name: 'Publish', exact: true })
           .click()
-        // The Publish sheet offers a passkey first; the form comes after this.
-        await writePage
-          .getByRole('button', { name: 'I have an account', exact: true })
-          .click()
-        await submitSignInSheet(writePage, accA)
+        // "I have an account" in the Publish sheet opens the sign-in form
+        // itself. The sheet holds presses for 400 ms after the one that
+        // opened it, and it must be gone before the form is used: while it
+        // leaves, its button is still there to be found.
+        const publishSheet = writePage.getByRole('dialog', {
+          name: 'Publish',
+          exact: true,
+        })
+        const existing = publishSheet.getByRole('button', {
+          name: 'I have an account',
+          exact: true,
+        })
+        await expect(existing).toBeVisible({ timeout: 15_000 })
+        await writePage.waitForTimeout(500)
+        await existing.click({ timeout: 15_000 })
+        await expect(publishSheet).toBeHidden({ timeout: 15_000 })
+        await signInWithShownForm(writePage, accA)
         await expect
           .poll(async () => await draftTitles(tokensA), { timeout: 20_000 })
           .toContain('Alice own resumed draft')
