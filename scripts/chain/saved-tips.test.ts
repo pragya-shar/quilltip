@@ -8,6 +8,7 @@
  * the rule it proves.
  */
 import { bindFixtureSession } from './fixtures/passkeySession'
+import { testReader } from './fixtures/liveCaller'
 import { convexTest } from 'convex-test'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Doc, Id, TableNames } from '../../convex/_generated/dataModel'
