@@ -1007,6 +1007,19 @@ describe('the dock’s wait for its own code', () => {
     [...host.querySelectorAll('a')].find(
       (a) => a.textContent?.trim() === 'Open the article to tip'
     )
+  /** The one way on without that code: a new load, and the tip waits on. */
+  const asksAgain = async () => {
+    expect(toArticle()).toBeUndefined()
+    expect(said()).toEqual([FAILED])
+    const again = [...host.querySelectorAll('button')]
+    expect(again.map((b) => b.textContent?.trim())).toEqual(['Try again'])
+    const reload = vi
+      .spyOn(window.location, 'reload')
+      .mockImplementation(() => {})
+    await act(async () => again[0]!.click())
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(tipButton()).toBeUndefined()
+  }
   const ways: [string, () => () => Promise<Code>][] = [
     ['refused', () => fails],
     ['never here', () => never],
@@ -1015,7 +1028,7 @@ describe('the dock’s wait for its own code', () => {
   // The reader pressed $1. Without the code that takes the offer back, the
   // bar would start at an amount of its own.
   it.each(ways)(
-    'code that is %s, through the sign-in: no tip button, but the way to the article',
+    'code that is %s, through the sign-in: no tip button, and a new load asks again',
     async (_name, load) => {
       vi.useFakeTimers()
       code = load()
@@ -1024,9 +1037,9 @@ describe('the dock’s wait for its own code', () => {
       await pass(3_100)
       await throughSignIn()
       await pass(100)
-      expect(toArticle()?.getAttribute('href')).toBe('/noor/one')
-      expect(tipButton()).toBeUndefined()
-      expect(controls()).toEqual([])
+      // Not a link to the article: that page would state $5, and the reader
+      // pressed $1 here.
+      await asksAgain()
       await pass(30_000)
       expect(tipButton()).toBeUndefined()
       expect(world.setAmounts).toEqual([])
@@ -1046,17 +1059,8 @@ describe('the dock’s wait for its own code', () => {
       await draw({ article: NEWER })
       await pass(100)
       // Not that one: the pressed article, asked about again by a new load.
-      expect(toArticle()).toBeUndefined()
-      expect(said()).toEqual([FAILED])
-      const again = [...host.querySelectorAll('button')]
-      expect(again.map((b) => b.textContent?.trim())).toEqual(['Try again'])
-      const reload = vi
-        .spyOn(window.location, 'reload')
-        .mockImplementation(() => {})
-      await act(async () => again[0]!.click())
-      expect(reload).toHaveBeenCalledTimes(1)
+      await asksAgain()
       expect(readIntent()).toMatchObject({ articleId: PIECE.id })
-      expect(tipButton()).toBeUndefined()
       quiet()
     }
   )
@@ -1071,8 +1075,7 @@ describe('the dock’s wait for its own code', () => {
     await pass(2_900)
     expect(host.textContent).toBe('')
     await pass(200)
-    expect(toArticle()).toBeDefined()
-    expect(tipButton()).toBeUndefined()
+    await asksAgain()
     quiet()
   })
 
@@ -1296,7 +1299,7 @@ describe('another account before the tip is offered again', () => {
     await otherTab('reader-b|s9')
     await pass(30_000)
     expect(amount()).toBeUndefined()
-    expect(host.textContent).toContain('Open the article to tip')
+    expect(said()).toEqual([FAILED])
     expect(world.setAmounts).toEqual([])
     quiet()
   })

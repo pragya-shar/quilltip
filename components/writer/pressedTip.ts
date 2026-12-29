@@ -13,9 +13,12 @@ export function anyPressed(): boolean {
   }
 }
 
-type Waiting = { account: string; articleId: string }
-
-function waiting(): Waiting | null {
+/**
+ * The account a tip pressed on this page waits for: the one that signed in
+ * for it. Null when none waits. Only a look: `KeptOffer` takes the tip, and
+ * checks it in full.
+ */
+export function tipWaitsFor(): string | null {
   try {
     const { savedAt, signedIn, account, intent } = JSON.parse(
       sessionStorage.getItem(PRESSED)!
@@ -25,22 +28,12 @@ function waiting(): Waiting | null {
       intent.kind === 'tip' &&
       intent.path === window.location.pathname &&
       Date.now() - savedAt <= KEPT_MS
-      ? { account, articleId: intent.articleId }
+      ? account
       : null
   } catch {
     return null
   }
 }
-
-/**
- * The account a tip pressed on this page waits for: the one that signed in
- * for it. Null when none waits. Only a look: `KeptOffer` takes the tip, and
- * checks it in full.
- */
-export const tipWaitsFor = () => waiting()?.account ?? null
-
-/** The article that tip is for. */
-export const waitingArticle = () => waiting()?.articleId ?? null
 
 /** The page cannot say whether that article can still be tipped. */
 export const CHECK_FAILED = 'Quilltip could not check that article just now.'

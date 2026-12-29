@@ -11,12 +11,7 @@ import type { IslandArticle } from '@/components/read/readModel'
 import type { TipFirstPaint } from '@/components/read/tipFirstPaint'
 import type { UseFirstTipBar } from '@/components/read/firstTipKit'
 import type { KeptOffer, Offer } from './KeptOffer'
-import {
-  CHECK_FAILED,
-  anyPressed,
-  tipWaitsFor,
-  waitingArticle,
-} from './pressedTip'
+import { CHECK_FAILED, anyPressed, tipWaitsFor } from './pressedTip'
 import { useOwnPage } from './useOwnPage'
 
 /** The dock's testnet line, the short form, always shown on this page. */
@@ -126,25 +121,18 @@ export function WriterDock({
       {!drawn ? null : unknown ? (
         late ? (
           <Dock className="qt-read__dock">
-            {article && waitingArticle() === article.id ? (
-              <Button variant="primary" block href={article.href}>
-                Open the article to tip
-              </Button>
-            ) : (
-              // The tip waits on in this tab: a new load asks again.
-              <>
-                <p className="qt-read__dock-line" role="status">
-                  {CHECK_FAILED}
-                </p>
-                <Button
-                  variant="secondary"
-                  block
-                  onClick={() => window.location.reload()}
-                >
-                  Try again
-                </Button>
-              </>
-            )}
+            <p className="qt-read__dock-line" role="status">
+              {CHECK_FAILED}
+            </p>
+            {/* The tip waits on in this tab, and a new load asks again. Not a
+                link to its article: that page states an amount of its own. */}
+            <Button
+              variant="secondary"
+              block
+              onClick={() => window.location.reload()}
+            >
+              Try again
+            </Button>
           </Dock>
         ) : null
       ) : offer?.instead && !pressed ? (
