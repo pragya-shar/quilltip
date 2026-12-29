@@ -451,6 +451,7 @@ const NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {
     'walletsOfTwoAccounts',
     'payouts',
     'payoutsWithAnotherAccount',
+    'accountsPaidAboveOwnAtWallet',
     'payoutsOfNoAccount',
   ],
   'chain/tabReconcile:countAccountContracts': [

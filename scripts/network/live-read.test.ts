@@ -1083,7 +1083,7 @@ describe('read-only CLI', () => {
     expect(fs.existsSync(destination)).toBe(false)
   })
 
-  it('shows the counts of moved wallets only when all eight are there, and nothing else', async () => {
+  it('shows the counts of moved wallets only when all nine are there, and nothing else', async () => {
     const fn = 'earnings:movedWalletsCount'
     const counts = {
       accounts: 9,
@@ -1093,6 +1093,7 @@ describe('read-only CLI', () => {
       walletsOfTwoAccounts: 1,
       payouts: 4,
       payoutsWithAnotherAccount: 1,
+      accountsPaidAboveOwnAtWallet: 1,
       payoutsOfNoAccount: 0,
     }
     const run = (response: unknown) =>

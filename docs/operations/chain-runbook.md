@@ -283,13 +283,18 @@ holds the wallet then. The count reports, across all epochs in one snapshot:
 - `pairs`, `wallets` where a tip arrived, and `walletsOfTwoAccounts`.
 - `payouts`, and `payoutsWithAnotherAccount`: recorded payouts of a wallet
   where tips of an account that was not paid arrived too. That account can see
-  too much under "Arrived".
+  too much under "Arrived". This is an upper limit: a wallet that was emptied
+  before it changed accounts counts too.
+- `accountsPaidAboveOwnAtWallet`: accounts, for each such wallet they were paid
+  from, whose payouts there are above their own tips there. This is a lower
+  limit: later tips of their own at that wallet hide the difference.
 - `payoutsOfNoAccount`: payouts of such a wallet while no single account held
   it.
 
 It fails without a count above 500 vouchers, 2,000 accounts with earnings,
-2,000 recorded payouts, 2,000 payout events or 7 MiB read. All eight counts
-must be there. A count above zero moves no money and proves no loss: the
+2,000 recorded payouts, 2,000 payout events or 7 MiB read. All nine counts
+must be there. With `payoutsWithAnotherAccount` and `payoutsOfNoAccount` at
+zero, no account has a wrong figure from a moved wallet. A count above zero moves no money and proves no loss: the
 contract pays by wallet, whatever Quilltip has booked. Change nothing by hand
 because of it.
 

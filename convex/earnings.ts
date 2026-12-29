@@ -354,6 +354,10 @@ export const MOVED_PAIR_LIMIT = 500
  *   where tips of more than one account did.
  * - `payoutsWithAnotherAccount`: recorded payouts of a wallet where tips of
  *   an account that was not paid arrived too, before the payout or after it.
+ *   Never too few: a wallet that was emptied before it moved counts too.
+ * - `accountsPaidAboveOwnAtWallet`: accounts, for each such wallet they were
+ *   paid from, with payouts there above all of their own tips there. Never too
+ *   many: later tips of their own at that wallet hide the difference.
  * - `payoutsOfNoAccount`: payouts of a wallet where tips arrived, booked to
  *   nobody, as no single account held the wallet.
  *
@@ -372,6 +376,7 @@ export const movedWalletsCount = internalQuery({
       walletsOfTwoAccounts: 0,
       payouts: 0,
       payoutsWithAnotherAccount: 0,
+      accountsPaidAboveOwnAtWallet: 0,
       payoutsOfNoAccount: 0,
     }
     const incomplete = () => new Error('Incomplete wallet count. No count.')
@@ -395,30 +400,43 @@ export const movedWalletsCount = internalQuery({
         counts.accountsCollectedAboveSettled++
     }
 
-    /** Whose tips arrived at a wallet, in one token of one epoch. */
-    const owners = new Map<string, Set<Id<'users'>>>()
+    /** By wallet, in one token of one epoch, and by account: what arrived
+     * there for it, and what it was paid from there. */
+    type ByWallet = Map<string, Map<Id<'users'>, bigint>>
+    const arrived: ByWallet = new Map()
+    const paid: ByWallet = new Map()
+    const add = (to: ByWallet, wallet: string, id: Id<'users'>, by: bigint) => {
+      const of = to.get(wallet) ?? new Map<Id<'users'>, bigint>()
+      to.set(wallet, of.set(id, (of.get(id) ?? ZERO) + by))
+    }
     /** The same wallets by the contract that holds the money. */
     const held = new Set<string>()
     for await (const pair of ctx.db.query('tabVouchers')) {
       await within(++counts.pairs, MOVED_PAIR_LIMIT)
-      if (big(pair.earnedNet) <= ZERO) continue
+      const earned = big(pair.earnedNet)
+      if (earned <= ZERO) continue
       const { chainEpoch, writerAddress } = pair
       const wallet = key(chainEpoch, pair.tokenContractId, writerAddress)
-      owners.set(wallet, (owners.get(wallet) ?? new Set()).add(pair.authorId))
+      add(arrived, wallet, pair.authorId, earned)
       held.add(key(chainEpoch, pair.tabContractId, writerAddress))
     }
-    counts.wallets = owners.size
-    for (const { size } of owners.values())
+    counts.wallets = arrived.size
+    for (const { size } of arrived.values())
       if (size > 1) counts.walletsOfTwoAccounts++
 
     for await (const payout of ctx.db.query('tabClaims')) {
       await within(++counts.payouts, MOVED_ROW_LIMIT)
-      const of = owners.get(
-        key(payout.chainEpoch, payout.token, payout.recipient)
-      )
-      if (of && [...of].some((account) => account !== payout.userId))
+      const wallet = key(payout.chainEpoch, payout.token, payout.recipient)
+      const of = arrived.get(wallet)
+      if (!of) continue
+      add(paid, wallet, payout.userId, big(payout.amount))
+      if ([...of.keys()].some((account) => account !== payout.userId))
         counts.payoutsWithAnotherAccount++
     }
+    for (const [wallet, of] of paid)
+      for (const [account, amount] of of)
+        if (amount > (arrived.get(wallet)!.get(account) ?? ZERO))
+          counts.accountsPaidAboveOwnAtWallet++
 
     let events = 0
     for await (const event of ctx.db

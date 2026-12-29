@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 /**
  * `earnings:movedWalletsCount`, the operator's count of accounts whose
- * "Arrived" a payout to another account made wrong: eight numbers from one
+ * "Arrived" a payout to another account made wrong: nine numbers from one
  * snapshot, or none.
  */
 import { convexTest } from 'convex-test'
@@ -42,6 +42,7 @@ const ZERO = {
   walletsOfTwoAccounts: 0,
   payouts: 0,
   payoutsWithAnotherAccount: 0,
+  accountsPaidAboveOwnAtWallet: 0,
   payoutsOfNoAccount: 0,
 }
 /** The account holds this wallet from now; null: it holds none. */
@@ -103,13 +104,20 @@ it('two accounts that changed wallets, each paid what the other earned', async (
     payouts: 1,
     payoutsWithAnotherAccount: 1,
     accountsCollectedAboveSettled: 1,
+    accountsPaidAboveOwnAtWallet: 1,
   }
   expect(await count(t)).toEqual(paidOnce)
   // The one with too much is not above: it collected less than it earned.
   await ingest(t, ev.claimed(OTHER_WRITER, netOf(big(1_000_000))))
   const row = (await earnings(t, s.authorId))!
   expect(row.collectedBaseUnits).toEqual({ [TOKEN]: '975000' })
-  const both = { ...paidOnce, payouts: 2, payoutsWithAnotherAccount: 2 }
+  // Here it is: at this wallet nothing was ever for it.
+  const both = {
+    ...paidOnce,
+    payouts: 2,
+    payoutsWithAnotherAccount: 2,
+    accountsPaidAboveOwnAtWallet: 2,
+  }
   const before = await t.run((ctx) => ctx.db.query('authorEarnings').collect())
   expect(await count(t)).toEqual(both)
   expect(await count(t)).toEqual(both)
@@ -128,13 +136,55 @@ it('two accounts that changed wallets, each paid what the other earned', async (
   await add({ ...theirs, keyId: 10, chainEpoch: `${EPOCH}-earlier` })
   await add({ ...theirs, keyId: 11, tokenContractId: 'C-OTHER' })
   expect(await count(t)).toEqual({ ...both, pairs: 5, wallets: 4 })
-  await add({ ...theirs, keyId: 12 })
-  await add({ ...theirs, keyId: 13 })
+  // Its own tips there, in two parts, reach what it was paid: hidden again.
+  await add({ ...theirs, keyId: 12, earnedNet: '9749999' })
+  const twice = { ...both, pairs: 6, wallets: 4, walletsOfTwoAccounts: 1 }
+  expect(await count(t)).toEqual(twice)
+  await add({ ...theirs, keyId: 13, earnedNet: '1' })
   expect(await count(t)).toEqual({
-    ...both,
+    ...twice,
     pairs: 7,
-    wallets: 4,
+    accountsPaidAboveOwnAtWallet: 1,
+  })
+})
+
+it('a wallet that was emptied before it moved is no fault, whatever the upper limit says', async () => {
+  const { t, s } = await world()
+  const half = netOf(big(5_000_000))
+  await ingest(t, ev.claimed(WRITER, half))
+  await ingest(t, ev.claimed(WRITER, half))
+  await holds(t, s.authorId, null)
+  await holds(t, s.otherAuthorId, WRITER)
+  // The next holder's own tip arrives there and is paid to them.
+  const { _id, _creationTime, ...pair } = await voucherRow(t)
+  void [_id, _creationTime]
+  await t.run((ctx) =>
+    ctx.db.insert('tabVouchers', {
+      ...pair,
+      authorId: s.otherAuthorId,
+      keyId: 9,
+      earnedNet: '975000',
+    })
+  )
+  await ingest(t, ev.claimed(WRITER, netOf(big(1_000_000))))
+  const clean = {
+    ...PLAIN,
+    pairs: 3,
     walletsOfTwoAccounts: 1,
+    payouts: 3,
+    payoutsWithAnotherAccount: 3,
+  }
+  expect(await count(t)).toEqual(clean)
+  // Paid to an account from a wallet where no tip arrived, as fees are.
+  await t.run((ctx) =>
+    ctx.db.insert('tabClaims', { ...claim(s.authorId, 0), recipient: TAB })
+  )
+  expect(await count(t)).toEqual({ ...clean, payouts: 4 })
+  // Two payouts, each below their own tips there, and together above them.
+  await ingest(t, ev.claimed(WRITER, big(1)))
+  expect(await count(t)).toMatchObject({
+    payouts: 5,
+    accountsPaidAboveOwnAtWallet: 1,
   })
 })
 
