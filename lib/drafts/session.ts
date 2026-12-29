@@ -543,8 +543,10 @@ export class DraftSession {
     return slot
   }
 
-  /** Remembers the texts a record says this device sent. */
+  /** Remembers the texts a record says this device sent. A draft without an
+   * owner does not say to which account. */
   private learn(record: DraftRecord) {
+    if (record.ownerId === null) return
     for (const fp of record.sentFingerprints ?? []) this.sent.add(fp)
   }
 
@@ -883,8 +885,12 @@ export class DraftSession {
     // The account that was being asked for a draft without an owner has
     // left: what it still answers changes nothing here. It keeps what it was
     // sent, and the draft stays with its words for whoever adds it next.
-    if (userId !== this.userId && this.record.ownerId === null)
+    // What it was sent is not what the next account was sent.
+    if (userId !== this.userId && this.record.ownerId === null) {
       this.pending = null
+      this.sent.clear()
+      delete this.record.sentFingerprints
+    }
     this.userId = userId
     this.account = account
     // An account's draft opened signed out, with nothing of it here, was

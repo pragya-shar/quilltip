@@ -11,7 +11,7 @@
  *   4. Two tabs editing while waiting: server confirmation binds owner+id on
  *      the other tab's stored version without losing its words.
  *      Typed after it (4b, 4c), tab 2's words are a draft of their own.
- *      Two accounts (4d to 4o): the first one's record here is never written
+ *      Two accounts (4d to 4p): the first one's record here is never written
  *      on, taken or removed by the second.
  *   5. Words typed while waiting for server confirmation: preserved and pushed
  *      in the next update with `forAccount`.
@@ -737,6 +737,53 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     expect(documentWords(row!.content)).toBe('pressed more and more')
     expect(await store.list()).toHaveLength(1)
   })
+
+  it.each([
+    ['refused', false],
+    ['refused, and the page loaded again as B', true],
+  ])(
+    '4p. A’s add is %s, and B adds the draft: B’s earlier article made from it keeps its words, and so does the draft',
+    async (_, again) => {
+      const made = await makeSignedOutDraft('older words')
+      const { store, storage, localId } = made
+      let { session } = made
+      const accounts = {
+        uA: new FakeAccount('uA'),
+        uB: new FakeAccount('uB', 501),
+      }
+      // B made an article from this draft before this device was cleared.
+      await accounts.uB.save({
+        localId,
+        id: null,
+        baseUpdatedAt: null,
+        clientId: localId,
+        title: 'My draft',
+        content: doc('B’s article'),
+        forAccount: 'uB',
+      })
+      session.change({ doc: doc('words typed now') })
+      await tick(50)
+      accounts.uA.mode = 'refuse'
+      session.setAccount('uA', accounts.uA)
+      expect(await session.addToAccount({ forAccount: 'uA' })).toBe(false)
+      if (again) {
+        await session.close()
+        session = await DraftSession.open(
+          { store, storage, userId: 'uB', account: accounts.uB },
+          { kind: 'local', localId }
+        )
+      }
+      session.setAccount('uB', accounts.uB)
+      await session.addToAccount()
+      await tick(60_000)
+      expect(documentWords(session.editorDoc)).toBe('words typed now')
+      expect(session.status).toEqual({ kind: 'saved' })
+      expect(
+        [...accounts.uB.rows.values()].map((r) => documentWords(r.content))
+      ).toEqual(['B’s article', 'words typed now'])
+      expect(session.notice?.kind).toBe('kept-both')
+    }
+  )
 
   it('4j. the emergency copy of one account is never dropped, or written over, for the other’s, even with the same words', async () => {
     const { store, storage, localId, tab1, tab2, accounts } =
