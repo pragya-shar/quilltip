@@ -80,10 +80,36 @@ export function draftPath(session: {
 
 type Auth = { loading: boolean; userId: string | null }
 
+/** Whether an open draft must stay covered pending sign-in re-confirmation.
+ * Single source of truth shared by `useDraft` (editor + LinkSheet) and
+ * `usePublish` (PublishSheet). Unowned drafts (`ownerId === null`) stay
+ * uncovered here. */
+export function isDraftCovered(
+  session: Pick<DraftSession, 'record' | 'ownerSignedOut' | 'foreign'> | null,
+  auth: Auth,
+  holding = false
+): boolean {
+  const ownerId = session?.record?.ownerId ?? null
+  return (
+    ownerId !== null &&
+    !holding &&
+    (auth.loading ||
+      (auth.userId !== ownerId &&
+        !session?.ownerSignedOut &&
+        !session?.foreign))
+  )
+}
+
 export type DraftHandle = {
   session: DraftSession | null
   /** Rises whenever the session changes what the screen shows. */
   version: number
+  /** True while an open owned draft must be covered pending sign-in
+   * re-confirmation (e.g. an expired session offline, or across the single
+   * render before signed-out or another-account state settles on the session). */
+  checking: boolean
+  /** True when the latest draft words are confirmed stored on this device. */
+  stored: boolean
   /** The draft belongs to another account (or to an account, signed out). */
   hidden: boolean
   /** True only while an automatic retirement reload is deferred until active
@@ -167,6 +193,7 @@ export function screenKey(session: DraftSession | null): string {
     session.record.shareLine?.text ?? null,
     session.record.shareLine?.startOffset ?? null,
     session.record.shareLine?.occurrences ?? null,
+    session.needsLeaveGuard,
   ])
 }
 
@@ -274,10 +301,19 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [addressKey, auth.loading, settled])
 
-  // Sign-in and sign-out while the draft is open. Signing out stores the
-  // draft on this device at once.
+  // Sign-in, sign-out and session re-check while the draft is open. Signing
+  // out or checking an ended session stores the draft on this device at once
+  // and pauses account sync so no autosave or claim starts while covered.
   useEffect(() => {
-    if (!session || auth.loading) return
+    if (!session) return
+    if (auth.loading) {
+      if (session.record?.ownerId != null) {
+        session.setAccount(session.record.ownerId, null)
+        session.pageHidden()
+        void session.flushDevice()
+      }
+      return
+    }
     if (!auth.userId) void session.flushDevice()
     session.setAccount(auth.userId, account)
   }, [session, auth.loading, auth.userId, account])
@@ -546,12 +582,20 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   )
 
   const holding = holdingTyping || holdingRef.current
+  const checking = isDraftCovered(session, auth, holding)
+  const stalled = saveStalled && !!session?.needsLeaveGuard
+  const stored =
+    !stalled &&
+    session?.status?.kind !== 'not-saved' &&
+    !session?.needsLeaveGuard
   return {
     session,
     version,
+    checking,
+    stored,
     hidden: !!session?.foreign && !(session.ownerSignedOut && holding),
     holdingTyping: holding,
-    saveStalled: saveStalled && !!session?.needsLeaveGuard,
+    saveStalled: stalled,
     slow: slow && !session,
     close,
     accountRow,

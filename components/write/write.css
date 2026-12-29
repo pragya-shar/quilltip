@@ -1081,4 +1081,44 @@
     min-width: 0;
     align-items: center;
   }
+
+  /* Cover while sign-in is being re-checked: keeps layout room, scroll, caret,
+   * Undo and mounted sheets intact while hiding draft content from sight,
+   * pointer, keyboard, find-in-page, screen readers and print. */
+  .qt-write__cover-wrap {
+    position: relative;
+  }
+  .qt-write__covered-body[data-covered],
+  .qt-write__top-hidden[data-covered] {
+    visibility: hidden;
+  }
+  .qt-write__cover-overlay {
+    position: fixed;
+    inset-block-start: calc(
+      var(--qt-hit) + var(--qt-space-4) + var(--qt-safe-top)
+    );
+    inset-inline: 0;
+    inset-block-end: 0;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: var(--qt-space-6) var(--qt-gutter-read);
+    pointer-events: none;
+  }
+  .qt-write__cover-overlay--sheet {
+    position: absolute;
+    inset: 0;
+    padding: var(--qt-space-4) 0;
+  }
+  .qt-write__cover-notice {
+    width: 100%;
+    max-width: var(--qt-measure, 42rem);
+    pointer-events: auto;
+  }
+  @media print {
+    .qt-write__covered-body[data-covered],
+    .qt-write__top-hidden[data-covered] {
+      display: none;
+    }
+  }
 }
