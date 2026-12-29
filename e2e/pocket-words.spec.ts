@@ -69,7 +69,7 @@ test('the words and how many tips lead, and a figure stands there only for one s
   expect(await drawn(sheet)).toEqual([
     ['Nobody waved. That w', '3 tips', 'Arrived, paid to you, on its way'],
     ['By the third winter ', '1 tip', '$0.975 Arrived'],
-    ['Nobody waved. That w', '1 tip', '$0.04875 Arrived or paid to you'],
+    ['Nobody waved. That w', '1 tip', '$0.04875 Arrived or paid out'],
     ['The whole article', '1 tip', '$0.00975 Paid to you'],
     ['She wrote the debts ', '1 tip', 'Waiting for balance'],
     ['The whole article', '1 tip', 'Arrived, waiting for balance'],
@@ -105,7 +105,7 @@ test('an open line has every state by itself, exactly, and closes to its short r
     [
       'Nobody waved. That w',
       '1 tip',
-      'Arrived or paid to you $0.04875 0.195 test XLM',
+      'Arrived or paid out $0.04875 0.195 test XLM',
     ],
     ['The whole article', '1 tip', 'Paid to you $0.00975 0.039 test XLM'],
     [

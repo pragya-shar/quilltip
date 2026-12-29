@@ -30,8 +30,9 @@ export type WordsPlaceView =
 
 /**
  * What became of a share. `arrived`: in the writer's earnings, not paid out.
- * `paid`: paid out to the writer. `either`: one of these two, and which one
- * cannot be told. `coming`: accepted, on its way. `waiting`: the reader's
+ * `paid`: paid out to the writer. `either`: it arrived, and whether it is
+ * still there cannot be said, or it was paid out while the wallet was not
+ * this writer's. `coming`: accepted, on its way. `waiting`: the reader's
  * balance was short.
  */
 export const FIGURE_KINDS = [

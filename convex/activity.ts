@@ -449,48 +449,78 @@ const tippedWordsValidator = v.object({
   /** Where the words began in the text of then, to keep an article's order;
    * null for a tip on the whole article. */
   start: v.union(v.number(), v.null()),
-  /** Whether the paid part has been paid out to the writer since. Null: it
-   * cannot be told for this tip. */
+  /** Whether the paid part has been paid out to this writer since. Null: it
+   * cannot be told, or the payout was not recorded for this writer. */
   out: v.union(v.boolean(), v.null()),
   /** The writer's exact share of the part paid on chain, in base units. */
   paidNetUnits: v.string(),
 })
 export type TippedWordsEntry = Infer<typeof tippedWordsValidator>
 
-/** At most this many payouts of one address are read to find its newest in
- * one token. */
+/** At most this many payouts are looked at for one page of tips. */
 const CLAIMS_READ = 50
 
 /**
- * The event id of the newest payout to an address in one token, null when
- * there is none, undefined when it was not found among those read. A payout
- * takes everything that has arrived for its address, so the tips paid before
- * it are paid out and the ones after it are not. (Pocket's two totals use
- * the average price of what was paid out, so between two payouts at two
- * prices these sums can differ from them by that difference in cents; the
- * token amounts do not.)
+ * Finds the payout that took a tip: the first one of its address, in its
+ * token, after the event it arrived with. A payout takes everything that has
+ * arrived for its address, whoever holds it then. So the first one counts and
+ * not the newest: the address can have gone to another account in between.
+ *
+ * Null when there is none, undefined when `CLAIMS_READ` ended the search.
+ * Asked oldest first, one read answers for every tip up to the next payout.
+ * (Pocket's two totals use the average price of what was paid out, so between
+ * two payouts at two prices these sums can differ from them by that
+ * difference in cents; the token amounts do not.)
  */
-async function newestPayout(
-  ctx: QueryCtx,
-  chainEpoch: string,
-  recipient: string,
-  token: string
-): Promise<string | null | undefined> {
-  let newest: Doc<'tabClaims'> | null = null
-  let read = 0
-  for await (const claim of ctx.db
-    .query('tabClaims')
-    .withIndex('by_epoch_recipient_ledger', (q) =>
-      q.eq('chainEpoch', chainEpoch).eq('recipient', recipient)
+function payoutFinder(ctx: QueryCtx) {
+  const found: {
+    key: string
+    from: string
+    claim: Doc<'tabClaims'> | null
+  }[] = []
+  let left = CLAIMS_READ
+  return async (
+    receipt: Doc<'tabReceipts'>,
+    token: string
+  ): Promise<Doc<'tabClaims'> | null | undefined> => {
+    const { network, chainEpoch, writerAddress } = receipt
+    // Of a part paid tip no event is kept, and an old one can lack it: then
+    // any payout at all is the answer.
+    const from = receipt.settledEventId ?? ''
+    const key = `${writerAddress} ${token}`
+    const known = found.find(
+      (each) =>
+        each.key === key &&
+        each.from <= from &&
+        (!each.claim || from < each.claim.eventId)
     )
-    .order('desc')) {
-    // Two payouts in one ledger: the later event is the newer one.
-    if (newest && claim.ledger < newest.ledger) break
-    if (read++ === CLAIMS_READ) return newest?.eventId
-    if (claim.token !== token || BigInt(claim.amount) <= BigInt(0)) continue
-    if (!newest || claim.eventId > newest.eventId) newest = claim
+    if (known) return known.claim
+    // An event id begins with its ledger, in the high 32 bits.
+    const ledger = from ? Number(BigInt(from.split('-')[0]!) >> BigInt(32)) : 0
+    let claim: Doc<'tabClaims'> | null = null
+    for await (const next of ctx.db
+      .query('tabClaims')
+      .withIndex('by_epoch_recipient_ledger', (q) =>
+        q
+          .eq('chainEpoch', chainEpoch)
+          .eq('recipient', writerAddress)
+          .gte('ledger', ledger)
+      )) {
+      // Two payouts in one ledger: the earlier event is the first one.
+      if (claim && next.ledger > claim.ledger) break
+      if (left-- <= 0) return undefined
+      if (
+        next.eventId > from &&
+        next.network === network &&
+        next.token === token &&
+        BigInt(next.amount) > BigInt(0) &&
+        (!claim || next.eventId < claim.eventId)
+      )
+        claim = next
+    }
+    found.push({ key, from, claim })
+    return claim
   }
-  return newest?.eventId ?? null
 }
 
 /**
@@ -505,7 +535,8 @@ async function newestPayout(
  *
  * At most four documents a tip (the receipt, its tip, the count that names
  * its sentences, and the pair's voucher for a tip on hold or part paid),
- * three more reads for one paid within the hour, and one payout an address.
+ * three more reads for one paid within the hour. Of payouts, `CLAIMS_READ`
+ * and one more for each time they are searched.
  */
 export const tippedWords = query({
   args: {
@@ -548,26 +579,29 @@ export const tippedWords = query({
     const isDone =
       result.isDone || (!articleId && own.length < result.page.length)
 
-    const payouts = new Map<string, Promise<string | null | undefined>>()
+    const payoutOf = payoutFinder(ctx)
+    const verifiedAt = me.user.stellarAddressVerifiedAt ?? Infinity
     const paidOut = async (
       receipt: Doc<'tabReceipts'>,
       token: string | undefined
     ): Promise<boolean | null> => {
-      if (!token) return null
-      const key = `${receipt.writerAddress} ${token}`
-      if (!payouts.has(key))
-        payouts.set(
-          key,
-          newestPayout(ctx, chainEpoch, receipt.writerAddress, token)
-        )
-      const newest = await payouts.get(key)
-      if (newest === null) return false
-      if (newest === undefined) return null
-      // Of a part paid tip no event is kept, and an old one can lack it.
-      return receipt.settledEventId ? receipt.settledEventId < newest : null
+      const claim = token ? await payoutOf(receipt, token) : undefined
+      if (claim === undefined) return null
+      if (claim)
+        return receipt.settledEventId && claim.userId === me.userId
+          ? true
+          : null
+      // A payout is recorded for the account that holds the address, and not
+      // at all while none does. So that there was none is known only where
+      // this writer has held it since before the tip.
+      return receipt.writerAddress === me.address &&
+        verifiedAt <= receipt.acceptedAt
+        ? false
+        : null
     }
 
-    for (const receipt of own) {
+    // Oldest first, for `payoutFinder`.
+    for (const receipt of own.reverse()) {
       const row = await tipRowOf(ctx, receipt)
       const settled = receipt.status === 'SETTLED'
       const waiting = settled && waitingForIndex(row)
@@ -655,7 +689,7 @@ export const tippedWords = query({
             : false,
       })
     }
-    return { ...result, isDone, page }
+    return { ...result, isDone, page: page.reverse() }
   },
 })
 

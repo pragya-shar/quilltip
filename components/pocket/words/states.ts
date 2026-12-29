@@ -9,7 +9,7 @@ import {
 /** As Pocket and the receipts name them. */
 export const STATE_NAMES: Record<FigureKind, string> = {
   arrived: 'Arrived',
-  either: 'Arrived or paid to you',
+  either: 'Arrived or paid out',
   paid: 'Paid to you',
   coming: 'On its way',
   waiting: 'Waiting for balance',
