@@ -557,6 +557,15 @@ describe('the reader changes while the tip is being saved', () => {
     expect(firstTip.get()).toEqual({ phase: 'idle' })
   })
 
+  it("the server refuses it as another account's: the run ends as a changed reader, and asks for nothing more", async () => {
+    const s = await saving({ ok: false, reason: 'reader-changed' })
+    s.dueAll()
+    await settle()
+    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'reader-changed' })
+    expect(s.seen).not.toContain('saved')
+    expect(s.calls).toEqual(['createPasskey', 'openAccount', 'save'])
+  })
+
   it('signed out, and no answer: the sign-in is offered, nothing is said to be saved', async () => {
     const { s, answer } = await during((x) => x.as(null))
     answer({ ok: 'unknown' })

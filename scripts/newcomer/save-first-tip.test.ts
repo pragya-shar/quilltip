@@ -340,6 +340,7 @@ describe('a refusal, as the sheet names it', () => {
     ['TAB_PRICE_UNAVAILABLE', 'price'],
     ['SIGN_IN_AGAIN', 'sign-in-again'],
     ['UNAUTHENTICATED', 'sign-in-again'],
+    ['WRONG_ACCOUNT', 'reader-changed'],
     ['TAB_ARTICLE_UNKNOWN', 'article'],
     ['TAB_ARTICLE_NOT_REGISTERED', 'article'],
     ['TAB_ARTICLE_HAS_SPLITS', 'article'],

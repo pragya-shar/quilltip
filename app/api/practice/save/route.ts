@@ -2,6 +2,7 @@ import { ConvexHttpClient } from 'convex/browser'
 import { NextResponse } from 'next/server'
 import { api } from '@/convex/_generated/api'
 import { parseTipFields } from '@/convex/lib/chain/tipArgs'
+import { WRONG_ACCOUNT_CODE } from '@/convex/lib/forAccount'
 import { sameOrigin } from '@/lib/passkey/callerAddress'
 import { gateFor } from '@/lib/passkey/routeGate'
 
@@ -23,11 +24,20 @@ export async function POST(request: Request) {
     !tip ||
     typeof body.devicePublicKey !== 'string' ||
     typeof body.extractable !== 'boolean' ||
+    !['string', 'undefined'].includes(typeof body.forAccount) ||
     Object.keys(body).some(
-      (k) => !['devicePublicKey', 'extractable', 'tip'].includes(k)
+      (k) =>
+        !['devicePublicKey', 'extractable', 'tip', 'forAccount'].includes(k)
     )
   )
     return new Response(null, { status: 400 })
+  // A page from before this rule names no account: refused here as the
+  // backend refuses it, so it says so and stops.
+  if (body.forAccount === undefined)
+    return NextResponse.json({
+      status: 'error',
+      errorData: { code: WRONG_ACCOUNT_CODE },
+    })
 
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
   if (!url) return new Response(null, { status: 503 })
@@ -39,6 +49,7 @@ export async function POST(request: Request) {
       ...tip,
       devicePublicKey: body.devicePublicKey,
       extractable: body.extractable,
+      forAccount: body.forAccount,
       ...(gate ? { gate } : {}),
     })
     return NextResponse.json({ status: 'success', value })

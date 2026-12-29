@@ -31,6 +31,7 @@ const fields = {
   devicePublicKey: 'ab'.repeat(32),
   extractable: false,
   tip: { requestId: 'r', articleId: 'a', amountCents: 50 },
+  forAccount: 'reader-1',
 }
 const post = (body: unknown = fields, override: Record<string, string> = {}) =>
   POST(
@@ -155,6 +156,34 @@ describe('the first practice gift route', () => {
     )
     expect((await post({ ...fields, caller: ip })).status).toBe(400)
     expect(action).not.toHaveBeenCalled()
+  })
+  it('an ask that names no account, as from a page opened before the rule, is refused at once: a coded refusal, and nothing asked', async () => {
+    const { forAccount: _named, ...old } = fields
+    for (const ask of [old, { ...old, tip: undefined }]) {
+      const refused = await post(ask)
+      expect([refused.status, await refused.json()]).toEqual([
+        200,
+        { status: 'error', errorData: { code: 'WRONG_ACCOUNT' } },
+      ])
+    }
+    expect(action).not.toHaveBeenCalled()
+  })
+  it('an account that is not text is a broken request', async () => {
+    for (const forAccount of [7, null, true, { id: 'reader-1' }, ['reader-1']])
+      expect([
+        forAccount,
+        (await post({ ...fields, forAccount })).status,
+      ]).toEqual([forAccount, 400])
+    expect(action).not.toHaveBeenCalled()
+  })
+  it("the account is the reader's own word: it goes on as sent, and the backend's refusal of it comes back", async () => {
+    action.mockRejectedValueOnce({ data: { code: 'WRONG_ACCOUNT' } })
+    const refused = await post({ ...fields, forAccount: 'reader-2' })
+    expect(action.mock.calls[0]![2]).toMatchObject({ forAccount: 'reader-2' })
+    expect(await refused.json()).toEqual({
+      status: 'error',
+      errorData: { code: 'WRONG_ACCOUNT' },
+    })
   })
   it('forwards this session and a signed purpose-specific caller only to Convex', async () => {
     action.mockImplementationOnce(async (_token, _fn, args) => ({

@@ -612,6 +612,8 @@ import { refillRoom } from '../../convex/practiceStore'
 import { KEY_UNPROTECTED_MESSAGE } from '../../convex/lib/chain/keyProtection'
 import { loadOnce } from './loadOnce'
 import { gateFor } from '../../lib/passkey/routeGate'
+import { pageOf } from './fixtures/pageCaller'
+import { notTheCaller, wholeStore } from './fixtures/wholeStore'
 
 const modules = loadOnce(import.meta.glob('../../convex/**/*.ts'))
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -709,7 +711,7 @@ async function setup(over: Record<string, string | undefined> = {}) {
     t,
     id,
     sessionId,
-    as: t.withIdentity({ subject: `${id}|${sessionId}` }),
+    as: pageOf(t, `${id}|${sessionId}`),
   }
 }
 
@@ -1009,6 +1011,90 @@ describe('a first or renewed key with no protection flag', () => {
   )
 })
 
+describe('an ask for another account than the one signed in', () => {
+  const KEY = 'cd'.repeat(32)
+  /** Another reader of this browser. */
+  const another = (t: T) =>
+    t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'reader2',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+  const TIP = { requestId: 'press-1', articleId: 'a1', amountCents: 100 }
+
+  it.each([
+    ['a first gift', api.practice.grantFirst, { tip: TIP }, false, 'ALLOWED'],
+    ['a key for another phone', api.practice.grantKey, {}, true, 'ALLOWED'],
+    [
+      'a renewal only',
+      api.practice.grantKey,
+      { renewOnly: true },
+      true,
+      'PRACTICE_NOT_RENEWABLE',
+    ],
+    [
+      'practice money again',
+      api.practice.grantDaily,
+      {},
+      true,
+      'PRACTICE_TODAY_USED',
+    ],
+  ] as const)(
+    '%s: refused before any count, row, job or send, and with its own name it is answered',
+    async (_what, fn, more, started, its) => {
+      const s = await setup()
+      if (started) {
+        expect((await first(s.as)).code).toBe('ALLOWED')
+        await withGift(s)
+      }
+      const other = await another(s.t)
+      const ask = (over: Record<string, unknown>) =>
+        outcome(
+          s.as.action(fn, {
+            devicePublicKey: started ? KEY : DEVICE,
+            extractable: false,
+            ...more,
+            ...over,
+          } as never)
+        )
+      const store = await wholeStore(s.t)
+      const chain = {
+        sent: [...node.sent],
+        simulated: [...node.simulated],
+        calls: node.calls.length,
+        ledgerReads: node.ledgerReads,
+        signs: signs.n,
+        reserves: afterReserve.attempts,
+      }
+      const answers: Record<string, string> = {}
+      for (const [what, forAccount] of notTheCaller(other)) {
+        answers[what] = (await ask({ forAccount })).code
+        // The name is looked at first: nothing else of the ask is judged.
+        answers[`${what}, a key that is not protected`] = (
+          await ask({ forAccount, extractable: true })
+        ).code
+      }
+      expect(new Set(Object.values(answers))).toEqual(
+        new Set(['WRONG_ACCOUNT'])
+      )
+      expect(await wholeStore(s.t)).toEqual(store)
+      expect({
+        sent: node.sent,
+        simulated: node.simulated,
+        calls: node.calls.length,
+        ledgerReads: node.ledgerReads,
+        signs: signs.n,
+        reserves: afterReserve.attempts,
+      }).toEqual(chain)
+      // The same ask, with the name of the reader who is signed in: the
+      // answer it has without this rule.
+      expect((await ask({})).code).toBe(its)
+    }
+  )
+})
+
 describe('a grant before the passkey account is deployed', () => {
   beforeEach(() => {
     // Each test runs the checks itself. The test backend would otherwise run
@@ -1186,7 +1272,7 @@ describe('a grant before the passkey account is deployed', () => {
       return sid
     })
     expect((await first(as)).code).toBe('SIGN_IN_AGAIN')
-    const g = await first(t.withIdentity({ subject: `${id}|${again}` }))
+    const g = await first(pageOf(t, `${id}|${again}`))
     expect(g.code).toBe('ALLOWED')
     expect(node.sent).toHaveLength(1)
     expect(await given(t)).toEqual([held])
@@ -2766,7 +2852,7 @@ describe('only a deploy under way, written minutes ago, holds a grant before the
     })
     expect((await first(as)).code).toBe('SIGN_IN_AGAIN')
     expect(await grants(t)).toEqual([])
-    const bare = await first(t.withIdentity({ subject: `${id}` }))
+    const bare = await first(pageOf(t, `${id}`))
     expect(bare.code).toBe('SIGN_IN_AGAIN')
   })
 
@@ -3455,7 +3541,7 @@ describe('practice money again with a live granted key', () => {
       const other = {
         ...s,
         sessionId: sid,
-        as: s.t.withIdentity({ subject: `${s.id}|${sid}` }),
+        as: pageOf(s.t, `${s.id}|${sid}`),
       }
       expect((await balance(s)).practice.refillFor).toBeUndefined()
       const cover = covered ? '1000000000' : '50000000'
@@ -3516,6 +3602,43 @@ describe('practice money again with a live granted key', () => {
       expect((await balance(s)).tokens[0]!.pots.gift.availableCents).toBe(100)
       expect((await ask(s, fresh)).code).toBe('ALLOWED')
       expect(await grants(s.t)).toHaveLength(3)
+    }
+  )
+
+  it.each(Object.keys(WAYS) as (keyof typeof WAYS)[])(
+    'an offer pressed by another reader of this browser, with %s: refused with nothing written, and the offer stays its own reader’s',
+    async (how) => {
+      const way = WAYS[how]
+      const s = await setup({ PRACTICE_READER_DAILY_STROOPS: '2000000000' })
+      await liveKey(s, true)
+      await left(s, 100)
+      const press = (await way.offer(s))!
+      expect(press).toBeTruthy()
+      const store = await wholeStore(s.t)
+      const sent = [...node.sent]
+      for (const [what, forAccount] of notTheCaller('another-reader'))
+        expect(
+          [
+            what,
+            (
+              await outcome(
+                s.as.action(api.practice.grantDaily, {
+                  refillFor: press,
+                  ...(how === 'a new key'
+                    ? { devicePublicKey: NEW_KEY, extractable: false }
+                    : {}),
+                  forAccount,
+                })
+              )
+            ).code,
+          ],
+          what
+        ).toEqual([what, 'WRONG_ACCOUNT'])
+      expect(await wholeStore(s.t)).toEqual(store)
+      expect(node.sent).toEqual(sent)
+      expect(await way.offer(s)).toBe(press)
+      expect((await way.ask(s, press)).code).toBe('ALLOWED')
+      expect(node.sent).toHaveLength(sent.length + 1)
     }
   )
 
@@ -4336,7 +4459,7 @@ describe('practice money again with a live granted key', () => {
           await bindFixtureSession(ctx, sid)
           return sid
         })
-        const as = s.t.withIdentity({ subject: `${s.id}|${sessionId}` })
+        const as = pageOf(s.t, `${s.id}|${sessionId}`)
         return { ...s, sessionId, as }
       }
       const stop = (from: Reader) =>
@@ -4889,7 +5012,7 @@ describe("the first grant's session and the Tab's settlement", () => {
 
   it('a caller with no session id: SIGN_IN_AGAIN, with nothing reserved, read or sent', async () => {
     const { t, id } = await setup()
-    const g = await first(t.withIdentity({ subject: `${id}` }))
+    const g = await first(pageOf(t, `${id}`))
     expect(g.code).toBe('SIGN_IN_AGAIN')
     expect(g.message).toBe('Sign in again with your passkey.')
     expect(await grants(t)).toEqual([])
@@ -5388,7 +5511,7 @@ describe('a new granted key for the unspent gift', () => {
     await first(s.as)
     await withGift(s)
     const sent = node.sent.length
-    const bare = s.t.withIdentity({ subject: `${s.id}` })
+    const bare = pageOf(s.t, `${s.id}`)
     const key = await outcome(
       bare.action(api.practice.grantKey, {
         extractable: false,

@@ -541,9 +541,13 @@ export function createFlow(deps: Deps) {
    * `refused`: made by a passkey refused as signed in, not by the sheet's
    * opening for a signed-in reader. */
   let refusedStart = false
+  /** Who this start is for: the account of the page it opened on, never one
+   * that another tab stored since. Only this reader's press goes on. */
+  let openedFor: string | null = null
   const startSignedIn = (refused = false) => {
     signedInStart = true
     refusedStart = refused
+    openedFor = services.pageReader?.() ?? deps.sessionUser?.() ?? null
     account = { account: services.account() }
     signInCredential = firstTipWriter.unaskedCredential?.() ?? null
   }
@@ -1422,6 +1426,7 @@ export function createFlow(deps: Deps) {
           : answer.ok === 'unknown'
             ? 'network'
             : 'save-closed'
+      if (reason === 'reader-changed') return otherAccount(reader, reason)
       // Not saved, for certain: a later press is a new request.
       if (answer.ok !== 'unknown' && reason !== 'sign-in-again') saving = null
       if (reason === 'save-closed') {
@@ -1862,6 +1867,7 @@ export function createFlow(deps: Deps) {
             ? 'not-open'
             : 'unanswered'
           : gift.reason
+      if (reason === 'reader-changed') return otherAccount(runReader, reason)
       // Too expensive by now: the same tip may be saved instead, where the
       // server says that tips are. Anywhere else the refusal is said at once.
       if (gift.ok === false && gift.savesTips) {
@@ -2378,9 +2384,17 @@ export function createFlow(deps: Deps) {
       mark('qt:first-tip:press')
       if (signedInStart) {
         // Signed in already: no passkey, only the gift, then the tip, for
-        // the reader who pressed, at the price of this press.
+        // the reader this sheet was opened for, at the price of this press.
+        // Another one here by now: nothing is asked for either. A sheet that
+        // opened before the page knew its own account takes that one.
+        openedFor ??= services.pageReader?.() ?? null
+        const here = [deps.sessionUser?.(), services.pageReader?.()]
+        if (openedFor && here.some((user) => user && user !== openedFor)) {
+          otherAccount(openedFor, 'reader-changed')
+          return
+        }
         notePrice()
-        accountUser = deps.sessionUser?.() ?? null
+        accountUser = openedFor
         run = chosen
         cheaper = signInCredential?.afterSaved === true
         nextRun()

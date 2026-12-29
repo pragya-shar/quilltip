@@ -1317,7 +1317,30 @@ describe('a reader change, or a sign-out elsewhere, says what happened', () => {
     })
   })
 
-  it('a signed-in start that cannot name its reader, with no sign-in here: the sentence asks for no sign-in', async () => {
+  it('a passkey answer that names nobody: nothing is asked for, whoever is signed in here', async () => {
+    answer.openAccount = async () => {
+      const { paymentsStore } = await import('@/lib/payments/store')
+      paymentsStore.setSession('reader-2|s2')
+      return { account: 'a' } as { account: string; user: string }
+    }
+    let asks = 0
+    answer.grantGift = async () => {
+      asks += 1
+      return { ok: true }
+    }
+    const el = await show(100)
+    await act(async () => el.querySelector('button')!.click())
+    await settle()
+    expect({
+      notice: el.querySelector('.qt-newcomer__notice')?.textContent,
+      asks,
+    }).toEqual({
+      notice: `${words.signInAgainWhy['no-reader']} ${words.signInToSend}`,
+      asks: 0,
+    })
+  })
+
+  it('a signed-in start whose reader signed out before the press, with no sign-in here: the sentence asks for no sign-in', async () => {
     const { paymentsStore } = await import('@/lib/payments/store')
     services.signInWithPasskey = (passkey) =>
       signInWithPasskey(passkey) as ReturnType<
@@ -1337,7 +1360,7 @@ describe('a reader change, or a sign-out elsewhere, says what happened', () => {
       notice: el.querySelector('.qt-newcomer__notice')?.textContent,
       offered: buttons(el),
     }).toEqual({
-      notice: words.signInAgainWhy['no-reader'],
+      notice: words.signInAgainWhy['signed-out'],
       offered: ['Keep reading'],
     })
   })

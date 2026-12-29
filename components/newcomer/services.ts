@@ -61,8 +61,9 @@ export type CreatedPasskey = { readonly passkey: unknown }
  * account on the server. */
 export type OpenedAccount = {
   readonly account: unknown
-  /** The user the account signed in as: the bar sends this tip only from
-   * that user's session. */
+  /** The user the account signed in as, named by that sign-in's own answer
+   * and never read from this browser's storage, which another tab writes too.
+   * The bar sends this tip only from that user's session. */
   readonly user?: string
 }
 
@@ -119,6 +120,9 @@ export type GiftRefusal =
   | 'retry-later'
   /** A saved first tip of this account waits for its gift. */
   | 'already-saved'
+  /** The server found another account signed in than the one this gift is
+   * for: nothing was asked for either. */
+  | 'reader-changed'
 
 /** Why a tip was not saved (`mode: 'save'`). The account and its passkey
  * are there in each. */
@@ -143,6 +147,7 @@ export type SaveNo =
   | 'key-unprotected'
   | 'not-passkey'
   | 'price'
+  | 'reader-changed'
   | 'sign-in-again'
 
 export type SaveResult =
@@ -449,6 +454,9 @@ export interface PracticeKeyServices {
   >
   /** The signed-in account's id, or null. */
   account(): string | null
+  /** The account this page load belongs to: the first one its connection
+   * took, whatever another tab has stored since. Null while it has none. */
+  pageReader?(): string | null
   /** Forgets this browser's practice key (sign-out). */
   /** This browser's practice keys of the account: at sign-out, the
    * account read last; with `reader`, only that reader's own account. */

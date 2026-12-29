@@ -29,6 +29,8 @@ import {
 } from '../../convex/practiceStore'
 import { REFILL_DAY_ROWS } from '../../convex/lib/practiceTotals'
 import { RENEWAL_PASSKEY_DAYS } from '../../convex/lib/practiceKeyDays'
+import { pageOf } from './fixtures/pageCaller'
+import { notTheCaller, wholeStore } from './fixtures/wholeStore'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 const PASSPHRASE = 'Test SDF Network ; September 2015'
@@ -951,12 +953,10 @@ describe("the first grant takes the device key only from the passkey's own sessi
     const id = await user(t)
     const s = await passkeySession(t, id, NOW)
     const mark = (sid: Id<'authSessions'>) =>
-      t
-        .withIdentity({ subject: `${id}|${sid}` })
-        .mutation(internal.practiceStore.markFirstAsk, {
-          passphrase: PASSPHRASE,
-          now: NOW,
-        })
+      pageOf(t, `${id}|${sid}`).mutation(internal.practiceStore.markFirstAsk, {
+        passphrase: PASSPHRASE,
+        now: NOW,
+      })
     await t.run(async (ctx) => {
       const binding = await ctx.db.query('passkeySessionBindings').unique()
       await ctx.db.delete(binding!._id)
@@ -966,6 +966,27 @@ describe("the first grant takes the device key only from the passkey's own sessi
       await t.run((ctx) => ctx.db.query('practiceFirstAsks').collect())
     ).toEqual([])
     expect(await mark(await passkeySession(t, id, NOW))).toBe('first_deployed')
+  })
+
+  it('marks no first ask for another account than the caller, or for none', async () => {
+    const t = convexTest(schema, modules)
+    const id = await user(t)
+    const sid = await passkeySession(t, id, NOW)
+    const page = pageOf(t, `${id}|${sid}`)
+    const args = { passphrase: PASSPHRASE, now: NOW }
+    const store = await wholeStore(t)
+    for (const [what, forAccount] of notTheCaller('another-reader'))
+      expect([
+        what,
+        await page.mutation(internal.practiceStore.markFirstAsk, {
+          ...args,
+          forAccount,
+        }),
+      ]).toEqual([what, 'no'])
+    expect(await wholeStore(t)).toEqual(store)
+    expect(await page.mutation(internal.practiceStore.markFirstAsk, args)).toBe(
+      'first_deployed'
+    )
   })
 
   it('keeps a reserved grant through a binding rollout', async () => {
@@ -2419,6 +2440,27 @@ describe('a renewal is not a new phone', () => {
     expect(await code(key(t, id, d2, await proof(t, id, old, d2)))).toBe(
       'PRACTICE_TODAY_USED'
     )
+  })
+
+  it('a one-time value for another account than the caller is refused, and the one it holds stays good', async () => {
+    const t = convexTest(schema, modules)
+    const { id, old } = await withOldKey(t)
+    const d = device()
+    const kept = await proof(t, id, old, d)
+    const store = await wholeStore(t)
+    for (const [what, forAccount] of notTheCaller('another-reader'))
+      expect([
+        what,
+        await code(
+          (await signedInFixture(t, id)).mutation(
+            api.practiceStore.renewalChallenge,
+            { forAccount }
+          ) as Promise<unknown>
+        ),
+      ]).toEqual([what, 'WRONG_ACCOUNT'])
+    expect(await wholeStore(t)).toEqual(store)
+    const { grantId } = await key(t, id, d, kept)
+    expect((await t.run((ctx) => ctx.db.get(grantId)))?.replaces).toBe(0)
   })
 
   it('a forged proof is refused, and so is a replayed or expired challenge', async () => {

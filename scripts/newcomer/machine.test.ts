@@ -838,6 +838,73 @@ describe('the waits and their races', () => {
     })
   })
 
+  it.each([
+    ['another tab stored its own sign-in, unheard by this page', 'here', 'b'],
+    ['the page itself belongs to another reader by now', 'b', 'here'],
+  ])(
+    'a sheet opened signed in, and %s: the press asks nothing for either',
+    async (_what, page, stored) => {
+      let who = 'here'
+      let bound = 'here'
+      const grantGift = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+      const r = rig(
+        { grantGift, pageReader: () => bound },
+        { sessionUser: () => who }
+      )
+      r.flow.open(one, { signedIn: true })
+      await flush()
+      who = stored
+      bound = page
+      r.flow.create()
+      for (let i = 0; i < 4; i++) await flush()
+      expect({
+        asks: grantGift.mock.calls.length,
+        keySteps: r.services.deviceKey.mock.calls.length,
+        view: r.flow.get(),
+      }).toEqual({
+        asks: 0,
+        keySteps: 0,
+        view: { name: 'refused', reason: 'reader-changed' },
+      })
+    }
+  )
+
+  it('a sheet opened signed in, the same reader at the press: the ask is theirs', async () => {
+    const grantGift = vi.fn(
+      async (_ask: { reader?: string | null }): Promise<GiftResult> => ({
+        ok: true,
+      })
+    )
+    const r = rig(
+      { grantGift, pageReader: () => 'here' },
+      { sessionUser: () => 'here' }
+    )
+    r.flow.open(one, { signedIn: true })
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    expect(grantGift.mock.calls.map(([ask]) => ask.reader)).toEqual(['here'])
+  })
+
+  it("the server refuses the ask as another account's: the run ends as a changed reader, and is not asked again", async () => {
+    const grantGift = vi.fn(
+      async (): Promise<GiftResult> => ({ ok: false, reason: 'reader-changed' })
+    )
+    const r = rig({ grantGift })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 4; i++) await flush()
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS * 5)
+    expect({
+      asks: grantGift.mock.calls.length,
+      view: r.flow.get(),
+    }).toEqual({
+      asks: 1,
+      view: { name: 'refused', reason: 'reader-changed' },
+    })
+  })
+
   it('another reader signs in before Try again: Try again asks nothing under their session', async () => {
     let who = 'acct'
     const grantGift = vi.fn(

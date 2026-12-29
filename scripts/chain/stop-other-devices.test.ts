@@ -26,6 +26,7 @@ import {
   seed,
   withTabEnv,
 } from './tab-kit'
+import { pageOf } from './fixtures/pageCaller'
 
 withTabEnv()
 beforeEach(() => vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'true'))
@@ -175,8 +176,7 @@ async function world(o: { liveKeys?: boolean } = {}) {
     return sessionId
   }
   type Session = Id<'authSessions'>
-  const from = (sessionId: Session) =>
-    t.withIdentity({ subject: `${userId}|${sessionId}` })
+  const from = (sessionId: Session) => pageOf(t, `${userId}|${sessionId}`)
   /** The reader's press, as the page sends it. */
   const press = (sessionId: Session, keyId: number) =>
     from(sessionId).mutation(api.tabs.prepareRevokeKey, {

@@ -1,5 +1,7 @@
 import type { convexTest } from 'convex-test'
 import type { Id } from '../../../convex/_generated/dataModel'
+import { pageOf } from './pageCaller'
+
 type Backend = ReturnType<typeof convexTest>
 
 // A real, distinct SDK session row per synthetic person and backend.
@@ -21,7 +23,7 @@ export async function signedInFixture(t: Backend, userId: Id<'users'>) {
       expirationTime: Date.now() + 30 * 86400000,
     })
   )
-  const client = t.withIdentity({ subject: userId + '|' + sessionId })
+  const client = pageOf(t, `${userId}|${sessionId}`)
   known.set(userId, client)
   return client
 }

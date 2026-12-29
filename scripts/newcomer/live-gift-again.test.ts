@@ -168,7 +168,12 @@ describe('what is sent', () => {
     expect(sent).toEqual([
       {
         bearer: `Bearer ${readerToken('reader-1')}`,
-        args: { refillFor: 'one', devicePublicKey: K1, extractable: false },
+        args: {
+          refillFor: 'one',
+          devicePublicKey: K1,
+          extractable: false,
+          forAccount: 'reader-1',
+        },
       },
     ])
   })

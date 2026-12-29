@@ -70,6 +70,8 @@ import {
   withTabEnv,
   type T,
 } from './tab-kit'
+import { pageOf } from './fixtures/pageCaller'
+import { notTheCaller, wholeStore } from './fixtures/wholeStore'
 
 withTabEnv()
 
@@ -232,7 +234,7 @@ async function seedNewcomer(t: T): Promise<Newcomer> {
 }
 
 const asReader = (t: T, n: Newcomer) =>
-  t.withIdentity({ subject: `${n.readerId}|${n.sessionId}` })
+  pageOf(t, `${n.readerId}|${n.sessionId}`)
 
 let requestSeq = 0
 const nextRequest = () => `press-${++requestSeq}`
@@ -635,6 +637,44 @@ describe('1. the hold', () => {
     const n = await seedNewcomer(t)
     await gift.reserve(t, n, OTHER_PUBLIC)
     expect(await errorCode(hold(t, n))).toBe('HOLD_NOT_FIRST')
+  })
+
+  it('refuses a tip for another account than the one signed in, with nothing written; with its own name it is held', async () => {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const other = await t.run((ctx) =>
+      ctx.db.insert('users', {
+        username: 'other',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      })
+    )
+    const args = {
+      devicePublicKey: SESSION_PUBLIC,
+      extractable: false,
+      requestId: 'press-of-one',
+      articleId: n.articleId,
+      amountCents: 100,
+    }
+    const store = await wholeStore(t)
+    for (const [what, forAccount] of notTheCaller(other)) {
+      const answers = [
+        // The name is looked at first: nothing else of the tip is judged.
+        ...(['press-of-one', ''] as const).map((requestId) =>
+          asReader(t, n).mutation(api.firstTips.hold, {
+            ...args,
+            requestId,
+            forAccount,
+          })
+        ),
+      ]
+      for (const answer of answers)
+        expect([what, await errorCode(answer)]).toEqual([what, 'WRONG_ACCOUNT'])
+    }
+    expect(await wholeStore(t)).toEqual(store)
+    expect(
+      await asReader(t, n).mutation(api.firstTips.hold, args)
+    ).toMatchObject({ status: 'unsigned', existing: false })
   })
 
   it('refuses a signed-out caller', async () => {

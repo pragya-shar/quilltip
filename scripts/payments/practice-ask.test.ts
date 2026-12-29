@@ -71,8 +71,14 @@ describe('the ask', () => {
     reply = () => Promise.resolve({ ready: false })
     expect(await ask!({ refillFor: 'two' })).toEqual({ ok: true, ready: false })
     expect(calls).toEqual([
-      { name: 'practice:grantDaily', args: { refillFor: 'one' } },
-      { name: 'practice:grantDaily', args: { refillFor: 'two' } },
+      {
+        name: 'practice:grantDaily',
+        args: { forAccount: 'reader-a', refillFor: 'one' },
+      },
+      {
+        name: 'practice:grantDaily',
+        args: { forAccount: 'reader-a', refillFor: 'two' },
+      },
     ])
   })
 
@@ -119,7 +125,7 @@ describe('an ask whose connection ended', () => {
     expect(calls).toEqual(
       Array(2).fill({
         name: 'practice:grantDaily',
-        args: { refillFor: 'one' },
+        args: { forAccount: 'reader-a', refillFor: 'one' },
       })
     )
     return answer
@@ -165,11 +171,20 @@ describe('an ask whose connection ended', () => {
     expect(calls).toHaveLength(1)
   })
 
-  it('never says that nothing was added when the first ask may have been given', async () => {
-    expect(await press(refused('PRACTICE_REFILL_CHANGED'))).toEqual({
+  it.each(['PRACTICE_REFILL_CHANGED', 'WRONG_ACCOUNT'])(
+    'never says that nothing was added when the first ask may have been given: %s',
+    async (code) => {
+      expect(await press(refused(code))).toEqual({ ok: false, code: null })
+    }
+  )
+
+  it('refused at once as another account’s: said, and not asked again', async () => {
+    reply = refused('WRONG_ACCOUNT')
+    expect(await ask!({ refillFor: 'one' })).toEqual({
       ok: false,
-      code: null,
+      code: 'WRONG_ACCOUNT',
     })
+    expect(calls).toHaveLength(1)
   })
 
   it('is not made once more after its limit: the press was answered', async () => {

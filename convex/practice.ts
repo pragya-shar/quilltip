@@ -63,6 +63,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
 import { validRequestId, type PreparedTabTip } from './lib/chain/tabLedger'
 import { parseTipFields } from './lib/chain/tipArgs'
+import { forAccountArg, requireForAccount } from './lib/forAccount'
 import { api, internal } from './_generated/api'
 import { action, internalAction, type ActionCtx } from './_generated/server'
 import type { Id } from './_generated/dataModel'
@@ -2655,6 +2656,9 @@ export const grantFirst = action({
      * bad one never refuses the gift: it is dropped (`parseTipFields`).
      */
     tip: v.optional(v.any()),
+    /** The reader who pressed: another caller is refused with nothing
+     * written (`lib/forAccount.ts`). */
+    forAccount: forAccountArg,
   },
   handler: async (ctx, args): Promise<GrantResult> => {
     noteStage('grant_entered', freshProcess())
@@ -2669,12 +2673,14 @@ export const grantFirst = action({
         ? ctx.runMutation(internal.practiceStore.markFirstAsk, {
             passphrase,
             now: Date.now(),
+            forAccount: args.forAccount,
           })
         : null
     mark?.catch(() => {})
     let caller: [Id<'users'>, Id<'authSessions'> | null]
     try {
       const identity = await requireCaller(ctx)
+      requireForAccount(identity.userId, args.forAccount)
       noteStage('grant_user_known')
       caller = [identity.userId, identity.sessionId]
       requireProtectedKey(args.extractable)
@@ -2793,9 +2799,12 @@ export const grantDaily = action({
     refillFor: v.optional(v.string()),
     devicePublicKey: v.optional(v.string()),
     extractable: v.optional(v.boolean()),
+    /** As in `grantFirst`. */
+    forAccount: forAccountArg,
   },
   handler: async (ctx, args): Promise<GrantResult> => {
     const { userId, sessionId } = await requireCaller(ctx)
+    requireForAccount(userId, args.forAccount)
     if (args.devicePublicKey !== undefined)
       requireProtectedKey(args.extractable)
     return grant(ctx, userId, {
@@ -2836,9 +2845,12 @@ export const grantKey = action({
      * and never registers a key as a new phone. The quiet renewal sends it.
      */
     renewOnly: v.optional(v.boolean()),
+    /** As in `grantFirst`. */
+    forAccount: forAccountArg,
   },
   handler: async (ctx, args): Promise<GrantResult> => {
     const { userId, sessionId } = await requireCaller(ctx)
+    requireForAccount(userId, args.forAccount)
     requireProtectedKey(args.extractable)
     return grant(ctx, userId, {
       kind: 'key',
