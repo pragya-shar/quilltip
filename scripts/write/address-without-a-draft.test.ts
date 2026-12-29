@@ -193,6 +193,26 @@ describe.each(OWNERS)('%s record of an earlier version', (_, ownerId) => {
     expect(await stored(world)).toEqual([mine])
   })
 
+  it.each([
+    ['a title', { title: 'Mine' }],
+    ['words', { doc: doc('my words') }],
+    ['an original that did not open', { original: doc('my words') }],
+  ])('with %s in it, it is no empty record, and stays', async (_, held) => {
+    const world = await browser()
+    const record = { ...emptyRecord(ownerId), ...held }
+    await putStored(world.idb, record)
+    world.storage.setItem(EMERGENCY_KEY, JSON.stringify(record))
+    await openDeviceStore({ indexedDB: world.idb, storage: world.storage })
+    const left = await stored(world)
+    expect(left.length).toBeGreaterThan(0)
+    for (const { title, doc, original } of left)
+      expect({ title, doc, original }).toEqual({
+        title: record.title,
+        doc: record.doc,
+        original: record.original,
+      })
+  })
+
   const row = {
     ...published,
     published: false,

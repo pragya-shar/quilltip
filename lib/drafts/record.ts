@@ -187,12 +187,6 @@ export function takesFromOwner(
   )
 }
 
-/** Whether nothing was ever written in this record: an address was opened
- * and no draft came. Earlier versions stored it. */
-export function neverWritten(record: DraftRecord): boolean {
-  return record.rev === 0
-}
-
 /** Whether the account lacks a change this record holds. */
 export function hasUnsyncedWords(record: DraftRecord): boolean {
   return record.syncedRev === null || record.syncedRev < record.rev

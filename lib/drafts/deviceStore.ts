@@ -22,7 +22,6 @@ import {
   holdsDeviceOnly,
   holdsVersion,
   keptCopyId,
-  neverWritten,
   newLocalId,
   parseRecord,
   revEntry,
@@ -188,6 +187,13 @@ export function hasWords(record: DraftRecord): boolean {
     documentSignature(record.doc) !== '' ||
     record.original !== undefined
   )
+}
+
+/** Whether nothing was ever written in this record: an address was opened
+ * and no draft came. Earlier versions stored it. It is deleted, so its words
+ * are looked at too, not its number alone. */
+function neverWritten(record: DraftRecord): boolean {
+  return record.rev === 0 && !hasWords(record)
 }
 
 /**
