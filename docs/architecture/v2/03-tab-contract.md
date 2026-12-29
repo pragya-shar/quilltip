@@ -359,7 +359,8 @@ root.
 **Writer recourse:**
 
 - The contract accepts a countersigned latest voucher from the writer through `settle_own`.
-- The Convex query `getLatestVouchersForWriter` returns those vouchers to the signed-in writer.
+- The Convex queries `getLatestVouchersForWriter` and `writerVoucherPage` return those vouchers to the signed-in writer, only for pairs that are stuck. A pair is stuck when its oldest unpaid tip was accepted more than 24 hours ago, when it is parked since that tip, or when its key's settle window ends within 2 days.
+- An export of a stuck pair holds the reader's public Stellar address, because `settle_own` takes it (`Voucher.reader`). It holds no name, article, passage, message or receipt. A pair that settles in the normal way is in no export, and nothing in the answer shows that it was left out.
 - **Not built:** no page calls that query, stores a voucher or offers it for download. Until one does, a writer cannot use `settle_own` from Quilltip.
 
 Settlement through `settle_own` does not need the settler to be live. It does
@@ -446,7 +447,9 @@ when any of these holds:
   operators the count and the oldest. The writer's latest countersigned
   voucher for a parked pair stays available
   (`tabs:getLatestVouchersForWriter`), so the writer can submit it with
-  `settle_own` ([section 3.7](#37-liveness-and-disputes)).
+  `settle_own` ([section 3.7](#37-liveness-and-disputes)). If the pair was
+  parked before, was paid and has a new tip since, that export begins 24
+  hours after the new tip.
 - A pair that would cost too much waits in the queue. The limit is 0.7 XLM of
   network fee for each pair in the batch, as simulated and again when it is
   signed. A batch over it is taken apart, so a dear pair does not hold up the

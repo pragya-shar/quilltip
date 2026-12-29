@@ -43,7 +43,6 @@ import {
   READER,
   OTHER_WRITER,
   sign,
-  SESSION_PUBLIC,
   errorCode,
   LEDGER,
   XLM,
@@ -1200,7 +1199,15 @@ describe('reader recovery and writer evidence on another device', () => {
       writerAddress: WRITER,
       totals: { [TOKEN]: { pending: '12187500', earned: '0' } },
     })
+    // Accepted just now, the pair is in no export. After a day it is.
+    expect((await writer.query(api.tabs.writerVoucherPage, opts)).page).toEqual(
+      []
+    )
+    const accepted = Date.now()
+    vi.setSystemTime(accepted + 24 * 60 * 60 * 1000 + 1)
     const vouchers = await writer.query(api.tabs.writerVoucherPage, opts)
+    vi.setSystemTime(accepted)
+    expect(vouchers.page[0]).not.toHaveProperty('publicKey')
     expect(vouchers.page[0]).not.toHaveProperty('seq')
     expect(vouchers.page[0]).not.toHaveProperty('paidOnChain')
     expect(vouchers.page).toMatchObject([
@@ -1208,7 +1215,6 @@ describe('reader recovery and writer evidence on another device', () => {
         version: 1,
         writer: WRITER,
         reader: READER,
-        publicKey: SESSION_PUBLIC,
         tokenContractId: TOKEN,
         chainEpoch: EPOCH,
         cumulative: gross.toString(),

@@ -1244,7 +1244,10 @@ ledger at which it can be lost.
 4. Until the deadline the writer can also submit the voucher with `settle_own`
    from their own wallet, and then pays the fee. No page of the app offers
    this. `tabs:getLatestVouchersForWriter` gives the voucher to the signed-in
-   writer.
+   writer once the pair is stuck: its oldest unpaid tip is more than 24 hours
+   old, it is parked, or its key is within 2 days of the end of its window. An
+   overdue voucher can be exported in this way to settle directly on the
+   chain. A closing balance waits 3 days, so 2 days are left for it.
 
 What is still unsettled after the deadline ends `UNPAID`.
 

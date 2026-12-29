@@ -589,9 +589,19 @@ describe('tab screens on a local network', () => {
         status: 'simulation_failed',
         error: { name: 'EnforcedPause' },
       })
-      const page = await asWriter.query(api.tabs.writerVoucherPage, {
-        paginationOpts: { cursor: null, numItems: 10 },
+      const exportNow = () =>
+        asWriter.query(api.tabs.writerVoucherPage, {
+          paginationOpts: { cursor: null, numItems: 10 },
+        })
+      // The export is for a settler that stopped: not before a day is over.
+      expect((await exportNow()).page).toEqual([])
+      await run(t, async (ctx) => {
+        const pair = (await ctx.db.query('tabVouchers').first())!
+        await ctx.db.patch(pair._id, {
+          oldestUnsettledAt: Date.now() - 25 * 60 * 60 * 1000,
+        })
       })
+      const page = await exportNow()
       expect(page.isDone).toBe(true)
       expect(page.page).toHaveLength(1)
       const file = new Blob([JSON.stringify(page.page)], {
@@ -604,6 +614,7 @@ describe('tab screens on a local network', () => {
         tokenContractId: h.nativeSac,
         writer: writer.publicKey(),
       })
+      expect(saved).not.toHaveProperty('publicKey')
       expect(saved).not.toHaveProperty('seq')
       expect(saved).not.toHaveProperty('paidOnChain')
       const entry = saved!

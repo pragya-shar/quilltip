@@ -2423,12 +2423,23 @@ describe('settlement soon after acceptance, by default', () => {
     expect(earnings!.shortfallNet).toBe(
       (await voucher(t, short.voucherId)).pendingNet
     )
-    // The writer can still fetch the voucher of the parked pair.
+    // The writer can still fetch the voucher of the parked pair. The short
+    // one names its reader only once it has waited for more than a day.
     const own = await testReader(t, writerId).query(
       api.tabs.getLatestVouchersForWriter,
       {}
     )
-    expect(own!.vouchers.map((v) => v.reader).sort()).toEqual(
+    expect(own!.vouchers.map((v) => v.reader)).toEqual([early.reader])
+    await run(t, (ctx) =>
+      ctx.db.patch(short.voucherId, {
+        oldestUnsettledAt: Date.now() - 25 * 60 * 60 * 1000,
+      })
+    )
+    const later = await testReader(t, writerId).query(
+      api.tabs.getLatestVouchersForWriter,
+      {}
+    )
+    expect(later!.vouchers.map((v) => v.reader).sort()).toEqual(
       [early.reader, short.reader].sort()
     )
   })
