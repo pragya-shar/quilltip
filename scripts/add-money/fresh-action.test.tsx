@@ -61,6 +61,35 @@ function Sheet({ step, shown, leaving, figure }: Props) {
 }
 
 const AMOUNT = 'review|20'
+/** A wait with a Close that no guard knows, then the review's money button
+ * in the same element. */
+function AfterClose({ step }: { step: 'checking' | 'review' }) {
+  const sheet = useSettlingPresses<HTMLDivElement>(step)
+  const money = useFreshAction<HTMLButtonElement>(
+    step === 'review' ? AMOUNT : null
+  )
+  return createElement(
+    'div',
+    { ref: sheet },
+    step === 'checking'
+      ? createElement(
+          'button',
+          { key: 'one', 'data-cancel': '', onClick: () => (cancelled += 1) },
+          'Close'
+        )
+      : createElement(
+          'button',
+          {
+            key: 'one',
+            ref: money,
+            'data-money': '',
+            onClick: () => (sent += 1),
+          },
+          createElement('span', null, AMOUNT)
+        )
+  )
+}
+
 /** A button that carries its own guard, which so starts with the button. */
 function Ask({
   shown,
@@ -455,6 +484,31 @@ describe('a money button that takes the place of another wallet button', () => {
       expect(sent).toBe(1)
     }
   )
+})
+
+describe('a money button that takes the place of a button with no guard', () => {
+  it('sends nothing for a press that began on the wait’s Close and ended on it, with the finger up late', async () => {
+    const render = (step: 'checking' | 'review', at: number) => {
+      clock = at
+      return act(() => root.render(createElement(AfterClose, { step })))
+    }
+    pressBefore(200_000)
+    await render('checking', 200_020)
+    frame(200_020)
+    const first = host.querySelector('button')
+
+    send('pointerdown', 205_000, 'cancel')
+    await render('review', 205_050)
+    frame(205_050)
+    expect(host.querySelector('button')).toBe(first)
+    send('pointerup', 205_600, 'money')
+    send('click', 205_600, 'money', 1)
+    expect(sent).toBe(0)
+    expect(cancelled).toBe(0)
+
+    press(205_050 + 700)
+    expect(sent).toBe(1)
+  })
 })
 
 describe('the sheet’s own holds', () => {
