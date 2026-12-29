@@ -175,8 +175,8 @@ describe('an article published without a receiving address', () => {
     })
     expect(page).toMatchObject({ author: { stellarAddress: null } })
     expect(
-      await t.query(api.users.getUserByUsername, { username: 'newwriter' })
-    ).toMatchObject({ stellarAddress: null })
+      await t.query(api.writerPage.page, { username: 'newwriter' })
+    ).toMatchObject({ writer: { payTo: null } })
   })
 
   it("the writer's own money views answer with nothing earned and no address", async () => {

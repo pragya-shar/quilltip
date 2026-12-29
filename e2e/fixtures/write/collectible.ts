@@ -178,7 +178,6 @@ export const record = {
             avatar: undefined,
             stellarAddress: address,
           },
-    minterInfo: null,
     updatedAt: AT,
   }),
 }
@@ -240,7 +239,6 @@ const MINTED_FIELDS: Fields<Minted> = {
   owner: true,
   mintedAt: true,
   ownerInfo: true,
-  minterInfo: true,
   updatedAt: true,
 }
 const OWNER_FIELDS: Fields<NonNullable<Minted['ownerInfo']>> = {
