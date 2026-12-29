@@ -1,5 +1,4 @@
 import { api } from '@/convex/_generated/api'
-import type { Id } from '@/convex/_generated/dataModel'
 import { nextLibraryText } from '@/lib/library/nextText'
 import type { LibraryText } from '@/lib/library/texts'
 import { cachedFor } from '@/lib/seo/keptAnswers'
@@ -20,13 +19,13 @@ export function readNextBudget(elapsedMs: number): number {
 }
 
 /**
- * The list serves every visitor of an article for a minute. An article hidden
+ * The public list serves all article pages for one minute. An article hidden
  * in that minute may still be named; its link then says it is not there.
  */
 const readList = cachedFor(
-  (limitMs, articleId: Id<'articles'>) =>
-    publicQuery(limitMs, api.articles.getReadNextArticles, { articleId }),
-  'read-next-v1',
+  (limitMs: number) =>
+    publicQuery(limitMs, api.articles.getReadNextArticles, {}),
+  'read-next-three-v1',
   60
 )
 
@@ -41,16 +40,16 @@ export async function readNextFor(
 ): Promise<ReadNextItem[]> {
   if (limitMs <= 0) return []
   try {
-    const items = await withinReadLimit(
-      readList(limitMs, articleId as Id<'articles'>),
-      limitMs
-    )
-    return items.map((item) => ({
-      id: item.id,
-      title: item.title,
-      href: `/${item.username}/${item.slug}`,
-      opening: item.opening,
-    }))
+    const items = await withinReadLimit(readList(limitMs), limitMs)
+    return items
+      .filter((item) => item.id !== articleId)
+      .slice(0, 2)
+      .map((item) => ({
+        id: item.id,
+        title: item.title,
+        href: `/${item.username}/${item.slug}`,
+        opening: item.opening,
+      }))
   } catch {
     return []
   }

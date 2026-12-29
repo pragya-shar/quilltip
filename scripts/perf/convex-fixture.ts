@@ -477,7 +477,7 @@ function writerPageFixture(args: QueryArgs) {
 function readNextFixture(args: QueryArgs) {
   return publishedRows()
     .filter((article) => article._id !== args.articleId)
-    .slice(0, 2)
+    .slice(0, args.articleId === undefined ? 3 : 2)
     .map((article) => ({
       id: article._id,
       title: article.title,

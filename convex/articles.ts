@@ -260,13 +260,14 @@ export const loadReadingRoomWriterOptions = query({
 const READ_NEXT_SCAN = 50
 const READ_NEXT_PASSED = 200
 
-// Small public reader projection. Keep selection bounded and check that each
-// destination is readable before counting it toward the two end-matter rows.
-// A test account's article does not use up the selection. Most of them are
-// never loaded (`publishedAround`); one that is loaded is passed over here.
-// The article being read is always loaded, because it counts as looked at.
+// With no article ID, give the server three public suggestions. It can
+// exclude any current article and show the first two without another read.
+// Three different articles can all be by one writer. Older pages still
+// ask for two suggestions for a specific article. In those calls, the
+// article being read counts toward the number looked at.
+// Test accounts stay out of both answers even if a small index row is stale.
 export const getReadNextArticles = query({
-  args: { articleId: v.id('articles') },
+  args: { articleId: v.optional(v.id('articles')) },
   returns: v.array(
     v.object({
       id: v.id('articles'),
@@ -277,6 +278,7 @@ export const getReadNextArticles = query({
     })
   ),
   handler: async (ctx, { articleId }) => {
+    const wanted = articleId === undefined ? 3 : 2
     const next = []
     const authors = new Map<Id<'users'>, Doc<'users'> | null>()
     let scanned = 0
@@ -311,7 +313,7 @@ export const getReadNextArticles = query({
         username: author.username,
         opening,
       })
-      if (next.length === 2) break
+      if (next.length === wanted) break
     }
     return next
   },
