@@ -245,6 +245,7 @@ the dashboard for the daily reconciliation dry run.
 | `auth:planEmailKeys`                          | exactly `{"paginationOpts":{"numItems":1-200,"cursor":…}}` | [Email lookup key step](#email-lookup-key-step) (its output is private) |
 | `userFieldLimits:countUserFieldsOverLimit`    | none                                                       | Count stored user fields over the limit                                 |
 | `userFieldLimits:countUserCopiesOverLimit`    | none                                                       | Count copied user fields over the limit                                 |
+| `chain/tabPairOwners:count`                   | none                                                       | Verify the writer on each voucher after a wallet moves                  |
 | `chain/tabReconcile:countAccountContracts`    | none                                                       | Before a change of the balance contracts                                |
 
 `unpublishedRows:countUnpublishedArticleRows` reports `rows` and `notPublished`
@@ -253,6 +254,20 @@ collectibles, v1 collectibles with a recorded owner, and all article tips.
 `notPublished` includes rows whose article is missing. The audit returns only
 counts and stops if a page could not be read in full. A nonzero count shows
 how many rows refer to unavailable articles.
+
+`chain/tabPairOwners:count` reads ten vouchers at a time across all epochs.
+It reports the number of pairs and receipts, pairs containing receipts for
+another writer, all receipts in those pairs, the subset with a different
+writer and the number in those pairs outside the settled state. It also
+counts gaps in receipt numbering by pair and wallets currently verified
+by more than one account on this network. Past links that were removed
+cannot be recovered from current verification. A pair can change during
+the scan. An incomplete page or a failed call gives no complete result.
+
+Record the eight counts after the release and again before the reader study.
+If any ownership mismatch or sequence gap appears, pause the study and
+reconcile privately. A stale claim is not permission to resend funds or
+change the recorded owner. No address, cursor or private destination is needed.
 
 `chain/tabReconcile:countAccountContracts` counts the Tab accounts of the
 current chain epoch: `tabContract` in `TAB_CONTRACT_ID`, `otherContract` in

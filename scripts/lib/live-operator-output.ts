@@ -433,6 +433,16 @@ const NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {
     'settledTabRowsWithoutApplied',
   ],
   'chain/tabReconcile:run': ['marksRead', 'pairsRead'],
+  'chain/tabPairOwners:count': [
+    'pairs',
+    'receipts',
+    'mixedPairs',
+    'receiptsInMixedPairs',
+    'mismatchedReceipts',
+    'walletsVerifiedByMultipleAccounts',
+    'unsettledReceiptsInMixedPairs',
+    'inconsistentSequences',
+  ],
   'chain/tabReconcile:countAccountContracts': [
     'tabContract',
     'otherContract',
