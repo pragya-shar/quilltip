@@ -6684,6 +6684,92 @@ test.describe('receipts and money sheets', () => {
     ).toBeVisible()
   })
 
+  // "Send" sends on the press, with no later question. A reader who asked
+  // for less motion has the receipt and its Send at their place at once, so
+  // a second tap of the tap that opened it can land there. The receipt holds
+  // it; one press after the hold is the reader's own.
+  for (const gap of [120, 300])
+    test(`a second tap ${gap} ms after the tap that opens a waiting tip's receipt, at the place of Send, sends nothing`, async ({
+      page,
+    }, info) => {
+      test.skip(!/-390$/.test(info.project.name), 'A finger on a phone')
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      const address = '/pocket?scenario=sending&role=reader&waiting-tip'
+      const opener = () =>
+        page
+          .locator('.qt-pocket:visible')
+          .locator('.qt-activity', { hasText: 'Waiting for you' })
+          .getByRole('button')
+          .first()
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      const send = receipt.getByRole('button', { name: 'Send $1', exact: true })
+      const middle = async (target: Locator) => {
+        await expect(target).toBeVisible()
+        const box = (await target.boundingBox())!
+        return [box.x + box.width / 2, box.y + box.height / 2] as const
+      }
+      const sends = () => page.evaluate(() => window.__sends())
+      // What each tap clicks and when, heard from the page's start, before
+      // anything of the page can hold it: the click is what would send.
+      await page.addInitScript(() => {
+        const heard: { on: string; at: number }[] = []
+        Object.assign(window, { __taps: heard })
+        window.addEventListener(
+          'click',
+          (event) =>
+            heard.push({
+              on:
+                (event.target as Element)
+                  .closest('button')
+                  ?.textContent?.trim() ?? '',
+              at: performance.now(),
+            }),
+          true
+        )
+      })
+      // Where Send stands once the receipt rests: read on a page load of its
+      // own. A receipt just drawn still stands below the screen for a frame.
+      await page.goto(address)
+      await page.touchscreen.tap(...(await middle(opener())))
+      await expect(send).toBeVisible()
+      await settled(page)
+      const [x, y] = await middle(send)
+      expect(y).toBeLessThan(page.viewportSize()!.height)
+
+      type Tap = { on: string; at: number }
+      let taps: Tap[] = []
+      // A machine so slow that the second tap comes after the hold is asked
+      // again, on a new page load.
+      for (let go = 0; go < 4; go++) {
+        // A new page load: its first receipt.
+        await page.goto(address)
+        const [openX, openY] = await middle(opener())
+        const first = Date.now()
+        await page.touchscreen.tap(openX, openY)
+        // No sooner than the gap, and not before Send is drawn.
+        await expect(send).toBeAttached()
+        await page.waitForTimeout(Math.max(0, gap - (Date.now() - first)))
+        await page.touchscreen.tap(x, y)
+        taps = await page.evaluate(
+          () => (window as unknown as { __taps: Tap[] }).__taps
+        )
+        if (taps.length === 2 && taps[1]!.at - taps[0]!.at < SETTLE_MS - 50)
+          break
+      }
+      expect(taps).toHaveLength(2)
+      expect(taps[1]!.on).toBe('Send $1')
+      expect(taps[1]!.at - taps[0]!.at).toBeLessThan(SETTLE_MS)
+      await page.waitForTimeout(300)
+      expect(await sends()).toEqual([])
+      await expect(send).toBeVisible()
+      // A press after the hold sends that tip, once, and the receipt closes.
+      await page.waitForTimeout(SETTLE_MS)
+      await page.touchscreen.tap(x, y)
+      await expect.poll(sends).toHaveLength(1)
+      await expect(receipt).toHaveCount(0)
+      expect(await sends()).toHaveLength(1)
+    })
+
   test('a tip that was not sent says so in its row and its receipt, and shows nothing a tip that was taken has', async ({
     page,
   }) => {
