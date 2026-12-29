@@ -3142,6 +3142,9 @@ test.describe('Release 72: kept press bound to its account', () => {
       // 1c. Draft + publish intent for A while signed out, leave before
       //     storage event, B is in localStorage, return & reload -> dropped,
       //     ZERO drafts in B, local words stay unowned ("On this device").
+      // Leave the article page first so the cross-tab sign-out reload does not
+      // race and abort the navigation to /write/new.
+      await page.goto('about:blank')
       await signOutFromAnotherPage(context)
       await page.goto('/write/new')
       await page.getByLabel('Title').fill('Private draft belonging to A')
@@ -3327,21 +3330,34 @@ test.describe('Release 72: kept press bound to its account', () => {
       await ctx1.close()
     }
 
-    // 2. Account switch in another tab while sign-in is in flight over the
-    //    WebSocket: kept intent is dropped before anything runs for B.
+    // 2. Account switch in another tab while sign-in is held and the answer
+    //    never arrives before reload: kept intent is dropped, reloaded page
+    //    is B showing Follow, and B's first session stays alive with no follow.
     const accB = await newAccount()
     const tokensB = await sessionOf(accB)
     const clientB = new ConvexHttpClient(CONVEX_URL!)
     clientB.setAuth(tokensB.token)
     const ctx2 = await browser.newContext()
+    let releaseSignIn!: () => void
     try {
       const page = await ctx2.newPage()
-      let releaseSignIn!: () => void
       const signInHeld = new Promise<void>((r) => (releaseSignIn = r))
       let sawSignIn = false
       await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
         const server = ws.connectToServer()
+        // Keep real WebSocket FIFO order while auth:signIn is held so a later
+        // Authenticate(tokensB) never overtakes Action(auth:signIn).
+        let holding = false
+        let closed = false
+        const queued: Array<string | Buffer> = []
+        ws.onClose(() => {
+          closed = true
+        })
         ws.onMessage((message) => {
+          if (holding) {
+            queued.push(message)
+            return
+          }
           if (
             typeof message === 'string' &&
             !sawSignIn &&
@@ -3349,7 +3365,22 @@ test.describe('Release 72: kept press bound to its account', () => {
             message.includes('"udfPath":"auth:signIn"')
           ) {
             sawSignIn = true
-            void signInHeld.then(() => server.send(message))
+            holding = true
+            queued.push(message)
+            void signInHeld.then(() => {
+              holding = false
+              if (closed) {
+                queued.length = 0
+                return
+              }
+              for (const pending of queued.splice(0)) {
+                try {
+                  server.send(pending)
+                } catch {
+                  // Page already navigated and closed this socket.
+                }
+              }
+            })
             return
           }
           server.send(message)
@@ -3381,18 +3412,20 @@ test.describe('Release 72: kept press bound to its account', () => {
       await signInWithShownForm(page, accA)
       await expect.poll(() => sawSignIn, { timeout: 15_000 }).toBe(true)
       await storeFromAnotherPage(ctx2, tokensB)
-      releaseSignIn()
 
       await expect
         .poll(() =>
           page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
         )
         .toBeNull()
-      // Reload as B: zero follow in B.
+      // Keep A's sign-in held until after reload so its late answer cannot
+      // arrive before reload: reloaded page is deterministically B.
       await page.goto(`/${article.writerUsername}`)
+      releaseSignIn()
       await expect(
         page.getByRole('button', { name: `Follow ${article.writerName}` })
       ).toBeVisible({ timeout: 15_000 })
+      expect(await storedAccount(page)).toBe(accountOf(tokensB.token))
       expect(
         await clientB.query(api.follows.state, {
           writerId: article.writerId as never,
@@ -3400,6 +3433,7 @@ test.describe('Release 72: kept press bound to its account', () => {
       ).toEqual({ following: false })
       await page.close()
     } finally {
+      releaseSignIn?.()
       await ctx2.close()
     }
   })
