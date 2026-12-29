@@ -112,6 +112,36 @@ describe('the tip of a line just chosen', () => {
     })
   })
 
+  it.each([
+    ['a price', { signedOut: true, amount: tipAmount(100), amounts: [] }],
+    ['no price', null],
+  ] as const)(
+    'signed out, the engine said %s: said for the next line too, at once',
+    (_, signedOut) => {
+      act(() => {
+        paymentsStore.setAuth('signed-out')
+        paymentsStore.setSession(null)
+      })
+      show('article')
+      engine('article', {
+        unavailable: 'signed-out',
+        signedOut: signedOut as never,
+      })
+      drawn = []
+      show('line')
+      expect(drawn.length).toBeGreaterThan(0)
+      for (const tip of drawn)
+        expect(tip).toMatchObject({
+          ready: true,
+          unavailable: 'signed-out',
+          signedOut,
+        })
+      // Another article has its own first paint: nothing is carried there.
+      show('other')
+      expect(now()).toMatchObject({ ready: false, signedOut: null })
+    }
+  )
+
   it('nothing is carried to another article or another reader', () => {
     show('article')
     engine('article', { unavailable: 'device' })

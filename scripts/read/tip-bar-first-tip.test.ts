@@ -70,6 +70,7 @@ vi.mock('@/shell/Dock', async () => {
 })
 const opened = vi.hoisted(() => ({
   calls: 0,
+  intent: null as unknown,
   options: null as unknown,
 }))
 /** The line's press, made ready (null: not ready). */
@@ -83,8 +84,9 @@ vi.mock('@/shell/firstTipBar', () => ({
     arm.asked += 1
     return arm.ready
   },
-  openFirstTip: (_intent: unknown, options: unknown) => {
+  openFirstTip: (intent: unknown, options: unknown) => {
     opened.calls += 1
+    opened.intent = intent
     opened.options = options
     return true
   },
@@ -111,6 +113,7 @@ import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
+import { shellController } from '@/lib/payments/runtime'
 import { paymentsStore } from '@/lib/payments/store'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import { dismissToast, toastStore } from '@/system/toast'
@@ -2659,5 +2662,303 @@ describe("a newcomer's bar at rest", () => {
     await flush()
     expect(acts()).not.toBeNull()
     expect(acts()!.hasAttribute('data-away')).toBe(true)
+  })
+})
+
+describe('the price on a signed-out button', () => {
+  const URL = 'https://price.example.convex.cloud'
+  const TERMS = {
+    perTipCents: 500,
+    minTipCents: 10,
+    quickTipMaxCents: 500,
+    defaultTipCents: 100,
+    priceUsd: 0.1,
+  }
+  /** The page came with no price: the server had none in time. */
+  const UNPRICED = { control: true, known: false, offer: null, picks: [] }
+  const link = () =>
+    host.querySelector<HTMLElement>(
+      '[data-when="signed-out"] .qt-read__signin'
+    )!
+  const who = () => host.querySelector('.qt-read__who')!.textContent
+  /** The money layer here, its engine with nothing said yet. */
+  const waiting = () => live(shellController('read:x'))
+  const priced = () =>
+    live(
+      controller({
+        amount: null,
+        amounts: [],
+        unavailable: 'signed-out',
+        signedOut: { signedOut: true, amount: money(100), amounts: [] },
+      })
+    )
+  const unpriced = () =>
+    live(
+      controller({
+        amount: null,
+        amounts: [],
+        unavailable: 'signed-out',
+        signedOut: null,
+      })
+    )
+  /** How often the terms were asked for, and what answers them. */
+  let asked = 0
+  let answer: () => Promise<unknown>
+  let detach: () => void
+  const passkey = { press: vi.fn(() => true), disarm: vi.fn() }
+  beforeEach(() => {
+    asked = 0
+    answer = async () => TERMS
+    opened.intent = null
+    router.push.mockClear()
+    passkey.press.mockClear()
+    arm.ready = passkey
+    process.env.NEXT_PUBLIC_CONVEX_URL = URL
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const { path } = JSON.parse(String(init.body)) as { path: string }
+      if (url !== `${URL}/api/query` || path !== 'balance:publicTipTerms')
+        return new Response(JSON.stringify({ status: 'success', value: null }))
+      asked += 1
+      const value = await answer()
+      return new Response(JSON.stringify({ status: 'success', value }))
+    })
+    detach = paymentsStore.attachShell()
+    paymentsStore.setAuth('signed-out')
+  })
+  afterEach(() => {
+    act(() => {
+      detach()
+      paymentsStore.set({ engine: 'idle' })
+      paymentsStore.setAuth('loading')
+    })
+    arm.ready = null
+    delete process.env.NEXT_PUBLIC_CONVEX_URL
+    vi.unstubAllGlobals()
+  })
+  /** What the button said at every draw of `run`. */
+  const said = async (run: () => Promise<void>) => {
+    const words = new Set<string>()
+    commits.on = () => void (link() && words.add(link().textContent!.trim()))
+    try {
+      await run()
+    } finally {
+      commits.on = null
+    }
+    return [...words]
+  }
+
+  it.each<[string, ChosenLine | null, string]>([
+    ['the whole article', null, 'Tip Tomás $1'],
+    ['a chosen sentence', LINE, 'Tip this line $1'],
+  ])(
+    "%s: the server's price stands at every draw, until and after the engine answers",
+    async (_, passage, words) => {
+      const drawn = await said(async () => {
+        render({ live: null, passage })
+        await flush()
+        // The bar's code is here before the shell's.
+        detach()
+        render({ live: waiting() })
+        await flush()
+        detach = paymentsStore.attachShell()
+        render({ live: waiting() })
+        await flush()
+        paymentsStore.fail()
+        render({ live: waiting() })
+        await flush()
+        render({ live: priced() })
+        await flush()
+      })
+      expect(drawn).toEqual([words])
+    }
+  )
+
+  it('no price from the server: the button states it once the engine has it', async () => {
+    const drawn = await said(async () => {
+      render({ firstPaint: UNPRICED as never, live: waiting() })
+      await flush()
+      render({ live: priced() })
+      await flush()
+    })
+    expect(drawn).toEqual(['Tip this line', 'Tip this line $1'])
+  })
+
+  it("the engine says there is no price now: the server's goes", async () => {
+    render({ live: waiting() })
+    render({ live: unpriced() })
+    await flush()
+    expect(link().textContent!.trim()).toBe('Tip this line')
+  })
+
+  describe('pressed with no price anywhere', () => {
+    /** The page as it stands, its code come, and the press. */
+    const press = async (passage: ChosenLine | null = LINE) => {
+      render({ firstPaint: UNPRICED as never, live: waiting(), passage })
+      await flush()
+      act(() => link().click())
+      await flush()
+    }
+    const later = async (ms: number) => {
+      await act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+      await flush()
+    }
+
+    it.each<[string, ChosenLine | null]>([
+      ['the whole article', null],
+      ['a chosen sentence', LINE],
+    ])(
+      '%s: the sheet opens for it with the price asked for at the press, and no passkey before it',
+      async (_, passage) => {
+        await press(passage)
+        expect(asked).toBe(1)
+        expect(opened.calls).toBe(1)
+        expect(opened.intent).toMatchObject({
+          kind: 'tip',
+          articleId: ARTICLE_ID,
+          writer: 'Tomás Reyes',
+          amount: { cents: 100, display: '$1.00', short: '$1' },
+          passage: passage && { text: passage.text },
+        })
+        expect(passkey.press).not.toHaveBeenCalled()
+        expect(router.push).not.toHaveBeenCalled()
+        expect(link().hasAttribute('aria-busy')).toBe(false)
+      }
+    )
+
+    it('while the price is on its way: pressed, said, and one press however often it is tapped', async () => {
+      let come = (_terms: unknown) => {}
+      answer = () => new Promise((done) => (come = done))
+      await press()
+      expect(link().getAttribute('aria-busy')).toBe('true')
+      expect(who()).toBe('Getting ready. Press again to stop.')
+      expect(locks.at(-1)).toBe(true)
+      // The second tap of a double tap.
+      act(() => link().click())
+      await flush()
+      expect(asked).toBe(1)
+      await act(async () => come(TERMS))
+      await flush()
+      expect(opened.calls).toBe(1)
+      expect(locks.at(-1)).toBe(false)
+    })
+
+    it('pressed again later: the wait ends, nothing was sent, and a late price opens nothing', async () => {
+      let come = (_terms: unknown) => {}
+      answer = () => new Promise((done) => (come = done))
+      await press()
+      await later(1_000)
+      act(() => link().click())
+      await flush()
+      expect(who()).toBe('No account was made. Nothing was sent.')
+      expect(link().hasAttribute('aria-busy')).toBe(false)
+      await act(async () => come(TERMS))
+      await flush()
+      expect(opened.calls).toBe(0)
+      expect(router.push).not.toHaveBeenCalled()
+    })
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['there is none', async () => null],
+      ['none fits a tip', async () => ({ ...TERMS, perTipCents: 5 })],
+      ['the question fails', () => Promise.reject(new TypeError('no network'))],
+      ['no answer comes', () => new Promise(() => {})],
+    ])(
+      '%s: the bar says so, and the next press asks again',
+      async (_, first) => {
+        answer = first
+        await press()
+        await later(4_000)
+        const words = 'There was no price yet. Nothing was sent.'
+        expect(who()).toBe(words)
+        expect(host.querySelector('.qt-read__said')!.textContent).toBe(words)
+        expect(link().hasAttribute('aria-busy')).toBe(false)
+        expect(opened.calls).toBe(0)
+        expect(router.push).not.toHaveBeenCalled()
+        answer = async () => TERMS
+        act(() => link().click())
+        await flush()
+        expect(asked).toBe(2)
+        expect(opened.calls).toBe(1)
+      }
+    )
+
+    it('the page put away meanwhile: brought back, it opens nothing', async () => {
+      let come = (_terms: unknown) => {}
+      answer = () => new Promise((done) => (come = done))
+      await press()
+      act(() => void window.dispatchEvent(new Event('pagehide')))
+      await act(async () => come(TERMS))
+      await flush()
+      expect(opened.calls).toBe(0)
+      expect(router.push).not.toHaveBeenCalled()
+      expect(link().hasAttribute('aria-busy')).toBe(false)
+    })
+
+    it('a sign-in read meanwhile: it says so, and opens nothing', async () => {
+      let come = (_terms: unknown) => {}
+      answer = () => new Promise((done) => (come = done))
+      await press()
+      const now = paymentsStore.get()
+      vi.spyOn(paymentsStore, 'get').mockReturnValue({
+        ...now,
+        auth: 'signed-in',
+      })
+      await act(async () => come(TERMS))
+      await flush()
+      expect(opened.calls).toBe(0)
+      expect(toastStore.get().map((toast) => toast.title)).toEqual([
+        'You are already signed in. Nothing was sent.',
+      ])
+      act(() => toastStore.get().forEach((toast) => dismissToast(toast.id)))
+    })
+
+    it("the first tip's code does not come: the bar says nothing was sent, with no sign-in that has lost the tip", async () => {
+      const kit = {
+        useBar: (signedOut: boolean, chosen?: boolean) => {
+          const bar = firstTipKit!.useBar(signedOut, chosen)
+          return {
+            ...bar,
+            // As the kit answers a press whose code failed.
+            open: (...args: Parameters<typeof bar.open>) => {
+              args[4]()
+              args[3]()
+              return true
+            },
+          }
+        },
+      }
+      render({ newcomerKit: kit })
+      await press()
+      expect(who()).toBe('There was no price yet. Nothing was sent.')
+      expect(router.push).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('that comes under a tap', () => {
+    const at = (type: string, ms: number) => {
+      const event = new MouseEvent(type, { bubbles: true, detail: 1 })
+      Object.defineProperty(event, 'timeStamp', { value: ms })
+      return event
+    }
+    it.each([
+      ['a tap begun before it', -20, 'the sheet, which states it'],
+      ['a tap soon after it', 300, 'the sheet, which states it'],
+      ['a tap once it has stood', 1_200, 'the passkey'],
+    ])('%s: %s ms after, %s', async (_, after, end) => {
+      render({ firstPaint: UNPRICED as never, live: waiting() })
+      await flush()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(3_000)))
+      await flush()
+      render({ live: priced() })
+      const came = performance.now()
+      await act(async () => void (await vi.advanceTimersByTimeAsync(1_300)))
+      await flush()
+      expect(link().textContent!.trim()).toBe('Tip this line $1')
+      act(() => void link().dispatchEvent(at('click', came + after)))
+      await flush()
+      expect({ sheet: opened.calls, passkey: passkey.press.mock.calls.length }).toEqual(
+        end === 'the passkey' ? { sheet: 0, passkey: 1 } : { sheet: 1, passkey: 0 }
+      )
+    })
   })
 })
