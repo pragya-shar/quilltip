@@ -8,6 +8,8 @@ const encode = (value: object) =>
 
 const READER = 'journey-user'
 const STAFF = 'journey-staff'
+/** A session whose account never answers. */
+const UNKNOWN = 'journey-unknown'
 
 /** What the auth library stores for one signed-in account. */
 const sessionOf = (account: string, backendUrl: string) => {
@@ -20,11 +22,11 @@ const sessionOf = (account: string, backendUrl: string) => {
 
 /** The account a token or a refresh token belongs to. */
 const accountIn = (text: string) =>
-  [text, Buffer.from(text.split('.')[1] ?? '', 'base64url').toString()].some(
-    (part) => part.includes(STAFF)
-  )
-    ? STAFF
-    : READER
+  [STAFF, UNKNOWN].find((account) =>
+    [text, Buffer.from(text.split('.')[1] ?? '', 'base64url').toString()].some(
+      (part) => part.includes(account)
+    )
+  ) ?? READER
 
 /** A session token of the shape the app reads; nothing checks its signature. */
 function sessionToken(account: string) {
@@ -41,8 +43,9 @@ function sessionToken(account: string) {
  * Signs a browser in for analytics-consent-journey.ts: a held session, and
  * the live connection answered here. It confirms the session and answers
  * `users:getCurrentUser` only; every other read stays open. Returns what to
- * store in the browser, the same for one of our test accounts (`staff`), and
- * the number of reads of the account's row.
+ * store in the browser, the same for one of our test accounts (`staff`) and
+ * for an account that never answers (`unknown`), and the number of reads of
+ * the account's row.
  */
 export async function signInForJourney(
   context: BrowserContext,
@@ -114,7 +117,7 @@ export async function signInForJourney(
       }
       step(
         { querySet: message.newVersion },
-        account === 'no answer'
+        account === 'no answer' || who === UNKNOWN
           ? []
           : asked.map(({ queryId }) => ({
               type: 'QueryUpdated',
@@ -130,5 +133,6 @@ export async function signInForJourney(
     reads,
     storage: sessionOf(READER, backendUrl),
     staff: sessionOf(STAFF, backendUrl),
+    unknown: sessionOf(UNKNOWN, backendUrl),
   }
 }

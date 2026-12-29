@@ -48,6 +48,7 @@ import {
 const CONVEX_PORT = Number(process.env.PERF_CONVEX_PORT ?? 3299)
 const CONSENT_KEY = 'quilltip.analytics-consent'
 const ID_KEY = 'quilltip.analytics-id'
+const TEST_KEY = 'quilltip.analytics-test-browser'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** Long enough for the late consent code, its page view and page speed. */
 const QUIET_MS = 1_200
@@ -245,7 +246,7 @@ async function visitor(
       },
     }
   )
-  return { context, outside, reads: session?.reads, staff: session?.staff }
+  return { context, outside, session }
 }
 
 /**
@@ -287,6 +288,28 @@ async function open(page: Page, app: Door, url: string) {
   const loaded = Date.now()
   await page.waitForTimeout(QUIET_MS)
   return loaded
+}
+
+/** Another tab signs in, as the auth library stores it. */
+const signInFrom = (tab: Page, session: Record<string, string>) =>
+  tab.evaluate((entries) => {
+    for (const [key, value] of Object.entries(entries))
+      localStorage.setItem(key, value)
+  }, session)
+/** The session goes, as after a sign-out. */
+const signOutFrom = (tab: Page) =>
+  tab.evaluate(() => {
+    for (const key of Object.keys(localStorage))
+      if (key.startsWith('__convexAuth')) localStorage.removeItem(key)
+  })
+/** From now on this browser refuses every new value of `key` (null: any). */
+const refuseNewValues = (key: string | null) => {
+  const set = Storage.prototype.setItem
+  Storage.prototype.setItem = function (name: string, value: string) {
+    if (key === null || name === key)
+      throw new DOMException('Full', 'QuotaExceededError')
+    set.call(this, name, value)
+  }
 }
 
 /** Follows a link inside the app, without a page load. */
@@ -440,6 +463,8 @@ async function main() {
       reads: () => number
       /** What the browser stores when our test account signs in. */
       staff: Record<string, string>
+      /** The same for an account that never answers. */
+      unknown: Record<string, string>
       app: Door
     }) => Promise<string | void>
   ) {
@@ -448,7 +473,7 @@ async function main() {
       const id = randomUUID()
       const door = await openDoor(app)
       const { sent } = door
-      const { context, outside, reads, staff } = await visitor(
+      const { context, outside, session } = await visitor(
         browser,
         door,
         options,
@@ -466,8 +491,9 @@ async function main() {
           sent,
           atProvider,
           id,
-          reads: () => reads?.count ?? 0,
-          staff: staff ?? {},
+          reads: () => session?.reads.count ?? 0,
+          staff: session?.staff ?? {},
+          unknown: session?.unknown ?? {},
           app: door,
         })
         assert(outside.size === 0, `reached ${[...outside].join(', ')}`)
@@ -691,6 +717,23 @@ async function main() {
     )
 
     scenario(
+      'turning it off holds when the browser has no room for the refusal',
+      { allowedBefore: true },
+      async ({ page, sent, app }) => {
+        await open(page, app, '/privacy')
+        await page.evaluate(refuseNewValues, null)
+        await page.getByRole('button', { name: 'Turn analytics off' }).click()
+        const before = sent.length
+        const line = await choiceLine(page).innerText()
+        assert(!/is on for/.test(line), `the page still says "${line}"`)
+        await hide(page)
+        for (const [url] of COUNTED) await open(page, app, url)
+        assert(sent.length === before, `then sent ${sent.at(-1)?.raw}`)
+        assert((await stored(page, ID_KEY)) === null, 'an identifier exists')
+      }
+    )
+
+    scenario(
       'turning it off in one tab reaches the other tab',
       { allowedBefore: true },
       async ({ context, page, sent, app }) => {
@@ -840,10 +883,7 @@ async function main() {
         await open(page, app, '/privacy')
         const line = await choiceLine(page).innerText()
         assert(/is off for/.test(line), `the privacy page says "${line}"`)
-        await page.evaluate(() => {
-          for (const key of Object.keys(localStorage))
-            if (key.startsWith('__convexAuth')) localStorage.removeItem(key)
-        })
+        await signOutFrom(page)
         await open(page, app, '/terms')
         expectQuiet(sent, 'after sign-out')
       }
@@ -856,10 +896,7 @@ async function main() {
         const other = await context.newPage()
         await open(other, app, '/terms')
         assert(sent.length > 0, 'the reader was not counted before')
-        await other.evaluate((session) => {
-          for (const [key, value] of Object.entries(session))
-            localStorage.setItem(key, value)
-        }, staff)
+        await signInFrom(other, staff)
         const before = sent.length
         await hide(other)
         // The first tab hears of the change and loads itself again.
@@ -871,6 +908,40 @@ async function main() {
         await open(other, app, '/privacy')
         const line = await choiceLine(other).innerText()
         assert(/is off for/.test(line), `the privacy page says "${line}"`)
+      }
+    )
+    scenario(
+      'a test account whose mark finds no room leaves no permission behind',
+      { account: 'test account', allowedBefore: true },
+      async ({ page, sent, app }) => {
+        await page.addInitScript(refuseNewValues, TEST_KEY)
+        await open(page, app, '/terms')
+        await signOutFrom(page)
+        await open(page, app, '/support')
+        await hide(page)
+        expectQuiet(sent, 'after sign-out')
+        assert((await stored(page, ID_KEY)) === null, 'an identifier exists')
+        assert((await stored(page, TEST_KEY)) === null, 'the mark found room')
+      }
+    )
+    scenario(
+      'another account that has not answered yet is not counted in either tab',
+      { account: 'reader', allowedBefore: true },
+      async ({ context, page, sent, app, unknown }) => {
+        await open(page, app, '/support')
+        const other = await context.newPage()
+        await open(other, app, '/terms')
+        assert(sent.length > 0, 'the reader was not counted before')
+        await signInFrom(other, unknown)
+        const before = sent.length
+        await hide(other)
+        // The first tab hears of the change and loads itself again.
+        await page.waitForTimeout(2 * QUIET_MS)
+        await hide(page)
+        for (const tab of [page, other]) await open(tab, app, '/')
+        assert(sent.length === before, `then sent ${sent.at(-1)?.raw}`)
+        const kept = await stored(page, CONSENT_KEY)
+        assert(kept === 'granted', `the choice became ${kept}`)
       }
     )
     scenario(
