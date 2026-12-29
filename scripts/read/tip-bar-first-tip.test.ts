@@ -277,6 +277,12 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   firstTipWriter.set({ phase: 'idle' })
+  // The gesture of a press ends with its case. The next case's clock starts
+  // at nought again, which a page's never does.
+  vi.advanceTimersByTime(1_000)
+  const after = new MouseEvent('click')
+  Object.defineProperty(after, 'timeStamp', { value: performance.now() })
+  window.dispatchEvent(after)
   vi.useRealTimers()
 })
 
@@ -558,10 +564,9 @@ describe('the tip bar with the first tip on', () => {
       document.body.append(sheet)
     })
     afterEach(async () => {
-      // A passkey always ends, and so does the gesture of a press.
+      // A passkey always ends.
       act(() => end())
       await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)))
-      act(() => void window.dispatchEvent(new MouseEvent('click')))
       sheet.remove()
       arm.ready = null
       page.cameAt = -Infinity
@@ -594,8 +599,10 @@ describe('the tip bar with the first tip on', () => {
         await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)))
         await flush()
         expect(calls()).toEqual({ sheet: 1, passkey: 0, inSheet: 0 })
-        // The sheet put away, a press on the bar is what it was.
+        // The sheet put away, a press on the bar is what it was. With no
+        // line chosen, it asks for its challenge first.
         await tap(link(), 30_000)
+        await flush()
         expect(calls()).toEqual({ sheet: 1, passkey: 1, inSheet: 0 })
       }
     )

@@ -4094,22 +4094,29 @@ async function backOnWriterPage(
   await expect(
     page.getByRole('dialog', { name: 'Sign in to Quilltip' })
   ).toBeVisible()
+  // The sheet's code comes after its title, and keeps what was pressed.
+  const key = 'quilltip:sign-in-intent'
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (key) => JSON.parse(sessionStorage.getItem(key) ?? 'null')?.intent,
+        key
+      )
+    )
+    .toMatchObject({
+      kind: 'tip',
+      path: ARTICLE_PATH,
+      articleId: ARTICLE._id,
+      amount: { cents: 100 },
+    })
   // Marked as the sign-in that follows it marks it.
-  const kept = await page.evaluate(() => {
-    const key = 'quilltip:sign-in-intent'
-    const record = JSON.parse(sessionStorage.getItem(key) ?? 'null')
+  await page.evaluate((key) => {
+    const record = JSON.parse(sessionStorage.getItem(key)!)
     sessionStorage.setItem(
       key,
       JSON.stringify({ ...record, signedIn: true, account: 'u1' })
     )
-    return record?.intent
-  })
-  expect(kept).toMatchObject({
-    kind: 'tip',
-    path: ARTICLE_PATH,
-    articleId: ARTICLE._id,
-    amount: { cents: 100 },
-  })
+  }, key)
   let asked = 0
   await page.route('**/fixture/api/query', (route) => {
     const { path, args } = route.request().postDataJSON() as {
