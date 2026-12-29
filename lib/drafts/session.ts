@@ -514,7 +514,7 @@ export class DraftSession {
   /** The record now in memory is a version the words here are built on:
    * every later version names it (`lineage`). */
   private based() {
-    if (this.record.rev === 0 && !this.record.serverId) return
+    if (this.record.rev === 0) return
     this.record.lineage = extendLineage(this.record.lineage, [
       revEntry(this.record),
     ])
@@ -1029,7 +1029,9 @@ export class DraftSession {
     if (this.record.awaitsOwner !== undefined) return
     if (this.held && this.storedRev !== null) return
     const snapshot = this.snapshot()
-    if (snapshot.rev === 0 && !snapshot.serverId) return
+    // Nothing was written, and no draft came from the account: a record of
+    // it would open as an empty draft in place of the account's answer.
+    if (snapshot.rev === 0) return
     // An account's draft opened signed out: nothing of it is kept here.
     if (unownedAccountCopy(snapshot)) return
     if (this.storedRev === snapshot.rev && this.safeRev >= snapshot.rev) return
@@ -1239,7 +1241,7 @@ export class DraftSession {
     if (this.held || this.locked || this.gone || this.loading || this.forgotten)
       return false
     if (this.record.awaitsOwner !== undefined) return false
-    return this.record.rev !== 0 || this.record.serverId !== null
+    return this.record.rev !== 0
   }
 
   /** Puts words the device has not confirmed in the emergency slot, now.
@@ -1377,7 +1379,7 @@ export class DraftSession {
 
       if (!this.pending) {
         if (synced >= snap.rev) return
-        if (snap.rev === 0 && !this.record.serverId) return
+        if (snap.rev === 0) return
         // Another tab's words: that tab sends them.
         if (snap.rev <= this.foreignRev) return
         if (this.stopped) return

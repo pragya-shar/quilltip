@@ -22,6 +22,7 @@ import {
   holdsDeviceOnly,
   holdsVersion,
   keptCopyId,
+  neverWritten,
   newLocalId,
   parseRecord,
   revEntry,
@@ -257,6 +258,13 @@ function merged(stored: DraftRecord | null, next: DraftRecord): DraftRecord {
   return out
 }
 
+/** A stored value as the draft it is, or null. A record nobody ever wrote
+ * in (`neverWritten`) is no draft: no reader gets it. */
+function readDraft(raw: unknown): DraftRecord | null {
+  const record = parseRecord(raw)
+  return record && !neverWritten(record) ? record : null
+}
+
 /** The decision for one write against the stored value. */
 function decide(
   storedRaw: unknown,
@@ -266,6 +274,8 @@ function decide(
   if (storedRaw === undefined || storedRaw === null) return { put: record }
   const stored = parseRecord(storedRaw)
   if (!stored) return { put: record, keepDamaged: storedRaw }
+  // An editor of an earlier version may put one here at any time.
+  if (neverWritten(stored)) return { put: record }
   if (stored.rev !== expectedRev || record.rev < stored.rev)
     return { conflict: stored }
   if (record.lineage?.length && !holdsVersion(record, stored))
@@ -356,19 +366,19 @@ function indexedDbStore(db: IDBDatabase, storage: Storage | null): DeviceStore {
   const all = async (): Promise<DraftRecord[]> => {
     const { store } = tx('readonly')
     const values = await request(store.getAll())
-    return values.map(parseRecord).filter((r): r is DraftRecord => r !== null)
+    return values.map(readDraft).filter((r): r is DraftRecord => r !== null)
   }
   return {
     kind: 'indexeddb',
     async get(localId) {
       const { store } = tx('readonly')
-      return parseRecord(await request(store.get(localId)))
+      return readDraft(await request(store.get(localId)))
     },
     async findByServerId(serverId) {
       const { store } = tx('readonly')
       const values = await request(store.index('serverId').getAll(serverId))
       const records = values
-        .map(parseRecord)
+        .map(readDraft)
         .filter((r): r is DraftRecord => r !== null)
       return ofArticle(records, serverId)
     },
@@ -405,7 +415,7 @@ function indexedDbStore(db: IDBDatabase, storage: Storage | null): DeviceStore {
       try {
         const { t, store } = tx('readwrite')
         const finished = done(t)
-        const stored = parseRecord(await request(store.get(localId)))
+        const stored = readDraft(await request(store.get(localId)))
         let next: DraftRecord | null = null
         if (stored) {
           next = change(stored)
@@ -421,7 +431,7 @@ function indexedDbStore(db: IDBDatabase, storage: Storage | null): DeviceStore {
       try {
         const { t, store } = tx('readwrite')
         const finished = done(t)
-        const stored = parseRecord(await request(store.get(localId)))
+        const stored = readDraft(await request(store.get(localId)))
         let removed = false
         if (stored && when(stored)) {
           store.delete(localId)
@@ -443,7 +453,7 @@ function indexedDbStore(db: IDBDatabase, storage: Storage | null): DeviceStore {
           return null
         }
         const records = values
-          .map(parseRecord)
+          .map(readDraft)
           .filter((r): r is DraftRecord => r !== null)
         const { kept, put } = keptAs(records, copy, from, how?.onto)
         if (put) store.put(kept)
@@ -484,7 +494,11 @@ export type SlotWrite =
   | 'refused'
 
 /** The places that hold a draft: the first one, then drafts' own. */
-function emergencyPlaces(
+const emergencyPlaces = (storage: Storage | null | undefined) =>
+  slotPlaces(storage).filter(({ held }) => !neverWritten(held))
+
+/** The places that hold a record, a draft or not. */
+function slotPlaces(
   storage: Storage | null | undefined
 ): { key: string; held: DraftRecord }[] {
   if (!storage) return []
@@ -776,7 +790,8 @@ export async function openDeviceStoreFirst(
 }
 
 /*
- * No record keeps an account draft's id without an owner
+ * A record nobody ever wrote in (`neverWritten`) is removed as the store
+ * opens. No record keeps an account draft's id without an owner
  * (`unownedAccountCopy`). As the store opens, before anything reads it, a
  * copy of that shape with no words is removed, and one with words becomes
  * a draft of this device (`asDeviceDraft`): in the emergency slot first,
@@ -787,10 +802,11 @@ export async function openDeviceStoreFirst(
 
 function settleSlot(storage: Storage | null): void {
   if (!storage) return
-  for (const { key, held } of emergencyPlaces(storage)) {
-    if (!unownedAccountCopy(held)) continue
+  for (const { key, held } of slotPlaces(storage)) {
+    const empty = neverWritten(held)
+    if (!empty && !unownedAccountCopy(held)) continue
     try {
-      if (hasWords(held)) {
+      if (!empty && hasWords(held)) {
         const moved = asDeviceDraft(held)
         const to =
           key === EMERGENCY_KEY ? key : `${OWN_EMERGENCY_KEY}${moved.localId}`
@@ -850,9 +866,11 @@ async function settleStored(
   const finished = done(t)
   let movedHere = false
   for (const record of (await request(store.getAll())).map(parseRecord)) {
-    if (!record || !unownedAccountCopy(record)) continue
+    if (!record) continue
+    const empty = neverWritten(record)
+    if (!empty && !unownedAccountCopy(record)) continue
     store.delete(record.localId)
-    if (!hasWords(record)) continue
+    if (empty || !hasWords(record)) continue
     movedHere = true
     const moved = asDeviceDraft(record)
     // Moved already by another page: its words are there, maybe changed

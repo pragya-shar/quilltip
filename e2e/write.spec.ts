@@ -710,6 +710,49 @@ test.describe('fault journeys', () => {
     await expect(body(page)).toHaveText('Meet today.')
   })
 
+  test('9e. an address without a draft for this writer says so on every visit, and a sign-out has nothing to warn about', async ({
+    context,
+    page,
+  }) => {
+    const seeded = await fetch(
+      `${BASE}/__seed?run=${encodeURIComponent(run)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          title: 'Kettle',
+          content: {
+            type: 'doc',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Hers.' }] },
+            ],
+          },
+          authorId: 'u1',
+          authorUsername: 'kim',
+        }),
+      }
+    )
+    const { id } = (await seeded.json()) as { id: string }
+    // Another writer has the address of Kim's draft.
+    await signIn(context, 'u2')
+    for (let visit = 0; visit < 3; visit++) {
+      await page.goto(`/write/${id}`)
+      await expect(page.getByText('This draft is not here.')).toBeVisible()
+      await expect(title(page)).toHaveCount(0)
+      await page.getByRole('link', { name: 'Close the editor' }).click()
+      await expect(page.getByRole('heading', { name: 'Write' })).toBeVisible()
+    }
+    await page.goto('/you')
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect
+      .poll(() =>
+        context
+          .cookies(BASE)
+          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
+      )
+      .toBe(false)
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  })
+
   test('10. an old draft with a node outside the schema: notice, nothing changed', async ({
     context,
     page,
