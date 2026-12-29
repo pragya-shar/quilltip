@@ -4711,6 +4711,76 @@ test('?highlight= marks the kept line, and leaves a reader who already read on w
   expect(await savedPlace(page)).toEqual(old)
 })
 
+/** From here on the fonts wait until the answer is called, and the text takes
+ * them whenever they come: always after the page has placed its line. */
+async function holdFonts(page: Page): Promise<() => void> {
+  let send = () => {}
+  const held = new Promise<void>((resolve) => (send = resolve))
+  await page.route('**/fonts/**', async (route) => {
+    await held
+    await route.continue()
+  })
+  await page.route('**/*.css', async (route) => {
+    const response = await route.fetch()
+    const css = await response.text()
+    await route.fulfill({
+      response,
+      body: css.replaceAll('font-display: optional', 'font-display: swap'),
+    })
+  })
+  return () => send()
+}
+
+for (const [reader, does] of [
+  ['still', 'keeps the kept line at the reading line'],
+  ['nudged', 'keeps it there for a reader who only nudged the page'],
+  ['scrolled', 'does not take back a reader who has scrolled'],
+] as const)
+  test(`?highlight=, a late reading font ${does}`, async ({ page }) => {
+    test.skip(
+      !touch(page),
+      'On a wide page this text breaks alike in both fonts'
+    )
+    const send = await holdFonts(page)
+    await page.goto(`${ARTICLE_PATH}?run=${run}&kept=1&highlight=hk1`, {
+      waitUntil: 'commit',
+    })
+    const kept = page.locator('mark.qt-mark[data-state="kept"]')
+    await expect(kept).toHaveText(LINES.quote)
+    const off = () =>
+      kept.evaluate((el) =>
+        Math.abs(el.getBoundingClientRect().top - window.innerHeight / 3)
+      )
+    const tall = () =>
+      page.evaluate(
+        () =>
+          document.getElementById('read-body')!.getBoundingClientRect().height
+      )
+    await expect.poll(off).toBeLessThanOrEqual(4)
+    if (reader === 'nudged') await nudge(page)
+    if (reader === 'scrolled') {
+      await page.keyboard.press('PageDown')
+      await scrollQuiet(page)
+      expect(await off()).toBeGreaterThan(200)
+    }
+    const early = await tall()
+    send()
+    await expect.poll(tall).not.toBe(early)
+    if (reader !== 'scrolled') await expect.poll(off).toBeLessThanOrEqual(4)
+    await scrollQuiet(page)
+    if (reader === 'scrolled') expect(await off()).toBeGreaterThan(200)
+    else expect(await off()).toBeLessThanOrEqual(4)
+    // The tick goes with its line.
+    const tick = page.locator('.qt-read__tick[data-kind="place"]')
+    await expect(tick).toHaveCount(1)
+    const beside = async () =>
+      Math.abs(
+        (await tick.evaluate((el) => el.getBoundingClientRect().top)) -
+          (await kept.evaluate((el) => el.getBoundingClientRect().top))
+      )
+    if (reader !== 'scrolled') expect(await beside()).toBeLessThanOrEqual(8)
+  })
+
 for (const only of ['touched', 'nudged'])
   test(`?highlight= still lands on the kept line for a reader who only ${only} the page`, async ({
     page,
@@ -6990,22 +7060,7 @@ for (const [reader, does] of [
     )
     await expect(page).toHaveURL(/\/(login|signin)\?returnTo=/)
     await signedIn(page)
-    // On the return the fonts wait, and the text takes them whenever they
-    // come, so that they always come after the line has been placed.
-    let send = () => {}
-    const held = new Promise<void>((resolve) => (send = resolve))
-    await page.route('**/fonts/**', async (route) => {
-      await held
-      await route.continue()
-    })
-    await page.route('**/*.css', async (route) => {
-      const response = await route.fetch()
-      const css = await response.text()
-      await route.fulfill({
-        response,
-        body: css.replaceAll('font-display: optional', 'font-display: swap'),
-      })
-    })
+    const send = await holdFonts(page)
     await page.goto(`${ARTICLE_PATH}?run=${run}`, { waitUntil: 'commit' })
     await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
       LINES.gate

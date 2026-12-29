@@ -857,19 +857,32 @@ export function LineEngine({
     // stays where it opened.
     if (textBetween(root, line.startOffset, line.endOffset) !== line.text)
       return
-    const range = rangeAt(root, line.startOffset, line.endOffset)
-    const rect = range.getBoundingClientRect()
-    const stay = staysPut() || readerReadOn(root)
-    markLanded()
-    if (!stay) {
+    const range = () => rangeAt(root, line.startOffset, line.endOffset)
+    const land = () => {
       window.scrollBy({
-        top: rect.top - window.innerHeight * READING_LINE,
+        top:
+          range().getBoundingClientRect().top -
+          window.innerHeight * READING_LINE,
         behavior: 'instant',
       })
       markPut()
     }
-    const at = passagePlacement(range, frame)
+    const stay = staysPut() || readerReadOn(root)
+    markLanded()
+    if (!stay) land()
+    const at = passagePlacement(range(), frame)
     if (at) setTick({ ...at, kind: 'place' })
+    // The reading font can come after this, and lay the text out again.
+    const put = window.scrollY
+    void document.fonts?.ready.then(() => {
+      if (!root.isConnected) return
+      if (!stay && !readerReadOn(root, put)) land()
+      const now = passagePlacement(range(), frame)
+      if (now)
+        setTick((current) =>
+          current?.kind === 'place' ? { ...now, kind: 'place' } : current
+        )
+    })
   }, [keptOnServer, article.id])
 
   // After sign-in, on this page, once (the sign-in contract's resume): the
