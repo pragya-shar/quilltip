@@ -1,7 +1,11 @@
 'use client'
 
 import { useCallback, useRef, useState } from 'react'
-import { FreshSignInRequired, SignInStorageUnavailable } from '@/lib/auth/moved'
+import {
+  FreshSignInRequired,
+  SignInStorageUnavailable,
+  isSuperseded,
+} from '@/lib/auth/moved'
 import { SIGN_IN_STORAGE_UNAVAILABLE } from '@/lib/auth/storageProbe'
 import { isMoved, useSignIn } from './useSignIn'
 import {
@@ -62,6 +66,22 @@ export function usePasswordAuth() {
               message: error.storageUnreadable
                 ? 'Quilltip can’t read this browser’s storage, which signing in needs. Your password was not sent. Allow site storage for Quilltip, then load sign-in again.'
                 : 'This page is out of date. Your password was not sent.',
+            },
+          }
+        if (isSuperseded(error))
+          return {
+            ok: false,
+            failure: {
+              field: null,
+              code: 'SUPERSEDED_SIGN_IN',
+              message:
+                error.reason === 'signed-out'
+                  ? error.created
+                    ? 'Your account was created, but this browser was signed out. Sign in to use it.'
+                    : 'This browser was signed out before your sign-in finished. Try again.'
+                  : error.created
+                    ? 'Your account was created, but this browser is signed in to another account now.'
+                    : 'This browser is signed in to another account now.',
             },
           }
         // The page loads afresh instead: nothing goes on here.

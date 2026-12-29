@@ -84,6 +84,14 @@ export function passkeyPublishFailure(failure: PasskeyFailure): string {
       return w.offline
     case 'unknown':
       return w.lost
+    case 'superseded':
+      return failure.reason === 'signed-out'
+        ? failure.created
+          ? 'Your account was created, but this browser was signed out. Nothing was published, and your words stay on this device.'
+          : 'This browser was signed out before your sign-in finished. Nothing was published, and your words stay on this device.'
+        : failure.created
+          ? 'Your account was created, but this browser is signed in to another account now. Nothing was published, and your words stay on this device.'
+          : 'This browser is signed in to another account now. Nothing was published, and your words stay on this device.'
     case 'refused':
       switch (failure.code) {
         case 'PASSKEY_EXISTS':

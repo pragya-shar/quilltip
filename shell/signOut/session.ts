@@ -27,6 +27,7 @@
  */
 import { retirementPending } from './retirement'
 import { signedOut } from '@/lib/auth/accountMove'
+import { recordSignOutTurn } from '@/lib/auth/pressTurn'
 import { clearIntent } from '@/lib/auth/intent'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { signInSession } from '@/lib/auth/session'
@@ -76,8 +77,10 @@ export {
   checked,
   enter,
   reloadFreshSignIn,
+  settleRedirectSignIn,
   signedOut,
 } from '@/lib/auth/accountMove'
+export { recordSignOutTurn } from '@/lib/auth/pressTurn'
 
 /**
  * How a sign-out ended: 'confirmed' when Convex Auth's `signOut` resolved
@@ -244,6 +247,7 @@ export async function signOutEverywhere(
   end: () => void = signedOut
 ): Promise<SignOutOutcome> {
   if (!inFlight) {
+    recordSignOutTurn(storage)
     signInSession.settle()
     clearIntent()
     forgetLostPasskey()

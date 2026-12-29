@@ -718,6 +718,11 @@ export function liveServices(): NewcomerServices {
         const failure = result.failure
         if (failure.kind === 'cancelled') throw new NewcomerError('cancelled')
         if (failure.kind === 'stopped') throw new NewcomerError('stopped')
+        if (failure.kind === 'superseded')
+          throw new NewcomerError(
+            failure.reason === 'signed-out' ? 'stopped' : 'page-retired',
+            failure
+          )
         if (failure.kind === 'unsupported')
           throw new NewcomerError('unsupported')
         if (failure.kind === 'offline') throw new NewcomerError('network')

@@ -241,28 +241,17 @@ export function SignInForm({
       live = false
     }
   }, [open, waiting, handedOver, phase])
-  // A reply to a dismissed form or a superseded sign-in cannot hand
-  // this tab's intent to a different account or start the fallback.
+  // A reply to a dismissed form cannot hand this tab's intent to a different
+  // account or start the fallback. Cross-tab sign-ins and sign-outs while a
+  // press is in flight are settled authoritatively by `enter()` so a
+  // same-account sign-in still carries out this tab's kept press once, and a
+  // dropped press receives its exact server outcome (`SupersededSignIn`).
   useLayoutEffect(() => {
     interrupted.current = !open
     return () => {
       interrupted.current = true
     }
   }, [open])
-  useEffect(() => {
-    if (!open || !pending) return
-    const changed = (event: StorageEvent) => {
-      if (!isTokenKey(event.key)) return
-      interrupted.current = true
-      if (password.current) password.current.value = ''
-      setFresh('blocked')
-      setFormError(
-        'Your session changed in another tab. Load sign-in again to continue.'
-      )
-    }
-    window.addEventListener('storage', changed)
-    return () => window.removeEventListener('storage', changed)
-  }, [open, pending])
   // Another tab signs out, or signs another account in, while this sign-in
   // is confirmed or its steps run: said at once, never after the wait.
   useEffect(() => {
@@ -348,13 +337,23 @@ export function SignInForm({
         setFresh('blocked')
         return
       }
+      if (result.failure.code === 'SUPERSEDED_SIGN_IN') {
+        if (password.current) password.current.value = ''
+        setFormError(result.failure.message)
+        return
+      }
       // Creating an account with an email that has one (EMAIL_IN_USE): the
       // form signs in with the password typed, for a returning reader who did
-      // not switch. If that does not sign in, the form becomes the sign-in
-      // form with the email kept, and says why.
+      // not switch. If another account already signed in while the create was
+      // in flight, stop without sending a second request (no account was made).
       if (result.failure.code === 'email-in-use') {
         setMode('sign-in')
         onModeChange?.('sign-in')
+        if (signedInUserNow()) {
+          if (password.current) password.current.value = ''
+          setFormError('This browser is signed in to another account now.')
+          return
+        }
         const again = await submit('sign-in', values)
         if (!again || interrupted.current) return
         if (again.ok) {
@@ -364,6 +363,10 @@ export function SignInForm({
           return
         }
         if (password.current) password.current.value = ''
+        if (again.failure.code === 'SUPERSEDED_SIGN_IN') {
+          setFormError(again.failure.message)
+          return
+        }
         if (again.failure.code === 'lost-reply')
           return uncertain(again.failure.message)
         if (again.failure.code === 'fresh-sign-in') {

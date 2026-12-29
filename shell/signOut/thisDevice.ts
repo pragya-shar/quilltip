@@ -7,6 +7,7 @@
  */
 
 import { clearIntent } from '@/lib/auth/intent'
+import { recordSignOutTurn } from '@/lib/auth/pressTurn'
 import { tokenSubject } from '@/lib/auth/tokenSubject'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { signInSession } from '@/lib/auth/session'
@@ -234,6 +235,7 @@ async function endOnce(
   // next shell page runs the cleanups.
   const startedWith = storedSession(storage)
   const tips = savedTipsHere(storage)
+  recordSignOutTurn(storage)
   signInSession.settle()
   clearIntent()
   forgetLostPasskey()

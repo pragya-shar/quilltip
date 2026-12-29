@@ -121,6 +121,16 @@ export function usePasswordReset() {
         } finally {
           setSaving(false)
         }
+        await import('@/shell/signOut/session').then(
+          (m) => {
+            try {
+              m.recordSignOutTurn(window.localStorage)
+            } catch {
+              // Storage unavailable.
+            }
+          },
+          () => {}
+        )
         let timer: ReturnType<typeof setTimeout> | undefined
         await Promise.race([
           signOut().catch(() => undefined),

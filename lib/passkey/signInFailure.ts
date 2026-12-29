@@ -19,6 +19,13 @@ export function passkeySignInFailure(
     // Only a creating run that its caller stopped ends so: never here.
     case 'stopped':
       return null
+    case 'superseded':
+      return fail(
+        'SUPERSEDED_SIGN_IN',
+        failure.reason === 'signed-out'
+          ? 'This browser was signed out before your sign-in finished. Try again.'
+          : 'This browser is signed in to another account now.'
+      )
     case 'unsupported':
       return fail(
         'PASSKEY_UNSUPPORTED',

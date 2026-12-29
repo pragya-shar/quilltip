@@ -87,6 +87,9 @@ export class GatedConvexClient extends ConvexReactClient {
   declare signInActionDepth?: number
   /** True while two `auth:signIn` actions overlapped on this client. */
   declare signInActionOverlapped?: boolean
+  /** Intercepts a successful `auth:signIn` answer before Convex Auth stores
+   * its tokens (`lib/auth/accountMove.ts`). Set lazily by `enter()`. */
+  declare settleSignIn?: (res: unknown) => Promise<unknown>
   /** The account check's storage listener, set with the first session.
    * Listened for from the client's making, at module load, so it runs
    * before any other storage listener of the page: one registered later
@@ -134,6 +137,14 @@ export class GatedConvexClient extends ConvexReactClient {
             !this.signInActionOverlapped && typeof token === 'string'
               ? tokenAccount(token)
               : null
+          if (this.settleSignIn) return this.settleSignIn(res)
+          if (
+            !(call[1] as { provider?: unknown } | undefined)?.provider &&
+            typeof token === 'string'
+          )
+            return import('@/shell/signOut/session').then((m) =>
+              m.settleRedirectSignIn(this, res)
+            )
           return res
         },
         (error) => {
