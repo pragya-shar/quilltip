@@ -290,13 +290,18 @@ holds the wallet then. The count reports, across all epochs in one snapshot:
   limit: later tips of their own at that wallet hide the difference.
 - `payoutsOfNoAccount`: payouts of such a wallet while no single account held
   it.
+- `payoutsWithoutRecord`: every other payout of such a wallet with no
+  `tabClaims` row. It was applied before those rows began (see "Collected
+  earnings"), or its event is not applied yet. The other numbers cannot tell
+  whose money it was.
 
 It fails without a count above 500 vouchers, 2,000 accounts with earnings,
-2,000 recorded payouts, 2,000 payout events or 7 MiB read. All nine counts
-must be there. With `payoutsWithAnotherAccount` and `payoutsOfNoAccount` at
-zero, no account has a wrong figure from a moved wallet. A count above zero moves no money and proves no loss: the
-contract pays by wallet, whatever Quilltip has booked. Change nothing by hand
-because of it.
+2,000 recorded payouts, 2,000 payout events or 7 MiB read. All ten counts
+must be there. With `payoutsWithAnotherAccount`, `payoutsOfNoAccount` and
+`payoutsWithoutRecord` at zero, no account has a wrong figure from a moved
+wallet, as far as the stored events go. A count above zero moves no money and
+proves no loss: the contract pays by wallet, whatever Quilltip has booked.
+Change nothing by hand because of it.
 
 `chain/tabReconcile:countAccountContracts` counts the Tab accounts of the
 current chain epoch: `tabContract` in `TAB_CONTRACT_ID`, `otherContract` in

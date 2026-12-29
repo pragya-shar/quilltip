@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 /**
  * `earnings:movedWalletsCount`, the operator's count of accounts whose
- * "Arrived" a payout to another account made wrong: nine numbers from one
+ * "Arrived" a payout to another account made wrong: ten numbers from one
  * snapshot, or none.
  */
 import { convexTest } from 'convex-test'
@@ -44,6 +44,7 @@ const ZERO = {
   payoutsWithAnotherAccount: 0,
   accountsPaidAboveOwnAtWallet: 0,
   payoutsOfNoAccount: 0,
+  payoutsWithoutRecord: 0,
 }
 /** The account holds this wallet from now; null: it holds none. */
 const holds = (t: T, userId: Id<'users'>, stellarAddress: string | null) =>
@@ -198,7 +199,7 @@ it('a payout while nobody held the wallet, and none of a wallet without tips', a
     ev.claimed(TAB, big(250_000))
   )
   expect(await count(t)).toEqual({ ...PLAIN, payoutsOfNoAccount: 1 })
-  // Of another contract, or handled: not one of these.
+  // Of another contract: not one of these. Not applied yet: without a record.
   await t.run(async (ctx) => {
     const events = await ctx.db.query('chainEvents').collect()
     const own = events.find(
@@ -214,7 +215,43 @@ it('a payout while nobody held the wallet, and none of a wallet without tips', a
     )!
     await ctx.db.patch(own._id, { contractId: TAB, handled: 'pending' })
   })
-  expect(await count(t)).toEqual(PLAIN)
+  expect(await count(t)).toEqual({ ...PLAIN, payoutsWithoutRecord: 1 })
+})
+
+it('a payout that was applied before payouts had records', async () => {
+  const { t, s } = await world()
+  await ingest(
+    t,
+    ev.claimed(WRITER, netOf(big(10_000_000))),
+    ev.claimed(OTHER_WRITER, netOf(big(1_000_000)))
+  )
+  const paid = { ...PLAIN, payouts: 2 }
+  expect(await count(t)).toEqual(paid)
+  // The record of one goes. Its event says `done`, and "Arrived" is as before.
+  const record = await t.run(async (ctx) => {
+    const rows = await ctx.db.query('tabClaims').collect()
+    const own = rows.find((row) => row.userId === s.authorId)!
+    await ctx.db.delete(own._id)
+    return own
+  })
+  const without = { ...PLAIN, payouts: 1, payoutsWithoutRecord: 1 }
+  expect(await count(t)).toEqual(without)
+  // A record with the same event id in another epoch is another payout.
+  const { _id, _creationTime, ...row } = record
+  void [_id, _creationTime]
+  await t.run(async (ctx) => {
+    await ctx.db.insert('tabClaims', { ...row, chainEpoch: 'earlier' })
+  })
+  expect(await count(t)).toEqual({ ...without, payouts: 2 })
+  // Recorded again: nothing is missing, also where the event was handled once
+  // more after the wallet had left the account.
+  await t.run(async (ctx) => {
+    await ctx.db.insert('tabClaims', row)
+    const events = await ctx.db.query('chainEvents').collect()
+    const own = events.find((e) => e.eventId === row.eventId)!
+    await ctx.db.patch(own._id, { handled: 'orphan' })
+  })
+  expect(await count(t)).toEqual({ ...paid, payouts: 3 })
 })
 
 it('an account above in one token only counts once', async () => {

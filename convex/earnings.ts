@@ -360,6 +360,9 @@ export const MOVED_PAIR_LIMIT = 500
  *   many: later tips of their own at that wallet hide the difference.
  * - `payoutsOfNoAccount`: payouts of a wallet where tips arrived, booked to
  *   nobody, as no single account held the wallet.
+ * - `payoutsWithoutRecord`: the other payouts of such a wallet with no
+ *   `tabClaims` row: applied before those rows began, or not applied yet.
+ *   None of the numbers above can tell whose they were.
  *
  * All epochs, contracts and tokens, in one snapshot. It throws, with no
  * count, when a table has more rows than its limit or at 7 MiB read: a part
@@ -378,6 +381,7 @@ export const movedWalletsCount = internalQuery({
       payoutsWithAnotherAccount: 0,
       accountsPaidAboveOwnAtWallet: 0,
       payoutsOfNoAccount: 0,
+      payoutsWithoutRecord: 0,
     }
     const incomplete = () => new Error('Incomplete wallet count. No count.')
     let read = 0
@@ -424,8 +428,10 @@ export const movedWalletsCount = internalQuery({
     for (const { size } of arrived.values())
       if (size > 1) counts.walletsOfTwoAccounts++
 
+    const recorded = new Set<string>()
     for await (const payout of ctx.db.query('tabClaims')) {
       await within(++counts.payouts, MOVED_ROW_LIMIT)
+      recorded.add(key(payout.chainEpoch, payout.eventId))
       const wallet = key(payout.chainEpoch, payout.token, payout.recipient)
       const of = arrived.get(wallet)
       if (!of) continue
@@ -443,11 +449,14 @@ export const movedWalletsCount = internalQuery({
       .query('chainEvents')
       .withIndex('by_type_ledger', (q) => q.eq('type', 'claimed'))) {
       await within(++events, MOVED_ROW_LIMIT)
+      const { chainEpoch, contractId, eventId } = event
       if (
-        event.handled === 'orphan' &&
-        held.has(key(event.chainEpoch, event.contractId, `${event.topics[1]}`))
+        !held.has(key(chainEpoch, contractId, `${event.topics[1]}`)) ||
+        recorded.has(key(chainEpoch, eventId))
       )
-        counts.payoutsOfNoAccount++
+        continue
+      if (event.handled === 'orphan') counts.payoutsOfNoAccount++
+      else counts.payoutsWithoutRecord++
     }
     return counts
   },
