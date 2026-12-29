@@ -255,19 +255,22 @@ collectibles, v1 collectibles with a recorded owner, and all article tips.
 counts and stops if a page could not be read in full. A nonzero count shows
 how many rows refer to unavailable articles.
 
-`chain/tabPairOwners:count` reads ten vouchers at a time across all epochs.
+`chain/tabPairOwners:count` checks vouchers and receipts across all epochs in one snapshot.
 It reports the number of pairs and receipts, pairs containing receipts for
 another writer, all receipts in those pairs, the subset with a different
 writer and the number in those pairs outside the settled state. It also
 counts gaps in receipt numbering by pair and wallets currently verified
-by more than one account on this network. Past links that were removed
-cannot be recovered from current verification. A pair can change during
-the scan. An incomplete page or a failed call gives no complete result.
+by more than one account on this network. These are current links only.
+An unsettled receipt can be void or rejected. It cannot establish a claim.
 
-Record the eight counts after the release and again before the reader study.
-If any ownership mismatch or sequence gap appears, pause the study and
-reconcile privately. A stale claim is not permission to resend funds or
-change the recorded owner. No address, cursor or private destination is needed.
+The query fails without a count on duplicate pair keys, orphan receipts,
+network or epoch conflicts, or more than 500 vouchers, 2,000 receipts,
+500 accounts with a wallet, 256 receipts per pair or 7 MiB read.
+Record all eight counts after release and again before the reader study.
+Pause the study if the call fails, a count is missing, a pair has a different
+writer or a sequence gap, or multiple accounts have verified the same wallet.
+Reconcile privately. Do not change ownership or resend funds based on this
+count. No address or private destination is needed.
 
 `chain/tabReconcile:countAccountContracts` counts the Tab accounts of the
 current chain epoch: `tabContract` in `TAB_CONTRACT_ID`, `otherContract` in

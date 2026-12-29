@@ -420,7 +420,9 @@ async function executeRead(
       },
       deps.facts().now
     )
-    return run.outputError || run.command.captureFailed
+    return run.outputError ||
+      run.command.captureFailed ||
+      summary.errorClass === 'incomplete-count'
       ? 1
       : (run.command.status ?? 1)
   } finally {

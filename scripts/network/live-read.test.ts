@@ -1029,6 +1029,20 @@ describe('read-only CLI', () => {
     }
   )
 
+  it.each([
+    '{}',
+    'unreadable',
+    '{"pairs":1}',
+    '{"pairs":0,"receipts":0,"mixedPairs":0,"receiptsInMixedPairs":0,"mismatchedReceipts":0,"walletsVerifiedByMultipleAccounts":0,"unsettledReceiptsInMixedPairs":0,"inconsistentSequences":-1}',
+  ])('refuses incomplete operator counts %s', async (stdout) => {
+    const result = await cli(['run', 'chain/tabPairOwners:count'], {
+      capture: { status: 0, stdout, stderr: '' },
+    })
+    expect(result.code).toBe(1)
+    expect(result.logged.at(-1)?.errorClass).toBe('incomplete-count')
+    expect(result.logged.at(-1)?.counts).toBeUndefined()
+  })
+
   it('only prints the eight named owner counts, never vouchers, wallet data, or cursors', async () => {
     const fn = 'chain/tabPairOwners:count'
     const destination = privateFile()

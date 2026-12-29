@@ -1,112 +1,111 @@
-/** One-time operator count following the change to writer-bound vouchers.
- * No identity, payment data, or pagination state leaves the action. This is
- * a scan across pages, not an atomic snapshot across the whole database. */
-import { v } from 'convex/values'
-import { internal } from '../_generated/api'
-import { internalAction, internalQuery } from '../_generated/server'
+/** Internal only. Compare every receipt and voucher in one consistent
+ * snapshot. On any limit or ambiguous link, return no partial answer. */
+import { internalQuery } from '../_generated/server'
+import type { Doc } from '../_generated/dataModel'
 import {
   isStellarAddressVerified,
   walletNetworkPassphrase,
 } from '../lib/walletVerification'
-import { pairReceipts } from '../lib/chain/tabLedger'
 import { MAX_RECEIPTS_PER_PAIR } from '../lib/chain/voucher'
 
-const totals = () => ({
-  pairs: 0,
-  receipts: 0,
-  mixedPairs: 0,
-  receiptsInMixedPairs: 0,
-  mismatchedReceipts: 0,
-  walletsVerifiedByMultipleAccounts: 0,
-  unsettledReceiptsInMixedPairs: 0,
-  inconsistentSequences: 0,
-})
-type Totals = ReturnType<typeof totals>
-type Batch = { counts: Totals; next: string | null }
+type Voucher = Doc<'tabVouchers'>
+type Receipt = Doc<'tabReceipts'>
+const key = (row: Voucher | Receipt) =>
+  JSON.stringify([row.tabAccountId, row.keyId, row.writerAddress])
 
-export const page = internalQuery({
-  args: { cursor: v.union(v.string(), v.null()) },
-  handler: async (ctx, { cursor }): Promise<Batch> => {
-    // At most ten vouchers of 256 receipts apiece, plus overflow checks.
-    const rows = await ctx.db
-      .query('tabVouchers')
-      .paginate({ cursor, numItems: 10 })
-    const counts = totals()
-    for (const pair of rows.page) {
-      const entries = await pairReceipts(ctx, pair)
-      if (entries.length > MAX_RECEIPTS_PER_PAIR)
-        throw new Error('Pair exceeds the receipt limit. No full count.')
-      counts.pairs++
-      counts.receipts += entries.length
+export const count = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const counts = {
+      pairs: 0,
+      receipts: 0,
+      mixedPairs: 0,
+      receiptsInMixedPairs: 0,
+      mismatchedReceipts: 0,
+      walletsVerifiedByMultipleAccounts: 0,
+      unsettledReceiptsInMixedPairs: 0,
+      inconsistentSequences: 0,
+    }
+    const stop = () => new Error('Incomplete voucher audit. No count.')
+    const budget = async () => {
+      const { bytesRead } = await ctx.meta.getTransactionMetrics()
+      if (bytesRead.used > 7 * 1024 * 1024) throw stop()
+    }
+    // One extra row detects a truncated scan. Retain only fields used in
+    // the comparison. Do not log addresses, signatures or reader data.
+    const pairs = new Map<
+      string,
+      {
+        voucher: Pick<Voucher, 'chainEpoch' | 'network' | 'seq' | 'authorId'>
+        sequences: Set<number>
+        size: number
+        mismatches: number
+        unsettled: number
+      }
+    >()
+    for await (const row of ctx.db.query('tabVouchers')) {
+      const id = key(row)
+      if (++counts.pairs > 500 || pairs.has(id)) throw stop()
+      const { chainEpoch, network, seq, authorId } = row
+      pairs.set(id, {
+        voucher: { chainEpoch, network, seq, authorId },
+        sequences: new Set(),
+        size: 0,
+        mismatches: 0,
+        unsettled: 0,
+      })
+      if (counts.pairs % 32 === 0) await budget()
+    }
+    await budget()
+    for await (const receipt of ctx.db.query('tabReceipts')) {
+      const pair = pairs.get(key(receipt))
       if (
-        pair.seq !== entries.length ||
-        entries.some((entry, index) => entry.seq !== index + 1)
+        !pair ||
+        ++counts.receipts > 2000 ||
+        pair.voucher.network !== receipt.network ||
+        pair.voucher.chainEpoch !== receipt.chainEpoch ||
+        ++pair.size > MAX_RECEIPTS_PER_PAIR
+      )
+        throw stop()
+      if (receipt.authorId !== pair.voucher.authorId) pair.mismatches++
+      if (receipt.status !== 'SETTLED') pair.unsettled++
+      if (
+        Number.isSafeInteger(receipt.seq) &&
+        receipt.seq >= 1 &&
+        receipt.seq <= pair.voucher.seq
+      )
+        pair.sequences.add(receipt.seq)
+      if (counts.receipts % 32 === 0) await budget()
+    }
+    await budget()
+    for (const pair of pairs.values()) {
+      if (
+        pair.size === 0 ||
+        pair.size !== pair.voucher.seq ||
+        pair.size !== pair.sequences.size
       )
         counts.inconsistentSequences++
-      const mismatch = entries.filter(
-        (row) => row.authorId !== pair.authorId
-      ).length
-      if (mismatch === 0) continue
+      if (!pair.mismatches) continue
       counts.mixedPairs++
-      counts.receiptsInMixedPairs += entries.length
-      counts.mismatchedReceipts += mismatch
-      counts.unsettledReceiptsInMixedPairs += entries.filter(
-        (row) => row.status !== 'SETTLED'
-      ).length
+      counts.receiptsInMixedPairs += pair.size
+      counts.mismatchedReceipts += pair.mismatches
+      counts.unsettledReceiptsInMixedPairs += pair.unsettled
     }
-    return { counts, next: rows.isDone ? null : rows.continueCursor }
-  },
-})
-
-// Current proofs only. An old wallet that was unlinked does not count
-// as a current proof. Only the first verified account counts an address.
-export const walletPage = internalQuery({
-  args: { cursor: v.union(v.string(), v.null()) },
-  handler: async (ctx, { cursor }): Promise<Batch> => {
-    const counts = totals()
     const network = walletNetworkPassphrase()
-    const rows = await ctx.db
+    const wallets = new Map<string, number>()
+    let links = 0
+    for await (const user of ctx.db
       .query('users')
-      .withIndex('by_stellar_address', (q) => q.gt('stellarAddress', ''))
-      .paginate({ cursor, numItems: 12 })
-    for (const user of rows.page) {
+      .withIndex('by_stellar_address', (q) => q.gt('stellarAddress', ''))) {
+      if (++links > 500) throw stop()
+      if (links % 32 === 0) await budget()
       const address = user.stellarAddress
       if (!address || !isStellarAddressVerified(user, network)) continue
-      const linked = await ctx.db
-        .query('users')
-        .withIndex('by_stellar_address', (q) => q.eq('stellarAddress', address))
-        .take(51)
-      if (linked.length > 50)
-        throw new Error('Too many wallet links for a complete count.')
-      const proved = linked.filter((row) =>
-        isStellarAddressVerified(row, network)
-      )
-      if (proved.length > 1 && proved[0]!._id === user._id)
-        counts.walletsVerifiedByMultipleAccounts++
+      const proofs = (wallets.get(address) ?? 0) + 1
+      wallets.set(address, proofs)
+      if (proofs === 2) counts.walletsVerifiedByMultipleAccounts++
     }
-    return { counts, next: rows.isDone ? null : rows.continueCursor }
-  },
-})
-
-export const count = internalAction({
-  args: {},
-  handler: async (ctx): Promise<Totals> => {
-    const result = totals()
-    for (const wallets of [false, true]) {
-      let cursor: string | null = null
-      do {
-        const batch: Batch = wallets
-          ? await ctx.runQuery(internal.chain.tabPairOwners.walletPage, {
-              cursor,
-            })
-          : await ctx.runQuery(internal.chain.tabPairOwners.page, { cursor })
-        for (const key of Object.keys(result) as Array<keyof Totals>)
-          result[key] += batch.counts[key]
-        if (batch.next !== null && batch.next === cursor)
-          throw new Error('Pair count made no progress.')
-        cursor = batch.next
-      } while (cursor !== null)
-    }
-    return result
+    await budget()
+    return counts
   },
 })
