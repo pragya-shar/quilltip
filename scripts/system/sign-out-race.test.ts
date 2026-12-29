@@ -326,6 +326,95 @@ describe('sign-out clears browser-wide reading data synchronously at the press',
     }
   })
 
+  it('does not clear the first tip mark a second time at the end of sign-out', async () => {
+    storeSession('user-a|s1')
+    markSignedIn(localStorage)
+    markTipAcceptedHere(localStorage)
+    document.documentElement.setAttribute(TIP_ACCEPTED_ATTR, '')
+
+    let finish!: () => void
+    const serverWait = new Promise<void>((r) => (finish = r))
+    const run = signOutEverywhere(
+      async () => {
+        await serverWait
+        localStorage.removeItem(TOKEN)
+        localStorage.removeItem(REFRESH)
+      },
+      'user-a',
+      localStorage,
+      undefined,
+      () => {}
+    )
+    try {
+      expect(localStorage.getItem(TIP_ACCEPTED_KEY)).toBeNull()
+      expect(document.documentElement.hasAttribute(TIP_ACCEPTED_ATTR)).toBe(
+        false
+      )
+      // A newer acceptance written during the server wait must survive settleSignedOut.
+      markTipAcceptedHere(localStorage)
+      document.documentElement.setAttribute(TIP_ACCEPTED_ATTR, '')
+      finish()
+      expect(await run).toBe('confirmed')
+      expect(localStorage.getItem(SIGNED_IN_MARKER)).toBeNull()
+      expect(localStorage.getItem(TIP_ACCEPTED_KEY)).toBe('1')
+      expect(document.documentElement.hasAttribute(TIP_ACCEPTED_ATTR)).toBe(
+        true
+      )
+    } finally {
+      finish()
+      await run.catch(() => {})
+    }
+  })
+
+  it('does not clear kept tip/keep return-line a second time at the end of sign-out', async () => {
+    storeSession('user-a|s1')
+    markSignedIn(localStorage)
+    sessionStorage.setItem(
+      RETURN_KEY,
+      JSON.stringify({ path: '/a/article-a', top: 140, at: Date.now() })
+    )
+    expect(
+      saveIntent(
+        followIntent({
+          path: '/writer-a',
+          writerId: 'writer-a',
+          writer: 'Writer A',
+        })
+      )
+    ).toBe(true)
+
+    let finish!: () => void
+    const serverWait = new Promise<void>((r) => (finish = r))
+    const run = signOutEverywhere(
+      async () => {
+        await serverWait
+        localStorage.removeItem(TOKEN)
+        localStorage.removeItem(REFRESH)
+      },
+      'user-a',
+      localStorage,
+      undefined,
+      () => {}
+    )
+    try {
+      expect(sessionStorage.getItem(RETURN_KEY)).toBeNull()
+      expect(readIntent()).toBeNull()
+      // A newer return-line written during the server wait must survive
+      // settleSignedOut because 'kept tip and keep' already ran at the press.
+      sessionStorage.setItem(
+        RETURN_KEY,
+        JSON.stringify({ path: '/g/guest-after', top: 290, at: Date.now() })
+      )
+      finish()
+      expect(await run).toBe('confirmed')
+      expect(localStorage.getItem(SIGNED_IN_MARKER)).toBeNull()
+      expect(takeReturnTop('/g/guest-after')).toBe(290)
+    } finally {
+      finish()
+      await run.catch(() => {})
+    }
+  })
+
   it('preserves new places on same-account re-sign-in and still clears on standalone settleSignedOut', async () => {
     storeSession('user-a|s1')
     markSignedIn(localStorage)
@@ -469,6 +558,34 @@ describe('no-press sign-in takeover in enter()', () => {
     )
     expect(readPlaces().map((p) => p.articleId)).toEqual(['article-guest'])
     expect(cookieIds(document.cookie, OPENED_COOKIE)).toEqual(['article-guest'])
+  })
+
+  it('keeps a confirming reader’s reading data when enter() runs with a token already held', async () => {
+    window.history.replaceState(null, '', '/you')
+    storeSession('user-a|s1')
+    markSignedIn(localStorage)
+    seedReaderState('article-a', 'Article A', '/a/article-a', 240)
+
+    const gate = makeGate()
+    gate.bound = 'user-a'
+    await enter(
+      gate as never,
+      async () => {
+        gate.signInAccount = 'user-a'
+        return { signingIn: true }
+      },
+      'passkey',
+      { flow: 'signIn' }
+    )
+
+    expect(readPlaces().map((p) => p.articleId)).toEqual(['article-a'])
+    expect(readReadingProgress().map((p) => p.id)).toEqual(['article-a'])
+    expect(cookieIds(document.cookie, OPENED_COOKIE)).toEqual(['article-a'])
+    expect(cookieIds(document.cookie, FINISHED_COOKIE)).toEqual(['article-a'])
+    expect(sessionStorage.getItem(VISITS_KEY)).not.toBeNull()
+    expect(takeReturnTop('/a/article-a')).toBe(240)
+    expect(localStorage.getItem(TIP_ACCEPTED_KEY)).toBe('1')
+    expect(document.documentElement.hasAttribute(TIP_ACCEPTED_ATTR)).toBe(true)
   })
 
   it('clears browser-wide reading data synchronously when a server-ended session retires before reload', async () => {
