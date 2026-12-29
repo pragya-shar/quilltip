@@ -44,8 +44,13 @@ export const routes: PerfRoutes = {
     {
       name: 'privacy',
       path: '/privacy',
+      // The page is its text, and each paragraph is in the HTML twice: once
+      // to read, once in the page's server-component payload. Measured 45 KB
+      // of server HTML on the fixture backend, with the paragraph about
+      // drafts and reading places in a browser. Budget: that measurement
+      // plus 2.
       budget: {
-        htmlKb: 44,
+        htmlKb: 47,
         cssKb: 28,
         fontKb: 101,
         cls: 0.05,
