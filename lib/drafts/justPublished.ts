@@ -11,6 +11,7 @@ export {
 
 export type JustPublishedLine = {
   articleId: string
+  contentVersion: number
   line: string | null
   passage?: PublishedSentence | null
   handle: string

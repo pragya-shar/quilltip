@@ -305,6 +305,7 @@ export function usePublish(props: PublishProps) {
         await session.forget()
         setPublished({
           articleId,
+          contentVersion: result.contentVersion,
           line,
           passage: canLinkLine(line) ? passage : null,
           handle: username,

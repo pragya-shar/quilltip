@@ -15,6 +15,10 @@ import {
   MIN_PUBLISHABLE_TITLE_LENGTH,
   isPublishBlockedArticleTitle,
 } from '../../../convex/lib/articleTitle.ts'
+import {
+  canonicalText,
+  normalizePassageText,
+} from '../../../lib/passages/sentences.ts'
 import { documentShapeProblem } from '../../../convex/lib/write/document.ts'
 import { sameExtras, shownExtras } from '../../../lib/drafts/publishExtras.ts'
 import { answerDesk, answerIndex, answerRecord } from './collectible.ts'
@@ -257,7 +261,16 @@ function pageOf(rows, { numItems, cursor }) {
 }
 
 const queries = {
-  'shares:resolve': (s, _user, { code }) => s.lines?.get(code) ?? null,
+  'shares:resolve': (s, _user, { code }) => {
+    const line = s.lines?.get(code)
+    if (!line) return null
+    const a = s.articles.get(articleArg(line.article.id))
+    if (!a?.published) return null
+    return {
+      ...line,
+      article: { ...line.article, contentVersion: a.contentVersion },
+    }
+  },
   // The desk's paged reads (write.deskDrafts, write.deskPublished): a page
   // of summary rows in order; `cursor` is the offset of the next row.
   'write:deskDrafts': (s, user, { paginationOpts }) =>
@@ -464,17 +477,25 @@ const queries = {
 }
 
 const mutations = {
-  'shares:create': (s, _user, { articleId, passage }) => {
+  'shares:create': (
+    s,
+    _user,
+    { articleId, passage, text: shown, contentVersion }
+  ) => {
     const a = s.articles.get(articleArg(articleId))
     if (!a?.published) refuse('not-published')
     const { startOffset, endOffset } = passage
-    const text = textOf(a.content).slice(startOffset, endOffset)
+    const text = normalizePassageText(
+      canonicalText(a.content).text.slice(startOffset, endOffset)
+    )
     if (!text) refuse('invalid-passage')
+    if (text !== shown || contentVersion !== a.contentVersion)
+      refuse('LINE_CHANGED')
     s.lines ??= new Map()
     const code = 'qtabcde' + 'abcdefgh'[s.lines.size]
     s.lines.set(code, {
       status: 'exact',
-      article: { id: articleId },
+      article: { id: articleId, contentVersion: a.contentVersion ?? 1 },
       passage: { startOffset, endOffset, text },
     })
     return { code }
@@ -577,6 +598,7 @@ const mutations = {
     if (!a.authorUsername?.trim()) refuse('username-required')
     const updatedAt = nextUpdatedAt(s, a.updatedAt)
     a.published = true
+    a.contentVersion = 1
     a.publishedAt = updatedAt
     a.updatedAt = updatedAt
     a.authorUsername = u.username

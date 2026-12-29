@@ -55,6 +55,7 @@ const shorten = (address: string) =>
  */
 export function TipsStep({
   articleId,
+  contentVersion,
   title,
   path,
   onGo,
@@ -63,6 +64,8 @@ export function TipsStep({
   permanentCopy = null,
 }: {
   articleId: string
+  /** Only a fresh publication with a known edition can offer a line. */
+  contentVersion?: number
   title: string
   /** The article's address on this site, once known. */
   path: string | null
@@ -252,10 +255,11 @@ export function TipsStep({
           <p className="qt-write-publish__address">{shownAddress(url)}</p>
           {card}
           <PublishedLinks
-            key={articleId}
+            key={JSON.stringify([articleId, contentVersion, passage])}
             articleId={articleId}
+            contentVersion={contentVersion}
             title={title}
-            passage={passage}
+            passage={contentVersion === undefined ? null : passage}
             url={url}
           />
         </>

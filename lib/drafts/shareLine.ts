@@ -21,6 +21,8 @@ export type PublishedSentence = {
   text: string
   startOffset: number
   endOffset: number
+  /** The published edition had more than one copy. */
+  repeated?: true
 }
 
 // Same UTF-16 bound as shares.create, before promising a link to the author.
@@ -72,9 +74,14 @@ export function publishedSentence(
     startOffset: start,
     endOffset: end,
   }))
-  return choice
+  const selected = choice
     ? chosenSentence(all, choice)
     : (all.find((s) => ENDED.test(s.text)) ?? all[0] ?? null)
+  if (!selected) return null
+  // After an edit only the publishing tab knows there was a twin.
+  return all.some((s) => s !== selected && s.text === selected.text)
+    ? { ...selected, repeated: true }
+    : selected
 }
 
 export function hasSentence(

@@ -36,6 +36,8 @@ type CopyLinkChoiceProps = {
   /** How a copy is confirmed: a toast (default), or the button's own
    * words, `LINK_COPIED` for `LINK_COPIED_MS`, with no toast. */
   confirm?: 'toast' | 'label'
+  /** With inline confirmation, identify the link when there are several. */
+  copiedLabel?: string
   /** The toast after a copy. Defaults to `COPY_LINK_TOAST`. */
   toast?: { title?: string; description?: string }
   /** Told whether the copy worked. */
@@ -54,6 +56,7 @@ export function CopyLinkChoice({
   unavailable,
   primary,
   confirm = 'toast',
+  copiedLabel = LINK_COPIED,
   toast,
   onCopied,
   children,
@@ -135,13 +138,13 @@ export function CopyLinkChoice({
         unavailable={unavailable ?? waiting}
         onClick={() => void copy()}
       >
-        {copiedAt !== null ? LINK_COPIED : children}
+        {copiedAt !== null ? copiedLabel : children}
       </Button>
       {confirm === 'label' ? (
         // Present before the copy, so a screen reader hears the words arrive
         // (a focused button's new name is not always read).
         <span className="qt-visually-hidden" aria-live="polite">
-          {copiedAt !== null ? LINK_COPIED : ''}
+          {copiedAt !== null ? copiedLabel : ''}
         </span>
       ) : null}
       {byHand && (href ?? copiedHref) !== null ? (

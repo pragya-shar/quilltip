@@ -22,7 +22,7 @@ export function LiveArrivalSlot({
   own,
   onDone,
 }: {
-  article: Pick<IslandArticle, 'id' | 'href'> & {
+  article: Pick<IslandArticle, 'id' | 'href' | 'version'> & {
     writer: Pick<IslandArticle['writer'], 'id'>
   }
   armed: boolean
@@ -88,6 +88,7 @@ export function LiveArrivalSlot({
       <Arrival
         key={article.id}
         articleId={article.id}
+        contentVersion={article.version.contentVersion}
         selectedLine={selectedLine}
         title={title}
         href={article.href}

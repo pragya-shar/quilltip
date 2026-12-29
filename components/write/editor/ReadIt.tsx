@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -65,7 +66,9 @@ export function ReadIt({
   const [sentences, setSentences] = useState<Passage[]>([])
   const [cursor, setCursor] = useState(-1)
 
-  useEffect(() => {
+  // A keyboard user can press End as soon as the reading view appears.
+  // Build the list before that first key instead of losing the input.
+  useLayoutEffect(() => {
     if (body.current) setSentences(lineSentences(body.current))
   }, [rendered.html])
 

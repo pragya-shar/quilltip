@@ -7,6 +7,7 @@ import type { Id } from '@/convex/_generated/dataModel'
  */
 export type LiveArrivalProps = {
   articleId: Id<'articles'>
+  contentVersion?: number
   /** A single-use selection from this tab, available only to the writer. */
   selectedLine?: string | null
   /** The server-rendered title, `#read-title`: animate it, never its text. */

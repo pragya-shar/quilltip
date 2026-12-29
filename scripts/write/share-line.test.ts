@@ -84,7 +84,9 @@ describe('the published sentence address', () => {
       text: repeated,
       startOffset: 32,
       endOffset: 49,
+      repeated: true,
     })
+    expect(publishedSentence(pair, null)?.repeated).toBe(true)
     expect(publishedSentence(pair, null)?.startOffset).toBe(0)
   })
 
@@ -121,7 +123,10 @@ it('counts identical headings and equivalent Unicode without changing source off
     startOffset: 5,
     occurrences: 2,
   })
-  expect(publishedSentence(source, selected)).toEqual(sentence)
+  expect(publishedSentence(source, selected)).toEqual({
+    ...sentence,
+    repeated: true,
+  })
   expect(publishedSentence(source, LOST_SHARE_LINE)).toBeNull()
   expect(chooseSentence(source, { ...sentence, startOffset: 6 })).toBe(
     LOST_SHARE_LINE

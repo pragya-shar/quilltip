@@ -40,7 +40,12 @@ export function FixtureArticle({ path }: { path: string }) {
         <LiveArrivalSlot
           armed
           own
-          article={{ id, href: path, writer: { id: published.author.id } }}
+          article={{
+            id,
+            href: path,
+            version: { contentVersion: published.contentVersion },
+            writer: { id: published.author.id },
+          }}
           onDone={() => setArrival(null)}
         />
       ) : null}

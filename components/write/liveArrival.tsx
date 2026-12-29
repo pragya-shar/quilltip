@@ -18,6 +18,8 @@ function readLine(
     const value = raw ? (JSON.parse(raw) as JustPublishedLine) : null
     if (
       value?.articleId !== articleId ||
+      !Number.isSafeInteger(value.contentVersion) ||
+      value.contentVersion < 0 ||
       !value.passage ||
       !value.line ||
       typeof value.line !== 'string' ||
@@ -53,11 +55,14 @@ const reduced = () =>
 export default function LiveArrival({
   articleId,
   selectedLine,
+  contentVersion,
   title,
   href,
   done,
 }: LiveArrivalProps) {
-  const [line] = useState(() => readLine(articleId, selectedLine))
+  const [saved] = useState(() => readLine(articleId, selectedLine))
+  // An article may have been revised between publication and arrival.
+  const line = saved?.contentVersion === contentVersion ? saved : null
 
   useEffect(() => {
     if (reduced() || typeof title.animate !== 'function') return
@@ -93,6 +98,7 @@ export default function LiveArrival({
         {line?.passage ? (
           <PublishedLinks
             key={articleId}
+            contentVersion={line.contentVersion}
             articleId={articleId}
             title={line.title}
             url={href}
