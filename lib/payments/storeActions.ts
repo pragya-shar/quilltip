@@ -11,6 +11,7 @@
  * keeps the single tap-expiry timer map (`tapTimers`) together with
  * `dropLate`, `queueTap`, `unregister` and `takeTap`.
  */
+import { pageLoad } from './pageLoad'
 import {
   CLEARED,
   TAP_WAIT_MS,
@@ -51,6 +52,15 @@ function dropLate(id: string, requestId: string) {
     missedTaps: { ...current.missedTaps, [id]: true },
   })
 }
+
+/** The page was put away, or came back: no press made before then is taken
+ * by an engine that is ready later. Each control says nothing was sent. */
+pageLoad.subscribe(() => {
+  const { queuedTaps, waitingSends } = paymentsStore.get()
+  for (const [id, tap] of Object.entries(queuedTaps))
+    dropLate(id, tap.requestId)
+  if (waitingSends.length) paymentsStore.set({ waitingSends: [] })
+})
 
 /** A signed-out visitor's tip control needs the engine for its amounts. */
 function wantPublic() {

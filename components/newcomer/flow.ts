@@ -271,6 +271,9 @@ const sameTip = (a: TipIntent, b: TipIntent) =>
 
 type Listener = () => void
 
+/** Why a run's calls ended: the page was put away (`leave`). */
+const LEFT = Symbol('left')
+
 /**
  * A newcomer's first tip, from the sheet's open to the tip handed to the
  * bar. One per page: the account it makes is the browser's.
@@ -519,14 +522,17 @@ export function createFlow(deps: Deps) {
     running.add(calls)
     return calls
   }
-  const endCalls = (calls: AbortController) => {
+  const endCalls = (calls: AbortController, why?: symbol) => {
     running.delete(calls)
-    calls.abort()
+    calls.abort(why)
   }
   /** Whether the bar shows the opening wait now. */
   let barWaiting = false
   /** An account is being opened, not yet answered. */
   let accountOpening = false
+  /** "Try again" asked for the account's deploy once more: its answer goes on
+   * with that press. */
+  let retrying = false
   const listeners = new Set<Listener>()
 
   const set = (next: View) => {
@@ -537,6 +543,22 @@ export function createFlow(deps: Deps) {
   }
   const failureOf = (error: unknown): NewcomerFailure =>
     error instanceof NewcomerError ? error.kind : 'failed'
+  /** The answer to a press, dropped once the flow was let go since (`end`). */
+  const forThisPress = <T>(
+    answer: Promise<T>,
+    done: (value: T) => void,
+    failed: (error: unknown) => void
+  ) => {
+    const mine = stops
+    answer.then(
+      (value) => {
+        if (stops === mine) done(value)
+      },
+      (error) => {
+        if (stops === mine) failed(error)
+      }
+    )
+  }
   /** The start for a signed-in reader: their account, and no passkey.
    * `refused`: made by a passkey refused as signed in, not by the sheet's
    * opening for a signed-in reader. */
@@ -1017,13 +1039,15 @@ export function createFlow(deps: Deps) {
   /** The account: one call in flight, shared by every run that needs it. */
   const openTheAccount = (run?: AbortSignal): Promise<OpenedAccount> => {
     if (account) return Promise.resolve(account)
+    const mine = stops
     opening ??= (async () => {
       accountOpening = true
       try {
         const opened = await services.openAccount(passkey!, run)
-        accountOpened(opened)
+        if (stops === mine) accountOpened(opened)
         return opened
       } catch (error) {
+        if (stops !== mine) throw error
         const kind = failureOf(error)
         // No answer, or a registration that ran out of time: the account may
         // exist; Try again finds out by signing in with this passkey.
@@ -1040,8 +1064,10 @@ export function createFlow(deps: Deps) {
         accountExpired = kind === 'expired'
         throw error
       } finally {
-        accountOpening = false
-        opening = null
+        if (stops === mine) {
+          accountOpening = false
+          opening = null
+        }
       }
     })()
     return opening
@@ -1914,6 +1940,9 @@ export function createFlow(deps: Deps) {
       runFailed(error)
     } finally {
       endCalls(ended)
+      // The page was put away: the record says what became of it, as after a
+      // reload (shell/firstTip.ts).
+      if (ended.signal.reason === LEFT) return
       // Ended from outside: its held tip, if any, is let go; without one the
       // ask's request is kept.
       const leave = leaveAsk
@@ -2704,7 +2733,8 @@ export function createFlow(deps: Deps) {
         promptUp()
         const ownStart = !passkey
         const startUser = accountUser
-        signing.then(
+        forThisPress(
+          signing,
           (opened) => {
             if (ownStart) {
               // Signed in as someone other than the reader who pressed: no
@@ -2772,10 +2802,11 @@ export function createFlow(deps: Deps) {
           lock.release()
           return
         }
-        accountRetried = true
+        accountRetried = retrying = true
         const id = runId
         const resume = (scheduled: boolean) => {
           if (ended || id !== runId) return
+          retrying = false
           // Keep reading closes the entry before the sheet unmounts.
           // A reopened sheet cannot inherit the old press either.
           if (closed || (ui.shown && ui.shown() !== sheet)) {
@@ -2841,7 +2872,8 @@ export function createFlow(deps: Deps) {
         const signing = services.signInWithPasskey(passkey)
         const before = view
         promptUp()
-        signing.then(
+        forThisPress(
+          signing,
           (opened) => {
             accountOpened(opened)
             go()
@@ -2904,7 +2936,8 @@ export function createFlow(deps: Deps) {
       const signing = services.signInAnyPasskey()
       const before = view
       promptUp()
-      signing.then(
+      forThisPress(
+        signing,
         (opened) => {
           accountOpened(opened)
           nextRun()
@@ -2926,46 +2959,37 @@ export function createFlow(deps: Deps) {
      * lock end here, and nothing of it reaches the next person.
      */
     stop() {
-      stops += 1
-      underOtherTab = null
       // This flow's tip in the shared store ends with it: the next person's
       // bar reads idle, with no "not sent" and no sheet for this tip.
       const shared = firstTip.get()
       if ('id' in shared && shared.id === tipId())
         firstTipWriter.set({ phase: 'idle' })
-      firstTipWriter.pressing(false)
-      nextRun()
-      for (const calls of running) endCalls(calls)
-      stopTimer?.()
-      stopLimit?.()
-      stopRefresh?.()
-      stopDispose?.()
-      stopLetGo?.()
-      stopPrompt?.()
-      stopTimer = stopLimit = stopRefresh = stopDispose = stopLetGo = null
-      stopPrompt = againAt = early = null
-      notOpen = false
       stopEndWatch()
-      barWaiting = false
-      if (prepared) services.dispose?.(prepared.create)
-      prepared = null
-      passkey = null
-      resent = false
-      account = null
-      accountUser = null
-      run = null
-      signedInStart = false
-      accountUnknown = false
-      accountExpired = false
-      closed = ended = true
-      kept = closedOver = followed = false
-      wants.clear()
-      asked = resumed = null
-      heldAt = saving = null
-      cheaper = repeating = false
-      lock.release()
-      lock.drop?.()
-      set({ name: 'preparing' })
+      end()
+    },
+
+    /**
+     * The page was put away, or came back (lib/payments/pageLoad.ts): a
+     * press made before then sends nothing any more. What is under way ends
+     * as it does at a reload, with nothing told to the server, and the store
+     * reads the tip's record when the page is back. What it answers: whether
+     * anything was under way, and whether a sheet or the system's prompt
+     * stood over the page for it. A start with nothing pressed stays.
+     */
+    leave(): 'sheet' | 'bar' | null {
+      const over = view.name !== 'away'
+      if (
+        !inFlight() &&
+        heldAt === null &&
+        !repeating &&
+        !retrying &&
+        !barWaiting &&
+        !accountOpening &&
+        !running.size
+      )
+        return null
+      end(LEFT)
+      return over ? 'sheet' : 'bar'
     },
 
     /** This sheet is the one showing the flow now. */
@@ -3049,6 +3073,49 @@ export function createFlow(deps: Deps) {
     },
   }
   createNow = () => api.create()
+  /**
+   * The flow is let go: its run, its timers and its lock end here, for good.
+   * A late answer finds nothing to go on with, and a later press starts
+   * afresh.
+   */
+  const end = (why?: symbol) => {
+    stops += 1
+    underOtherTab = null
+    firstTipWriter.pressing(false)
+    nextRun()
+    for (const calls of running) endCalls(calls, why)
+    stopTimer?.()
+    stopLimit?.()
+    stopRefresh?.()
+    stopDispose?.()
+    stopLetGo?.()
+    stopPrompt?.()
+    stopTimer = stopLimit = stopRefresh = stopDispose = stopLetGo = null
+    stopPrompt = againAt = early = null
+    notOpen = false
+    barWaiting = false
+    if (prepared) services.dispose?.(prepared.create)
+    prepared = null
+    passkey = null
+    resent = false
+    account = null
+    accountUser = null
+    opening = null
+    accountOpening = retrying = false
+    run = signInCredential = null
+    signedInStart = false
+    accountUnknown = false
+    accountExpired = accountRetried = false
+    closed = ended = true
+    armed = kept = closedOver = followed = false
+    wants.clear()
+    asked = resumed = null
+    heldAt = saving = null
+    cheaper = repeating = false
+    lock.release()
+    lock.drop?.()
+    set({ name: 'preparing' })
+  }
   return api
 }
 

@@ -8,6 +8,7 @@ import {
 } from './firstTipState'
 import { figureHold } from './figureHold'
 import { leftTips, type LeftChoice } from '@/lib/payments/leftTips'
+import { pageLoad } from '@/lib/payments/pageLoad'
 import { paymentsStore } from '@/lib/payments/store'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import { showToast } from '@/system/toast'
@@ -397,6 +398,14 @@ function noteStarted(next: FirstTipState) {
     writeStarted({ ...kept, ...(next.about ? { about: next.about } : {}) })
 }
 
+/** The record of the tip that a run works on, for that run to write into.
+ * None once its page was put away (`isLeft`): from then on the record is the
+ * page's own, for its questions. */
+function ownRecord(id: string): Started | null {
+  const started = readStarted()
+  return started?.id === id && !isLeft(id) ? stillReaders(started) : null
+}
+
 /** The account of this tip signed in here: the record is that reader's. */
 function noteReader(
   id: string,
@@ -404,9 +413,7 @@ function noteReader(
   credentialId?: string,
   unopened?: true
 ) {
-  const started = readStarted()
-  if (!started || started.id !== id) return
-  const kept = stillReaders(started)
+  const kept = ownRecord(id)
   if (!kept) return
   // The run's own reader (its own passkey step or sign-in), and only while
   // that reader is the one signed in here: a record never takes a reader
@@ -431,9 +438,7 @@ function noteHeld(
 ) {
   // Quilltip's to send now: no control sends under it.
   if (held) leftTips.take(held.requestId)
-  const started = readStarted()
-  if (!started || started.id !== id) return
-  const kept = stillReaders(started)
+  const kept = ownRecord(id)
   if (!kept) return
   if (held)
     writeStarted({
@@ -446,17 +451,14 @@ function noteHeld(
 
 /** The ask to save this tip leaves now: it may be saved with no answer. */
 function noteSaveAsked(id: string, requestId: string) {
-  const started = readStarted()
-  const kept = started?.id === id ? stillReaders(started) : null
+  const kept = ownRecord(id)
   if (kept) writeStarted({ ...kept, saving: requestId })
 }
 
 /** The flow sent this tip's grant: from now its practice money may land,
  * for the reader signed in now, and the server may prepare the tip. */
 function noteGrantAsked(id: string, request: FirstTipRequest) {
-  const started = readStarted()
-  if (!started || started.id !== id) return
-  const kept = stillReaders(started)
+  const kept = ownRecord(id)
   if (!kept) return
   const session = sessionOf(kept.user)
   writeStarted({
@@ -738,15 +740,16 @@ function watchElsewhere(started: Started, user: string) {
  * Only for the reader it was pressed for (a record from before sign-in
  * speaks only to a signed-out page), and never while another tab still
  * works on it. If its grant was sent, practice money may still land: until
- * GIFT_WAIT_MS after the send, no "Add money".
+ * GIFT_WAIT_MS after the send, no "Add money". `own`: this page pressed it
+ * and came back (`pageLeft`), so no other tab works on it.
  */
-async function restoreStarted() {
+async function restoreStarted(own = false) {
   const started = readStarted()
   if (!started || firstTipState.get().phase !== 'idle') return
   if (started.saved) return restoreSaved(started, started.saved)
   // Another tab still works on it: nothing is said, and nothing of its
   // record is touched.
-  if (await firstTipElsewhere()) {
+  if (!own && (await firstTipElsewhere())) {
     // That tab works on this reader's first tip: nothing is said of it
     // here, and no "Add money" is offered while its practice money may come.
     // Looked at again until that tab lets go; then what is left is read.
@@ -1067,7 +1070,16 @@ async function readHold(
  * Ends at once, saying nothing more, when the record goes or another reader
  * is signed in here.
  */
-async function restoreHeld(
+async function restoreHeld(...asked: Parameters<typeof askHeld>) {
+  const { id } = asked[0]
+  askingHeld = id
+  await askHeld(...asked)
+  if (askingHeld === id) askingHeld = null
+}
+/** The held tip this page asks the server about. */
+let askingHeld: string | null = null
+
+async function askHeld(
   started: Started,
   held: { requestId: string; until: number },
   user: string,
@@ -1161,6 +1173,64 @@ function set(next: FirstTipState) {
   firstTipState.write(next)
 }
 
+/**
+ * The tip pressed on this page last, with the page load it was pressed on. A
+ * page that was put away and came back is another load
+ * (lib/payments/pageLoad.ts): from then on nothing is written of that tip by
+ * the code that worked on it, and no bar takes it. Judged by the load, never
+ * by which of two answers came first.
+ */
+let pressed: { id: string; load: string } | null = null
+const isLeft = (id: string) =>
+  pressed?.id === id && pressed.load !== pageLoad.mark()
+
+/**
+ * This page was put away with a first tip on it, or is back. Back, it says of
+ * that tip what a reloaded page says: from its record, and never sent without
+ * a new press. A tip that a reload's question already shows is asked about
+ * as before.
+ */
+function pageLeft() {
+  const state = firstTipState.get()
+  if (!('id' in state) || !isLeft(state.id)) return
+  const { id, phase } = state
+  if (phase !== 'opening' && phase !== 'ready' && phase !== 'handed') return
+  if (askingSaved?.started.id === id || askingHeld === id) return
+  if (untakenTimer) clearTimeout(untakenTimer)
+  untakenTimer = null
+  // Put away: the record stays as it is, for a page that loads instead.
+  if (pageLoad.away()) return
+  // The bar took it: the payments code asks what became of it, and says so.
+  if (phase === 'handed') return firstTip.settled(id)
+  const started = phase === 'opening' ? readStarted() : null
+  paymentsStore.readSession()
+  const age = started ? Date.now() - started.at : -1
+  if (
+    started?.id === id &&
+    // Only the server knows of these two.
+    (started.held ||
+      started.saving ||
+      (started.user === reader() && age >= 0 && age <= GIFT_WAIT_MS))
+  ) {
+    set(IDLE)
+    void restoreStarted(true)
+    return
+  }
+  // Ready and not taken yet, or a record that says nothing to this reader any
+  // more: nothing of it was signed, and the page that showed it says so.
+  forgetStarted(id)
+  set({
+    phase: 'refused',
+    id,
+    articleId: state.articleId,
+    notSent: true,
+    ...(phase === 'opening' ? { unconfirmed: true as const } : {}),
+    ...(state.about ? { about: state.about } : {}),
+  })
+  endedUnsaid(firstTipState.get())
+}
+pageLoad.subscribe(pageLeft)
+
 /** What the bar and the flow call. */
 export const firstTip = {
   get: firstTipState.get,
@@ -1170,7 +1240,7 @@ export const firstTip = {
    * bar then sends nothing. */
   handed(id: string): boolean {
     const state = firstTipState.get()
-    if (state.phase !== 'ready' || state.id !== id) return false
+    if (state.phase !== 'ready' || state.id !== id || isLeft(id)) return false
     if (untakenTimer) clearTimeout(untakenTimer)
     untakenTimer = null
     set({
@@ -1304,7 +1374,7 @@ export const firstTipWriter = {
   ) {
     leftTips.take(held.requestId)
     const current = firstTipState.get()
-    if (current.phase !== 'opening' || current.id !== id) return
+    if (current.phase !== 'opening' || current.id !== id || isLeft(id)) return
     if (untakenTimer) clearTimeout(untakenTimer)
     untakenTimer = null
     paymentsStore.readSession()
@@ -1362,7 +1432,7 @@ export const firstTipWriter = {
   /** The flow still works on this opening: its backstop starts again. */
   alive(id: string) {
     const state = firstTipState.get()
-    if (state.phase !== 'opening' || state.id !== id) return
+    if (state.phase !== 'opening' || state.id !== id || isLeft(id)) return
     armUntaken(state)
   },
   /** Quilltip holds the run's first tip, until `endsAt` on this page's
@@ -1440,6 +1510,11 @@ export const firstTipWriter = {
     offerAgain()
   },
   set(next: FirstTipState) {
+    if ('id' in next) {
+      if (isLeft(next.id)) return
+      if (next.phase === 'opening' && pressed?.id !== next.id)
+        pressed = { id: next.id, load: pageLoad.mark() }
+    }
     if (next.phase === 'saved') {
       paymentsStore.readSession()
       // Another reader signed in before it was saved: never shown to them,

@@ -5,6 +5,7 @@ import type { SignInIntent } from '@/lib/auth/intent'
 import { firstTipSaved, type FirstTipState } from '@/shell/firstTipState'
 import { servicesInstalled } from '@/components/newcomer/services'
 import { firstTip, firstTipUnderWay } from '@/shell/firstTip'
+import { pageLoad } from '@/lib/payments/pageLoad'
 import { paymentsStore } from '@/lib/payments/store'
 import { withCrossTabLock } from '@/lib/browser/crossTabLock'
 import { FLOW_LIMIT_MS, HELD_PRESS_MS } from '@/components/newcomer/flowLimit'
@@ -471,7 +472,8 @@ export const PAGE_LOOK_MS = 100
  * tap (a passkey is asked for only inside one). `inTap`: it came in time;
  * else the sheet says the rest, and its own tap goes on. `left`: the page is
  * another one by now; the wait ends as it changes. `stopped`: a later press,
- * or Escape, ended the wait (`onStop` is given that end).
+ * or Escape, ended the wait (`onStop` is given that end), or the page was
+ * put away: brought back, it asks for no passkey by itself.
  */
 async function challengeAtPress(onStop: (stop: () => void) => void): Promise<{
   armed: ArmedFirstTip | null
@@ -485,12 +487,15 @@ async function challengeAtPress(onStop: (stop: () => void) => void): Promise<{
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let look: ReturnType<typeof setTimeout> | undefined
+  let stay = () => {}
   const late = new Promise<false>((end) => {
     timer = setTimeout(end, HELD_PRESS_MS, false)
-    onStop(() => {
+    const stop = () => {
       stopped = true
       end(false)
-    })
+    }
+    onStop(stop)
+    stay = pageLoad.subscribe(stop)
     const looks = () => {
       if (location.pathname !== page) end(false)
       else look = setTimeout(looks, PAGE_LOOK_MS)
@@ -505,6 +510,7 @@ async function challengeAtPress(onStop: (stop: () => void) => void): Promise<{
     return true
   })
   const inTime = await Promise.race([here, late]).catch(() => false)
+  stay()
   clearTimeout(timer)
   clearTimeout(look)
   over = true
@@ -576,8 +582,9 @@ let pressing = false
  * renewal's (`registerKey`), whose key answers the press too; the press
  * then holds the lock for the rest of its step. False from the step: a
  * first tip under way here, which this press leaves alone. Only for the
- * reader who pressed (`pair`, the signed-in pair at the tap): when the step
- * would start, another pair signed in here starts nothing, and `missed`
+ * reader who pressed (`pair`, the signed-in pair at the tap), and on the
+ * page load it was made on: when the step would start, another pair signed
+ * in here, or a page that was put away since, starts nothing, and `missed`
  * says nothing was sent.
  */
 export function pressHere(
@@ -589,13 +596,18 @@ export function pressHere(
   pressing = true
   const reader = pair?.split('|')[0] ?? ''
   const name = practiceKeyLock(reader)
+  const load = pageLoad.mark()
   // The press's key step, held until it ends (it has its own time limit),
   // and no longer than this reader stays signed in here.
   const step = () => {
     paymentsStore.readSession()
     // No one signed in at the tap (a draw from before a sign-out
     // elsewhere): the step starts for no one either.
-    if (!pair || paymentsStore.get().session !== pair) {
+    if (
+      !pair ||
+      paymentsStore.get().session !== pair ||
+      pageLoad.mark() !== load
+    ) {
       missed()
       return Promise.resolve()
     }

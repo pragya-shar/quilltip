@@ -310,6 +310,13 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
         if (!opened) toSignIn()
       }
       const limit = setTimeout(answer, FIRST_TIP_LOAD_LIMIT_MS, false)
+      // Put away meanwhile: brought back, the page opens and sends nothing
+      // of this press. A press that would have sent says so (`toSignIn`).
+      window.addEventListener(
+        'pagehide',
+        () => answer(typeof signedIn != 'object'),
+        { once: true }
+      )
       load()
         .then(([bar, p]) => {
           if (answered) return
