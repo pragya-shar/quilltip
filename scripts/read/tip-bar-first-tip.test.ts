@@ -2707,6 +2707,8 @@ describe('the price on a signed-out button', () => {
   let detach: () => void
   const passkey = { press: vi.fn(() => true), disarm: vi.fn() }
   beforeEach(() => {
+    // Said by the cases before these.
+    for (const toast of toastStore.get()) dismissToast(toast.id)
     asked = 0
     answer = async () => TERMS
     opened.intent = null

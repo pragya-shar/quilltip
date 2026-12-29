@@ -60,8 +60,10 @@ type Page = {
   line?: boolean
   tippable?: boolean | null
 }
-const draw = (page: Page) =>
-  act(async () => {
+/** Drawn first, then the clock moves twice: the engine's code is asked for
+ * by a timer of the draw that the wish for it makes. */
+const draw = async (page: Page) => {
+  await act(async () => {
     root.render([
       page.shell ? h(PaymentsShell, { key: 'shell' }) : null,
       page.bar
@@ -74,8 +76,10 @@ const draw = (page: Page) =>
           })
         : null,
     ])
-    await vi.advanceTimersByTimeAsync(50)
   })
+  for (let step = 0; step < 2; step += 1)
+    await act(async () => void (await vi.advanceTimersByTimeAsync(50)))
+}
 
 beforeEach(() => {
   vi.useFakeTimers()

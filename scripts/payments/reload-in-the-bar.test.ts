@@ -128,6 +128,12 @@ const reads = vi.hoisted(() => {
     auth: { isAuthenticated: true, isLoading: false },
   }
 })
+// The page has been in front of the reader a while: no press here comes
+// with it. That rule has its own cases (tip-bar-with-page.test.ts).
+vi.mock('@/components/read/pageShown', () => ({
+  cameWithPage: () => false,
+  showingArticle: () => {},
+}))
 vi.mock('convex/react', async () =>
   (await import('../write/query-answers')).withSteadyReads({
     useConvexAuth: () => reads.auth,
