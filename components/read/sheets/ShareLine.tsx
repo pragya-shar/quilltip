@@ -87,35 +87,45 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
           </Text>
         </figcaption>
       </figure>
-      <Text as="p" size="ui-s" tone="ink-2">
-        {said || SHARE_LINE_NOTE}
-      </Text>
-      {/* Present from the start, so the words are heard when they come. */}
-      <span className="qt-visually-hidden" role="status">
-        {said}
-      </span>
-      <div className="qt-share__actions" data-count={share ? 2 : 1}>
-        {share ? (
-          <Button
-            variant="primary"
-            block
-            icon={ShareIcon}
-            unavailable={failed ? SHARE_LINE_NO_LINK : false}
-            loading={making}
-            onClick={onShare}
-          >
-            Share
-          </Button>
+      {said ? null : (
+        <Text as="p" size="ui-s" tone="ink-2">
+          {SHARE_LINE_NOTE}
+        </Text>
+      )}
+      <div className="qt-share__foot">
+        {/* What went wrong stays with the buttons it is about. */}
+        {said ? (
+          <Text as="p" size="ui-s" tone="ink-2">
+            {said}
+          </Text>
         ) : null}
-        <CopyLinkChoice
-          href={address}
-          make={failed ? undefined : make}
-          unavailable={failed ? SHARE_LINE_NO_LINK : undefined}
-          primary={!share}
-          confirm="label"
-        >
-          Copy link
-        </CopyLinkChoice>
+        {/* Present from the start, so the words are heard when they come. */}
+        <span className="qt-visually-hidden" role="status">
+          {said}
+        </span>
+        <div className="qt-share__actions" data-count={share ? 2 : 1}>
+          {share ? (
+            <Button
+              variant="primary"
+              block
+              icon={ShareIcon}
+              unavailable={failed ? SHARE_LINE_NO_LINK : false}
+              loading={making}
+              onClick={onShare}
+            >
+              Share
+            </Button>
+          ) : null}
+          <CopyLinkChoice
+            href={address}
+            make={failed ? undefined : make}
+            unavailable={failed ? SHARE_LINE_NO_LINK : undefined}
+            primary={!share}
+            confirm="label"
+          >
+            Copy link
+          </CopyLinkChoice>
+        </div>
       </div>
     </div>
   )

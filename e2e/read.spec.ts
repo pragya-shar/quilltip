@@ -2268,6 +2268,115 @@ test('once another sentence stands at the line’s place, Share gives the articl
   expect((await receiptShareCalls(page)).at(-1)!.url).toBe(article)
 })
 
+// The words scroll under the buttons: a long line, or large text, never puts
+// them below the screen.
+for (const [width, height, size] of [
+  [320, 568, 200],
+  [390, 664, 200],
+  [195, 332, 100],
+  [844, 390, 200],
+  [390, 664, 100],
+] as const)
+  test(`the share sheet opens with both buttons on the screen, ${width} by ${height} at ${size}%, and what went wrong beside them`, async ({
+    page,
+  }) => {
+    test.skip(!touch(page), 'Phone sizes on the touch projects')
+    await page.setViewportSize({ width, height })
+    if (size !== 100) await textSize(page, size)
+    await stubReceiptShare(page, {})
+    await page.route('**/api/mutations?*', (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({
+            status: 409,
+            json: { data: { code: 'LINE_CHANGED' } },
+          })
+        : route.continue()
+    )
+    await open(page)
+    await tapLine(page, 'When I asked her why')
+    await press(
+      page,
+      page.locator('.qt-read__dock').getByRole('button', { name: 'Share' })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Share this line' })
+    await expect(sheet).toBeVisible()
+    await settled(page)
+    /** What a reader sees of it: each corner of its words' boxes is on the
+     * screen, with nothing over it. */
+    const seen = (target: Locator) =>
+      target.evaluate((element) => {
+        const range = document.createRange()
+        range.selectNodeContents(element)
+        const lines = [...range.getClientRects()].filter((r) => r.width > 1)
+        return (
+          lines.length > 0 &&
+          lines.every(({ left, right, top, bottom }) =>
+            [
+              [left + 1, top + 1],
+              [right - 1, bottom - 1],
+            ].every(([x, y]) => {
+              const at = document.elementFromPoint(x!, y!)
+              return !!at && (element.contains(at) || at.contains(element))
+            })
+          )
+        )
+      })
+    const share = sheet.getByRole('button', { name: 'Share', exact: true })
+    const copy = sheet.getByRole('button', { name: 'Copy link' })
+    for (const button of [share, copy]) {
+      await expect(button).toBeInViewport({ ratio: 1 })
+      await expect.poll(() => seen(button)).toBe(true)
+    }
+    // Each word on its button is whole.
+    for (const [button, words] of [
+      [share, 1],
+      [copy, 2],
+    ] as const)
+      expect(
+        await button.locator('.qt-button__label').evaluate((label) => {
+          const lines = new Set<number>()
+          const range = document.createRange()
+          range.selectNodeContents(label)
+          for (const { top } of range.getClientRects())
+            lines.add(Math.round(top))
+          return lines.size
+        })
+      ).toBeLessThanOrEqual(words)
+
+    // The rest of the words come up to the buttons, and stop above them.
+    const note = sheet.getByText('The link opens the article at this line.')
+    await note.evaluate((element) => element.scrollIntoView({ block: 'end' }))
+    await sheet.evaluate((dialog) => {
+      for (const part of dialog.querySelectorAll('*'))
+        if (part.scrollHeight > part.clientHeight)
+          part.scrollTop = part.scrollHeight
+    })
+    await expect.poll(() => seen(note)).toBe(true)
+    await expect(share).toBeInViewport({ ratio: 1 })
+    // Nothing scrolls sideways.
+    expect(
+      await sheet.evaluate((dialog) =>
+        [...dialog.querySelectorAll('.qt-modal__panel, .qt-modal__body')].every(
+          (part) => part.scrollWidth <= part.clientWidth
+        )
+      )
+    ).toBe(true)
+
+    // Back at the start of the line, a press that got no line says so where
+    // the reader looks.
+    await sheet.evaluate((dialog) => {
+      for (const part of dialog.querySelectorAll('*')) part.scrollTop = 0
+    })
+    await press(page, share)
+    const said = sheet.locator('p', {
+      hasText:
+        'The article has changed since you opened it. The link opens the article.',
+    })
+    await expect.poll(() => seen(said)).toBe(true)
+    await expect(share).toBeInViewport({ ratio: 1 })
+    await expect(copy).toBeInViewport({ ratio: 1 })
+  })
+
 test('a line shared with no answer carries its words as its place', async ({
   page,
 }) => {
