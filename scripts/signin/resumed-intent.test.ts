@@ -3,18 +3,22 @@ import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  INTENT_KEY,
   INTENT_TTL_MS,
   clearIntent,
+  followIntent,
   markIntentSignedIn,
   saveIntent,
   tipIntent,
   type SignInIntent,
 } from '@/lib/auth/intent'
+import type { Id } from '@/convex/_generated/dataModel'
 
 // useResumedIntent on a page, with auth and the address stood in: it gives
 // back the intent the person signed in with, once, on its own page.
 
 const auth = vi.hoisted(() => ({ isLoading: false, isAuthenticated: false }))
+const mutations = vi.hoisted(() => ({ calls: [] as unknown[] }))
 // What the router says the path is; the address itself is the window's.
 const at = vi.hoisted(() => ({ pathname: '/theo/leave-it-overnight' }))
 /** The person is on `path`, and the router says so too. */
@@ -25,8 +29,19 @@ const go = (path: string) => {
 vi.mock('convex/react', () => ({
   useConvexAuth: () => auth,
   useConvex: () => ({ bound: auth.isAuthenticated ? 'u1' : null }),
+  useMutation: () => async (args: unknown) => {
+    mutations.calls.push(args)
+    return { following: true }
+  },
+  useQuery_experimental: ({ args }: { args: unknown }) =>
+    args === 'skip'
+      ? { status: 'pending' }
+      : { status: 'success', data: { following: false } },
 }))
-vi.mock('next/navigation', () => ({ usePathname: () => at.pathname }))
+vi.mock('next/navigation', () => ({
+  usePathname: () => at.pathname,
+  useRouter: () => ({ push: () => {} }),
+}))
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -57,6 +72,7 @@ async function mount() {
 beforeEach(() => {
   clearIntent()
   auth.isAuthenticated = false
+  mutations.calls = []
   go('/theo/leave-it-overnight')
 })
 afterEach(() => vi.useRealTimers())
@@ -156,6 +172,95 @@ describe('a page that renames its own address in place', () => {
     auth.isAuthenticated = true
     const { seen, root } = await mount()
     expect(seen.at(-1)).toEqual(intent)
+    await act(async () => root.unmount())
+  })
+})
+
+describe('a button keyed by the payments store account (WriterFollow)', () => {
+  it('waits when the phase flips to signed-in before the payments store answers, then follows once on the account-keyed button', async () => {
+    vi.resetModules()
+    const store = await import('@/lib/auth/intent')
+    const { paymentsStore } = await import('@/lib/payments/store')
+    const { WriterFollow } = await import('@/components/writer/WriterFollow')
+    paymentsStore.set({ auth: 'signed-out', session: null })
+    const WRITER = 'w1' as Id<'users'>
+    go('/tomas')
+    const kept = followIntent({
+      path: '/tomas',
+      writerId: WRITER,
+      writer: 'Tomás Reyes',
+    })!
+    expect(store.saveIntent(kept)).toBe(true)
+
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    // Mounted signed out (`FollowButton` has `account={null}`, key `null w1`).
+    await act(async () =>
+      root.render(h(WriterFollow, { writerId: WRITER, name: 'Tomás Reyes' }))
+    )
+
+    // Sign-in completes: phase becomes signed-in and client binds to `u1`
+    // one render/effect BEFORE PaymentsShell updates the payments store.
+    store.markIntentSignedIn('u1')
+    auth.isAuthenticated = true
+    await act(async () =>
+      root.render(h(WriterFollow, { writerId: WRITER, name: 'Tomás Reyes' }))
+    )
+    // The signed-out button neither took nor dropped the intent.
+    expect(sessionStorage.getItem(INTENT_KEY)).not.toBeNull()
+    expect(mutations.calls).toEqual([])
+
+    // One effect later, PaymentsShell updates the payments store; WriterFollow
+    // unmounts the signed-out button and mounts the account-keyed one, which
+    // takes the intent and follows once for `u1`.
+    await act(async () => {
+      paymentsStore.set({ auth: 'signed-in', session: 'u1|s1' })
+    })
+    await act(async () => {})
+    expect(mutations.calls).toEqual([
+      { writerId: WRITER, on: true, forAccount: 'u1' },
+    ])
+    expect(sessionStorage.getItem(INTENT_KEY)).toBeNull()
+    await act(async () => root.unmount())
+  })
+
+  it('waits without taking or dropping when forAccount does not match the bound account', async () => {
+    vi.resetModules()
+    const store = await import('@/lib/auth/intent')
+    const { useResumedIntentWithOrigin } =
+      await import('@/hooks/auth/useResumedIntent')
+    const WRITER = 'w1' as Id<'users'>
+    go('/tomas')
+    const kept = followIntent({
+      path: '/tomas',
+      writerId: WRITER,
+      writer: 'Tomás Reyes',
+    })!
+    expect(store.saveIntent(kept)).toBe(true)
+    store.markIntentSignedIn('u1')
+    auth.isAuthenticated = true
+
+    const seen: unknown[] = []
+    function Probe({ account }: { account: string | null }) {
+      seen.push(useResumedIntentWithOrigin('follow', account))
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(h(Probe, { account: null })))
+    expect(seen.at(-1)).toBeNull()
+    expect(sessionStorage.getItem(INTENT_KEY)).not.toBeNull()
+
+    await act(async () => root.render(h(Probe, { account: 'u-other' })))
+    expect(seen.at(-1)).toBeNull()
+    expect(sessionStorage.getItem(INTENT_KEY)).not.toBeNull()
+
+    await act(async () => root.render(h(Probe, { account: 'u1' })))
+    expect(seen.at(-1)).toEqual({
+      intent: kept,
+      created: false,
+      account: 'u1',
+    })
+    expect(sessionStorage.getItem(INTENT_KEY)).toBeNull()
     await act(async () => root.unmount())
   })
 })

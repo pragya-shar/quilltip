@@ -24,7 +24,7 @@ type Props = {
 export function FollowButton({ account, writerId, name }: Props) {
   const { known, following, said, follow } = useFollow(account, writerId, name)
   const router = useRouter()
-  const resumed = useResumedIntentWithOrigin('follow')
+  const resumed = useResumedIntentWithOrigin('follow', account)
   const followed = useRef(false)
   useEffect(() => {
     if (

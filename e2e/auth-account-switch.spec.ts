@@ -2459,8 +2459,16 @@ test.describe('Release 72: kept press bound to its account', () => {
       caught = error
     }
     expect(caught, `expected refusal ${expectedCode}`).not.toBeNull()
-    const code = (caught as { data?: { code?: unknown } })?.data?.code
-    expect(code).toBe(expectedCode)
+    const err = caught as {
+      name?: unknown
+      message?: unknown
+      data?: { code?: unknown }
+    }
+    const detail =
+      caught instanceof Error
+        ? `${caught.name}: ${caught.message}`
+        : `${String(err?.name ?? typeof caught)}: ${String(err?.message ?? caught)}`
+    expect(err?.data?.code, `caught (${detail})`).toBe(expectedCode)
   }
 
   async function publishArticleInfo(account: {
