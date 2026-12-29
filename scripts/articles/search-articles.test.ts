@@ -5,6 +5,8 @@ import { convexTest } from 'convex-test'
 import { expect, test, vi } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { MutationCtx } from '../../convex/_generated/server'
+import { textVersion, wordsAnchor } from '../../lib/passages/textVersion'
+import { sentenceSearch } from '../../convex/lib/searchSentence'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { syncReadingRoomWriter } from '../../convex/lib/readingRoomIndex'
@@ -426,3 +428,162 @@ test('a two-word name is found when its first word is common', async () => {
     )
   ).toEqual(['al'])
 })
+
+test('an exact phrase finds the later sentence without leaking the search into its link', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    const authorId = await ctx.db.insert('users', {
+      email: 'noor@example.test',
+      username: 'noor',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const id = await article(ctx, authorId, 'hello', 'morning')
+    await ctx.db.patch(id, {
+      title: 'Hello',
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'What is this? Is it good or bad?' },
+            ],
+          },
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'I think ' },
+              { type: 'text', text: 'it’s good.', marks: [{ type: 'bold' }] },
+            ],
+          },
+        ],
+      },
+      searchContent:
+        'Hello What is this? Is it good or bad? I think it’s good.',
+    })
+  })
+  const found = await t.query(api.search.find, { q: 'I think it’s good' })
+  expect(found.articles).toHaveLength(1)
+  expect(found.articles[0]!.first).toBe('I think it’s good.')
+  const before = 'What is this? Is it good or bad?'
+  const text = before + 'I think it’s good.'
+  expect(found.articles[0]!.href).toBe(
+    '/noor/hello#' +
+      wordsAnchor({
+        version: textVersion(text),
+        startOffset: before.length,
+        endOffset: text.length,
+      })
+  )
+  for (const q of ['good', 'hello']) {
+    const list = await t.query(api.search.find, { q })
+    expect(list.articles[0]!.href).toBe('/noor/hello')
+  }
+})
+
+test('search uses visible words, tolerates hard breaks and skips ambiguous and oversized articles', () => {
+  const text = (text: string) => ({ type: 'text', text })
+  const p = (...content: unknown[]) => ({ type: 'paragraph', content })
+  const doc = (...content: unknown[]) => ({
+    title: 'Winter',
+    content: { type: 'doc', content },
+  })
+  const match = sentenceSearch("Café's open")
+  const line = p(
+    text('A reason. Café’s'),
+    { type: 'hardBreak' },
+    text('open late.')
+  )
+  expect(match(doc(line, line))).toBeNull()
+  expect(match(doc(p(text('x'.repeat(20_000)), line)))).toBeNull()
+  expect(match(doc(p(text('Café’s open ' + 'x'.repeat(250)))))).toBeNull()
+  expect(match(doc(line))?.first).toBe('Café’s open late.')
+  expect(match(doc(p(text("Cafe\u0301's open."))))?.fragment).toMatch(/^#w-/)
+})
+
+test('a writer match opens at the start even with a matching bio at the end', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    const authorId = await writer(ctx, 'tomr', 'Tomás Reyes', false)
+    const id = await article(ctx, authorId, 'steps', 'Lisbon')
+    const lines = [
+      'The steps were wet.',
+      'Tomás Reyes is a writer in Lisbon.',
+      'Follow tomr here.',
+    ]
+    await ctx.db.patch(id, {
+      title: 'The steps',
+      content: {
+        type: 'doc',
+        content: lines.map((text) => ({
+          type: 'paragraph',
+          content: [{ type: 'text', text }],
+        })),
+      },
+      searchContent: lines.join(' '),
+    })
+  })
+  for (const q of ['Reyes', 'tomr', 'Tomás Reyes']) {
+    const list = await t.query(api.search.find, { q })
+    expect(list.articles[0]).toMatchObject({
+      href: '/tomr/steps',
+      first: 'The steps were wet.',
+    })
+  }
+  const place = await t.query(api.search.find, { q: 'Lisbon' })
+  expect(place.articles[0]?.href).toMatch(/^\/tomr\/steps#w-/)
+})
+
+test('only a word start points to a sentence, including after a false match', () => {
+  const match = (text: string, q = 'nora') =>
+    sentenceSearch(q)({
+      title: 'Winter',
+      content: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+      },
+    })
+  expect(match('The sailor was ignorant of the tide.')).toBeNull()
+  expect(match('7nora or 𐐀nora or éNora.')).toBeNull()
+  expect(match('The sailor was ignorant of Nora.')?.first).toBe(
+    'The sailor was ignorant of Nora.'
+  )
+  expect(match('Where is my ticket?', 'tick')?.first).toBe(
+    'Where is my ticket?'
+  )
+})
+
+test.each([
+  ['Lenora Reed', 'A day on the water', true, 'Nora'],
+  ['Mira Reed', 'The ignorant sailor', true, 'Nora'],
+  ['Anne-Nora Reed', 'A day on the water', false, 'Nora'],
+  ['Mira Reed', 'Where Nora sailed', false, 'Nora'],
+  ['Nora Reed', 'A day on the water', true, 'Nora sailed'],
+] as const)(
+  'a name or title containing part of a word should not hide a unique sentence: %s, %s',
+  async (name, title, atLine, q) => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const authorId = await writer(ctx, 'mira', name, false)
+      const id = await article(ctx, authorId, 'tide', 'harbour')
+      const lines = ['The sea was calm.', 'Nora sailed at dawn.']
+      await ctx.db.patch(id, {
+        title,
+        content: {
+          type: 'doc',
+          content: lines.map((text) => ({
+            type: 'paragraph',
+            content: [{ type: 'text', text }],
+          })),
+        },
+        searchContent: lines.join(' '),
+      })
+    })
+    const list = await t.query(api.search.find, { q })
+    expect(list.articles[0]?.first).toBe(
+      atLine ? 'Nora sailed at dawn.' : 'The sea was calm.'
+    )
+    expect(list.articles[0]?.href.includes('#w-')).toBe(atLine)
+  }
+)

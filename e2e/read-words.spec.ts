@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { sentenceSearch } from '../convex/lib/searchSentence'
 import { canonicalText } from '../lib/passages/sentences'
 import { textVersion, wordsAnchor } from '../lib/passages/textVersion'
 import {
@@ -606,4 +607,23 @@ test('a link to the last words does not finish an article until the reader moves
   await page.keyboard.press('End')
   await scrollQuiet(page)
   await expect.poll(async () => (await saved())[2]).toMatch(/^qt_finished=.+/)
+})
+
+test('a search match opens on the exact sentence without selecting it for payment', async ({
+  page,
+}) => {
+  const hit = sentenceSearch('rarely remembers')({
+    content: CONTENT,
+    title: TITLE,
+  })
+  expect(hit?.first).toEqual(LINES.quote)
+  expect(hit?.fragment).toEqual(address(LINES.quote))
+  await open(page, hit!.fragment)
+  await linesLoaded(page)
+  await scrollQuiet(page)
+  expect((await marked(page))?.words).toEqual(LINES.quote)
+  const { above, below } = await room(page)
+  expect(above).toBeGreaterThanOrEqual(0)
+  expect(below).toBeGreaterThanOrEqual(0)
+  await nothingChosen(page)
 })
