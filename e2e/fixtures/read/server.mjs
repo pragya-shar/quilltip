@@ -102,6 +102,12 @@ const result = await Bun.build({
             ? undefined
             : { path: path.join(here, 'liveTipLoader.ts') }
         )
+        // The writer page's tip bar, later than its page by `?dock=late`.
+        build.onResolve({ filter: /\/firstTipKit$/ }, (args) =>
+          args.importer.endsWith('/WriterDock.tsx')
+            ? { path: path.join(here, 'dockKit.ts') }
+            : undefined
+        )
         // The arrival after a first publish: a stand-in for Write's.
         build.onResolve({ filter: /\/liveArrivalLoader$/ }, (args) =>
           args.importer.includes('/e2e/fixtures/')
