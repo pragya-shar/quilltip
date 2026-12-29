@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
-import { isPointerClick, pressedAt } from '@/system/pressGuard'
+import { isPointerClick, lastPointerAt, pressedAt } from '@/system/pressGuard'
 
 /** How long after a press a second tap is part of a double tap. */
 export const SETTLE_MS = 400
@@ -23,21 +23,6 @@ export const AFTER_PRESS_MS = 1000
 export function holdAfterChange(at: number, pressAt: number): number | null {
   if (at - pressAt > AFTER_PRESS_MS) return null
   return Math.max(pressAt + SETTLE_MS, at + REACT_MS)
-}
-
-/** The last pointer press or release anywhere on the page. */
-let lastPointerAt = -Infinity
-let watching = false
-/** Starts noting presses; the editor calls it on load, so the press that
- * opens the first sheet is known. */
-export function watchPointer() {
-  if (watching || typeof window === 'undefined') return
-  watching = true
-  const note = () => {
-    lastPointerAt = performance.now()
-  }
-  window.addEventListener('pointerdown', note, true)
-  window.addEventListener('pointerup', note, true)
 }
 
 /**
@@ -66,11 +51,10 @@ export function useSettlingPresses<T extends HTMLElement>(
 ): RefObject<T | null> {
   const ref = useRef<T>(null)
   const until = useRef(0)
-  watchPointer()
 
   // Before paint, so no press lands between the change and the hold.
   useLayoutEffect(() => {
-    const end = holdAfterChange(performance.now(), lastPointerAt)
+    const end = holdAfterChange(performance.now(), lastPointerAt())
     if (end !== null) until.current = Math.max(until.current, end)
   }, [step])
 
