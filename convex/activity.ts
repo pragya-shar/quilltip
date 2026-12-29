@@ -476,20 +476,29 @@ export const tippedWords = query({
       numItems: Math.min(Math.max(1, args.paginationOpts.numItems), 50),
     }
     const receipts = ctx.db.query('tabReceipts')
-    const result = articleId
-      ? await receipts
-          .withIndex('by_epoch_article_accepted', (q) =>
+    const result = await (
+      articleId
+        ? receipts.withIndex('by_epoch_article_accepted', (q) =>
             q.eq('chainEpoch', chainEpoch).eq('articleId', articleId)
           )
-          .order('desc')
-          // The index names the article and not who may read it.
-          .filter((q) => q.eq(q.field('authorId'), me.userId))
-          .paginate(opts)
-      : await receipts
-          .withIndex('by_author_accepted', (q) => q.eq('authorId', me.userId))
-          .order('desc')
-          .filter((q) => q.eq(q.field('chainEpoch'), chainEpoch))
-          .paginate(opts)
+        : receipts.withIndex('by_author_accepted', (q) =>
+            q.eq('authorId', me.userId)
+          )
+    )
+      .order('desc')
+      .paginate(opts)
+    // Told apart here and not by a filter, which would read on through every
+    // receipt it leaves out: a page reads no more than it was asked for.
+    const own = result.page.filter(
+      (r) => r.authorId === me.userId && r.chainEpoch === chainEpoch
+    )
+    // Another writer's article: the answer is the same with tips and without.
+    if (articleId && !own.length)
+      return { page, isDone: true, continueCursor: '' }
+    // Test periods follow one another: with the first tip of an earlier one,
+    // this one's are all told.
+    const isDone =
+      result.isDone || (!articleId && own.length < result.page.length)
 
     const payouts = new Map<string, Promise<string | null | undefined>>()
     const paidOut = async (
@@ -510,7 +519,7 @@ export const tippedWords = query({
       return receipt.settledEventId ? receipt.settledEventId < newest : null
     }
 
-    for (const receipt of result.page) {
+    for (const receipt of own) {
       const row = await tipRowOf(ctx, receipt)
       const settled = receipt.status === 'SETTLED'
       const waiting = settled && waitingForIndex(row)
@@ -572,7 +581,7 @@ export const tippedWords = query({
             : false,
       })
     }
-    return { ...result, page }
+    return { ...result, isDone, page }
   },
 })
 

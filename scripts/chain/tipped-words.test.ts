@@ -468,11 +468,14 @@ describe('the writer’s tips by their words', () => {
     ])
       expect(seen).not.toContain(secret)
 
-    // Nobody else's question about this article is answered.
+    // Nobody else's question about this article is answered, and the answer
+    // does not tell that there are tips, or how many.
+    const nothing = { page: [], isDone: true, continueCursor: '' }
     for (const userId of [s.readerId, s.otherAuthorId]) {
-      expect(
-        (await read(t, s, null, 50, { articleId: s.articleId, userId })).page
-      ).toEqual([])
+      for (const size of [1, 50])
+        expect(
+          await read(t, s, null, size, { articleId: s.articleId, userId })
+        ).toEqual(nothing)
       expect(
         await as(t, userId).query(api.activity.wordsNow, { receiptId })
       ).toBeNull()
@@ -482,7 +485,7 @@ describe('the writer’s tips by their words', () => {
         articleId: s.articleId,
         paginationOpts: { numItems: 50, cursor: null },
       })
-    ).toEqual({ page: [], isDone: true, continueCursor: '' })
+    ).toEqual(nothing)
     expect(await t.query(api.activity.wordsNow, { receiptId })).toBeNull()
 
     // A tip on this article that was given to another writer.
@@ -496,9 +499,9 @@ describe('the writer’s tips by their words', () => {
   it('leaves out wallet tips, earlier test periods and tips that did not complete', async () => {
     const t = newWorld()
     const s = await seed(t)
-    const kept = await tip(t, s, { cents: 100, highlight: HIGHLIGHT })
-    vi.advanceTimersByTime(1_000)
     const old = await tip(t, s, { cents: 25, highlight: HIGHLIGHT })
+    vi.advanceTimersByTime(1_000)
+    const kept = await tip(t, s, { cents: 100, highlight: HIGHLIGHT })
     vi.advanceTimersByTime(1_000)
     const failed = await tip(t, s, { cents: 50, highlight: HIGHLIGHT })
     await t.run(async (ctx) => {
@@ -679,12 +682,12 @@ describe('what one opening reads', () => {
     t: T,
     s: Seeded,
     articleId: Id<'articles'> | null,
-    numItems = 25
+    userId = s.authorId
   ) =>
-    as(t, s.authorId).query(async (ctx) => {
+    as(t, userId).query(async (ctx) => {
       const { page, isDone } = await ctx.runQuery(api.activity.tippedWords, {
         articleId,
-        paginationOpts: { numItems, cursor: null },
+        paginationOpts: { numItems: 25, cursor: null },
       })
       const m = await ctx.meta.getTransactionMetrics()
       return {
@@ -740,12 +743,29 @@ describe('what one opening reads', () => {
     for (const articleId of [null, s.articleId]) {
       const cost = await metered(t, s, articleId)
       expect(cost).toMatchObject({ tips: listed, isDone: count <= listed })
-      // The receipt, its tip and its count, and the session and the user.
-      expect(cost.documents).toBeLessThanOrEqual(3 * (listed + 1) + 4)
-      if (process.env.SHOW_COST)
-        process.stdout.write(
-          `${JSON.stringify({ count, one: articleId !== null, ...cost })}\n`
-        )
+      // The session and the user, and three of each tip.
+      expect(cost.documents).toBe(2 + 3 * listed)
+    }
+  })
+
+  it('someone else’s article, and tips of an earlier test period', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await many(t, s, 600)
+    const other = await metered(t, s, s.articleId, s.readerId)
+    expect(other).toMatchObject({ tips: 0, isDone: true })
+    expect(other.documents).toBeLessThanOrEqual(2 + 25)
+    // All but the newest two are from before.
+    await t.run(async (ctx) => {
+      const rows = await ctx.db.query('tabReceipts').collect()
+      rows.sort((a, b) => b.acceptedAt - a.acceptedAt)
+      for (const { _id } of rows.slice(2))
+        await ctx.db.patch(_id, { chainEpoch: 'testnet-earlier' })
+    })
+    for (const articleId of [null, s.articleId]) {
+      const cost = await metered(t, s, articleId)
+      expect(cost).toMatchObject({ tips: 2, isDone: true })
+      expect(cost.documents).toBeLessThanOrEqual(2 + 25 + 2 * 2)
     }
   })
 })
