@@ -118,6 +118,33 @@ it('asks nothing about a tip that does not count', async () => {
   expect(asked.at(-1)).toEqual(['sending-1', 'sending-2'])
 })
 
+it('shows no tip that was not sent: Balance alone tells of it', async () => {
+  answer = () => undefined
+  const taken = tips('taken')
+  const notSent = {
+    ...taken.items[0]!,
+    id: 'not-sent:request-1',
+    status: 'not-paid' as const,
+    notSent: true as const,
+  }
+  paymentsStore.set({
+    readerActivity: {
+      ...taken,
+      withNotSent: { ...taken, items: [notSent, ...taken.items] },
+    },
+  })
+  await render()
+  expect(asked.at(-1)).toEqual(['taken-0', 'taken-1', 'taken-2'])
+  await act(async () => vi.advanceTimersByTime(1_000))
+  expect(view.status).toBe('ready')
+  if (view.status !== 'ready') return
+  expect(view.items.map((item) => item.id)).toEqual([
+    'taken-0',
+    'taken-1',
+    'taken-2',
+  ])
+})
+
 it('a slow answer holds the tips for a second, and a new tip holds nothing', async () => {
   answer = () => undefined
   paymentsStore.set({ readerActivity: tips('slow') })
