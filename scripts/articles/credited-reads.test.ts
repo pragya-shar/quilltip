@@ -177,7 +177,11 @@ test.each(ROWS)('$slug: a shared line names $by', async (row) => {
 test.each(ROWS)('$slug: my shared line names $by', async (row) => {
   await share(row.slug)
   await world.t.run(async (ctx) => {
-    const { articleId, passageId } = (await ctx.db.query('shares').first())!
+    const { _id, articleId, passageId } = (await ctx.db
+      .query('shares')
+      .first())!
+    // As a signed-in share was stored before every line had one link.
+    await ctx.db.patch(_id, { kind: 'personal', createdBy: world.reader })
     await ctx.db.insert('shareLineSnapshots', {
       sharerId: world.reader,
       articleId,

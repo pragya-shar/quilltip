@@ -10,6 +10,11 @@
  * forged, foreign, canonical (signed-out) or own code records nothing and
  * never fails the tip. Nothing here touches the amount, the receipt or the
  * writer's money.
+ *
+ * Not in use, and kept for a later choice: no page passes a code, and since
+ * 29 December 2026 `shares.create` makes no personal link, so there is no new
+ * source to record. Attribution would come back only for a person who asks
+ * for it.
  */
 import { shareCodeOf } from '../../shares'
 import type { Id } from '../../_generated/dataModel'

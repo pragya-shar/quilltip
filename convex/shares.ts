@@ -5,13 +5,19 @@
  * unpublished or deleted, or whose row is gone, cannot be told apart from a
  * code that never existed.
  *
- * - `create` snaps a passage to whole sentences on the server. A share made
- *   without an account is one sentence and gets the line's canonical code,
- *   keyed with a server secret, so any number of signed-out people sharing one
- *   line make one row and nobody can compute which lines were shared. A
- *   signed-in share gets a personal code per sharer. Both kinds can exist for
- *   one line and resolve alike; neither says who shared. Signed-out and
- *   signed-in sharing have separate budgets.
+ * - `create` snaps a passage to whole sentences on the server and answers the
+ *   line's canonical code, the same for everybody, signed in or not. It is
+ *   keyed with a server secret, so any number of people sharing one line make
+ *   one row and nobody can compute which lines were shared. The row does not
+ *   say who shared, and two links to one line never show that one person made
+ *   both. A line that occurs more than once gets a link per version of the
+ *   text (`contentVersion`): it is found by its place, and after an edit the
+ *   same place can hold another copy. Signed out, a share is one sentence.
+ *   Signed-out and signed-in sharing have separate budgets, spent on a new
+ *   row only.
+ * - Before 29 December 2026 a signed-in share got a personal code per sharer.
+ *   Those rows (`kind: 'personal'`, with `createdBy`) stay and resolve as
+ *   before; no new one is made.
  * - `resolve` is the query the `/p/[code]` page reads: link previews and
  *   crawlers fetch that page, so it reads a bounded number of documents and
  *   writes nothing. It answers `exact` or `moved` with the line's current
@@ -101,7 +107,7 @@ export function shareCodeOf(value: string): string | null {
 export const CANONICAL_CODE_SCHEME = 'quilltip-share-v1'
 /**
  * Convex deployment variable: the key of the canonical codes (at least 32
- * characters). Without it, signed-out sharing is refused.
+ * characters). Without it, no new line can be shared.
  */
 export const SHARE_CODE_SECRET_ENV = 'SHARE_CODE_SECRET'
 /** The documented placeholders (`.env.example`, now and before), never keys. */
@@ -256,12 +262,14 @@ export function shareableOrWhy(
 
 /**
  * Generation `n` of a line's canonical code: HMAC-SHA-256 keyed with the
- * deployment's secret over the scheme, article id, passage id and generation.
+ * deployment's secret over the scheme, article id, line and generation. The
+ * line is its passage id, and with it the version of the text when the line
+ * occurs more than once.
  */
 export async function canonicalCode(
   secret: string,
   articleId: string,
-  passageId: string,
+  line: string,
   generation: number
 ): Promise<string> {
   const encoder = new TextEncoder()
@@ -276,7 +284,7 @@ export async function canonicalCode(
     'HMAC',
     key,
     encoder.encode(
-      `${CANONICAL_CODE_SCHEME}\n${articleId}\n${passageId}\n${generation}`
+      `${CANONICAL_CODE_SCHEME}\n${articleId}\n${line}\n${generation}`
     ) as BufferSource
   )
   return codeFromBytes(new Uint8Array(mac))
@@ -397,11 +405,12 @@ async function freeRandomCode(ctx: MutationCtx): Promise<string> {
 }
 
 /**
- * Creates a share for a passage of a published article and returns its code.
+ * Creates a share for a passage of a published article, or finds the one that
+ * exists, and returns its code.
  * Errors (`ConvexError` data `code`): `NOT_FOUND` (missing or unpublished,
  * alike), `ARTICLE_TOO_LONG` (with `maxSentences`), `INVALID_PASSAGE`,
  * `SINGLE_SENTENCE_ONLY` (signed out, more than one sentence),
- * `PASSAGE_TOO_LONG` (with `max`), `SHARING_NOT_CONFIGURED` (signed out, no
+ * `PASSAGE_TOO_LONG` (with `max`), `SHARING_NOT_CONFIGURED` (a new line, no
  * secret), `RATE_LIMITED` (with `retryAfterMs`). `ARTICLE_TOO_LONG` also
  * carries `maxCharacters` and `maxBreaks`. A quote is never shortened.
  */
@@ -451,7 +460,7 @@ export const create = mutation({
     if (quote.length > MAX_SHARE_QUOTE) {
       throw new ConvexError({ code: 'PASSAGE_TOO_LONG', max: MAX_SHARE_QUOTE })
     }
-    const { passageId } = await identifyRange(
+    const { passageId, ambiguous } = await identifyRange(
       String(article._id),
       canonical,
       sentences,
@@ -470,49 +479,12 @@ export const create = mutation({
       checkedAt: now,
     }
 
-    if (userId) {
-      const mine = await ctx.db
-        .query('shares')
-        .withIndex('by_article_passage_sharer', (q) =>
-          q
-            .eq('articleId', article._id)
-            .eq('passageId', passageId)
-            .eq('createdBy', userId)
-        )
-        .first()
-      if (mine) return { code: mine.code }
-      await consumeLimits(
-        ctx,
-        [
-          {
-            key: `shares:user:${userId}`,
-            limit: SHARES_PER_USER_PER_HOUR,
-            windowMs: HOUR_MS,
-          },
-          {
-            key: `shares:signed-in:article:${article._id}`,
-            limit: SIGNED_IN_SHARES_PER_ARTICLE_PER_HOUR,
-            windowMs: HOUR_MS,
-          },
-          {
-            key: 'shares:signed-in:all',
-            limit: SIGNED_IN_SHARES_PER_HOUR,
-            windowMs: HOUR_MS,
-          },
-        ],
-        now
-      )
-      const code = await freeRandomCode(ctx)
-      await ctx.db.insert('shares', {
-        ...row,
-        code,
-        kind: 'personal',
-        createdBy: userId,
-      })
-      return { code }
-    }
-
-    // Signed out: one canonical row per line; an existing one costs no write.
+    // One canonical row per line, for everybody; an existing one costs no
+    // write and no limit. Personal rows from before are passed over, so a
+    // person who holds an old personal link gets the common one from now on.
+    // A line that occurs more than once has a row per version of the text: its
+    // id names a place, and after an edit that place can hold another copy. An
+    // older row is never moved, so its link cannot open the wrong one.
     const existing = await ctx.db
       .query('shares')
       .withIndex('by_article_passage_sharer', (q) =>
@@ -521,32 +493,58 @@ export const create = mutation({
           .eq('passageId', passageId)
           .eq('createdBy', undefined)
       )
+      .order('desc')
+      .filter((q) =>
+        q.and(
+          q.eq(q.field('kind'), 'canonical'),
+          !ambiguous || q.eq(q.field('contentVersion'), row.contentVersion)
+        )
+      )
       .first()
     if (existing) return { code: existing.code }
     const secret = shareCodeSecret()
     if (!secret) throw new ConvexError({ code: 'SHARING_NOT_CONFIGURED' })
     await consumeLimits(
       ctx,
-      [
-        {
-          key: `shares:signed-out:article:${article._id}`,
-          limit: SIGNED_OUT_SHARES_PER_ARTICLE_PER_DAY,
-          windowMs: DAY_MS,
-        },
-        {
-          key: 'shares:signed-out:all',
-          limit: SIGNED_OUT_SHARES_PER_DAY,
-          windowMs: DAY_MS,
-        },
-      ],
+      userId
+        ? [
+            {
+              key: `shares:user:${userId}`,
+              limit: SHARES_PER_USER_PER_HOUR,
+              windowMs: HOUR_MS,
+            },
+            {
+              key: `shares:signed-in:article:${article._id}`,
+              limit: SIGNED_IN_SHARES_PER_ARTICLE_PER_HOUR,
+              windowMs: HOUR_MS,
+            },
+            {
+              key: 'shares:signed-in:all',
+              limit: SIGNED_IN_SHARES_PER_HOUR,
+              windowMs: HOUR_MS,
+            },
+          ]
+        : [
+            {
+              key: `shares:signed-out:article:${article._id}`,
+              limit: SIGNED_OUT_SHARES_PER_ARTICLE_PER_DAY,
+              windowMs: DAY_MS,
+            },
+            {
+              key: 'shares:signed-out:all',
+              limit: SIGNED_OUT_SHARES_PER_DAY,
+              windowMs: DAY_MS,
+            },
+          ],
       now
     )
+    const line = ambiguous ? `${passageId}@${row.contentVersion}` : passageId
     let code: string | null = null
     for (let n = 0; n < CANONICAL_GENERATIONS && code === null; n++) {
       const candidate = await canonicalCode(
         secret,
         String(article._id),
-        passageId,
+        line,
         n
       )
       // A generation held by a cleared row, or by another line, is skipped.

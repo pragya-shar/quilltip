@@ -11,6 +11,10 @@ import {
   tipKindLabel,
 } from './TipReceiptDialog'
 
+/** The other side, in the middle of a phrase: "From a reader". */
+const whoOf = (item: TipActivityItem) =>
+  item.counterpart === 'A reader' ? 'a reader' : item.counterpart
+
 type Filter = 'all' | 'received' | 'sent'
 export function WalletTipHistory({
   items,
@@ -67,7 +71,7 @@ export function WalletTipHistory({
             <li className="account-tip-row" key={item.key}>
               <div className="account-tip-person">
                 <h3>
-                  {item.direction === 'sent' ? 'To' : 'From'} {item.counterpart}
+                  {item.direction === 'sent' ? 'To' : 'From'} {whoOf(item)}
                 </h3>
                 <p>{item.articleTitle}</p>
                 <p className="account-tip-kind">{tipKindLabel(item)}</p>
@@ -95,7 +99,7 @@ export function WalletTipHistory({
               </div>
               <button
                 className="account-text-link"
-                aria-label={`Receipt for ${item.articleTitle}, ${item.direction === 'sent' ? 'to' : 'from'} ${item.counterpart}`}
+                aria-label={`Receipt for ${item.articleTitle}, ${item.direction === 'sent' ? 'to' : 'from'} ${whoOf(item)}`}
                 onClick={(event) => {
                   setReturnFocusTo(event.currentTarget)
                   setSelectedKey(item.key)

@@ -24,6 +24,7 @@ import {
   contractVersionOf,
   countsAsPaid,
   ownTipFields,
+  ownTipRow,
   paidToExpectedAuthor,
   publicTipFields,
   receivedTipFields,
@@ -151,7 +152,7 @@ export const getUserSentTips = query({
 
     return await Promise.all(
       (await historyTips(ctx, tips, 'sent')).map(async (tip) => ({
-        ...tip,
+        ...ownTipRow(tip),
         contractVersion: contractVersionOf(tip),
         sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
       }))

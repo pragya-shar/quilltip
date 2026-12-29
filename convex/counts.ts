@@ -368,6 +368,9 @@ const sharedLineValidator = v.object({
  * What stays inferable: a sharer who sends a line to exactly two people and
  * sees 2 knows both tipped. Own rows only; signed out: none. A line whose
  * article is no longer public, or whose own link row is gone, is left out.
+ *
+ * Not in use, and kept for a later choice: it can only name lines with an old
+ * personal link, and `shares.create` makes none since 29 December 2026.
  */
 export const mySharedLines = query({
   args: {},

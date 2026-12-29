@@ -266,7 +266,15 @@ describe('paged account history', () => {
       const { _id: keyRow, _creationTime: keyTime, ...k } = key
       const { _id: pairRow, _creationTime: pairTime, ...p } = pair
       expect(keyRow && keyTime && pairRow && pairTime).toBeTruthy()
-      await db.patch(pairRow, { writerAddress: WRITER, pendingNet: '97500' })
+      // Unpaid for two days, so the writer may export them.
+      const waiting = {
+        oldestUnsettledAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+      }
+      await db.patch(pairRow, {
+        writerAddress: WRITER,
+        pendingNet: '97500',
+        ...waiting,
+      })
       for (let keyId = 1; keyId < count; keyId++) {
         await db.insert('tabSessionKeys', { ...k, keyId })
         await db.insert('tabVouchers', {
@@ -274,6 +282,7 @@ describe('paged account history', () => {
           writerAddress: WRITER,
           keyId,
           pendingNet: '97500',
+          ...waiting,
         })
       }
       // Same address on another epoch and a different author's earlier row.

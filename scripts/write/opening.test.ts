@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { JSONContent } from '@tiptap/core'
 import { editorVersion, wouldLoseContent } from '../../lib/drafts/session'
 import { documentSignature } from '../../lib/drafts/documentText'
-import { checkLimits } from '../../lib/drafts/limits'
+import { checkLimits, limitReason } from '../../lib/drafts/limits'
+import { READING_LIMITS } from '../../lib/tiptap/sanitizeReadingDoc'
 
 const sources = { storageOrigin: 'https://quiet-river-123.convex.cloud' }
 const storage = `${sources.storageOrigin}/api/storage/abc-123`
@@ -115,11 +116,37 @@ describe('limits', () => {
     expect(report.closest.share).toBeGreaterThanOrEqual(0.8)
   })
 
-  it('refuses more pictures than a reader is shown', () => {
-    const images = Array.from({ length: 201 }, () => ({
-      type: 'resizableImage',
-      attrs: { src: storage },
-    }))
-    expect(checkLimits('T', docOf(...images), sources).over).toBe('images')
+  it.each([
+    {
+      name: 'images' as const,
+      node: { type: 'resizableImage', attrs: { src: storage } },
+      words:
+        'This draft has more than 200 pictures. Remove some to save it to your account.',
+    },
+    {
+      name: 'embeds' as const,
+      node: {
+        type: 'youtube',
+        attrs: { src: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+      },
+      words:
+        'This draft has more than 20 videos. Remove some to save it to your account.',
+    },
+  ])('refuses more $name than a reader is shown', ({ name, node, words }) => {
+    const holding = (count: number) =>
+      checkLimits(
+        'T',
+        docOf(...Array.from({ length: count }, () => node)),
+        sources
+      )
+    const limit = READING_LIMITS[name]
+    expect(holding(limit)).toMatchObject({
+      over: null,
+      closest: { name, share: 1 },
+    })
+    expect(holding(limit + 1).over).toBe(name)
+    // Many pasted at once.
+    expect(holding(limit * 4).over).toBe(name)
+    expect(limitReason(name)).toBe(words)
   })
 })

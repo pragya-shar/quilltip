@@ -314,7 +314,9 @@ describe('acceptance against the shared vectors', () => {
       [TOKEN]: netOf(BigInt(3_900_000)).toString(),
     })
 
-    // The writer's download verifies under both keys.
+    // The writer's export of a pair that waited for more than a day verifies
+    // under both keys. The contract holds the reader's: it is not exported.
+    vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000)
     const download = await as(t, s.authorId).query(
       api.tabs.getLatestVouchersForWriter,
       {}
@@ -326,14 +328,12 @@ describe('acceptance against the shared vectors', () => {
       reader: latest.reader,
       writer: latest.writer,
       keyId: latest.keyId,
-      publicKey: hexToBytes(latest.publicKey),
+      publicKey: hexToBytes(SESSION_PUBLIC),
       cumulative: BigInt(latest.cumulative),
       receiptsRoot: hexToBytes(latest.receiptsRoot),
     })
     expect(bytesToHex(payload)).toBe(vector.payload_xdr)
-    expect(verifyEd25519(latest.publicKey, payload, latest.signature)).toBe(
-      true
-    )
+    expect(verifyEd25519(SESSION_PUBLIC, payload, latest.signature)).toBe(true)
     expect(bytesToHex(acceptancePayloadBytes(payload))).toBe(
       vector.acceptance_payload_xdr
     )

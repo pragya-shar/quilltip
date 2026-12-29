@@ -420,6 +420,33 @@ for (const table of TABLES)
       })
     })
 
+test.each(TABLES)(
+  '%s: the reader’s own list has the whole row but the operator’s note and the share it came from',
+  async (table) => {
+    const w = await world()
+    const { id, stored } = await insert(w, table, KINDS[1]!)
+    expect(stored).toMatchObject({
+      reviewNote: `${PRIVATE}reviewNote`,
+      sourceShareId: expect.any(String),
+    })
+    const me = testReader(w.t, w.reader)
+    const [mine] =
+      table === 'tips'
+        ? await me.query(api.tips.getUserSentTips, {})
+        : await me.query(api.highlightTips.getByTipper, {})
+    const row = (await w.t.run(({ db }) => db.get(id))) as Doc<Table>
+    const { reviewNote: _note, sourceShareId: _share, ...own } = row
+    expect(mine).toEqual({
+      ...own,
+      sourceArticle: {
+        title: 'The Ferry',
+        slug: 'the-ferry',
+        authorUsername: 'tomas',
+      },
+    })
+  }
+)
+
 describe('the old wallet page', () => {
   const show = (sources: Partial<TipActivitySources>) => {
     const items = normalizeTipActivity({
@@ -458,7 +485,10 @@ describe('the old wallet page', () => {
       'A reader',
       'yourself',
     ])
-    expect(html).toContain('From A reader')
+    expect(html).toContain('From a reader</h3>')
+    expect(html).toContain('aria-label="Receipt for The Ferry, from a reader"')
+    // In the receipt the words stand alone.
+    expect(html).toContain('<dd>A reader</dd>')
     expect(html).toContain('The tide decides.')
     expect(html).not.toContain('View transaction')
   })

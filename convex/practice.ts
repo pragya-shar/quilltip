@@ -1447,7 +1447,7 @@ async function grantSteps(
         : Promise.resolve(null)
     // The gift's record and index come at once now, and the deploy beside
     // it, in the same ledger, is often recorded a moment later. While a
-    // deploy of this address is sent and can still land, its record is
+    // deploy of this address can still land or be recorded, its record is
     // waited for, at most `DEPLOY_RECORD_WAIT_MS`; the run here goes on
     // reading its result meanwhile. A deploy that cannot land soon is not
     // waited for: the reader's next ask answers. No sleep runs past the
@@ -1514,15 +1514,17 @@ const DEPLOY_RECORD_WAIT_MS = 1_500
 /** Between two reads of that record. */
 const DEPLOY_RECORD_POLL_MS = 150
 
-/** A deploy of this address is sent and inside its time bound: it can
- * still land, and its record can still come soon. */
+/** A deploy of this address is on its way (`pending`) or landed (`sent`),
+ * and inside its time bound: its record can still come soon. */
 async function deployLanding(ctx: ActionCtx, reader: string) {
   const ours = await ctx.runQuery(internal.passkeyAccountStore.ourDeploys, {
     contractId: reader,
   })
   return ours.some(
     (d) =>
-      d.status === 'sent' && d.maxTime !== null && d.maxTime * 1000 > Date.now()
+      (d.status === 'pending' || d.status === 'sent') &&
+      d.maxTime !== null &&
+      d.maxTime * 1000 > Date.now()
   )
 }
 

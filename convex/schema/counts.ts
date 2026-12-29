@@ -92,7 +92,9 @@ export const countsTables = {
   /**
    * Per (sharer, shared line): the distinct known readers whose counted tips
    * came from that sharer's personal link to that line. Readers only: no
-   * amounts, no tips, and no tipper is ever returned.
+   * amounts, no tips, and no tipper is ever returned. No new personal link is
+   * made since 29 December 2026 (`convex/shares.ts`); this table and the two
+   * below are kept for a later choice.
    */
   shareLineStats: defineTable({
     sharerId: v.id('users'),

@@ -91,7 +91,8 @@ type Identity = {
 /**
  * The sharer and line of the tip's source link, re-checked as at capture
  * (`convex/lib/counts/shareSource.ts`): another person's personal link to
- * this article, with its line still known. Otherwise none.
+ * this article, with its line still known. Otherwise none. No tip carries a
+ * code now (see there), so this finds nothing new.
  */
 async function sourceOf(
   ctx: MutationCtx,

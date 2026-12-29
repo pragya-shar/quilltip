@@ -13,7 +13,14 @@ The low and informational findings are accepted for testnet, with the reasons
 below.
 
 - Commit first reviewed: `c597e7a9cce450b35dd23952c25a9142c3950b8d`
-- Commit of the final check: `78cd8ffca2c2b5af0c8bfc4d49543ef893bd5c20`
+- Final review baseline after [#479](https://github.com/pragya-shar/quilltip/pull/479):
+  `78cd8ff8ba8e44bc91d94a86983e9725ded5ffd0`
+
+The original summary gave a commit ID that does not resolve. The merge of
+#479 includes #477 and #480. Its `contracts/` tree matches the next merge,
+`9c450f3b4`. This review covers that source only. It does not cover later
+contract changes, such as practice-money grants and checked funding in Tab,
+or minting by an attester and collectible sales in the article NFT.
 
 | Severity      | Found | Fixed | Accepted for testnet |
 | ------------- | ----- | ----- | -------------------- |
