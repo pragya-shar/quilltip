@@ -1994,6 +1994,27 @@ test.describe('the chosen words in the sheet', () => {
     expect(other).toContain('on a nail')
   })
 
+  test('a sheet with long words opens with the focus where a short line has it, and Enter presses nothing', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const focused = () =>
+      page.evaluate(() => {
+        const at = document.activeElement as HTMLElement
+        return `${at.tagName} ${at.innerText}`
+      })
+    await openWords(page, context, browserName, '')
+    const short = await focused()
+    expect(short).toBe('H2 Tip this line')
+    await pressWords(page, '?words=longest')
+    expect(await focused()).toBe(short)
+    const nothingSent = watchSends(page)
+    await page.keyboard.press('Enter')
+    await nothingSent()
+    expect(await focused()).toBe(short)
+  })
+
   test('a swipe or a drag over the words that ends on the button sends nothing', async ({
     page,
     context,
