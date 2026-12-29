@@ -12,9 +12,12 @@ let created: {
 const copied: string[] = []
 /** How the browser ends the next copies. */
 let copy: () => Promise<boolean>
+/** Whether the last copy, once refused, may try the browser's other way. */
+let mayCopyOtherwise: () => boolean
 vi.mock('@/system/clipboard', () => ({
-  copyText: (text: string) => {
+  copyText: (text: string, canUseSelection: () => boolean) => {
     copied.push(text)
+    mayCopyOtherwise = canUseSelection
     return copy()
   },
 }))
@@ -294,7 +297,9 @@ describe('a receipt that copies, and an answer that comes after the wait', () =>
 
     it(`${code}: a copy refused after it shows no old link`, async () => {
       await pressed()
+      expect(mayCopyOtherwise()).toBe(true)
       await answer()
+      expect(mayCopyOtherwise()).toBe(false)
       await ended(false)
       expect(toasts().sort()).toEqual(
         [said, link()].filter((title) => title !== null).sort()
