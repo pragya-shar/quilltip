@@ -193,7 +193,6 @@ describe('a press that waits for the challenge of its passkey', () => {
     ceiling: { cents: 100, display: '$1.00', short: '$1' } as never,
     short: (amount) => ({ ...amount, display: amount.short! }),
     away: false,
-    at: window.location.pathname,
     next: () => {},
     unasked: false,
   }

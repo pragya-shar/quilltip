@@ -3,9 +3,9 @@
  * The writer page's dock, rendered with the article view's island and tip
  * bar, and a stand-in money layer that records the article each tip is
  * for: a press tips the dock's article, a press held for one writer's
- * article is never sent for another's. No line engine runs here, and the
- * note under the bar says where the tip goes. Around a sign-in:
- * writer-dock-return.test.ts.
+ * article is never sent for another's, and signed out the press opens
+ * sign-in with no intent (nothing on this page resumes one). No line
+ * engine runs here, and the note under the bar says where the tip goes.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -68,9 +68,6 @@ vi.mock('@/components/read/pageShown', () => ({
 }))
 vi.mock('@/shell/balance', () => ({
   useBalanceReading: () => world.reading,
-}))
-vi.mock('@/hooks/auth/useAuthPhase', () => ({
-  useAuthPhase: () => world.reading.auth,
 }))
 vi.mock('@/shell/signIn', () => ({
   openSignIn: (intent: unknown) => {

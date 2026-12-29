@@ -60,8 +60,6 @@ export function ReaderIsland({
   fine,
   landing,
   newcomerKit,
-  ceiling = null,
-  goneNote = null,
 }: {
   article: IslandArticle
   /** The tip bar's first paint, from the server. */
@@ -79,12 +77,6 @@ export function ReaderIsland({
   /** A newcomer's first tip for the tip bar: the article view passes it;
    * no other page imports it. */
   newcomerKit?: { useBar: UseFirstTipBar } | null
-  /** The most the tip button may start at, on a page without the text: the
-   * offer pressed there before the sign-in (the text's own page takes it
-   * back with the lines). */
-  ceiling?: number | null
-  /** In the bar's place there, once the article is gone. */
-  goneNote?: ReactNode
 }) {
   // Lines tipped on this visit, marked from the press, and the reader's
   // earlier tips on this article, from the money layer's read.
@@ -255,8 +247,8 @@ export function ReaderIsland({
   }, [partStatus])
 
   // Gone from the writer page's dock: no bar, and no message about an
-  // article the reader is not on, unless they had pressed its tip.
-  if (gone && !lines) return goneNote
+  // article the reader is not on.
+  if (gone && !lines) return null
   if (gone)
     return (
       <EmptyState
@@ -354,7 +346,7 @@ export function ReaderIsland({
           onReceipt={onReceipt}
           arrivalArmed={arrivalArmed}
           onArrivalDone={arrivalDone}
-          resumeCeiling={resumeCeiling ?? ceiling}
+          resumeCeiling={resumeCeiling}
           holdBand={holdBand}
           note={note}
           fine={fine}
