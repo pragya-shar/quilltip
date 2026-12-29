@@ -32,7 +32,7 @@ import {
   JUST_PUBLISHED_LINE_KEY,
   type JustPublishedLine,
 } from '@/lib/drafts/justPublished'
-import { firstFullSentence } from '@/lib/drafts/shareLine'
+import { canLinkLine, publishedSentence } from '@/lib/drafts/shareLine'
 import { tipsRowWords } from '@/lib/drafts/tipsRow'
 import {
   useMyPasskeyAccount,
@@ -201,7 +201,8 @@ export function usePublish(props: PublishProps) {
       (link === undefined ||
         !tipsWords(undefined) ||
         (!!serverId && row === undefined)))
-  const line = session.record.shareLine?.text ?? firstFullSentence(doc)
+  const passage = publishedSentence(doc, session.record.shareLine)
+  const line = passage?.text ?? null
 
   /** Publishes; `profile` when the first-article form was shown, or
    * `saved` when the account already took the name and link
@@ -305,6 +306,7 @@ export function usePublish(props: PublishProps) {
         setPublished({
           articleId,
           line,
+          passage: canLinkLine(line) ? passage : null,
           handle: username,
           name,
           title,
@@ -345,6 +347,7 @@ export function usePublish(props: PublishProps) {
       copyOffer,
       coverRemoved,
       line,
+      passage,
       onSheet,
       shown,
       tagsRemoved,
@@ -362,11 +365,13 @@ export function usePublish(props: PublishProps) {
     if (!published) return
     const { path, ...arrival } = published
     try {
+      sessionStorage.removeItem(JUST_PUBLISHED_KEY)
+      sessionStorage.removeItem(JUST_PUBLISHED_LINE_KEY)
+      sessionStorage.setItem(JUST_PUBLISHED_LINE_KEY, JSON.stringify(arrival))
       sessionStorage.setItem(
         JUST_PUBLISHED_KEY,
         JSON.stringify({ articleId: published.articleId, at: Date.now() })
       )
-      sessionStorage.setItem(JUST_PUBLISHED_LINE_KEY, JSON.stringify(arrival))
     } catch {
       // Blocked storage: the article opens without the arrival.
     }

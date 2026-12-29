@@ -992,6 +992,11 @@
   /* The arrival: a card over the article, above the tip bar. */
   .qt-write-live {
     display: grid;
+    min-width: 0;
+    max-block-size: min(45svh, 28rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
     gap: var(--qt-space-4);
     padding: var(--qt-space-5);
     border-radius: var(--qt-radius-sheet);
@@ -1019,14 +1024,8 @@
   }
   .qt-write-live__actions {
     display: grid;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--qt-space-2);
-  }
-  .qt-write-live__status {
-    margin: 0;
-    min-height: 1lh;
-    font-size: var(--qt-text-ui-s);
-    color: var(--qt-ink-2);
   }
 }
 

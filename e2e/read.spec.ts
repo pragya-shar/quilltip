@@ -5778,13 +5778,25 @@ test('a reader with ?live=1 sees nothing, and the parameter is gone', async ({
   ).toBeNull()
 })
 
+test('the payout wallet alone cannot open the writer card', async ({
+  page,
+}) => {
+  await arriveLive(
+    page,
+    { articleId: ARTICLE._id, age: 1000 },
+    '&pay=own-article'
+  )
+  await expect(page).not.toHaveURL(/[?&]live=/)
+  await expect(arrival(page)).toHaveCount(0)
+})
+
 test('the author arrives once: the slot runs, and Done, Escape and a reload end it', async ({
   page,
 }) => {
   await arriveLive(
     page,
     { articleId: ARTICLE._id, age: 1_000 },
-    '&pay=own-article'
+    '&pay=own-article&acct=writer'
   )
   await expect(page).not.toHaveURL(/[?&]live=/)
   await expect(arrival(page)).toContainText(`Live: ${ARTICLE._id}`)
@@ -5796,7 +5808,7 @@ test('the author arrives once: the slot runs, and Done, Escape and a reload end 
   await arriveLive(
     page,
     { articleId: ARTICLE._id, age: 1_000 },
-    '&pay=own-article'
+    '&pay=own-article&acct=writer'
   )
   await expect(arrival(page)).toBeVisible()
   await page.keyboard.press('Escape')
@@ -5806,7 +5818,7 @@ test('the author arrives once: the slot runs, and Done, Escape and a reload end 
   await arriveLive(
     page,
     { articleId: ARTICLE._id, age: 1_000 },
-    '&pay=own-article'
+    '&pay=own-article&acct=writer'
   )
   await expect(arrival(page)).toBeVisible()
   await page.reload()
@@ -5822,7 +5834,7 @@ test('a stale or wrong-article token does nothing', async ({ page }) => {
     { articleId: 'another-article', age: 0 },
     null,
   ]) {
-    await arriveLive(page, token, '&pay=own-article')
+    await arriveLive(page, token, '&pay=own-article&acct=writer')
     await expect(page).not.toHaveURL(/[?&]live=/)
     await expect(arrival(page)).toHaveCount(0)
   }

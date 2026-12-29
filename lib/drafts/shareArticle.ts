@@ -1,11 +1,10 @@
 /**
  * Sharing a published article: the system's share sheet where the browser
- * has one, with the share line as its text, otherwise the address copied.
+ * has one, with the share line as its text. Copy is a separate choice.
  * What happened, in the writer's terms: shared (or the sheet was closed,
- * which is no failure), copied, or neither (the address is on screen to
- * copy by hand).
+ * which is no failure), or unavailable.
  */
-export type ShareOutcome = 'shared' | 'closed' | 'copied' | 'failed'
+export type ShareOutcome = 'shared' | 'closed' | 'failed'
 
 type ShareData = { title?: string; text?: string; url?: string }
 type Platform = {
@@ -41,7 +40,7 @@ export async function shareArticle(
       if ((error as { name?: string })?.name === 'AbortError') return 'closed'
     }
   }
-  return copyLink(url, platform)
+  return 'failed'
 }
 
 /** The address copied, or `failed` (it is on screen to copy by hand). */

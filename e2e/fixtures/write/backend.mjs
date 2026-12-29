@@ -257,6 +257,7 @@ function pageOf(rows, { numItems, cursor }) {
 }
 
 const queries = {
+  'shares:resolve': (s, _user, { code }) => s.lines?.get(code) ?? null,
   // The desk's paged reads (write.deskDrafts, write.deskPublished): a page
   // of summary rows in order; `cursor` is the offset of the next row.
   'write:deskDrafts': (s, user, { paginationOpts }) =>
@@ -463,6 +464,21 @@ const queries = {
 }
 
 const mutations = {
+  'shares:create': (s, _user, { articleId, passage }) => {
+    const a = s.articles.get(articleArg(articleId))
+    if (!a?.published) refuse('not-published')
+    const { startOffset, endOffset } = passage
+    const text = textOf(a.content).slice(startOffset, endOffset)
+    if (!text) refuse('invalid-passage')
+    s.lines ??= new Map()
+    const code = 'qtabcde' + 'abcdefgh'[s.lines.size]
+    s.lines.set(code, {
+      status: 'exact',
+      article: { id: articleId },
+      passage: { startOffset, endOffset, text },
+    })
+    return { code }
+  },
   // Setting the account up again (`/__passkey?retry=0` refuses it).
   'passkeyAccountStore:retryMyAccount': (s, user) => {
     needUser(s, user)

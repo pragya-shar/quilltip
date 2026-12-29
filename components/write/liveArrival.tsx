@@ -3,21 +3,39 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
-import { DoneIcon, LinkIcon } from '@/system/icons'
+import { DoneIcon } from '@/system/icons'
 import type { LiveArrivalProps } from '@/components/read/liveArrivalLoader'
-import {
-  JUST_PUBLISHED_LINE_KEY,
-  type JustPublishedLine,
-} from '@/lib/drafts/justPublished'
+import type { JustPublishedLine } from '@/lib/drafts/justPublished'
+import { PublishedLinks } from './PublishedLinks'
 import { LineCard } from './LineCard'
 import './write.css'
 
-function takeLine(articleId: string): JustPublishedLine | null {
+function readLine(
+  articleId: string,
+  raw?: string | null
+): JustPublishedLine | null {
   try {
-    const raw = sessionStorage.getItem(JUST_PUBLISHED_LINE_KEY)
-    sessionStorage.removeItem(JUST_PUBLISHED_LINE_KEY)
     const value = raw ? (JSON.parse(raw) as JustPublishedLine) : null
-    return value?.articleId === articleId ? value : null
+    if (
+      value?.articleId !== articleId ||
+      !value.passage ||
+      !value.line ||
+      typeof value.line !== 'string' ||
+      value.passage.text !== value.line ||
+      typeof value.handle !== 'string' ||
+      typeof value.name !== 'string' ||
+      typeof value.title !== 'string'
+    )
+      return null
+    const { startOffset, endOffset } = value.passage
+    if (
+      !Number.isSafeInteger(startOffset) ||
+      !Number.isSafeInteger(endOffset) ||
+      startOffset < 0 ||
+      endOffset <= startOffset
+    )
+      return null
+    return value
   } catch {
     return null
   }
@@ -30,21 +48,19 @@ const reduced = () =>
 /**
  * The moment after a first publish, on the article itself: the title lifts
  * into place (not with reduced motion), and a card says it is live with the
- * line people see when it is shared, and Copy link. It shows nothing else:
- * no counts, tips or balances. Shared lines that open on the line itself
- * come later; until then the link is to the article.
+ * exact sentence selected by the author. No share row before a press.
  */
 export default function LiveArrival({
   articleId,
+  selectedLine,
   title,
   href,
   done,
 }: LiveArrivalProps) {
-  const [line] = useState(() => takeLine(articleId))
-  const [copied, setCopied] = useState<'yes' | 'no' | null>(null)
+  const [line] = useState(() => readLine(articleId, selectedLine))
 
   useEffect(() => {
-    if (reduced()) return
+    if (reduced() || typeof title.animate !== 'function') return
     const lift = title.animate(
       [
         { transform: 'translateY(16px)', opacity: 0.35 },
@@ -54,15 +70,6 @@ export default function LiveArrival({
     )
     return () => lift.cancel()
   }, [title])
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(new URL(href, location.origin).href)
-      setCopied('yes')
-    } catch {
-      setCopied('no')
-    }
-  }
 
   return (
     <section
@@ -74,27 +81,29 @@ export default function LiveArrival({
         <Icon icon={DoneIcon} size={20} />
         It’s live
       </p>
-      <LineCard
-        line={line?.line ?? null}
-        handle={line?.handle ?? null}
-        name={line?.name ?? null}
-        title={line?.title ?? title.textContent ?? ''}
-      />
+      {line ? (
+        <LineCard
+          line={line.line}
+          handle={line.handle}
+          name={line.name}
+          title={line.title}
+        />
+      ) : null}
       <div className="qt-write-live__actions">
-        <Button variant="primary" icon={LinkIcon} onClick={() => void copy()}>
-          Copy link
-        </Button>
+        {line?.passage ? (
+          <PublishedLinks
+            key={articleId}
+            articleId={articleId}
+            title={line.title}
+            url={href}
+            passage={line.passage}
+            compact
+          />
+        ) : null}
         <Button variant="quiet" onClick={done}>
           Done
         </Button>
       </div>
-      <p className="qt-write-live__status" role="status">
-        {copied === 'yes'
-          ? 'Link copied.'
-          : copied === 'no'
-            ? `Copy did not work. The link is ${new URL(href, 'https://quilltip.me').pathname}`
-            : ''}
-      </p>
     </section>
   )
 }

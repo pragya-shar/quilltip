@@ -7,6 +7,8 @@ import type { Id } from '@/convex/_generated/dataModel'
  */
 export type LiveArrivalProps = {
   articleId: Id<'articles'>
+  /** A single-use selection from this tab, available only to the writer. */
+  selectedLine?: string | null
   /** The server-rendered title, `#read-title`: animate it, never its text. */
   title: HTMLElement
   /** The canonical article URL, `/{username}/{slug}`. */
@@ -19,9 +21,7 @@ export type LiveArrivalProps = {
 
 export type LiveArrivalModule = { default: ComponentType<LiveArrivalProps> }
 
-/**
- * The Write package's arrival, loaded only when it runs, so readers never
- * download it. Null until Write ships it: the arrival then does nothing.
- * The Write pull request changes this one line to its `import()`.
- */
-export const loadLiveArrival: null | (() => Promise<LiveArrivalModule>) = null
+// The reader never downloads Write. Only an author with a fresh publish
+// token and a matching article reaches this import.
+export const loadLiveArrival = (): Promise<LiveArrivalModule> =>
+  import('@/components/write/liveArrival')

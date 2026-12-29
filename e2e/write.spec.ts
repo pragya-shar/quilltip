@@ -2297,7 +2297,174 @@ test.describe('publishing', () => {
     )
   })
 
-  test('a first article asks for a name and a link, then goes live with the line card and Copy link', async ({
+  test('published sentence keeps the second occurrence and shares a verified line, even after reload', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'canShare', {
+        configurable: true,
+        value: () => true,
+      })
+      Object.defineProperty(navigator, 'share', {
+        configurable: true,
+        value: async (data: ShareData) => {
+          document.documentElement.dataset.shared = JSON.stringify(data)
+        },
+      })
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (url: string) => {
+            document.documentElement.dataset.copied = url
+          },
+        },
+      })
+    })
+    await readyDraft(page, 'The rain stopped. It was quiet. The rain stopped.')
+    const reader = page.getByRole('document', {
+      name: 'Your article as a reader sees it',
+    })
+    await page.getByRole('button', { name: 'Read it' }).click()
+    await reader.press('End')
+    await expect(page.getByText(/Sentence 3 of 3/)).toHaveCount(1)
+    await reader.press('Enter')
+    await expect(page.getByText('Share line chosen')).toBeVisible()
+    await page.waitForTimeout(450)
+    await page.reload()
+    await page.getByRole('button', { name: 'Read it' }).click()
+    const mark = reader.locator('mark[data-state="share-line"]')
+    await expect(mark).toHaveText('The rain stopped.')
+    expect(
+      await mark.evaluate((node) => node.nextSibling?.textContent ?? '')
+    ).toBe('')
+    await page.getByRole('button', { name: 'Edit' }).click()
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await press(
+      page,
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    )
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    const calls = async () =>
+      (await account()).calls.filter((c) => c.name === 'shares:create')
+    expect(await calls()).toHaveLength(0)
+    const line = sheet.getByRole('button', { name: 'Copy line link' })
+    await control('/__null?name=shares:resolve&on=1')
+    await press(page, line)
+    await expect(sheet.getByText(/couldn’t link to this line/)).toBeVisible()
+    const root = page.locator('html')
+    expect(await root.getAttribute('data-copied')).toBeNull()
+    await control('/__null?name=shares:resolve&on=0')
+    await press(page, line)
+    await expect(root).toHaveAttribute('data-copied', BASE + '/p/qtabcdeb')
+    expect((await calls())[1]!.args).toMatchObject({
+      passage: { startOffset: 32, endOffset: 49 },
+    })
+    await press(page, sheet.getByRole('button', { name: 'Share the line' }))
+    await expect(root).toHaveAttribute('data-shared', /qtabcdeb/)
+    expect(JSON.parse((await root.getAttribute('data-shared'))!)).toMatchObject(
+      { text: '“The rain stopped.”', url: BASE + '/p/qtabcdeb' }
+    )
+    await press(page, sheet.getByRole('button', { name: 'Copy article link' }))
+    await expect(root).toHaveAttribute('data-copied', /\/the-shelf$/)
+    expect(await calls()).toHaveLength(2)
+    expect(
+      (await account()).calls.filter((c) => c.name === 'write:publish')
+    ).toHaveLength(1)
+  })
+
+  test('published sentence keeps an ambiguous edit from falling back after reload', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page, 'The rain stopped. It was quiet. The rain stopped.')
+    await page.getByRole('button', { name: 'Read it' }).click()
+    const reading = page.getByRole('document', {
+      name: 'Your article as a reader sees it',
+    })
+    await reading.press('End')
+    await reading.press('Enter')
+    await expect(page.getByText('Share line chosen')).toBeVisible()
+    await page.getByRole('button', { name: 'Edit' }).click()
+    await body(page).press('Home')
+    await page.keyboard.insertText('Once. ')
+    await expect(body(page)).toContainText('Once.')
+    await page.waitForTimeout(850)
+    await page.reload()
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await expect(sheet.getByText(/Choose it again in Read it/)).toBeVisible()
+    await press(
+      page,
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    )
+    await expect(
+      sheet.getByRole('button', { name: 'Copy article link' })
+    ).toBeVisible()
+    await expect(
+      sheet.getByRole('button', { name: 'Copy line link' })
+    ).toHaveCount(0)
+    expect(
+      (await account()).calls.filter((c) => c.name === 'shares:create')
+    ).toHaveLength(0)
+  })
+
+  test('published sentence retries a delayed share in the next gesture without a second request', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.addInitScript(() => {
+      let first = true
+      Object.defineProperty(navigator, 'canShare', {
+        configurable: true,
+        value: () => true,
+      })
+      Object.defineProperty(navigator, 'share', {
+        configurable: true,
+        value: async (data: ShareData) => {
+          if (first) {
+            first = false
+            throw new DOMException('Gesture expired', 'NotAllowedError')
+          }
+          document.documentElement.dataset.shared = JSON.stringify(data)
+        },
+      })
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw new DOMException('Gesture expired', 'NotAllowedError')
+          },
+        },
+      })
+    })
+    await readyDraft(page)
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    await press(
+      page,
+      sheet.getByRole('button', { name: 'Publish', exact: true })
+    )
+    await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
+    await control('/__delay?name=shares:resolve&ms=1600')
+    const share = sheet.getByRole('button', { name: 'Share the line' })
+    await press(page, share)
+    await expect(sheet.getByText(/Your line link is ready/)).toBeVisible()
+    await press(page, share)
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-shared',
+      /qtabcdea/
+    )
+    expect(
+      (await account()).calls.filter((c) => c.name === 'shares:create')
+    ).toHaveLength(1)
+  })
+
+  test('a first article asks for a name and a link, then goes live with separate line and article links', async ({
     browserName,
     context,
     page,
@@ -2344,7 +2511,7 @@ test.describe('publishing', () => {
     await press(page, sheet.getByRole('button', { name: 'Publish' }))
     await expect(sheet.getByText('Published', { exact: true })).toBeVisible()
     // The article's address, the line card, Share the line (where the
-    // browser has a share sheet) and Copy link, the tips, and last the way
+    // browser has a share sheet) and two links, the tips, and last the way
     // to the article.
     await expect(
       sheet.getByText(`${new URL(BASE).host}/noor_writes/the-shelf`)
@@ -2361,14 +2528,20 @@ test.describe('publishing', () => {
     expect(order.includes('Share the line')).toBe(shares === 'function')
     if (shares === 'function')
       expect(order.indexOf('Share the line')).toBeLessThan(
-        order.indexOf('Copy link')
+        order.indexOf('Copy line link')
       )
-    expect(order.indexOf('Copy link')).toBeLessThan(
+    expect(order.indexOf('Copy line link')).toBeLessThan(
       order.indexOf('Turn on tips')
     )
     expect(order.at(-1)).toBe('Go to your article')
-    await press(page, sheet.getByRole('button', { name: 'Copy link' }))
-    await expect(page.getByText('Link copied.')).toBeVisible()
+    expect(order.indexOf('Copy article link')).toBeGreaterThan(
+      order.indexOf('Copy line link')
+    )
+    await press(page, sheet.getByRole('button', { name: 'Copy article link' }))
+    await expect(page.getByText('Article link copied.')).toBeVisible()
+    expect(
+      (await account()).calls.filter((c) => c.name === 'shares:create')
+    ).toHaveLength(0)
     await press(page, sheet.getByRole('button', { name: 'Go to your article' }))
     await expect(page).toHaveURL(/\/noor_writes\/the-shelf$/)
     await expect(page.getByText('It’s live')).toBeVisible()
@@ -2380,10 +2553,18 @@ test.describe('publishing', () => {
     // site's address would lead to another deployment.
     await expect(card).toContainText(`${new URL(BASE).host}/noor_writes`)
     await expect(card).not.toContainText('quilltip.me')
-    await live.getByRole('button', { name: 'Copy link' }).click()
-    // The sheet's own copy may still be saying so.
-    await expect(page.getByText('Link copied.').last()).toBeVisible()
-    await page.getByRole('button', { name: 'Done' }).click()
+    await live.getByRole('button', { name: 'Copy line link' }).click()
+    await expect(
+      page.getByText('Line link copied.').or(live.getByLabel('Copy this link'))
+    ).toBeVisible()
+    const requests = (await account()).calls.filter(
+      (c) => c.name === 'shares:create'
+    )
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.args).toMatchObject({
+      passage: { startOffset: 21, endOffset: 57 },
+    })
+    await page.keyboard.press('Escape')
     await expect(page.getByText('It’s live')).toHaveCount(0)
     await page.reload()
     // The article first: before it is drawn there is no card either.
@@ -4674,8 +4855,9 @@ test.describe('turning tips on after publishing', () => {
     await expect(page.getByText('It’s live')).toBeVisible()
     await page.waitForTimeout(800)
     await expect(page.getByText('It’s live')).toBeVisible()
-    await expect(page.getByText('Link copied.')).toHaveCount(0)
+    await expect(page.getByText('Line link copied.')).toHaveCount(0)
     const { calls } = await account()
+    expect(calls.filter((c) => c.name === 'shares:create')).toHaveLength(0)
     expect(calls.filter((c) => c.name === 'write:publish')).toHaveLength(1)
   })
 
@@ -7492,7 +7674,7 @@ test.describe('the desk and the Publish sheet, laid out', () => {
     const overflow = await horizontalOverflow(page)
     expect(overflow.offenders).toEqual([])
     expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.width)
-    const copy = sheet.getByRole('button', { name: 'Copy link' })
+    const copy = sheet.getByRole('button', { name: 'Copy line link' })
     await copy.scrollIntoViewIfNeeded()
     await expect(copy).toBeInViewport()
     await copy.click({ trial: true })

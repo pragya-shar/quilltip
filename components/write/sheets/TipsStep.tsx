@@ -5,7 +5,7 @@ import { useConvex } from 'convex/react'
 import { Button } from '@/system/components/Button'
 import { Icon } from '@/system/components/Icon'
 import { Notice } from '@/system/components/Notice'
-import { DoneIcon, LinkIcon, ShareIcon } from '@/system/icons'
+import { DoneIcon } from '@/system/icons'
 import { focusDestination } from '@/system/inputModality'
 import { api } from '@/convex/_generated/api'
 import type { Id } from '@/convex/_generated/dataModel'
@@ -25,13 +25,9 @@ import { useMyPasskeyAccount } from '@/hooks/write/passkeyTips'
 import { useSessionQuery } from '@/hooks/write/useSessionQuery'
 import { PasskeyTips } from './PasskeyTips'
 import { loadRegistrar } from './tips/registrar'
-import {
-  canShareSheet,
-  copyLink,
-  shareArticle,
-  shownAddress,
-} from '@/lib/drafts/shareArticle'
-import { showToast } from '@/system/toast'
+import { shownAddress } from '@/lib/drafts/shareArticle'
+import type { PublishedSentence } from '@/lib/drafts/shareLine'
+import { PublishedLinks } from '../PublishedLinks'
 import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
 import { WALLET_SHEET } from '@/components/pocket/walletSheet'
@@ -55,14 +51,14 @@ const shorten = (address: string) =>
  * request that did not complete leaves the article published with tips off
  * and offers the action again. Going to the article is always possible,
  * as the last and quietest action. Just published, the sheet also shows the
- * line card, Share the line (the system's share sheet) and Copy link.
+ * line card, Share the line and separate links to the line and article.
  */
 export function TipsStep({
   articleId,
   title,
   path,
   onGo,
-  line = null,
+  passage = null,
   card = null,
   permanentCopy = null,
 }: {
@@ -72,7 +68,7 @@ export function TipsStep({
   path: string | null
   onGo: () => void
   /** The share line, sent with the link by Share the line. */
-  line?: string | null
+  passage?: PublishedSentence | null
   /** The line card, just published. */
   card?: ReactNode
   permanentCopy?: string | null
@@ -240,22 +236,6 @@ export function TipsStep({
   }
 
   const url = path ? new URL(path, window.location.origin).href : null
-  const [sheet] = useState(() => canShareSheet())
-  const said = (outcome: string) => {
-    if (outcome === 'copied') showToast({ title: 'Link copied.' })
-    else if (outcome === 'failed')
-      showToast({
-        title: 'The link could not be copied. Copy the address above.',
-        tone: 'info',
-      })
-  }
-  const share = async () => {
-    if (url) said(await shareArticle(url, { title, line }))
-  }
-  const copy = async () => {
-    if (url) said(await copyLink(url))
-  }
-
   return (
     <div className="qt-write-publish" ref={settle}>
       <p className="qt-write-live__title" ref={heading} tabIndex={-1}>
@@ -271,28 +251,13 @@ export function TipsStep({
         <>
           <p className="qt-write-publish__address">{shownAddress(url)}</p>
           {card}
-          <div className="qt-write-publish__actions">
-            {sheet ? (
-              <Button
-                variant="primary"
-                size="l"
-                block
-                icon={ShareIcon}
-                onClick={() => void share()}
-              >
-                Share the line
-              </Button>
-            ) : null}
-            <Button
-              variant={sheet ? 'secondary' : 'primary'}
-              size="l"
-              block
-              icon={LinkIcon}
-              onClick={() => void copy()}
-            >
-              Copy link
-            </Button>
-          </div>
+          <PublishedLinks
+            key={articleId}
+            articleId={articleId}
+            title={title}
+            passage={passage}
+            url={url}
+          />
         </>
       ) : null}
       {passkey.stage === undefined ? null : passkeyWriter ? (
