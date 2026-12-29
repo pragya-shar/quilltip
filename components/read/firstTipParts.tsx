@@ -354,6 +354,8 @@ let underWay: {
   last: number
   /** `said`: the bar says it (a press, Escape); not when the bar goes. */
   stop: ((said: boolean) => void) | null
+  /** The pressed looks held until it ends: its own, and every tap's since. */
+  looks: (() => void)[]
 } | null = null
 
 /** Escape while a press waits for its challenge, or its bar goes with its
@@ -390,13 +392,17 @@ export function pressReady(
   setAsking: (asking: Asking) => void
 ): boolean {
   if (asked.unasked) return false
-  const { tip, toSignIn } = prepareReadSignIn(asked)
+  const atPress = prepareReadSignIn(asked)
+  const { tip } = atPress
   if (!tip && asked.kind !== 'tip') return false
   warmServer(true)
   if (underWay) {
     const at = Date.now()
     const same = at - underWay.last < SAME_PRESS_MS
     underWay.last = at
+    // Its look goes with the press's own: the button is drawn as pressed, and
+    // is busy, until that ends, and not after.
+    underWay.looks.push(hold())
     // A later press while it waits for its challenge: the wait ends, and
     // nothing is sent.
     if (underWay.stop && !same) underWay.stop(true)
@@ -408,10 +414,10 @@ export function pressReady(
   const mine: Ready = { current: ready.current }
   /** The press made ready for this tap only, let go once it has ended. */
   let own: ArmedFirstTip | null = null
-  let release = () => {}
+  const looks: (() => void)[] = []
   const over = (asking: Asking) => {
     if (underWay?.ready === mine) underWay = null
-    release()
+    for (const letGo of looks.splice(0)) letGo()
     setAsking(asking)
     if (typeof asking == 'object') wordsInView()
     // Nothing else keeps it ready: this browser's one place goes back, and
@@ -440,11 +446,12 @@ export function pressReady(
     ready: mine,
     last: Date.now(),
     stop: null as ((said: boolean) => void) | null,
+    looks,
   }
   let said = true
   underWay = entry
   pressedOn(passage)
-  release = hold()
+  looks.push(hold())
   setAsking(now || 'waiting')
   if (now) return true
   const onStop = (stop: () => void) =>
@@ -453,8 +460,11 @@ export function pressReady(
       stop()
     })
   /** The wait is over with no passkey asked for: the sheet takes the press,
-   * for this tip (null: no price came). */
-  const answer = (here: Waited, tip: SignInIntent | null) => {
+   * for this tip (null: no price came), or sign-in with the tip kept. */
+  const answer = (
+    here: Waited,
+    { tip, toSignIn }: ReturnType<typeof prepareReadSignIn>
+  ) => {
     if (here.stopped) {
       // Stopped by a later press or Escape: said as a closed passkey is,
       // for its line. Its bar gone with its page: nothing to say.
@@ -480,13 +490,12 @@ export function pressReady(
       entry.stop = null
       mine.current = own = here.armed
       if (here.inTap && press()) setAsking(true)
-      else answer(here, tip)
+      else answer(here, atPress)
     })
   else
     void waitAtPress(priceNow(), onStop).then((here) => {
       entry.stop = null
-      const ceiling = here.came
-      answer(here, ceiling && prepareReadSignIn({ ...asked, ceiling }).tip)
+      answer(here, prepareReadSignIn({ ...asked, ceiling: here.came }))
     })
   return true
 }
@@ -599,6 +608,9 @@ export function openPress(
   if (firstTipSaved())
     return openSavedTip(intent.kind === 'tip' ? intent.articleId : null)
   pressedOn(passage)
+  // The sheet takes this tap, and with it a press that still waits (its price
+  // came to the button meanwhile): nothing opens a second time.
+  underWay?.stop?.(false)
   if (!signedIn) warmServer(true)
   // `pair`: taken, whatever the step answers (`pressHere`), and started only
   // for the reader at the tap: another one signed in by then starts nothing,

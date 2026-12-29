@@ -72,6 +72,17 @@ const opened = vi.hoisted(() => ({
   calls: 0,
   intent: null as unknown,
   options: null as unknown,
+  /** False: the sheet does not open. */
+  takes: true,
+}))
+/** What the bar asked sign-in to open with. */
+const signInOpened = vi.hoisted(() => ({ intents: [] as unknown[] }))
+vi.mock('@/shell/signIn', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/shell/signIn')>()),
+  openSignIn: (intent: unknown) => {
+    signInOpened.intents.push(intent)
+    return false
+  },
 }))
 /** The line's press, made ready (null: not ready). */
 const arm = vi.hoisted(() => ({ ready: null as unknown, asked: 0 }))
@@ -88,7 +99,7 @@ vi.mock('@/shell/firstTipBar', () => ({
     opened.calls += 1
     opened.intent = intent
     opened.options = options
-    return true
+    return opened.takes
   },
 }))
 const reading = vi.hoisted(() => ({
@@ -227,6 +238,8 @@ beforeEach(() => {
   ).IS_REACT_ACT_ENVIRONMENT = true
   vi.useFakeTimers()
   opened.calls = 0
+  opened.takes = true
+  signInOpened.intents = []
   locks.length = 0
   heldLines.length = 0
   reading.value = { auth: 'signed-out', available: null, status: 'signed-out' }
@@ -759,8 +772,10 @@ describe('the tip bar with the first tip on', () => {
         expect(link().getAttribute('aria-busy')).toBe('true')
         expect(locks.at(-1)).toBe(true)
         expect(ready.press).not.toHaveBeenCalled()
-        // Again meanwhile: the same press.
+        // Again meanwhile: the same press, and its look stays.
         act(() => link().click())
+        await flush()
+        expect(link().getAttribute('aria-busy')).toBe('true')
         await challenge()
         expect(arm.asked).toBe(1)
         expect(ready.press).toHaveBeenCalledTimes(1)
@@ -774,6 +789,8 @@ describe('the tip bar with the first tip on', () => {
 
       it('its passkey closed: the bar says so, and nothing stays asked for', async () => {
         await press()
+        // A double tap: both looks go with the press.
+        act(() => link().click())
         await challenge()
         act(() => end('cancelled'))
         await flush()
@@ -781,6 +798,7 @@ describe('the tip bar with the first tip on', () => {
           'No account was made. Nothing was sent.'
         )
         expect(link().hasAttribute('aria-busy')).toBe(false)
+        expect(link().hasAttribute('data-opening')).toBe(false)
         expect(ready.disarm).toHaveBeenCalledTimes(1)
         expect(opened.calls).toBe(0)
       })
@@ -2793,6 +2811,13 @@ describe('the price on a signed-out button', () => {
   })
 
   describe('pressed with no price anywhere', () => {
+    /** How the button is drawn, and what it says to assistive technology. */
+    const drawn = () => ({
+      pressed: link().hasAttribute('data-opening'),
+      busy: link().getAttribute('aria-busy') === 'true',
+    })
+    const ON = { pressed: true, busy: true }
+    const OFF = { pressed: false, busy: false }
     /** The page as it stands, its code come, and the press. */
     const press = async (passage: ChosenLine | null = LINE) => {
       render({ firstPaint: UNPRICED as never, live: waiting(), passage })
@@ -2823,7 +2848,7 @@ describe('the price on a signed-out button', () => {
         })
         expect(passkey.press).not.toHaveBeenCalled()
         expect(router.push).not.toHaveBeenCalled()
-        expect(link().hasAttribute('aria-busy')).toBe(false)
+        expect(drawn()).toEqual(OFF)
       }
     )
 
@@ -2831,17 +2856,52 @@ describe('the price on a signed-out button', () => {
       let come = (_terms: unknown) => {}
       answer = () => new Promise((done) => (come = done))
       await press()
-      expect(link().getAttribute('aria-busy')).toBe('true')
+      expect(drawn()).toEqual(ON)
       expect(who()).toBe('Getting ready. Press again to stop.')
       expect(locks.at(-1)).toBe(true)
-      // The second tap of a double tap.
-      act(() => link().click())
-      await flush()
+      // The second and third tap of a quick reader.
+      for (let tap = 0; tap < 2; tap++) {
+        act(() => link().click())
+        await flush()
+        expect(drawn()).toEqual(ON)
+      }
       expect(asked).toBe(1)
       await act(async () => come(TERMS))
       await flush()
       expect(opened.calls).toBe(1)
       expect(locks.at(-1)).toBe(false)
+      expect(drawn()).toEqual(OFF)
+    })
+
+    it('the price comes to the button while a press waits: the next tap opens the sheet, and it opens once', async () => {
+      let come = (_terms: unknown) => {}
+      answer = () => new Promise((done) => (come = done))
+      await press()
+      render({ live: priced() })
+      await later(500)
+      expect(link().textContent!.trim()).toBe('Tip this line $1')
+      act(() => link().click())
+      await flush()
+      expect(opened.calls).toBe(1)
+      expect(passkey.press).not.toHaveBeenCalled()
+      expect(who()).not.toBe('Getting ready. Press again to stop.')
+      expect(drawn()).toEqual(OFF)
+      // The first press's own price, late: the reader may have closed the
+      // sheet by now.
+      await act(async () => come(TERMS))
+      await flush()
+      expect(opened.calls).toBe(1)
+      expect(router.push).not.toHaveBeenCalled()
+    })
+
+    it('the price comes and the sheet does not open: sign-in, with the tip at that price', async () => {
+      opened.takes = false
+      await press()
+      expect(opened.calls).toBe(1)
+      expect(signInOpened.intents).toMatchObject([
+        { kind: 'tip', articleId: ARTICLE_ID, amount: { cents: 100 } },
+      ])
+      expect(drawn()).toEqual(OFF)
     })
 
     it('pressed again later: the wait ends, nothing was sent, and a late price opens nothing', async () => {
@@ -2852,7 +2912,7 @@ describe('the price on a signed-out button', () => {
       act(() => link().click())
       await flush()
       expect(who()).toBe('No account was made. Nothing was sent.')
-      expect(link().hasAttribute('aria-busy')).toBe(false)
+      expect(drawn()).toEqual(OFF)
       await act(async () => come(TERMS))
       await flush()
       expect(opened.calls).toBe(0)
@@ -2873,7 +2933,7 @@ describe('the price on a signed-out button', () => {
         const words = 'There was no price yet. Nothing was sent.'
         expect(who()).toBe(words)
         expect(host.querySelector('.qt-read__said')!.textContent).toBe(words)
-        expect(link().hasAttribute('aria-busy')).toBe(false)
+        expect(drawn()).toEqual(OFF)
         expect(opened.calls).toBe(0)
         expect(router.push).not.toHaveBeenCalled()
         answer = async () => TERMS
