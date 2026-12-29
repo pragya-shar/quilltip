@@ -45,6 +45,7 @@ import {
   listedPairs,
   pairOutstanding,
   prepareTabTip,
+  preparedInSession,
   requireOriginatingSession,
   releaseTabPrepare,
   tipRowByRequest,
@@ -152,20 +153,34 @@ export const prepareTip = mutation({
   },
 })
 
-// The device stopped before sending. A lost response or an accepted submit
-// cannot be turned into permission to start a second tip.
+/**
+ * Closes a prepared tip that was not accepted. True only when it is closed: a
+ * submit for it is refused from then on. False says nothing about the tip (it
+ * may be accepted, or belong to someone else), so a lost response or an
+ * accepted submit is never turned into permission to start a second tip.
+ *
+ * `prepareId`: the row the device holds. A page loaded again after a press
+ * may know the tip by its request id alone; then only a row this same session
+ * prepared is closed, and another session's answers false.
+ */
 export const releasePrepare = mutation({
   args: {
     requestId: v.string(),
-    prepareId: v.union(v.id('tips'), v.id('highlightTips')),
+    prepareId: v.optional(v.union(v.id('tips'), v.id('highlightTips'))),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, { requestId, prepareId }) => {
     const { userId, sessionId } = await requireCaller(ctx)
-    const row = await tipRowByRequest(ctx, args.requestId)
-    if (!row || row._id !== args.prepareId || row.tipperId !== userId)
-      return false
-    if (row.status === 'PREPARED')
+    const row = await tipRowByRequest(ctx, requestId)
+    if (!row || row.tipperId !== userId) return false
+    if (prepareId !== undefined && row._id !== prepareId) return false
+    if (row.status === 'PREPARED') {
+      if (
+        prepareId === undefined &&
+        !(await preparedInSession(ctx, row._id, sessionId))
+      )
+        return false
       await requireOriginatingSession(ctx, row._id, sessionId)
+    }
     return releaseTabPrepare(ctx, row)
   },
 })

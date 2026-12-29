@@ -39,7 +39,7 @@ import type { LineKeep } from './LineActs'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
 import { tipStops } from './tipStops'
-import { READ_FINE_ID } from './readIds'
+import { READ_CHOSEN_ID, READ_FINE_ID, READ_WHO_ID } from './readIds'
 import type { SelectionActivation } from '@/hooks/read/usePassageSelection'
 import type { ChosenLine } from './LineEngine'
 import type { BandHold } from './bandHold'
@@ -487,11 +487,26 @@ export function TipBar({
   // A tip just accepted, said in the place it was pressed until its receipt
   // has covered the bar.
   const [accepted, setAccepted] = useState<SentReceipt | null>(null)
-  // A signed-out reader's tip is the default amount: $1.
+  // A signed-out reader's tip is the default amount: $1. The server's stands
+  // until the money layer's engine has said what it is, or that there is none.
   const coldAmount =
-    offer?.amount || (tip.ready ? null : firstPaint.offer?.amount) || null
+    offer?.amount ||
+    (tip.ready && tip.unavailable !== 'absent'
+      ? null
+      : firstPaint.offer?.amount) ||
+    null
   /** That amount as the button states it; none, and it states none. */
   const shownCold = coldAmount && short(coldAmount)
+  // Until when a tap was not made on that amount: it came, or changed, by
+  // itself. The sheet states it then, before a passkey is asked for.
+  const coldCents = coldAmount?.cents
+  const coldStood = useRef(coldCents)
+  const coldFrom = useRef(0)
+  useLayoutEffect(() => {
+    if (coldStood.current !== coldCents)
+      coldFrom.current = performance.now() + SELF_CLOSE_HOLD_MS
+    coldStood.current = coldCents
+  }, [coldCents])
 
   // While a tip is taken, held, queued, sending or checked by the money
   // layer (its answer is late; the check ends as sent, found or refused),
@@ -847,7 +862,9 @@ export function TipBar({
      * through the key step; `unasked` answers if its code does not load. */
     here?: Money,
     /** For a reader who has an account: sign-in, with this tip kept. */
-    hasAccount = false
+    hasAccount = false,
+    /** When the button was pressed (`pressedAt`). */
+    at = Infinity
   ) => {
     // What the press is for, as the sign-in contract's builders take it.
     const asked = {
@@ -865,8 +882,9 @@ export function TipBar({
     // with nothing awaited first.
     if (
       firstTip &&
-      // Only with its amount and what it agrees to on screen.
+      // Only with its amount and what it agrees to on screen, at the tap.
       shownCold &&
+      at >= coldFrom.current &&
       // A press from a sheet over the bar does not have them in view.
       opener &&
       cold === 'on' &&
@@ -1090,9 +1108,7 @@ export function TipBar({
   // Who takes the tip is on the button where it is not who wrote the text.
   const target = passage && !article.credit ? 'passage' : 'article'
   const label =
-    target === 'passage' && cold !== 'on'
-      ? 'Tip this line'
-      : `Tip ${article.writer.firstName}`
+    target === 'passage' ? 'Tip this line' : `Tip ${article.writer.firstName}`
   const toAccount = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey) return
     event.preventDefault()
@@ -1101,14 +1117,28 @@ export function TipBar({
   const signInLink = (
     <a
       className="qt-tip__button qt-read__signin"
-      aria-describedby={cold ? READ_FINE_ID : undefined}
+      aria-describedby={
+        cold
+          ? `${READ_WHO_ID} ${READ_FINE_ID}${passage ? ` ${READ_CHOSEN_ID}` : ''}`
+          : undefined
+      }
       href={signInAddress(returnTo)}
+      data-target={target === 'passage' ? target : undefined}
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey) return
         // With a script: the sheet, or the sign-in page with the intent
         // kept. Without one, the link itself goes to the sign-in page.
         event.preventDefault()
-        signInWith('tip', event.currentTarget.href, event.currentTarget)
+        const { currentTarget: link, nativeEvent } = event
+        signInWith(
+          'tip',
+          link.href,
+          link,
+          null,
+          undefined,
+          false,
+          pressedAt(nativeEvent)
+        )
       }}
     >
       <TipButtonFace words={label} amount={shownCold?.display} />
@@ -1978,7 +2008,11 @@ export function TipBar({
       <div className="qt-read__top">
         <div className="qt-read__note">
           {cold ? (
-            <p className="qt-read__who" data-said={firstRow ? '' : undefined}>
+            <p
+              id={READ_WHO_ID}
+              className="qt-read__who"
+              data-said={firstRow ? '' : undefined}
+            >
               {firstRow || <WhoWrote article={article} line={!!passage} />}
             </p>
           ) : null}
@@ -2093,6 +2127,14 @@ export function TipBar({
         </div>
       ) : null}
       {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
+      {/* Which line it is, for who hears the button and sees no mark. After
+          the terms: a long line does not push them out of hearing. Gone with
+          the button: a tip on its way may be for another line. */}
+      {cold && passage && !newcomerOpening ? (
+        <p id={READ_CHOSEN_ID} hidden>
+          {passage.text}
+        </p>
+      ) : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
         {said}
       </p>

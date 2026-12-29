@@ -35,6 +35,7 @@ if (params.get('theme') === 'dark')
 if (backend.current().seed !== `${seed}:${run}`) {
   backend.reset(`${seed}:${run}`, SCENARIOS[seed] ?? (() => {}))
   // A new backend starts with an empty outbox, as a new device would.
+  localStorage.removeItem('quilltip-balance-tips')
   localStorage.removeItem('quilltip-balance-outbox')
 }
 ;(window as unknown as { __fixture: typeof controls }).__fixture = controls

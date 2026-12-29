@@ -312,7 +312,12 @@ export function ReaderIsland({
       {/* An id that is not a document id gets no tip control. */}
       {tip.control && Live ? (
         <LiveBoundary key={liveRun} onError={liveThrew}>
-          <Live article={article} passage={barLine} onLive={onLive} />
+          <Live
+            article={article}
+            passage={barLine}
+            unpriced={!tip.offer}
+            onLive={onLive}
+          />
         </LiveBoundary>
       ) : null}
       {tip.control ? (

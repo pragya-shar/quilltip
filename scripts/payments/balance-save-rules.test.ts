@@ -26,7 +26,7 @@ import type {
 
 function memoryStore(initial?: string) {
   const data = new Map<string, string>()
-  if (initial !== undefined) data.set('quilltip-balance-outbox', initial)
+  if (initial !== undefined) data.set('quilltip-balance-tips', initial)
   return {
     data,
     getItem: (k: string) => data.get(k) ?? null,
@@ -104,8 +104,8 @@ const lost = () => Promise.reject(new Error('network'))
 
 describe('a resend is never saved again', () => {
   it.each([false, true])(
-    'closes only the refused prepare before offering a new press (reload %s)',
-    async (reload) => {
+    'closes only the refused prepare before offering a new press (its voucher saved before: %s)',
+    async (saved) => {
       const { d, calls } = deps({
         submit: () => Promise.reject({ data: { code: 'TAB_OVER_BALANCE' } }),
       })
@@ -115,11 +115,11 @@ describe('a resend is never saved again', () => {
         return true
       }
       const submit = { prepareId: 'p-req-1', signature: 's' } as SignedSubmit
-      const out = await sendBalanceTip(entry(reload ? { submit } : {}), 0, d)
+      const out = await sendBalanceTip(entry(saved ? { submit } : {}), 0, d)
       expect(out).toMatchObject({ kind: 'refused', code: 'TAB_OVER_BALANCE' })
       expect(released).toEqual([{ requestId: 'req-1', prepareId: 'p-req-1' }])
       expect(calls.submits).toHaveLength(1)
-      expect(calls.prepares).toHaveLength(reload ? 0 : 1)
+      expect(calls.prepares).toHaveLength(saved ? 0 : 1)
     }
   )
 
@@ -314,7 +314,7 @@ describe('rules of the flow around a failed save or rename', () => {
     expect(calls.renames).toEqual([])
   })
 
-  it('a reload between rename and prepare supplies the same predecessor', async () => {
+  it('a tip renamed and not prepared yet supplies the same predecessor', async () => {
     const { d, calls } = deps({ submit: async () => acceptedOf() })
     const seen: unknown[] = []
     d.prepareTip = async (args) => {
@@ -384,7 +384,7 @@ describe('the stored outbox', () => {
     outbox.put(entry({ requestId: 'new-a' }))
     expect(outbox.list('u').map((e) => e.requestId)).toEqual(['new-a'])
     expect(outbox.list('v')).toEqual([])
-    expect(store.data.get('quilltip-balance-outbox')).not.toContain('old-b')
+    expect(store.data.get('quilltip-balance-tips')).not.toContain('old-b')
   })
 
   it('sign-out drops unsent tips and keeps signed ones for their outcome, without words', () => {
@@ -412,7 +412,7 @@ describe('the stored outbox', () => {
       passage: { text: '', startOffset: 3, endOffset: 17 },
       meta: { articleTitle: '', writerName: '', href: null },
     })
-    const raw = store.data.get('quilltip-balance-outbox')!
+    const raw = store.data.get('quilltip-balance-tips')!
     for (const word of ['A private line', 'Twenty grams', 'Mara', 'code-1'])
       expect(raw).not.toContain(word)
   })
@@ -420,7 +420,7 @@ describe('the stored outbox', () => {
   it('the sign-out cleanup runs it', async () => {
     const { cleanups } = await import('../../shell/signOut/pocket')
     const run = cleanups.find((c) => c.name === 'unsent tips')!
-    const before = window.localStorage.getItem('quilltip-balance-outbox')
+    const before = window.localStorage.getItem('quilltip-balance-tips')
     createOutbox().put(entry({ requestId: 'unsent-2' }), true)
     writeTipIds('u', ['unsent-2', 'renamed-2'])
     await run.run({ unfinished: [] } as never)
@@ -431,8 +431,7 @@ describe('the stored outbox', () => {
         k.startsWith('quilltip-tip-')
       )
     ).toEqual([])
-    if (before === null)
-      window.localStorage.removeItem('quilltip-balance-outbox')
+    if (before === null) window.localStorage.removeItem('quilltip-balance-tips')
   })
 })
 
@@ -444,7 +443,7 @@ describe('the share code', () => {
     await sendBalanceTip(entry({ shareCode: 'abc123' }), 0, d)
     expect(saved[0]).toMatchObject({ shareCode: 'abc123' })
     expect(calls.submits[0]).toMatchObject({ shareCode: 'abc123' })
-    // A resume after a reload resubmits exactly what was saved.
+    // Sent again, it is exactly what was saved.
     const again = deps({ submit: () => Promise.resolve(acceptedOf()) })
     await sendBalanceTip(entry({ submit: saved[0] }), 0, again.d)
     expect(again.calls.submits[0]).toEqual(saved[0])

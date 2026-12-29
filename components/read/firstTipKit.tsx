@@ -102,9 +102,11 @@ export type FirstTipBar = {
     passage: ChosenLine | null,
     opener: Element | null
   ) => boolean
-  /** True when the first-tip sheet takes this press (it answers it). */
+  /** True when the first-tip sheet takes this press (it answers it). A press
+   * with no price on its button has no intent yet, only what was `asked`: it
+   * waits for the price, and the sheet states it. */
   open: (
-    intent: SignInIntent,
+    intent: SignInIntent | null,
     passage: ChosenLine | null,
     /** The article's title, and the writer's payee as the page shows it. */
     article: { title: string; payTo: string | null },
@@ -116,8 +118,11 @@ export type FirstTipBar = {
      * reader at the press (the signed-in pair then); `toSignIn` answers when
      * the code does not load, or another reader is signed in by the time
      * the step would start. */
-    signedIn?: boolean | { pair: string | null }
+    signedIn?: boolean | { pair: string | null },
+    asked?: Parameters<typeof prepareReadSignIn>[0]
   ) => boolean
+  /** What the bar says of a press that has ended, for its line. */
+  say: (asking: Asking) => void
   /** In the control's place while the account opens, and while the ready
    * tip waits for this bar's balance. */
   opening: (article: IslandArticle, noTips: boolean) => ReactNode
@@ -289,6 +294,7 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
     giftUnasked,
     ...(parts ? parts.barParts(newcomer, setNewcomer, held, arming) : NONE),
     hold,
+    say: setAsking,
     now: (asked, passage, opener) =>
       !!code?.pressReady(
         ready,
@@ -298,31 +304,34 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
         () => (setParts(() => code!), hold(opener)),
         setAsking
       ),
-    open(intent, passage, article, toSignIn, release, signedIn) {
+    open(intent, passage, article, toSignIn, release, signedIn, asked) {
       // Answered once: by the sheet, or by sign-in when the first tip's
       // code failed or did not come within FIRST_TIP_LOAD_LIMIT_MS.
       let answered = false
-      const answer = (opened: boolean) => {
+      const answer = (opened: boolean, held?: boolean) => {
         if (answered) return
         answered = true
         clearTimeout(limit)
-        release()
+        if (!held) release()
         if (!opened) toSignIn()
       }
       const limit = setTimeout(answer, FIRST_TIP_LOAD_LIMIT_MS, false)
+      // Put away meanwhile: brought back, the page opens and sends nothing
+      // of this press. A press that would have sent says so (`toSignIn`).
+      window.addEventListener(
+        'pagehide',
+        () => answer(typeof signedIn != 'object'),
+        { once: true }
+      )
       load()
         .then(([bar, p]) => {
           if (answered) return
-          const opened = p.openPress(
-            bar,
-            intent,
-            passage,
-            article,
-            toSignIn,
-            signedIn
-          )
+          const opened = intent
+            ? p.openPress(bar, intent, passage, article, toSignIn, signedIn)
+            : p.pressReady(ready, asked!, passage, () => release, setAsking)
           if (opened) setParts(() => p)
-          answer(opened)
+          // A press that waits for its price holds its look itself.
+          answer(opened, !intent)
         })
         .catch(() => answer(false))
       return true

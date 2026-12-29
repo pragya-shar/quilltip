@@ -8,6 +8,8 @@ import { makeFunctionReference } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GatedConvexClient } from '@/components/providers/AuthSessionProvider'
 import { CONNECTION_LOST } from '@/hooks/payments/usePracticeAsk'
+import { pageLoad } from '@/lib/payments/pageLoad'
+import { NOT_THIS_LOAD, sentOnce, type TipCall } from '@/lib/payments/sentOnce'
 
 const mutation = makeFunctionReference<'mutation'>('tabs:prepareTip')
 const action = makeFunctionReference<'action'>('practice:grantDaily')
@@ -20,6 +22,7 @@ let sockets: ServerSocket[] = []
 let heard: (Message & { on: number })[] = []
 
 class ServerSocket {
+  static readonly OPEN = 1
   readyState = 0
   /** The connection is gone, and nobody told the page. */
   dead = false
@@ -347,4 +350,123 @@ it('counts a new connection as heard from when it opens', async () => {
   client.action(action, {}).catch(() => {})
   expect(sockets).toHaveLength(2)
   expect(calls()).toHaveLength(2)
+})
+
+describe('a tip under way on a page that is put away and comes back', () => {
+  const TIPS = [
+    ['tabs:prepareTip', { requestId: 'one' }],
+    ['tabs:submitTip', { prepareId: 'one' }],
+  ] as const
+  const call = (path: string, args: Record<string, unknown>) =>
+    client.mutation(makeFunctionReference<'mutation'>(path), args)
+  const tip = (path: TipCall, args: Record<string, unknown>) =>
+    sentOnce(path, 'one', () => call(path, args))
+  const connection = () => client.connectionState()
+  /** The browser ends the connection of a page it keeps. */
+  const putAway = () => {
+    pageLoad.renew(true)
+    sockets.at(-1)!.closed(1006)
+  }
+  const back = async () => {
+    pageLoad.renew()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(sockets).toHaveLength(2)
+  }
+
+  it.each(TIPS)(
+    '%s is not sent again: it ends on the device',
+    async (path, args) => {
+      const asked = tip(path, args)
+      const ended = expect(asked).rejects.toMatchObject({ data: NOT_THIS_LOAD })
+      expect(calls()).toMatchObject([{ udfPath: path, on: 1 }])
+      putAway()
+      await back()
+      await ended
+      expect(calls()).toHaveLength(1)
+      // Nothing of it is left in the client: no resend, no "Leave page?".
+      expect(connection().hasInflightRequests).toBe(false)
+      await awake(120)
+      expect(calls()).toHaveLength(1)
+      expect(sockets).toHaveLength(2)
+    }
+  )
+
+  it.each(TIPS)(
+    '%s made with no connection never leaves the page',
+    async (path, args) => {
+      sockets[0]!.closed(1006)
+      const asked = tip(path, args)
+      const ended = expect(asked).rejects.toMatchObject({ data: NOT_THIS_LOAD })
+      pageLoad.renew(true)
+      await back()
+      await ended
+      expect(calls()).toEqual([])
+    }
+  )
+
+  it('every other write under way is sent again, once, and gets its answer', async () => {
+    const draft = call('write:saveDraft', { title: 'one' })
+    tip('tabs:submitTip', { prepareId: 'one' }).catch(() => {})
+    const line = call('highlights:keep', { text: 'one' })
+    // Another tip's call in the same words, not one of the payments code.
+    const other = call('tabs:submitTip', { prepareId: 'two' })
+    other.catch(() => {})
+    line.catch(() => {})
+    draft.catch(() => {})
+    heard = []
+    putAway()
+    await back()
+    expect(calls().map(({ udfPath }) => udfPath)).toEqual([
+      'write:saveDraft',
+      'highlights:keep',
+      'tabs:submitTip',
+    ])
+    expect(connection().inflightMutations).toBe(3)
+  })
+
+  it.each(TIPS)(
+    '%s is sent again on a page that only lost its connection',
+    async (path, args) => {
+      tip(path, args).catch(() => {})
+      sockets[0]!.closed(1006)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(calls()).toMatchObject([
+        { udfPath: path, on: 1 },
+        { udfPath: path, on: 2 },
+      ])
+    }
+  )
+
+  it.each(TIPS)(
+    '%s goes out for a new press of the same tip',
+    async (path, args) => {
+      tip(path, args).catch(() => {})
+      heard = []
+      putAway()
+      pageLoad.renew()
+      tip(path, args).catch(() => {})
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(calls().length).toBeGreaterThan(0)
+      expect(connection().inflightMutations).toBeGreaterThan(0)
+    }
+  )
+
+  it('takes the answer of a connection that lived on', async () => {
+    const asked = tip('tabs:submitTip', { prepareId: 'one' })
+    pageLoad.renew(true)
+    pageLoad.renew()
+    const { requestId } = calls().at(-1)!
+    sockets[0]!.say({
+      type: 'MutationResponse',
+      requestId,
+      success: false,
+      result: 'refused',
+      errorData: { code: 'TAB_PREPARE_EXPIRED' },
+      logLines: [],
+    })
+    await expect(asked).rejects.toMatchObject({
+      data: { code: 'TAB_PREPARE_EXPIRED' },
+    })
+    expect(calls()).toHaveLength(1)
+  })
 })

@@ -122,6 +122,13 @@ export function rowWords(item: ActivityItem): RowWords {
           : 'Arrived in your earnings.',
       }
     case 'not-paid': {
+      // It never left: the server closed its request, or never had it.
+      if (item.notSent)
+        return {
+          status: 'failed',
+          short: 'Not sent, not charged',
+          long: 'Your earlier tip was not sent. You were not charged.',
+        }
       const waiting = item.reason === 'shortfall'
       if (paidInPart(item))
         return waiting

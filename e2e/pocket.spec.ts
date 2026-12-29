@@ -6626,6 +6626,92 @@ test.describe('receipts and money sheets', () => {
     ).toBeVisible()
   })
 
+  test('a tip that was not sent says so in its row and its receipt, and shows nothing a tip that was taken has', async ({
+    page,
+  }) => {
+    await page.goto('/pocket?scenario=ready&role=reader&supporter=7&not-sent')
+    const row = page.locator('.qt-pocket:visible').locator('.qt-activity', {
+      hasText: 'Not sent, not charged',
+    })
+    await expect(row).toHaveCount(1)
+    const open = row.locator('.qt-activity__link')
+    await expect(open).toHaveAccessibleName(
+      'Wen Hsu, Not sent, not charged, 1 dollar, open receipt'
+    )
+    // The amount as it was pressed, with no minus: nothing was taken.
+    await expect(row.locator('.qt-money__digits')).toHaveText('$1.00')
+    // The words stand whole inside the row, clear of the amount.
+    expect(await unreadableWords(row)).toEqual([])
+    expect(await notWhole(row.locator('.qt-activity__status'))).toEqual([])
+    expect(await pastTheEdge(page)).toEqual([])
+    await press(open)
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt).toBeVisible()
+    await settled(page)
+    await expect(receipt.locator('.qt-money__digits').first()).toHaveText(
+      '$1.00'
+    )
+    await expect(receipt.locator('dt')).toHaveText(['Status', 'When'])
+    await expect(
+      receipt.getByText('Not sent, not charged', { exact: true })
+    ).toBeVisible()
+    await expect(
+      receipt.getByText('Your earlier tip was not sent. You were not charged.')
+    ).toBeVisible()
+    await expect(receipt).toContainText(
+      'She wrote the price of flour beside the price of rain.'
+    )
+    await expect(receipt).not.toContainText(
+      /balance|share|XLM|record|supporter/i
+    )
+    // The way back to the article, and nothing that sends.
+    await expect(receipt.getByRole('link', { name: 'Read more' })).toBeVisible()
+    await expect(
+      receipt.getByRole('button', { name: /send|tip/i })
+    ).toHaveCount(0)
+    expect(await unreadableWords(page.locator('.qt-pocket__receipt'))).toEqual(
+      []
+    )
+    expect(await pastTheEdge(page)).toEqual([])
+  })
+
+  for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
+    test(`at 200% text in ${font} a tip that was not sent stays whole at 320, in its row and its receipt`, async ({
+      page,
+    }) => {
+      test.skip(
+        !test.info().project.name.endsWith('-390'),
+        'one project per browser'
+      )
+      await page.addInitScript(() => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = '200%'
+        })
+      })
+      await page.setViewportSize({ width: 320, height: 844 })
+      await page.goto('/pocket?scenario=ready&role=reader&not-sent')
+      await setFonts(page)
+      expect(
+        await page.evaluate(
+          () => getComputedStyle(document.documentElement).fontSize
+        )
+      ).toBe('32px')
+      const row = page.locator('.qt-pocket:visible').locator('.qt-activity', {
+        hasText: 'Not sent, not charged',
+      })
+      await expect(row).toHaveCount(1)
+      await settled(page)
+      expect.soft(await unreadableWords(row), 'the row').toEqual([])
+      expect.soft(await pastTheEdge(page), 'the row').toEqual([])
+      await press(row.locator('.qt-activity__link'))
+      const receipt = page.locator('.qt-pocket__receipt')
+      await expect(receipt).toBeVisible()
+      await setFonts(page)
+      await settled(page)
+      expect.soft(await unreadableWords(receipt), 'the receipt').toEqual([])
+      expect.soft(await pastTheEdge(page), 'the receipt').toEqual([])
+    })
+
   test('a passkey account: its receipt for a tip waiting for balance offers no wallet', async ({
     page,
   }) => {

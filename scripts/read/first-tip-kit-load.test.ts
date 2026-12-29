@@ -126,6 +126,43 @@ describe("the kit's loading of the first tip's code", () => {
     }).toEqual({ before: 0, signIn: 1, release: 1, opened: 0 })
   })
 
+  it.each([
+    ['signed out: nothing opens and nothing is said', undefined, 0],
+    ['signed in: the bar says that nothing was sent', { pair: 'r|s' }, 1],
+  ] as const)(
+    'the page is put away before the code comes, %s',
+    async (_name, signedIn, signIn) => {
+      let arrive = () => {}
+      const late = new Promise<void>((resolve) => (arrive = resolve))
+      vi.doMock(PARTS, async () => {
+        await late
+        return {
+          openPress: () => {
+            loads.opened += 1
+            return true
+          },
+          barParts: () => ({}),
+          stopWait: () => {},
+        }
+      })
+      await mountKit()
+      const toSignIn = vi.fn()
+      const release = vi.fn()
+      bar.open(intent, null, ARTICLE, toSignIn, release, signedIn as never)
+      await settle()
+      await act(async () => window.dispatchEvent(new Event('pagehide')))
+      await act(async () => window.dispatchEvent(new Event('pageshow')))
+      arrive()
+      await settle()
+      await act(async () => vi.advanceTimersByTime(20_000))
+      expect({
+        signIn: toSignIn.mock.calls.length,
+        release: release.mock.calls.length,
+        opened: loads.opened,
+      }).toEqual({ signIn, release: 1, opened: 0 })
+    }
+  )
+
   it('a load that fails after the limit: sign-in has answered once, and is not opened again', async () => {
     let fail = () => {}
     const late = new Promise<void>(

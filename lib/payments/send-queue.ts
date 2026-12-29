@@ -45,7 +45,15 @@
  *    again from the outbox under the lock. A browser without such locks
  *    sends nothing: an unsigned tip is reported `NOT_SENT`, a signed one
  *    stays `checking` for the server's answer.
- * 6. **A prepare given up on leaves nothing behind.** Its tip ended as not
+ * 6. **Only the load it was pressed on.** A job sends a tip only while its
+ *    entry is there and still this page load's (`mine`): asked before every
+ *    prepare, before a signature is noted, before a voucher is saved and
+ *    before every submit. A page that was put away and came back, or whose
+ *    tip another page took over, stops there and says nothing of an end:
+ *    the page that asks the server does (lib/payments/leftovers.ts). A call
+ *    under way when the page was put away is not sent again by the page's
+ *    connection either (lib/payments/sentOnce.ts).
+ * 7. **A prepare given up on leaves nothing behind.** Its tip ended as not
  *    sent, but the page's connection sends the call again once it is back,
  *    and the server then prepares a tip nobody signs, which would refuse
  *    the reader's next press for the same choice for minutes. When that
@@ -66,6 +74,7 @@ import {
   type Outbox,
   type OutboxEntry,
 } from './outbox'
+import { NOT_THIS_LOAD } from './sentOnce'
 import { NOT_SENT, type BalanceTipDeps } from './tip'
 import type { JobStatus } from './tip-machine'
 
@@ -101,6 +110,9 @@ export type SendQueueDeps = {
    * False leaves the entry in the outbox for its own reader's next resume.
    */
   mayStart?(): boolean
+  /** Whether this load of this page may still send the entry
+   * (`pressedOn`, lib/payments/outbox.ts), read at each step. */
+  mine?(entry: OutboxEntry): boolean
   /** Throwing attempts per tip before this page stops running it. */
   maxErrors?: number
   /** Tests: how long a call may go unanswered (default NO_ANSWER_MS). */
@@ -154,7 +166,7 @@ export function createSendQueue(
   let disposed = false
   const queued = new Set<string>()
   const errors = new Map<string, number>()
-  /** Rule 6: the drop of each prepare given up on, by its request id. */
+  /** Rule 7: the drop of each prepare given up on, by its request id. */
   const drops = new Map<string, Promise<unknown>>()
 
   /** The context, if the session still names this queue's reader. */
@@ -191,6 +203,12 @@ export function createSendQueue(
     <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
     (...args: A): Promise<R> =>
       bound() ? call(...args) : Promise.reject(NOT_THIS_READER)
+  /** Thrown when the tip is not this page load's to send any more (rule 6):
+   * the call is not made. Its code is no confirmed refusal, so a tip whose
+   * voucher may have left stays not known. */
+  const notThisLoad = Object.assign(new Error('not this page load'), {
+    data: NOT_THIS_LOAD,
+  })
   /** Thrown, shaped as a refusal, when a call went unanswered for
    * NO_ANSWER_MS: the flow stops at once and sends nothing new. */
   const NO_ANSWER = Object.assign(new Error('no answer'), {
@@ -201,6 +219,12 @@ export function createSendQueue(
   })
   const find = (requestId: string) =>
     deps.outbox.list(binding.userId).find((e) => e.requestId === requestId)
+  const mine = (entry: OutboxEntry) => deps.mine?.(entry) ?? true
+  /** Rule 6: the entry is there, and it is still this load that sends it. */
+  const ours = (requestId: string) => {
+    const entry = find(requestId)
+    return !!entry && mine(entry)
+  }
 
   const lock =
     deps.lock ??
@@ -230,7 +254,7 @@ export function createSendQueue(
     if (held.reason !== 'unsupported') return
     // No lock across tabs in this browser: nothing is sent from here.
     const fresh = find(entry.requestId)
-    if (!fresh || !bound()) return
+    if (!fresh || !mine(fresh) || !bound()) return
     if (fresh.submit) deps.report(fresh.requestId, { status: 'checking' })
     else if (deps.outbox.remove(fresh.requestId))
       deps.report(fresh.requestId, { status: 'failed', code: NOT_SENT })
@@ -241,7 +265,8 @@ export function createSendQueue(
     if (!c || c.keyId === null) return
     // Read again under the lock: another tab may have ended or renamed it.
     const fresh = find(entry.requestId)
-    if (!fresh || Date.now() - fresh.createdAt > OUTBOX_TTL_MS) return
+    if (!fresh || !mine(fresh)) return
+    if (Date.now() - fresh.createdAt > OUTBOX_TTL_MS) return
     let current = fresh.requestId
     // Whether a signed submit of this tip may have left the device: one
     // saved by an earlier page, or one this job saved (a submit is sent only
@@ -250,7 +275,14 @@ export function createSendQueue(
     // Whether a voucher of this tip may have left the device: one an
     // earlier page saved, or a submit call that got past the guard here.
     let left = !!fresh.submit
-    const submitTip = guard(deps.convex.submitTip)
+    // A prepare and a submit are made only while the tip is this load's.
+    const guardOurs = <A extends unknown[], R>(
+      call: (...args: A) => Promise<R>
+    ) =>
+      guard((...args: A) =>
+        ours(current) ? call(...args) : Promise.reject<R>(notThisLoad)
+      )
+    const submitTip = guardOurs(deps.convex.submitTip)
     // A call with no answer after NO_ANSWER_MS is given up: the tip is not
     // known (`onLimit`), and every later call of this run is refused at
     // once, so the queue is free at the first limit. A late answer is not
@@ -294,11 +326,11 @@ export function createSendQueue(
       deps.report(fresh.requestId, job)
       if (current !== fresh.requestId) deps.report(current, job)
     }
-    const prepareTip = guard(deps.convex.prepareTip)
+    const prepareTip = guardOurs(deps.convex.prepareTip)
     const releasePrepare =
       deps.convex.releasePrepare && guard(deps.convex.releasePrepare)
     /** Asks for a prepare. One refused for a prepare this queue gave up on
-     * asks once more when that one is dropped (rule 6), unless it was given
+     * asks once more when that one is dropped (rule 7), unless it was given
      * up on itself by then. */
     const prepare: typeof prepareTip = (args) =>
       prepareTip(args).catch(async (error) => {
@@ -317,6 +349,16 @@ export function createSendQueue(
       // A tip that stays keeps its prepare too: its resume continues it.
       if (removed) dropLate()
       report(removed ? { status: 'failed', code } : { status: 'sending' })
+    }
+    /** Rule 6: the entry is there, and another page load has it now. */
+    const givenUp = () => {
+      try {
+        const still = find(current)
+        return !!still && !mine(still)
+      } catch {
+        // Storage cannot be read now: nothing says so.
+        return false
+      }
     }
     let outcome: TabTipOutcome
     try {
@@ -343,7 +385,7 @@ export function createSendQueue(
         releasePrepare:
           releasePrepare && ((args) => timed(() => releasePrepare(args))),
         submitTip: (args) => {
-          if (bound()) left = true
+          if (bound() && ours(current)) left = true
           // Its voucher may be accepted: not known, said at once.
           return timed(
             () => submitTip(args),
@@ -354,14 +396,17 @@ export function createSendQueue(
         },
         newRequestId: deps.newRequestId,
         saveSubmit: (requestId, submit) => {
-          const kept = deps.outbox.update(requestId, { submit })
+          const kept =
+            ours(requestId) && deps.outbox.update(requestId, { submit })
           if (kept) saved = true
           return kept
         },
         // Saved before the press's first signature: every later signature
         // for this press, on any resume, is bounded by it.
-        noteSignBase: (base) => deps.outbox.update(current, { signBase: base }),
+        noteSignBase: (base) =>
+          ours(current) && deps.outbox.update(current, { signBase: base }),
         renameRequest: (from, to) => {
+          if (!ours(from)) throw notThisLoad
           // The old voucher belongs to the old request: never resent
           // under the new one.
           const before = [...new Set([...past, from])].filter(
@@ -395,6 +440,10 @@ export function createSendQueue(
       errors.set(fresh.requestId, n)
       if (current !== fresh.requestId) errors.set(current, n)
       if (!sameReader()) return
+      if (givenUp()) {
+        report({ status: 'checking' })
+        return
+      }
       if (saved) {
         // It may have reached the server: leave it for resume, and for the
         // server's answer for its request id (lib/payments/reconcile.ts).
@@ -414,6 +463,11 @@ export function createSendQueue(
     if (!sameReader()) return
     if (outcome.kind === 'accepted') {
       report({ status: 'sent' })
+      return
+    }
+    // The page that asks the server about it says how it ended.
+    if (givenUp()) {
+      report({ status: 'checking' })
       return
     }
     // The signed voucher went and no answer came: not known until the
@@ -451,7 +505,7 @@ export function createSendQueue(
     binding,
     enqueue(entry) {
       if (disposed || entry.userId !== binding.userId) return false
-      if (queued.has(entry.requestId)) return false
+      if (!mine(entry) || queued.has(entry.requestId)) return false
       if ((errors.get(entry.requestId) ?? 0) >= maxErrors) return false
       queued.add(entry.requestId)
       tail = tail

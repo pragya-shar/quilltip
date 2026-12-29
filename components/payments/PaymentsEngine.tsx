@@ -39,9 +39,15 @@ import {
   NO_ANSWER_MS,
   OUTBOX_TTL_MS,
   createOutbox,
+  entryFor,
+  pressedOn,
   waitsForReader,
   type OutboxEntry,
 } from '@/lib/payments/outbox'
+import { pageLoad } from '@/lib/payments/pageLoad'
+import { createLeftovers, type Leftovers } from '@/lib/payments/leftovers'
+import { sentOnce } from '@/lib/payments/sentOnce'
+import { earlierEnds, earlierOutcome } from '@/lib/payments/earlierEnds'
 import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import { paymentsStore } from '@/lib/payments/store'
 import {
@@ -58,7 +64,7 @@ import {
   freshForMs,
 } from '@/lib/payments/firstTipRequest'
 import { leftChoiceOf, leftTips } from '@/lib/payments/leftTips'
-import type { FirstTipRequest } from '@/lib/payments/types'
+import type { ActivityView, FirstTipRequest } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
 import {
   buildTokenContractId,
@@ -69,6 +75,7 @@ import {
   readPriceMemory,
 } from '@/lib/payments/signBounds'
 import {
+  EXPIRED_CONFIRMED,
   PREPARE_KEY,
   SERVER_WINDOW_MS,
   conclude,
@@ -98,6 +105,7 @@ import type {
 } from '@/lib/payments/types'
 import { estimateLedgerTime } from '@/lib/payments/format'
 import type { DeviceReading, Signer } from '@/lib/payments/live/signer'
+import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
 import {
   createSendQueue,
   type QueueBinding,
@@ -129,7 +137,7 @@ const READER_PAGE = 20
 export const ACTIVITY_WAIT_MS = 60_000
 
 const NO_JOBS: Record<string, JobStatus> = {}
-/** How often an unanswered tip is resubmitted while the page is open. */
+/** How often an unanswered tip of this page load is run again. */
 const RESUME_EVERY_MS = 10_000
 /** A device being checked is read again after this long. */
 const READ_AGAIN_MS = 5_000
@@ -377,22 +385,28 @@ export function PaymentsEngine() {
     if (paymentsStore.get().session === pair && owner !== pair)
       paymentsActions.claim(pair)
   }, [signedIn, pair, owner, named])
+  // This load of the page: a new one when it comes back from where the
+  // browser kept it. Only the tips pressed on it are sent from here
+  // (lib/payments/pageLoad.ts).
+  const mark = useSyncExternalStore(
+    pageLoad.subscribe,
+    pageLoad.mark,
+    pageLoad.mark
+  )
   const entries = useMemo(
     () =>
       userId && pair
-        ? outbox
-            .list(userId)
-            .map((entry) =>
-              waitsForReader(entry, pair)
-                ? { ...entry, waiting: true as const }
-                : entry
-            )
+        ? outbox.list(userId).map((entry) => entryFor(entry, pair, mark))
         : [],
-    [outbox, userId, pair, outboxVersion, shown] // eslint-disable-line react-hooks/exhaustive-deps
+    [outbox, userId, pair, mark, outboxVersion, shown] // eslint-disable-line react-hooks/exhaustive-deps
+  )
+  const ownEntries = useMemo(
+    () => entries.filter((entry) => !entry.leftover),
+    [entries]
   )
   // The session lists only the newest accepted ids; ask about this device's
   // own unanswered tips by id, wherever they are in the reader's history.
-  const ownIds = entries.map((e) => e.requestId)
+  const ownIds = entries.flatMap(idsOf).slice(0, ASK_GROUP)
   const acceptedOwn = useSteadyQuery(
     api.balance.acceptedRequests,
     isAuthenticated && ownIds.length > 0 ? { requestIds: ownIds } : 'skip',
@@ -590,6 +604,8 @@ export function PaymentsEngine() {
     keyId: reading?.state === 'ready' ? reading.keyId : null,
   }
   kept.live.mutations = { prepareTip, releasePrepare, submitTip }
+  const releaseMutation = useRef(releasePrepare)
+  releaseMutation.current = releasePrepare
 
   const queue = useMemo<SendQueue | null>(() => {
     if (!binding) return null
@@ -608,6 +624,7 @@ export function PaymentsEngine() {
       // Read when each job starts: the token is read again, so a send
       // queued behind one in flight never starts under another pair.
       mayStart: () => paymentsActions.bound(pair),
+      mine: (entry) => pressedOn(entry, pageLoad.mark()),
       outbox,
       convex: {
         // A first tip's own prepare, made by its gift ask, once; every
@@ -615,8 +632,8 @@ export function PaymentsEngine() {
         prepareTip: (args) => {
           const made = kept.firstPrepared.take(args)
           if (made) return Promise.resolve(made)
-          return kept.live
-            .mutations!.prepareTip({
+          return sentOnce('tabs:prepareTip', args.requestId, () =>
+            kept.live.mutations!.prepareTip({
               ...args,
               expectedReader: {
                 userId: binding.userId as Id<'users'>,
@@ -624,7 +641,7 @@ export function PaymentsEngine() {
               },
               articleId: args.articleId as Id<'articles'>,
             })
-            .then((p) => ({ ...p, prepareId: p.prepareId as string }))
+          ).then((p) => ({ ...p, prepareId: p.prepareId as string }))
         },
         releasePrepare: (args) =>
           kept.live.mutations!.releasePrepare({
@@ -632,12 +649,12 @@ export function PaymentsEngine() {
             prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
           }),
         submitTip: (args) =>
-          kept.live
-            .mutations!.submitTip({
+          sentOnce('tabs:submitTip', args.prepareId, () =>
+            kept.live.mutations!.submitTip({
               ...args,
               prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
             })
-            .then((a) => ({ ...a, receiptId: a.receiptId as string })),
+          ).then((a) => ({ ...a, receiptId: a.receiptId as string })),
       },
       newRequestId: () => crypto.randomUUID(),
       report,
@@ -671,7 +688,7 @@ export function PaymentsEngine() {
     [bindingKey, setJobState]
   )
 
-  // Reconcile with the server, by each tip's own request id
+  // Reconcile this load's tips with the server, by each tip's own request id
   // (lib/payments/reconcile.ts): a signed tip, one past its window, or one
   // the server lists as accepted ends only on the server's answer, as sent
   // (when the receipt is this tip), found (another receipt) or a confirmed
@@ -680,8 +697,8 @@ export function PaymentsEngine() {
   const checkIds = useMemo(() => {
     if (!session || session.status === 'none') return []
     const listed = new Set(session.recentRequestIds)
-    return idsToCheck(entries, listed, Date.now())
-  }, [recent, entries, now]) // eslint-disable-line react-hooks/exhaustive-deps
+    return idsToCheck(ownEntries, listed, Date.now())
+  }, [recent, ownEntries, now]) // eslint-disable-line react-hooks/exhaustive-deps
   // The asked ids the session lists as accepted now: a new one asks at once.
   const listedAsked = checkIds.filter((id) =>
     session?.recentRequestIds.includes(id)
@@ -744,7 +761,9 @@ export function PaymentsEngine() {
       window.clearTimeout(timer)
       // The tips asked about, as they were when asked: one another tab
       // removes meanwhile is still ended here by its answer.
-      const asked = outbox.list(forUser)
+      const asked = outbox
+        .list(forUser)
+        .filter((entry) => pressedOn(entry, pageLoad.mark()))
       // Every 10 s at first, at most every 30 s inside a tip's window, and
       // once right after it ends; then up to every 5 minutes.
       wait = nextAskIn(asked, Date.now(), wait)
@@ -794,20 +813,132 @@ export function PaymentsEngine() {
     }
   }, [checkKey, userId, pair]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Resume this reader's unanswered tips while the page is open.
+  // The tips of other page loads: asked about, and closed where they are
+  // still open. Never sent from here (lib/payments/leftovers.ts).
+  const sessionRef = useRef(session)
+  sessionRef.current = session
+  const setJobRef = useRef(setJob)
+  setJobRef.current = setJob
+  /** A tip of an earlier load ended. A control on this page that was pressed
+   * for it (the page came back) says so itself; else it is told once. */
+  const endEarlier = useCallback(
+    (entry: OutboxEntry, ids: string[], job: JobStatus) => {
+      const outcome = earlierOutcome(job)
+      if (!pair || !outcome) return
+      const pressedHere = Object.values(phases.current).some(
+        (phase) =>
+          awaitsJob(phase) &&
+          ids.includes(phase.requestId) &&
+          !('earlier' in phase && phase.earlier)
+      )
+      if (pressedHere) return earlierEnds.note(ids)
+      earlierEnds.add(
+        { pair, ids, entry, outcome },
+        paymentsStore.get().watches.reader > 0
+      )
+    },
+    [pair]
+  )
+  const leftovers = useRef<Leftovers | null>(null)
+  useEffect(() => {
+    if (!userId || !pair) return
+    const made = createLeftovers({
+      list: () =>
+        outbox
+          .list(userId)
+          .filter((entry) => !pressedOn(entry, pageLoad.mark())),
+      outbox,
+      counted: (entry) =>
+        idsOf(entry).some((id) =>
+          sessionRef.current?.recentRequestIds.includes(id)
+        ),
+      moreIds: (entry) => readTipIds(userId, entry.requestId)?.ids ?? [],
+      ask: askInGroups,
+      close: async ({ requestId, prepareId }) => {
+        let limit = 0
+        try {
+          return await Promise.race([
+            releaseMutation.current({
+              requestId,
+              ...(prepareId
+                ? { prepareId: prepareId as Id<'tips'> | Id<'highlightTips'> }
+                : {}),
+            }),
+            new Promise<null>((resolve) => {
+              limit = window.setTimeout(() => resolve(null), NO_ANSWER_MS)
+            }),
+          ])
+        } catch (error) {
+          // A refusal is an answer: it was not closed. Anything else is none.
+          return convexErrorCode(error) ? false : null
+        } finally {
+          window.clearTimeout(limit)
+        }
+      },
+      mayAsk: () => !pageLoad.away() && paymentsActions.bound(pair),
+      report: (ids, job, entry) => {
+        if (job.status === 'checking') {
+          earlierEnds.note(ids)
+          // Never over an end this page has said already.
+          for (const id of ids)
+            if (!ENDED.has(kept.jobs.jobs[id]?.status ?? ''))
+              setJobRef.current(id, job)
+          return
+        }
+        endEarlier(entry, ids, job)
+        for (const id of ids) setJobRef.current(id, job)
+      },
+      neverLeft: (entry) =>
+        leftTips.leave(pair, {
+          requestId: entry.requestId,
+          articleId: entry.articleId,
+          amountCents: entry.amountCents,
+          highlight: entry.passage,
+          madeAt: { wall: entry.createdAt, steady: null },
+        }),
+    })
+    leftovers.current = made
+    return () => {
+      made.stop()
+      if (leftovers.current === made) leftovers.current = null
+    }
+  }, [userId, pair, mark, outbox, askInGroups, endEarlier])
+  const leftoverKey = entries
+    .filter((entry) => entry.leftover)
+    .map((entry) => entry.requestId)
+    .join(',')
+  // At once for a new one, and when the session lists another accepted tip.
+  useEffect(() => {
+    if (leftoverKey) leftovers.current?.check()
+  }, [leftoverKey, recent, userId, pair, mark])
+  // A page shown again asks at once, even while a question is out.
+  useEffect(() => {
+    if (shown) leftovers.current?.check(true)
+  }, [shown])
+  // The lock of this load stands for a tip with no end: gone with the last.
+  useEffect(() => {
+    if (!userId) return
+    const now = pageLoad.mark()
+    if (!outbox.list(userId).some((entry) => pressedOn(entry, now)))
+      pageLoad.letGo()
+  }, [userId, entries, outbox])
+  // Nothing of another reader or session is told here.
+  useEffect(() => earlierEnds.keepOnly(pair), [pair])
+
+  // Run this load's unanswered tips again while the page is open.
   useEffect(() => {
     if (device !== 'ready' || !queue) return
     const resume = () => {
       // An early exit only: each job checks the binding again when it
       // starts (the queue's mayStart), which is the guard.
       if (!paymentsActions.bound(pair)) return
-      for (const entry of unansweredEntries(entries, session))
+      for (const entry of unansweredEntries(ownEntries, session))
         if (!entry.waiting) queue.enqueue(entry)
     }
     resume()
     const id = window.setInterval(resume, RESUME_EVERY_MS)
     return () => window.clearInterval(id)
-  }, [device, entries, recent, queue, pair]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [device, ownEntries, recent, queue, pair]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // An account switch away: the last pair's unsigned tips are kept, but
   // never sent by themselves again. They wait for their reader, who sees
@@ -819,7 +950,7 @@ export function PaymentsEngine() {
     if (!last || last === pair) return
     const lastUser = last.split('|')[0]!
     for (const entry of outbox.list(lastUser))
-      if (!entry.submit && !entry.waiting)
+      if (!entry.submit && !entry.waiting && pressedOn(entry, pageLoad.mark()))
         outbox.update(entry.requestId, { waiting: true })
   }, [pair, outbox])
 
@@ -834,6 +965,8 @@ export function PaymentsEngine() {
       if (pressedUnder !== pair) continue
       const entry = outbox.list(userId).find((e) => e.requestId === requestId)
       if (!entry || !waitsForReader(entry, pair)) continue
+      if (!pressedOn(entry, pageLoad.mark())) continue
+      pageLoad.hold()
       const { waiting: _sent, ...rest } = entry
       const confirmed = { ...rest, pressedFor: pair }
       if (outbox.put(confirmed, true)) queue.enqueue(confirmed)
@@ -871,8 +1004,12 @@ export function PaymentsEngine() {
       // the checked price above.
       const price = session.prices[0]?.usd ?? 0
       const { shareCode, payTo, ...shown } = meta
+      // Before the entry is there to read: another tab that reads it finds
+      // the lock of this load taken.
+      pageLoad.hold()
       const entry: OutboxEntry = {
         requestId,
+        load: pageLoad.mark(),
         userId: binding.userId,
         pressedFor: pair,
         articleId: target.articleId,
@@ -1072,25 +1209,45 @@ export function PaymentsEngine() {
     ]
   )
   const publicAmounts = useMemo(() => publicChoices(publicTerms), [publicTerms])
+  // Balance is on screen: tips of earlier loads that were not sent are told
+  // there, until the reader leaves it.
+  const balanceOpen = useStoreValue((s) => s.watches.reader > 0)
+  useEffect(() => {
+    if (!balanceOpen) return
+    earlierEnds.takeForBalance()
+    return earlierEnds.leftBalance
+  }, [balanceOpen])
+  const toldEnds = useSyncExternalStore(
+    earlierEnds.subscribe,
+    earlierEnds.version,
+    earlierEnds.version
+  )
   const readerActivity = useMemo(
-    () => ({
-      status:
-        !hasBalance && session !== undefined
-          ? ('ready' as const)
-          : reader.status === 'LoadingFirstPage' || session === undefined
-            ? ('loading' as const)
-            : ('ready' as const),
-      items: readerItemsOf({
+    (): ActivityView => {
+      const input = {
         entries: reader.results as ActivityEntry[],
         outbox: entries,
         session,
         now,
-      }),
-      canLoadMore: pageState(reader.status).canLoadMore,
-      loadingMore: pageState(reader.status).loadingMore,
-      loadMore: () => reader.loadMore(READER_PAGE),
-    }),
-    [reader, entries, session, now, hasBalance]
+      }
+      const view = {
+        status:
+          !hasBalance && session !== undefined
+            ? ('ready' as const)
+            : reader.status === 'LoadingFirstPage' || session === undefined
+              ? ('loading' as const)
+              : ('ready' as const),
+        items: readerItemsOf(input),
+        canLoadMore: pageState(reader.status).canLoadMore,
+        loadingMore: pageState(reader.status).loadingMore,
+        loadMore: () => reader.loadMore(READER_PAGE),
+      }
+      const notSent = earlierEnds.inBalance(pair).map(({ entry }) => entry)
+      if (notSent.length === 0) return view
+      const items = readerItemsOf({ ...input, notSent })
+      return { ...view, withNotSent: { ...view, items } }
+    },
+    [reader, entries, session, now, hasBalance, pair, toldEnds] // eslint-disable-line react-hooks/exhaustive-deps
   )
 
   // Publish the reader's views, only while the binding holds, and again
@@ -1231,8 +1388,11 @@ export function PaymentsEngine() {
   const orphanListed = orphanIds.filter((id) =>
     session?.recentRequestIds.includes(id)
   )
+  // One of them another tab of this browser showed never to have left: the
+  // next press of it goes under its id (lib/payments/leftTips.ts).
+  const orphanLeft = orphanIds.filter((id) => leftTips.has(pair, id))
   const orphanKey = orphanIds.length
-    ? `${orphanIds.join(',')}|${orphanListed.join(',')}`
+    ? `${orphanIds.join(',')}|${orphanListed.join(',')}|${orphanLeft.join(',')}`
     : ''
   const orphansRef = useRef(orphans)
   orphansRef.current = orphans
@@ -1289,6 +1449,7 @@ export function PaymentsEngine() {
         return [
           {
             pressed,
+            earlier: phase.phase === 'checking' && phase.earlier === true,
             entry,
             ids: [
               ...new Set([pressed, ...(record?.ids ?? []), ...idsOf(entry)]),
@@ -1307,6 +1468,13 @@ export function PaymentsEngine() {
         wait
       )
       timer = window.setTimeout(ask, wait)
+      const end = (t: (typeof tips)[number], job: JobStatus) => {
+        if (t.earlier) endEarlier(t.entry, t.ids, job)
+        for (const id of t.ids) setJob(id, job)
+      }
+      for (const t of tips)
+        if (t.ids.some((id) => leftTips.has(pair, id)))
+          end(t, { status: 'failed', code: EXPIRED_CONFIRMED })
       if (tips.length === 0) return
       const keys = [
         ...new Set(tips.flatMap((t) => [...t.ids, ...keysOf(t.entry)])),
@@ -1319,7 +1487,7 @@ export function PaymentsEngine() {
           const at = Date.now()
           const ended = conclude(t.entry, answers, at, t.ids, t.complete)
           if (ended) {
-            for (const id of t.ids) setJob(id, ended.job)
+            end(t, ended.job)
             continue
           }
           // The reader's own activity, from the server: a receipt under one
@@ -1329,7 +1497,7 @@ export function PaymentsEngine() {
             (e) => e.requestId && t.ids.includes(e.requestId)
           )
           if (own) {
-            for (const id of t.ids) setJob(id, { status: 'sent' })
+            end(t, { status: 'sent' })
             continue
           }
           // Not every id is known here, and no id the tip may have had can
@@ -1404,6 +1572,7 @@ export function PaymentsEngine() {
           phase: 'checking',
           requestId: entry.requestId,
           amount: tipAmount(entry.amountCents),
+          ...(entry.leftover ? { earlier: true as const } : {}),
         }
         phases.current[id] = phase
         next[id] = { phase, chosen: t?.chosen ?? null }

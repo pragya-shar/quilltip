@@ -11,6 +11,8 @@
  * record lists. Without a live record a tab cannot know every id, so it
  * never decides a refusal (lib/payments/reconcile.ts, `conclude`).
  */
+import { earlierEnds } from './earlierEnds'
+
 const RECORD = 'quilltip-tip-ids:'
 const ALIAS = 'quilltip-tip-alias:'
 /** Records an earlier build wrote (ids with an end): never read, removed by
@@ -150,6 +152,7 @@ export function sweepTipIds(
 
 /** Removes every record (a sign-out): nothing of the last reader stays. */
 export function forgetTipIds(store: Store | null = defaultStore()): void {
+  earlierEnds.keepOnly(null)
   if (!store || typeof store.key !== 'function') return
   try {
     for (const k of ourKeys(store)) store.removeItem(k)

@@ -222,7 +222,7 @@ describe('a remount whose session answer is not cached', () => {
       await new Promise((r) => setTimeout(r, 500))
     })
     const entries = JSON.parse(
-      window.localStorage.getItem('quilltip-balance-outbox') ?? '[]'
+      window.localStorage.getItem('quilltip-balance-tips') ?? '[]'
     ) as OutboxEntry[]
     expect(after).toBe('sending')
     // One press, one tip in the outbox.
