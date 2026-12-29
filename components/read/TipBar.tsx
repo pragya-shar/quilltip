@@ -39,7 +39,7 @@ import type { LineKeep } from './LineActs'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
 import { tipStops } from './tipStops'
-import { READ_FINE_ID, READ_WHO_ID } from './readIds'
+import { READ_CHOSEN_ID, READ_FINE_ID, READ_WHO_ID } from './readIds'
 import type { SelectionActivation } from '@/hooks/read/usePassageSelection'
 import type { ChosenLine } from './LineEngine'
 import type { BandHold } from './bandHold'
@@ -1099,7 +1099,11 @@ export function TipBar({
   const signInLink = (
     <a
       className="qt-tip__button qt-read__signin"
-      aria-describedby={cold ? `${READ_WHO_ID} ${READ_FINE_ID}` : undefined}
+      aria-describedby={
+        cold
+          ? `${READ_WHO_ID} ${READ_FINE_ID}${passage ? ` ${READ_CHOSEN_ID}` : ''}`
+          : undefined
+      }
       href={signInAddress(returnTo)}
       data-target={target === 'passage' ? target : undefined}
       onClick={(event) => {
@@ -2096,6 +2100,13 @@ export function TipBar({
         </div>
       ) : null}
       {dockNote ? <p className="qt-read__dock-note">{dockNote}</p> : null}
+      {/* Which line it is, for who hears the button and sees no mark. After
+          the terms: a long line does not push them out of hearing. */}
+      {cold && passage ? (
+        <p id={READ_CHOSEN_ID} hidden>
+          {passage.text}
+        </p>
+      ) : null}
       <p className="qt-visually-hidden qt-read__said" role="status">
         {said}
       </p>

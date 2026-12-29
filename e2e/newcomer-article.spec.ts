@@ -391,8 +391,10 @@ test('a signed-out press on a line asks for the passkey inside the tap, and ends
   page,
 }, info) => {
   await cold(page, runOf(info))
-  // What the press agrees to is read before it.
-  await expect(tip(page)).toHaveAccessibleDescription(`${LINE} ${FINE}`)
+  // What the press agrees to is read before it, and which line it is for.
+  await expect(tip(page)).toHaveAccessibleDescription(
+    `${LINE} ${FINE} ${PESOS}`
+  )
   const height = (await bar(page).boundingBox())!.height
   await tip(page).tap()
   // The system's sheet, with none of ours over the text.

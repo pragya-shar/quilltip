@@ -11,3 +11,5 @@ export const READ_PASSAGE_TIPS_ID = 'read-passage-tips'
 export const READ_WHO_ID = 'read-who'
 /** The sentence a signed-out tip is described by, and agrees to. */
 export const READ_FINE_ID = 'read-fine'
+/** The chosen line's own words, heard with that button and not drawn. */
+export const READ_CHOSEN_ID = 'read-chosen'
