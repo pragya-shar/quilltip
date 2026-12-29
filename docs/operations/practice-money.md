@@ -519,8 +519,10 @@ the tip waits, and ends after its 7 days if the limit still does not fit.
 - a day: at most half of the day's practice money and half of its fees, and at
   least one gift. While tips wait, what they can still use of that half is kept
   for them, and every other grant has the rest;
-- the queue: at most two such days, and at most half of what the treasury can
-  pay above its floor, counted again at every save;
+- the queue: at most two such days, at most half of the gifts the treasury can
+  pay above its floor, and at most half of the new accounts the sponsor can pay
+  above its own, each as its last readiness check read it. With one of the two
+  not read, nothing new is saved. A tip that waits already stays;
 - a connection: a quarter of the queue a day, counted at the save. The tip
   itself keeps nothing of the connection;
 - a reader: one waiting tip, and 5 saves a day.

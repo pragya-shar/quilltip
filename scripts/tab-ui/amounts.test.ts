@@ -3,6 +3,7 @@ import {
   addUnits,
   checkDeposit,
   depositRange,
+  exactBalance,
   isPositive,
   maxDeposit,
   parseXlm,
@@ -28,6 +29,16 @@ describe('parseXlm', () => {
     expect(stroopsToInput('105000000')).toBe('10.5')
     expect(stroopsToInput('1')).toBe('0.0000001')
     expect(stroopsToInput('100000000')).toBe('10')
+  })
+})
+
+describe('exactBalance', () => {
+  it('shows every stroop the network gives, and never more', () => {
+    expect(exactBalance('9999.9999900')).toBe('9999.99999')
+    expect(exactBalance('1.9999999')).toBe('1.9999999')
+    expect(exactBalance('0.0000001')).toBe('0.0000001')
+    expect(exactBalance('10000.0000000')).toBe('10000')
+    expect(exactBalance('0.0000000')).toBe('0')
   })
 })
 

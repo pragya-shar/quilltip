@@ -224,10 +224,16 @@ describe('settlement display waits for the receipt interval', () => {
     expect(
       (await reader.query(api.tips.listMySentTips, { paginationOpts })).page[0]
     ).toMatchObject({ status: 'SETTLED', stellarTxId: null })
-    expect(
-      (await writer.query(api.tips.listMyReceivedTips, { paginationOpts }))
-        .page[0]
-    ).toMatchObject({ status: 'SETTLED', stellarTxId: null })
+    const received = [
+      ...(await writer.query(api.tips.listMyReceivedTips, { paginationOpts }))
+        .page,
+      ...(await writer.query(api.tips.getUserReceivedTips, {})),
+    ]
+    expect(received).toHaveLength(2)
+    for (const row of received) {
+      expect(row.status).toBe('SETTLED')
+      expect(row).not.toHaveProperty('stellarTxId')
+    }
     expect((await t.run((ctx) => ctx.db.get(id)))?.stellarTxId).toBe(secondHash)
   })
 
