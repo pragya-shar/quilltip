@@ -1201,6 +1201,8 @@ test.describe('the account and the session', () => {
     await expect(said).toContainText(
       'Nothing was published. This draft stays on this device, kept for the account you pressed Publish with. Sign in with that account to see it again.'
     )
+    // Another press is refused the same way, so none is asked for.
+    await expect(page.getByText('Press Publish to try again.')).toHaveCount(0)
     await expect(status(page)).toHaveText('On this device')
     await expect(page.getByRole('dialog')).toHaveCount(0)
     const overflow = await horizontalOverflow(page)

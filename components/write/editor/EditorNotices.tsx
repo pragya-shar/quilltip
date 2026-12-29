@@ -91,7 +91,8 @@ export function EditorNotices({
           again.
         </Notice>
       ) : null}
-      {notPublished && status.kind !== 'locked' ? (
+      {/* Another press meets the same refusal: only the notice above then. */}
+      {notPublished && !refusedForAnother && status.kind !== 'locked' ? (
         <Notice tone="failure" live title="Not published">
           Press Publish to try again.
         </Notice>
