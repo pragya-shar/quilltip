@@ -30,9 +30,12 @@ export const FRESH_MS = 400
  * `isPointerClick`), and so does every pointer's press after `FRESH_MS`. The
  * sheet's longer holds stay as they are; the later end counts.
  *
- * The frame: the hold starts as the content is put in the page, and starts
- * again in the first frame after that, which a slow phone draws later. With
- * no frame (a hidden tab) the first start stands until one comes.
+ * The frame: the hold starts as the content is put in the page, and its
+ * `FRESH_MS` run from the first frame after that. A busy page draws that
+ * frame late, and hands over first the presses made on the old picture: until
+ * the frame no pointer's press counts, however long it takes. A hidden tab
+ * draws none and takes no press; its frame comes as it is shown. Where the
+ * page has no frames, the `FRESH_MS` run from the content.
  *
  * The press: its time is the finger going down, not coming up, and wherever
  * on the page it went down. A finger that went down in the hold and came up
@@ -74,13 +77,25 @@ export function useFreshAction<T extends HTMLElement>(
     if (shown === null) return
     // A key counts from the content, a pointer from the frame that draws it.
     const from = performance.now()
-    const start = () => {
-      hold.current = { from, until: performance.now() + FRESH_MS }
+    const start = (until: number) => {
+      hold.current = { from, until }
     }
-    start()
-    if (typeof requestAnimationFrame !== 'function') return
-    const frame = requestAnimationFrame(start)
-    return () => cancelAnimationFrame(frame)
+    if (typeof requestAnimationFrame !== 'function') {
+      start(from + FRESH_MS)
+      return
+    }
+    // Until that frame no pointer's press counts: a busy page hands over a
+    // press made on the old picture before it draws the new one.
+    start(Infinity)
+    const frame = requestAnimationFrame(() =>
+      start(performance.now() + FRESH_MS)
+    )
+    return () => {
+      cancelAnimationFrame(frame)
+      // A frame that will not come now: what the button asks next starts its
+      // own hold, and a button with nothing to ask is not held for ever.
+      if (hold.current.until === Infinity) start(from + FRESH_MS)
+    }
   }, [shown])
 
   return ref

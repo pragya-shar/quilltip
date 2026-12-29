@@ -328,8 +328,42 @@ describe('a money button that comes by itself', () => {
     expect(sent).toBe(1)
   })
 
-  it('counts from the content while no frame comes', async () => {
+  // A busy page: the review is in the page and not yet drawn, and the reader
+  // presses what the old picture shows.
+  it('holds every pointer’s press until the first frame, however late that comes', async () => {
     const put = await review(50_000, 3_000, null)
+    press(put + SETTLE_MS)
+    press(put + 470, { down: put + 410 })
+    expect(sent).toBe(0)
+    frame(put + 500)
+    press(put + 500 + SETTLE_MS - 1)
+    expect(sent).toBe(0)
+    press(put + 500 + SETTLE_MS)
+    expect(sent).toBe(1)
+  })
+
+  it.each(['key', 'assistive'] as const)(
+    'lets a click of the kind "%s" through before the first frame',
+    async (by) => {
+      const put = await review(52_000, 3_000, null)
+      press(put + 10, { by })
+      expect(sent).toBe(1)
+    }
+  )
+
+  it('counts from the content where the page has no frames', async () => {
+    vi.stubGlobal('requestAnimationFrame', undefined)
+    const put = await review(54_000, 3_000, null)
+    press(put + SETTLE_MS - 1)
+    expect(sent).toBe(0)
+    press(put + SETTLE_MS)
+    expect(sent).toBe(1)
+  })
+
+  it('holds a button that lost what it asks before its frame from the content, not for ever', async () => {
+    const put = await review(56_000, 3_000, null)
+    await show({ step: 'review', shown: null }, put + 100)
+    expect(frames.size).toBe(0)
     press(put + SETTLE_MS - 1)
     expect(sent).toBe(0)
     press(put + SETTLE_MS)
