@@ -151,7 +151,8 @@ export async function clearSyncedRecords(
 /**
  * A draft the writer deleted for good leaves this device: its record, and
  * every place of the emergency slot that holds it, whatever the version,
- * by its id here or by its article's. A copy left would come back.
+ * by its id here or by its article's. A copy left would come back. Another
+ * account's draft under the same id here (added in another tab) stays.
  */
 export async function removeDeleted(
   store: DeviceStore,
@@ -159,21 +160,22 @@ export async function removeDeleted(
   draft: {
     localId: string | null
     serverId: string | null
+    /** The account it belonged to on the desk; null: written signed out. */
+    ownerId: string | null
     /** No account had it when the writer deleted it. */
     ownerless?: boolean
-    /** Whose it was all the same: that account had not answered yet. */
-    askedBy?: string | null
   }
 ): Promise<void> {
-  // Under its id here there may be another draft by now: another tab added
-  // it to an account.
-  const its = (record: DraftRecord) =>
+  const same = (record: DraftRecord) =>
     draft.serverId !== null && record.serverId !== null
       ? record.serverId === draft.serverId
-      : record.localId === draft.localId &&
-        (!draft.ownerless ||
-          record.ownerId === null ||
-          (record.askedToAdd === true && record.ownerId === draft.askedBy))
+      : record.localId === draft.localId
+  const its = (record: DraftRecord) =>
+    same(record) &&
+    (record.ownerId === null ||
+      (record.ownerId === draft.ownerId &&
+        // The account has it by now: that is no longer the draft deleted.
+        (!draft.ownerless || record.askedToAdd === true)))
   for (const record of (await store.list()).filter(its))
     await store.remove(record.localId, its)
   for (const held of emergencyCopies(storage).filter(its))
