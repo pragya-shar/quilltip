@@ -1417,7 +1417,8 @@ test.describe('a writer publishes with a passkey, with real sign-up', () => {
     expect(tipsLine, 'a tips line').toBeDefined()
     const order = [
       at(`/${handle}/`),
-      at('Copy link'),
+      at('Copy line link'),
+      at('Copy article link'),
       at(tipsLine!),
       at('Go to your article'),
     ]
