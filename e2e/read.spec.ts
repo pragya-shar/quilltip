@@ -2228,13 +2228,17 @@ test("the receipt's Share sends the tipped line's own address, once per press, a
 })
 
 /** The server's answer to a line whose place holds another sentence now. */
-async function lineChanged(page: Page, held?: Promise<void>) {
+async function lineChanged(
+  page: Page,
+  held?: Promise<void>,
+  code = 'LINE_CHANGED'
+) {
   await page.route('**/api/mutations?*', async (route) => {
     if (route.request().method() !== 'POST') return route.continue()
     await held
     await route.fulfill({
       status: 409,
-      json: { data: { code: 'LINE_CHANGED' } },
+      json: { data: { code } },
     })
   })
 }
@@ -2330,6 +2334,58 @@ test('an answer that comes late: the next share has none of the old words', asyn
     duringPress: true,
   })
 })
+
+for (const [code, said] of [
+  ['LINE_CHANGED', LINE_CHANGED_SAID],
+  ['NOT_FOUND', 'A link to this line cannot be made here.'],
+] as const)
+  test(`an answer that comes late, ${code}: the link to copy by hand has none of the old words, and the reader stays in the sheet`, async ({
+    page,
+  }) => {
+    await stubReceiptShare(page, { hold: true, rejectCopy: true })
+    let answer!: () => void
+    const held = new Promise<void>((resolve) => (answer = resolve))
+    await lineChanged(page, held, code)
+    await open(page)
+    await tapLine(page, 'rarely remembers')
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Share', exact: true })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Share this line' })
+    const copyLink = sheet.getByRole('button', { name: 'Copy link' })
+    await press(page, copyLink)
+    const field = sheet.getByLabel('Copy this link')
+    // Not known yet: the article's link with the line's words.
+    await expect
+      .poll(() => page.evaluate(() => 'dismissNativeShare' in window))
+      .toBe(true)
+    await endShare(page)
+    await expect(field).toHaveValue(/#top:~:text=/)
+    await expect(field).toBeFocused()
+    answer()
+    await expect(sheet.locator('.qt-share').getByRole('status')).toHaveText(
+      said
+    )
+    if (code === 'NOT_FOUND') {
+      await expect(field).toHaveCount(0)
+      await expect(copyLink).toBeFocused()
+      return
+    }
+    const url = new URL(ARTICLE_PATH, page.url()).href
+    await expect(field).toHaveValue(url)
+    await expect(field).toBeFocused()
+    // Copy takes the whole of it.
+    await expect
+      .poll(() =>
+        field.evaluate((input: HTMLInputElement) =>
+          input.value.slice(input.selectionStart!, input.selectionEnd!)
+        )
+      )
+      .toBe(url)
+  })
 
 // The words scroll under the buttons: a long line, or large text, never puts
 // them below the screen.

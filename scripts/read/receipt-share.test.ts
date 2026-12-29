@@ -10,10 +10,12 @@ let created: {
   reject: (error: Error) => void
 }[] = []
 const copied: string[] = []
+/** How the browser ends the next copies. */
+let copy: () => Promise<boolean>
 vi.mock('@/system/clipboard', () => ({
-  copyText: async (text: string) => {
+  copyText: (text: string) => {
     copied.push(text)
-    return true
+    return copy()
   },
 }))
 vi.mock('convex/react', () => ({
@@ -55,6 +57,7 @@ let host: HTMLDivElement
 let shared: ShareData[]
 /** The names of the errors the next shares end with. */
 let ends: string[]
+let articles = 0
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -62,6 +65,9 @@ beforeEach(() => {
   shared = []
   ends = []
   copied.length = 0
+  copy = async () => true
+  // A case has an article of its own.
+  receipt.article.id = `a${++articles}` as Props['article']['id']
   for (const { id } of toastStore.get()) dismissToast(id)
   native(true)
   history.replaceState(null, '', '/tomas/the-ledger')
@@ -253,4 +259,69 @@ describe('a receipt’s other shares keep their words', () => {
     expect(created).toHaveLength(0)
     expect(toasts()).toEqual([])
   })
+})
+
+describe('a receipt that copies, and an answer that comes after the wait', () => {
+  for (const [code, said, link] of [
+    ['LINE_CHANGED', SHARE_LINE_CHANGED, plain],
+    ['NOT_FOUND', SHARE_LINE_NO_LINK, () => null],
+  ] as const) {
+    let end: (worked: boolean) => void
+    const waitOver = async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500)
+      })
+      await settle()
+    }
+    /** A press whose address is the fallback with the words. */
+    const pressed = async () => {
+      native(false)
+      copy = () => new Promise((resolve) => (end = resolve))
+      open()
+      press()
+      await waitOver()
+      expect(copied).toEqual([withWords()])
+    }
+    const answer = async () => {
+      created[0]!.reject(refusal(code))
+      await settle()
+    }
+    const ended = async (worked: boolean) => {
+      end(worked)
+      await settle()
+    }
+
+    it(`${code}: a copy refused after it shows no old link`, async () => {
+      await pressed()
+      await answer()
+      await ended(false)
+      expect(toasts().sort()).toEqual(
+        [said, link()].filter((title) => title !== null).sort()
+      )
+    })
+
+    it(`${code}: a copy that works after it is not confirmed`, async () => {
+      await pressed()
+      await answer()
+      await ended(true)
+      expect(toasts()).toEqual([said])
+    })
+
+    it(`${code}: the old link shown for a copy by hand goes`, async () => {
+      await pressed()
+      await ended(false)
+      expect(toasts()).toEqual([withWords()])
+      await answer()
+      expect(toasts()).toEqual([said])
+    })
+
+    it(`${code}: it is said beside a copy confirmed before it`, async () => {
+      await pressed()
+      await ended(true)
+      expect(toasts()).toEqual(['Link copied'])
+      await answer()
+      expect(toasts()).toEqual(['Link copied', said])
+      expect(copied).toHaveLength(1)
+    })
+  }
 })

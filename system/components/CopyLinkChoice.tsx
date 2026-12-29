@@ -1,6 +1,13 @@
 'use client'
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { copyText } from '../clipboard'
 import { showToast } from '../toast'
 import { Button } from './Button'
@@ -30,7 +37,7 @@ type CopyLinkChoiceProps = {
    * nothing is copied). */
   make?: () => Promise<string | null>
   /** No link can be made: the reason, said on the button, which takes no
-   * press and shows no wait. */
+   * press and shows no wait. A link made before is not offered any more. */
   unavailable?: string
   primary?: boolean
   /** How a copy is confirmed: a toast (default), or the button's own
@@ -46,7 +53,10 @@ type CopyLinkChoiceProps = {
 /**
  * A choice that copies a link. After a copy, a toast says so. When the
  * browser refuses the copy, the link shows in a read-only field, focused and
- * selected, for a copy by hand; there is no toast then.
+ * selected, for a copy by hand; there is no toast then. When `href` becomes
+ * another address, or `unavailable` says that there is none, the earlier one
+ * is offered nowhere: not in the field, and no copy of it is confirmed. What
+ * is on the clipboard already stays there.
  */
 export function CopyLinkChoice({
   href,
@@ -60,11 +70,17 @@ export function CopyLinkChoice({
 }: CopyLinkChoiceProps) {
   const [byHand, setByHand] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [copiedAt, setCopiedAt] = useState<number | null>(null)
+  /** The copy that worked last, while the button says so. */
+  const [copied, setCopied] = useState<{ href: string } | null>(null)
+  const button = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
   const field = useRef<HTMLInputElement>(null)
-  // The address copied last, for a copy by hand (made on the press when
+  // The address of the last press, for a copy by hand (made on the press when
   // `href` was null).
-  const [copiedHref, setCopiedHref] = useState<string | null>(null)
+  const [pressedHref, setPressedHref] = useState<string | null>(null)
+  /** The one address to give now. */
+  const offered = unavailable ? null : (href ?? pressedHref)
+  const saysCopied = copied !== null && copied.href === offered
+  const fieldShown = byHand && offered !== null
   const waiting = href === null && !make && !unavailable
   const waitShown = useLateFlag(waiting)
   // The sheet can close while the browser copies: after that, nothing here
@@ -72,6 +88,14 @@ export function CopyLinkChoice({
   // sheet. A second press during a copy is ignored before any re-render.
   const mounted = useRef(false)
   const copying = useRef(false)
+  const now = useRef({ href, unavailable })
+  useLayoutEffect(() => {
+    now.current = { href, unavailable }
+  })
+  /** Whether this address is still the one to give: another can come while
+   * the browser copies. */
+  const stands = (target: string) =>
+    !now.current.unavailable && (now.current.href ?? target) === target
 
   useEffect(() => {
     mounted.current = true
@@ -81,10 +105,10 @@ export function CopyLinkChoice({
   }, [])
 
   useEffect(() => {
-    if (copiedAt === null) return
-    const timer = setTimeout(() => setCopiedAt(null), LINK_COPIED_MS)
+    if (copied === null) return
+    const timer = setTimeout(() => setCopied(null), LINK_COPIED_MS)
     return () => clearTimeout(timer)
-  }, [copiedAt])
+  }, [copied])
 
   useEffect(() => {
     if (!byHand) return
@@ -94,6 +118,31 @@ export function CopyLinkChoice({
     input.focus({ preventScroll: true })
     input.select()
   }, [byHand])
+
+  // Another link in the field takes the selection away: a reader who is
+  // there still copies the whole of it.
+  useEffect(() => {
+    const input = field.current
+    if (input && document.activeElement === input) input.select()
+  }, [offered])
+
+  // The field can go while the reader is in it. The focus then goes to the
+  // button, not out of the sheet. (The clean-up runs before the field leaves
+  // the page.)
+  const leftInField = useRef(false)
+  const setField = useCallback((input: HTMLInputElement | null) => {
+    field.current = input
+    leftInField.current = false
+    return () => {
+      leftInField.current = document.activeElement === input
+      field.current = null
+    }
+  }, [])
+  useLayoutEffect(() => {
+    if (fieldShown || !leftInField.current) return
+    leftInField.current = false
+    button.current?.focus({ preventScroll: true })
+  }, [fieldShown])
 
   const copy = async () => {
     if (waiting || unavailable || copying.current) return
@@ -105,16 +154,16 @@ export function CopyLinkChoice({
       if (mounted.current) setBusy(false)
       return
     }
-    if (mounted.current) setCopiedHref(target)
-    const copied = await copyText(target)
+    if (mounted.current) setPressedHref(target)
+    const worked = await copyText(target, () => stands(target))
     copying.current = false
     const here = mounted.current
     if (here) setBusy(false)
-    if (copied) {
+    if (worked) {
       if (here) setByHand(false)
       if (confirm === 'label') {
-        if (here) setCopiedAt(Date.now())
-      } else
+        if (here) setCopied({ href: target })
+      } else if (stands(target))
         showToast({
           tone: 'done',
           title: toast?.title ?? COPY_LINK_TOAST.title,
@@ -123,33 +172,34 @@ export function CopyLinkChoice({
     } else if (here) {
       setByHand(true)
     }
-    onCopied?.(copied)
+    onCopied?.(worked)
   }
 
   return (
     <div className="qt-choice">
       <Button
+        ref={button}
         variant={primary ? 'primary' : 'secondary'}
         block
         loading={busy || waitShown}
         unavailable={unavailable ?? waiting}
         onClick={() => void copy()}
       >
-        {copiedAt !== null ? LINK_COPIED : children}
+        {saysCopied ? LINK_COPIED : children}
       </Button>
       {confirm === 'label' ? (
         // Present before the copy, so a screen reader hears the words arrive
         // (a focused button's new name is not always read).
         <span className="qt-visually-hidden" aria-live="polite">
-          {copiedAt !== null ? LINK_COPIED : ''}
+          {saysCopied ? LINK_COPIED : ''}
         </span>
       ) : null}
-      {byHand && (href ?? copiedHref) !== null ? (
+      {fieldShown ? (
         <TextField
-          ref={field}
+          ref={setField}
           className="qt-choice__by-hand"
           label={COPY_BY_HAND_LABEL}
-          value={(href ?? copiedHref)!}
+          value={offered}
           readOnly
           onFocus={(event) => event.currentTarget.select()}
           spellCheck={false}

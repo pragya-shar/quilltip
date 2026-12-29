@@ -14,10 +14,12 @@ let created: {
 // The unit config has no CSS pipeline.
 vi.mock('@/components/read/sheets/share.css', () => ({}))
 const copied: string[] = []
+/** How the browser ends the next copies. */
+let copy: () => Promise<boolean>
 vi.mock('@/system/clipboard', () => ({
-  copyText: async (text: string) => {
+  copyText: (text: string) => {
     copied.push(text)
-    return true
+    return copy()
   },
 }))
 vi.mock('convex/react', () => ({
@@ -34,6 +36,7 @@ const {
   SHARE_LINE_CHANGED,
   wordsHref,
 } = await import('@/components/read/shareLine')
+const { LINK_COPIED } = await import('@/system/components/CopyLinkChoice')
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -53,6 +56,9 @@ const props = {
 let root: Root
 let host: HTMLDivElement
 let shared: ShareData[]
+let articles = 0
+/** A case has an article of its own. */
+const anotherArticle = () => (props.articleId = `a${++articles}`)
 
 function setShare(present: boolean) {
   Object.defineProperty(navigator, 'share', {
@@ -71,6 +77,8 @@ beforeEach(() => {
   created = []
   shared = []
   copied.length = 0
+  copy = async () => true
+  anotherArticle()
   setShare(true)
   history.replaceState(null, '', '/tomas/the-ledger')
   article(`<p>The ledger was green. ${props.passage.text}</p>`)
@@ -155,7 +163,7 @@ describe('the Share sheet of a line', () => {
     act(() => button('Share').click())
     expect(created).toHaveLength(1)
     expect(created[0]!.args).toEqual({
-      articleId: 'a1',
+      articleId: props.articleId,
       passage: { startOffset: 120, endOffset: 168 },
       // The words and the version this page shows: the server gives no link
       // to another sentence that stands there now.
@@ -202,6 +210,7 @@ describe('the Share sheet of a line', () => {
       shared = []
       copied.length = 0
       created = []
+      anotherArticle()
       act(() => root.render(null))
       open()
       act(() => button('Share').click())
@@ -263,6 +272,7 @@ describe('the Share sheet of a line', () => {
       shared = []
       copied.length = 0
       created = []
+      anotherArticle()
       act(() => root.render(null))
       open()
       act(() => button('Share').click())
@@ -467,4 +477,111 @@ describe('the Share sheet of a line', () => {
       act(() => root.render(null))
     }
   })
+})
+
+const refusedWith = (code: string) =>
+  Object.assign(new Error('refused'), { data: { code } })
+const waitOver = async () => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1500)
+  })
+  await settle()
+}
+/** All a reader finds in the sheet: the link in the field, what is said, a
+ * copied mark on the button or for a screen reader, and where the focus is. */
+const inSheet = () => {
+  const field = host.querySelector('input')
+  const active = document.activeElement
+  return {
+    field: field?.value ?? null,
+    said: host.querySelector('[role="status"]')!.textContent,
+    marked: host.textContent!.includes(LINK_COPIED),
+    focus: active === field ? 'field' : active!.textContent,
+  }
+}
+const allSelected = () => {
+  const field = host.querySelector('input')!
+  return field.selectionEnd! - field.selectionStart! === field.value.length
+}
+
+describe('an answer that comes after the wait, beside a copy', () => {
+  for (const [code, said, link] of [
+    ['LINE_CHANGED', SHARE_LINE_CHANGED, plain],
+    ['NOT_FOUND', SHARE_LINE_NO_LINK, () => null],
+  ] as const) {
+    const says = () => ({ field: link(), said, marked: false })
+    /** A press on Copy link whose address is the fallback with the words. */
+    const pressed = async () => {
+      open()
+      const press = button('Copy link')
+      press.focus()
+      act(() => press.click())
+      await waitOver()
+      expect(copied).toEqual([fallback()])
+    }
+    const answer = async () => {
+      created[0]!.reject(refusedWith(code))
+      await settle()
+      await settle()
+    }
+    afterEach(() => {
+      // What is on the clipboard already is left alone.
+      expect(copied).toHaveLength(1)
+    })
+
+    it(`${code}: a copy already refused has the field, and the reader stays in the sheet`, async () => {
+      copy = async () => false
+      await pressed()
+      expect(inSheet()).toEqual({
+        field: fallback(),
+        said: '',
+        marked: false,
+        focus: 'field',
+      })
+      await answer()
+      expect(inSheet()).toEqual({
+        ...says(),
+        focus: link() ? 'field' : 'Copy link',
+      })
+      if (link()) expect(allSelected()).toBe(true)
+    })
+
+    it(`${code}: a reader who has left the field stays where they are`, async () => {
+      copy = async () => false
+      await pressed()
+      act(() => button('Share').focus())
+      await answer()
+      expect(inSheet()).toEqual({ ...says(), focus: 'Share' })
+    })
+
+    it(`${code}: a copy refused after it shows no old link`, async () => {
+      let end!: (worked: boolean) => void
+      copy = () => new Promise((resolve) => (end = resolve))
+      await pressed()
+      await answer()
+      end(false)
+      await settle()
+      expect(inSheet()).toEqual({
+        ...says(),
+        focus: link() ? 'field' : 'Copy link',
+      })
+    })
+
+    it(`${code}: a copy that works after it is not confirmed`, async () => {
+      let end!: (worked: boolean) => void
+      copy = () => new Promise((resolve) => (end = resolve))
+      await pressed()
+      await answer()
+      end(true)
+      await settle()
+      expect(inSheet()).toEqual({ ...says(), field: null, focus: 'Copy link' })
+    })
+
+    it(`${code}: a confirmed copy is not marked any more`, async () => {
+      await pressed()
+      expect(inSheet()).toMatchObject({ said: '', marked: true })
+      await answer()
+      expect(inSheet()).toEqual({ ...says(), field: null, focus: 'Copy link' })
+    })
+  }
 })

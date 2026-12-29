@@ -5,7 +5,7 @@ import { addressOnThisSite } from '@/lib/share/landing'
 import { Button } from '@/system/components/Button'
 import { ShareIcon } from '@/system/icons'
 import { shareAddress, shareDeadline } from '@/system/shareAttempt'
-import { showToast } from '@/system/toast'
+import { dismissToast, showToast } from '@/system/toast'
 import type { SentReceipt } from './receipt'
 import {
   SHARE_LINE_CHANGED,
@@ -26,13 +26,15 @@ type Attempt = ReturnType<typeof shareDeadline>
  * article's) in the system's share, or copied where there is none. A press
  * whose address took too long to make shares on the next press. Once the
  * line is known to have changed in the article, the button is the article's,
- * the tipped words are not handed over, and the reader is told once.
+ * the tipped words are not handed over, and the reader is told once. So they
+ * are when the article is not public any more. From then on no address made
+ * before is copied, shown or confirmed.
  */
 export function ReceiptShare({
   article,
   line,
 }: Pick<SentReceipt, 'article' | 'line'>) {
-  const { address, make } = useLineAddress(
+  const { address, failed, make, now } = useLineAddress(
     line
       ? {
           articleId: article.id,
@@ -46,13 +48,25 @@ export function ReceiptShare({
   const [making, setMaking] = useState(false)
   const [again, setAgain] = useState(false)
   const changed = address?.changed ?? false
-  const told = useRef(false)
+  const answer = failed
+    ? SHARE_LINE_NO_LINK
+    : changed
+      ? SHARE_LINE_CHANGED
+      : null
+  /** The toast that shows a link for a copy by hand. */
+  const byHand = useRef<number | null>(null)
+  useEffect(() => {
+    if (!answer || byHand.current === null) return
+    dismissToast(byHand.current)
+    byHand.current = null
+  }, [answer])
+  const told = useRef<string | null>(null)
   // Once the system's share, which covers the page, is gone.
   useEffect(() => {
-    if (!changed || making || told.current) return
-    told.current = true
-    showToast({ title: SHARE_LINE_CHANGED })
-  }, [changed, making])
+    if (making || told.current === answer) return
+    told.current = answer
+    if (answer) showToast({ title: answer })
+  }, [answer, making])
   useLayoutEffect(
     () => () => {
       pending.current?.end()
@@ -77,6 +91,10 @@ export function ReceiptShare({
 
   const inTime = (attempt: Attempt) => isCurrent(attempt) && attempt.current()
 
+  /** Whether this address is still the one to give: the server's answer can
+   * come while the browser copies. An article's receipt asks nothing. */
+  const stands = (url: string) => now() === undefined || now()?.url === url
+
   const shareAt = async (to: LineAddress, attempt: Attempt) => {
     let copyRefused = false
     const result = await shareAddress(to.url, {
@@ -85,25 +103,26 @@ export function ReceiptShare({
           ? shareLineText(line.text, writtenBy(article), article.credit)
           : undefined,
       deadline: attempt,
-      canUseSelection: () => inTime(attempt),
+      canUseSelection: () => inTime(attempt) && stands(to.url),
       onRefused: (method) => {
         copyRefused = method === 'copy'
       },
     })
     if (!inTime(attempt)) return
+    finish(attempt)
     if (result === 'refused') {
+      const url = stands(to.url) ? to.url : now()?.url
+      if (!url) return
       setAgain(true)
-      finish(attempt)
-      if (copyRefused) showToast({ title: to.url })
-    } else {
-      finish(attempt)
-      if (result === 'copied') showToast({ tone: 'done', title: 'Link copied' })
-    }
+      if (copyRefused) byHand.current = showToast({ title: url })
+    } else if (result === 'copied' && stands(to.url))
+      showToast({ tone: 'done', title: 'Link copied' })
   }
 
   const onShare = () => {
     if (pending.current && inTime(pending.current)) return
     setAgain(false)
+    if (failed) return void showToast({ title: SHARE_LINE_NO_LINK })
     const attempt: Attempt = shareDeadline(() => expire(attempt))
     pending.current = attempt
     setMaking(true)
@@ -115,12 +134,9 @@ export function ReceiptShare({
     if (url) return void shareAt({ url, changed: false }, attempt)
     void make().then((made) => {
       if (!inTime(attempt)) return
-      if (!made) {
-        finish(attempt)
-        showToast({ title: SHARE_LINE_NO_LINK })
-        return
-      }
-      void shareAt(made, attempt)
+      // Why is said above, once the attempt has ended.
+      if (made) void shareAt(made, attempt)
+      else finish(attempt)
     })
   }
 

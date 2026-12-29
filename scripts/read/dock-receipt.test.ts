@@ -15,8 +15,10 @@ import { convertedMoney, money, tipAmount } from '@/lib/payments/money'
 import type { BalanceView } from '@/lib/payments/types'
 import { writerShareCents } from '@/convex/lib/authorEarnings'
 
+/** The server's answers to a receipt's Share, in order. */
+const codes = vi.hoisted(() => [] as string[])
 vi.mock('convex/react', () => ({
-  useMutation: () => vi.fn(),
+  useMutation: () => async () => ({ code: codes.shift() }),
   useConvex: () => ({ query: vi.fn(async () => null) }),
   useQuery_experimental: () => ({ status: 'pending' }),
 }))
@@ -57,8 +59,10 @@ function draw({
   line = TEXT,
   payer = 'balance',
   credit,
+  requestId = 'request-1',
   ...over
 }: {
+  requestId?: string
   cents?: number
   line?: string | null
   payer?: 'balance' | 'wallet'
@@ -73,7 +77,7 @@ function draw({
     onSave: null,
     ...over,
     receipt: {
-      requestId: 'request-1',
+      requestId,
       amount: tipAmount(cents),
       payer,
       article: {
@@ -192,6 +196,34 @@ it('Share is the first action', () => {
   const names = [...host.querySelectorAll('button')].map((b) => b.textContent)
   expect(names[0]).toBe('Share this line')
   expect(names.at(-1)).toContain('Save with a passkey')
+})
+
+it('the next receipt in the same place shares its own line', async () => {
+  const shared: ShareData[] = []
+  Object.defineProperty(navigator, 'share', {
+    configurable: true,
+    value: async (data: ShareData) => void shared.push(data),
+  })
+  codes.push('aaaa2345', 'bbbb2345')
+  for (const [requestId, line] of [
+    ['request-1', 'It rained.'],
+    ['request-2', 'She wrote it down.'],
+  ]) {
+    draw({ requestId, line })
+    await act(async () =>
+      host.querySelector<HTMLElement>('.qt-button')!.click()
+    )
+  }
+  expect(shared).toEqual([
+    {
+      url: `${location.origin}/p/aaaa2345`,
+      text: '“It rained.” Tomás Reyes on Quilltip',
+    },
+    {
+      url: `${location.origin}/p/bbbb2345`,
+      text: '“She wrote it down.” Tomás Reyes on Quilltip',
+    },
+  ])
 })
 
 it('offers the account only to a reader with none', () => {

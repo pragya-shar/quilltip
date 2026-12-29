@@ -46,6 +46,7 @@ export function useLineAddress(
   const [address, setAddress] = useState<LineAddress | null>(null)
   const [failed, setFailed] = useState(false)
   const made = useRef<Promise<LineAddress | null> | null>(null)
+  const latest = useRef<LineAddress | null | undefined>(undefined)
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
@@ -65,6 +66,7 @@ export function useLineAddress(
           : (addressOnThisSite(path, origin) ??
             addressOnThisSite(articleHref, origin))
       const answer: LineAddress | null = url === null ? null : { url, changed }
+      latest.current = answer
       if (mounted.current) {
         setAddress(answer)
         setFailed(answer === null)
@@ -113,5 +115,8 @@ export function useLineAddress(
     ).then(({ path, changed }) => use(path, changed))
     return made.current
   }
-  return { address, failed, make }
+  /** The last answer, also before it is drawn: for a press that has waited
+   * for the browser meanwhile. Undefined before the first one. */
+  const now = () => latest.current
+  return { address, failed, make, now }
 }

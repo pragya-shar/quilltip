@@ -211,7 +211,8 @@ export function DockReceipt({
           <span data-testnet="">{TESTNET_RECEIPT}</span>
         </span>
       </p>
-      <ReceiptShare article={article} line={line} />
+      {/* Another receipt's Share starts anew: it keeps no earlier address. */}
+      <ReceiptShare key={receipt.requestId} article={article} line={line} />
       {writer.id ? (
         <FollowWriter writerId={writer.id} writer={writer.firstName} />
       ) : null}
