@@ -724,6 +724,24 @@ describe('a press that began before the money button took the element under it',
     expect(sent).toBe(0)
   })
 
+  it('sends nothing for Space that went down on one amount and comes up on another under the same button', async () => {
+    const drawn = await review(400_000, 3_000)
+    const money = host.querySelector('button')
+    key('keydown', drawn + 2_000, ' ')
+    await show({ step: 'review', shown: 'review|25' }, drawn + 2_050)
+    frame(drawn + 2_050)
+    expect(host.querySelector('button')).toBe(money)
+    key('keyup', drawn + 2_600, ' ')
+    send('click', drawn + 2_601, 'money', 0)
+    expect(sent).toBe(0)
+
+    await later()
+    key('keydown', drawn + 3_000, ' ')
+    key('keyup', drawn + 3_080, ' ')
+    send('click', drawn + 3_080, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
   it('takes Space at once when it went down on the money button', async () => {
     const close = await waiting(350_000)
     await reviewed(355_050, close)
