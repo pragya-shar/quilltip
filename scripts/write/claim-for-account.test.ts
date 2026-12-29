@@ -332,6 +332,35 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     expect(accountA.creates).toBe(1)
   })
 
+  it('an answer that lands while the page still stores its last words: the press is over too', async () => {
+    const { store, localId, session } = await makeSignedOutDraft('slow device')
+    const accountA = new FakeAccount('uA')
+    accountA.mode = 'hang'
+    session.setAccount('uA', accountA)
+    const claiming = session.addToAccount({ forAccount: 'uA' })
+    await settle()
+    // The writer leaves; the device is slow to take the caret's place.
+    let deviceAnswers = () => {}
+    vi.spyOn(
+      session as unknown as { writeCaret(): Promise<void> },
+      'writeCaret'
+    ).mockReturnValue(new Promise<void>((done) => (deviceAnswers = done)))
+    let closed = false
+    const leaving = session.close().then(() => (closed = true))
+    await settle()
+    accountA.mode = 'ok'
+    accountA.release()
+    expect(await claiming).toBe(false)
+    expect(closed).toBe(false)
+    expect(session.left).toBe(true)
+    // Asked again while leaving: nothing starts.
+    expect(await session.addToAccount({ forAccount: 'uA' })).toBe(false)
+    deviceAnswers()
+    await leaving
+    expect((await store.get(localId))?.ownerId).toBe('uA')
+    expect(accountA.creates).toBe(1)
+  })
+
   it('7. every pushLoop save on an owned draft sends forAccount and stops cleanly on WRONG_ACCOUNT', async () => {
     const storage = new MemoryStorage()
     const { store } = await freshStore(storage)

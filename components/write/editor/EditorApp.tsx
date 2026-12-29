@@ -334,6 +334,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         }
       } else if (session.record.ownerId === null) {
         await session.addToAccount()
+        // The writer went to another page while the account answered.
+        if (session.left) return
       }
       void session.saveNow()
       sheetStack.open('write-publish', {

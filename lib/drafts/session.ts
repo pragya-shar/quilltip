@@ -789,6 +789,7 @@ export class DraftSession {
     const { forAccount } = options
     if (!this.userId || !this.account || forAccount !== this.userId)
       return false
+    if (this.left) return false
     if (this.record.ownerId !== null) return this.record.ownerId === forAccount
     if (this.closed || this.held || this.locked || this.gone || this.loading)
       return false
@@ -806,7 +807,14 @@ export class DraftSession {
     }
     // The writer left the page meanwhile: the draft is in the account, and
     // the press does not follow them to another page.
-    return !this.closed
+    return !this.left
+  }
+
+  /** The writer left the editor, or the draft is published. True from the
+   * moment `close` is called: it stores the last words before the session
+   * counts as closed, and an answer may land in between. */
+  get left(): boolean {
+    return this.closed || this.closing !== null
   }
 
   /** A press asks the account again, whatever it answered an earlier one. */
