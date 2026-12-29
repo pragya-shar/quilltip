@@ -148,6 +148,39 @@ async function errorData(promise: Promise<unknown>) {
 }
 const errorCode = async (p: Promise<unknown>) => (await errorData(p)).code
 
+/** A link as a signed-in share made it before every line had one link. */
+async function oldPersonalLink(
+  t: Test,
+  article: Id<'articles'>,
+  owner: Id<'users'>
+) {
+  const code = 'abcd2345'
+  const canonical = canonicalText(ORIGINAL)
+  const id = await identifyPassage(
+    article,
+    canonical,
+    sentencesOf(canonical),
+    TIDE_START,
+    TIDE_START + 1
+  )
+  await t.run((ctx) =>
+    ctx.db.insert('shares', {
+      code,
+      kind: 'personal',
+      createdBy: owner,
+      articleId: article,
+      passageId: id!.passageId,
+      sentenceStart: 1,
+      sentenceEnd: 1,
+      quote: SHARED,
+      contentVersion: 1,
+      createdAt: 1,
+      checkedAt: 1,
+    })
+  )
+  return code
+}
+
 type Client = { mutation: Test['mutation'] }
 
 function shareAt(
@@ -194,16 +227,82 @@ describe('create', () => {
       TIDE_START,
       TIDE_START + 1
     )
-    expect(await shareRow(t, code)).toMatchObject({
-      kind: 'personal',
+    const row = (await shareRow(t, code))!
+    expect(row).toMatchObject({
+      kind: 'canonical',
       articleId: ids.article,
       passageId: expected!.passageId,
       sentenceStart: 1,
       sentenceEnd: 1,
       quote: SHARED,
       contentVersion: 1,
-      createdBy: ids.reader,
     })
+    expect(row).not.toHaveProperty('createdBy')
+  })
+
+  test('two people and a signed-out browser get one code for one line, and the row names nobody', async () => {
+    const orders = [
+      ['reader', 'author', 'nobody'],
+      ['nobody', 'reader', 'author'],
+      ['author', 'nobody', 'reader'],
+    ] as const
+    for (const order of orders) {
+      const world = await setup()
+      const { t, ids } = world
+      const clients = { reader: world.reader, author: world.author, nobody: t }
+      const codes: string[] = []
+      for (const who of order)
+        codes.push((await shareTide(clients[who], ids.article)).code)
+      expect(new Set(codes).size, order.join(' ')).toBe(1)
+      const { shares } = await snapshot(t)
+      expect(shares).toHaveLength(1)
+      expect(shares[0]!.kind).toBe('canonical')
+      const json = JSON.stringify(shares)
+      for (const word of ['createdBy', ids.reader, ids.author, 'june'])
+        expect(json).not.toContain(word)
+    }
+  })
+
+  test('people sharing one line at the same moment make one row', async () => {
+    const { t, ids, reader, author } = await setup()
+    const codes = await Promise.all([
+      shareTide(reader, ids.article),
+      shareTide(author, ids.article),
+      shareTide(t, ids.article),
+    ])
+    expect(new Set(codes.map((c) => c.code)).size).toBe(1)
+    expect((await snapshot(t)).shares).toHaveLength(1)
+  })
+
+  test('an old personal link opens its line as before, its row is untouched, and its owner gets the common link now', async () => {
+    const { t, ids, reader } = await setup()
+    const old = await oldPersonalLink(t, ids.article, ids.reader)
+    const before = await shareRow(t, old)
+    const now = await shareTide(reader, ids.article)
+    expect(now.code).not.toBe(old)
+    expect(await shareTide(t, ids.article)).toEqual(now)
+    expect(await shareRow(t, old)).toEqual(before)
+    const [fromOld, fromNow] = await Promise.all(
+      [old, now.code].map((code) => t.query(api.shares.resolve, { code }))
+    )
+    expect(fromOld).toMatchObject({
+      status: 'exact',
+      passage: { text: SHARED },
+    })
+    expect(fromOld).toEqual(fromNow)
+    const json = JSON.stringify(fromOld)
+    for (const word of ['createdBy', 'kind', 'personal', ids.reader, 'june'])
+      expect(json).not.toContain(word)
+  })
+
+  test('an old personal row that no longer names its owner never becomes the common link', async () => {
+    const { t, ids, reader } = await setup()
+    const old = await oldPersonalLink(t, ids.article, ids.reader)
+    const row = (await shareRow(t, old))!
+    await t.run((ctx) => ctx.db.patch(row._id, { createdBy: undefined }))
+    const { code } = await shareTide(reader, ids.article)
+    expect(code).not.toBe(old)
+    expect(await shareTide(t, ids.article)).toEqual({ code })
   })
 
   test('one person sharing a line twice, by any selection, gets one code', async () => {
@@ -240,51 +339,41 @@ describe('create', () => {
     expect(await errorCode(shareAt(t, ids.article, 2, TIDE_START + 4))).toBe(
       'SINGLE_SENTENCE_ONLY'
     )
-    // Signed in, the same range is shared.
-    expect(
-      (await shareAt(reader, ids.article, 2, TIDE_START + 4)).code
-    ).toHaveLength(SHARE_CODE_LENGTH)
+    // Signed in, the same range is shared, by a link that names nobody.
+    const { code } = await shareAt(reader, ids.article, 2, TIDE_START + 4)
+    const row = (await shareRow(t, code))!
+    expect(row).toMatchObject({
+      kind: 'canonical',
+      sentenceStart: 0,
+      sentenceEnd: 1,
+    })
+    expect(row).not.toHaveProperty('createdBy')
+    // It is not the link of either sentence alone, and signed out the range
+    // stays refused though its link exists.
+    expect((await shareTide(t, ids.article)).code).not.toBe(code)
+    expect(await errorCode(shareAt(t, ids.article, 2, TIDE_START + 4))).toBe(
+      'SINGLE_SENTENCE_ONLY'
+    )
   })
 
-  test('signed out without a usable secret is SHARING_NOT_CONFIGURED; signed in still works', async () => {
+  test('without a usable secret a new line is SHARING_NOT_CONFIGURED for everybody; an existing link is still found', async () => {
     const { t, ids, reader } = await setup()
+    for (const secret of ['', 'too-short']) {
+      vi.stubEnv(SHARE_CODE_SECRET_ENV, secret)
+      for (const client of [t, reader])
+        expect(await errorCode(shareTide(client, ids.article))).toBe(
+          'SHARING_NOT_CONFIGURED'
+        )
+    }
+    // Nothing was made and no limit was spent.
+    const after = await snapshot(t)
+    expect(after.shares).toEqual([])
+    expect(after.rateLimits).toEqual([])
+    vi.stubEnv(SHARE_CODE_SECRET_ENV, SECRET)
+    const made = await shareTide(reader, ids.article)
     vi.stubEnv(SHARE_CODE_SECRET_ENV, '')
-    expect(await errorCode(shareTide(t, ids.article))).toBe(
-      'SHARING_NOT_CONFIGURED'
-    )
-    vi.stubEnv(SHARE_CODE_SECRET_ENV, 'too-short')
-    expect(await errorCode(shareTide(t, ids.article))).toBe(
-      'SHARING_NOT_CONFIGURED'
-    )
-    expect((await shareTide(reader, ids.article)).code).toHaveLength(
-      SHARE_CODE_LENGTH
-    )
-  })
-
-  test('canonical and personal codes for one line coexist, resolve alike and name no one', async () => {
-    const { t, ids, reader, author } = await setup()
-    const codes = [
-      await shareTide(t, ids.article),
-      await shareTide(reader, ids.article),
-      await shareTide(author, ids.article),
-    ].map((c) => c.code)
-    expect(new Set(codes).size).toBe(3)
-    const answers = await Promise.all(
-      codes.map((code) => t.query(api.shares.resolve, { code }))
-    )
-    expect(answers[1]).toEqual(answers[0])
-    expect(answers[2]).toEqual(answers[0])
-    const json = JSON.stringify(answers)
-    for (const word of [
-      'createdBy',
-      'kind',
-      'personal',
-      'canonical',
-      ids.reader,
-      ids.author,
-      'june',
-    ])
-      expect(json).not.toContain(word)
+    expect(await shareTide(t, ids.article)).toEqual(made)
+    expect(await shareTide(reader, ids.article)).toEqual(made)
   })
 
   test('an unpublished or missing article is NOT_FOUND, the same either way', async () => {
@@ -387,17 +476,28 @@ describe('create', () => {
       { length: SHARES_PER_USER_PER_HOUR + 1 },
       (_, i) => `Line number ${i} is here.`
     ).join(' ')
-    const { ids, reader } = await setup(doc(lines))
+    const { ids, reader, author } = await setup(doc(lines))
     const offsets = sentencesOf(canonicalText(doc(lines)))
     for (let i = 0; i < SHARES_PER_USER_PER_HOUR; i++) {
       await shareAt(reader, ids.article, offsets[i]!.start)
     }
+    // Their own link again, with the budget spent.
     await shareAt(reader, ids.article, offsets[0]!.start)
-    expect(
-      await errorCode(
-        shareAt(reader, ids.article, offsets[SHARES_PER_USER_PER_HOUR]!.start)
-      )
-    ).toBe('RATE_LIMITED')
+    const last = offsets[SHARES_PER_USER_PER_HOUR]!.start
+    expect(await errorCode(shareAt(reader, ids.article, last))).toBe(
+      'RATE_LIMITED'
+    )
+    // The limit is per person, and a link somebody else made costs nothing.
+    const { code } = await shareAt(author, ids.article, last)
+    expect(await shareAt(reader, ids.article, last)).toEqual({ code })
+  })
+
+  test('signed in: an existing link is returned with no write at all', async () => {
+    const { t, ids, reader } = await setup()
+    const { code } = await shareTide(t, ids.article)
+    const before = await snapshot(t)
+    expect(await shareTide(reader, ids.article)).toEqual({ code })
+    expect(await snapshot(t)).toEqual(before)
   })
 
   test('signed-out and signed-in sharing never spend each other’s budget', async () => {
@@ -872,26 +972,25 @@ describe('reconcileArticle and the article paths', () => {
 
   test('a cleared share is not re-linked by a republish; sharing again makes a new code', async () => {
     const { t, ids, reader } = await setup()
+    const personal = await oldPersonalLink(t, ids.article, ids.reader)
     const old = await shareTide(reader, ids.article)
-    const anon = await shareTide(t, ids.article)
     await t.mutation(internal.articles.setAllArticlesToDraft, {})
     await t.finishAllScheduledFunctions(vi.runAllTimers)
     await t.run((ctx) => ctx.db.patch(ids.article, { published: true }))
     // Cleared rows of a public article: the article, never the old line.
-    for (const { code } of [old, anon])
+    for (const code of [personal, old.code])
       expect(await t.query(api.shares.resolve, { code })).toMatchObject({
         status: 'changed',
         passage: null,
       })
     const again = await shareTide(reader, ids.article)
-    expect(again.code).not.toBe(old.code)
-    const anonAgain = await shareTide(t, ids.article)
-    const passageId = (await shareRow(t, anonAgain.code))!.passageId!
-    expect(anonAgain.code).toBe(
+    expect(await shareTide(t, ids.article)).toEqual(again)
+    const passageId = (await shareRow(t, again.code))!.passageId!
+    expect(again.code).toBe(
       await canonicalCode(SECRET, ids.article, passageId, 1)
     )
     expect(
-      await t.query(api.shares.resolve, { code: anonAgain.code })
+      await t.query(api.shares.resolve, { code: again.code })
     ).toMatchObject({ status: 'exact' })
   })
 

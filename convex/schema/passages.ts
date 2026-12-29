@@ -10,9 +10,10 @@ export const passagesTables = {
     /** 8 characters from `SHARE_CODE_ALPHABET`. */
     code: v.string(),
     /**
-     * `canonical`: made without an account; one row per line, its code keyed
-     * from the article and the passage with a server secret (`canonicalCode`).
-     * `personal`: made by a signed-in person; a random code per sharer.
+     * `canonical`: one row per line for everybody, its code keyed from the
+     * article and the passage with a server secret (`canonicalCode`).
+     * `personal`: made by a signed-in person before 29 December 2026; a
+     * random code per sharer. None is made any more; the links still work.
      */
     kind: v.union(v.literal('canonical'), v.literal('personal')),
     articleId: v.id('articles'),
@@ -32,7 +33,7 @@ export const passagesTables = {
     quote: v.union(v.string(), v.null()),
     /** The article's `contentVersion` at share time. */
     contentVersion: v.union(v.number(), v.null()),
-    /** The sharer of a personal code. Never returned by `resolve`. */
+    /** The sharer of an old personal code. Never returned by `resolve`. */
     createdBy: v.optional(v.id('users')),
     createdAt: v.number(),
     /** When the quote was last confirmed against the article (`sweep`). */

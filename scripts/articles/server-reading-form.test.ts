@@ -10,13 +10,14 @@
  */
 import { testReader } from '../chain/fixtures/liveCaller'
 import { convexTest } from 'convex-test'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
 import { canonicalPassage } from '../../convex/lib/chain/tipPrepare'
 import { readingForm } from '../../convex/lib/readingForm'
 import { readAnchor, openingOf } from '../../convex/lib/todayOpening'
 import { resolveCanonicalHighlightPassage } from '../../convex/lib/tiptapContent'
+import { SHARE_CODE_SECRET_ENV } from '../../convex/shares'
 import { readingCanonicalText } from '../../lib/passages/readingText'
 import { sentencesOf } from '../../lib/passages/sentences'
 import { readingCases } from '../../lib/passages/vectors/reading-cases'
@@ -27,6 +28,11 @@ import {
 } from '../../lib/tiptap/sanitizeReadingDoc'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
+
+beforeEach(() => {
+  vi.stubEnv(SHARE_CODE_SECRET_ENV, 'test-share-secret-0123456789abcdef')
+})
+afterEach(() => vi.unstubAllEnvs())
 // No CONVEX_CLOUD_URL here: the server's sources are the page's in the
 // page-side test (`storageOrigin: null`).
 const SOURCES = { storageOrigin: null }
