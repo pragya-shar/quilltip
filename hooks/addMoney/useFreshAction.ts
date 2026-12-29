@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { isPointerClick, pressedAt } from '@/system/pressGuard'
 import { SETTLE_MS } from './useSettlingPresses'
 
@@ -35,19 +35,30 @@ import { SETTLE_MS } from './useSettlingPresses'
  * after it chose its place before the amount could be read. A finger that
  * went down on another button, which this one then took the place of, chose
  * that other button: React can keep the same element for both, and the
- * browser then clicks this one. The cost: a long press that began in the hold
- * is lost, and so is one click with no pointer down of its own that follows a
- * press which made no click the page saw. A lost press is safe.
+ * browser then clicks this one. The page's presses are noted from this
+ * module's load, not from the button's own start, so a button that comes
+ * while a finger is down knows that press. The cost: a long press that began
+ * in the hold is lost, and so is one click with no pointer down of its own
+ * that follows a press which made no click the page saw. A lost press is
+ * safe.
  */
 export function useFreshAction<T extends HTMLElement>(
   shown: string | null
 ): RefObject<T | null> {
   const ref = useRef<T>(null)
   const until = useRef(0)
-  /** When the press now under way began, anywhere on the page. */
-  const downAt = useRef<number | null>(null)
 
   // Before paint, so no press lands between the change and the hold.
+  useLayoutEffect(() => {
+    const guard: Guard = {
+      button: () => ref.current,
+      until: () => until.current,
+    }
+    guards.add(guard)
+    return () => {
+      guards.delete(guard)
+    }
+  }, [])
   useLayoutEffect(() => {
     if (shown === null) return
     const start = () => (until.current = performance.now() + SETTLE_MS)
@@ -57,50 +68,63 @@ export function useFreshAction<T extends HTMLElement>(
     return () => cancelAnimationFrame(frame)
   }, [shown])
 
-  useEffect(() => {
-    const onButton = (event: Event) =>
-      event.target instanceof Node && !!ref.current?.contains(event.target)
-    const down = (event: PointerEvent) => {
-      downAt.current = pressedAt(event)
-    }
-    const cancel = () => {
-      downAt.current = null
-    }
-    const swallow = (event: MouseEvent) => {
-      // Any click ends the press, also one made elsewhere.
-      const began = downAt.current
-      downAt.current = null
-      if (!onButton(event)) return
-      // The press's own time: a busy page can handle it after the hold.
-      const clicked = pressedAt(event)
-      const pointer = isPointerClick(
-        {
-          target: event.target,
-          detail: event.detail,
-          pointerType: (event as Partial<PointerEvent>).pointerType,
-        },
-        clicked
-      )
-      if (!pointer) return
-      // With no pointer down of its own, the click's own time: the last
-      // pointer up on the page was another press's.
-      const at =
-        began === null
-          ? pressedAt({ timeStamp: event.timeStamp })
-          : Math.min(began, clicked)
-      if (at >= until.current) return
-      event.preventDefault()
-      event.stopImmediatePropagation()
-    }
-    window.addEventListener('pointerdown', down, true)
-    window.addEventListener('pointercancel', cancel, true)
-    window.addEventListener('click', swallow, true)
-    return () => {
-      window.removeEventListener('pointerdown', down, true)
-      window.removeEventListener('pointercancel', cancel, true)
-      window.removeEventListener('click', swallow, true)
-    }
-  }, [])
-
   return ref
+}
+
+/** A guarded button now in the page, and the end of its hold. */
+type Guard = { button: () => HTMLElement | null; until: () => number }
+const guards = new Set<Guard>()
+/** When the press now under way began, anywhere on the page. */
+let beganAt: number | null = null
+
+function swallow(event: MouseEvent) {
+  // Any click ends the press, also one made elsewhere.
+  const began = beganAt
+  beganAt = null
+  const { target } = event
+  if (!(target instanceof Node)) return
+  let end: number | null = null
+  for (const guard of guards)
+    if (guard.button()?.contains(target))
+      end = Math.max(end ?? 0, guard.until())
+  if (end === null) return
+  // The press's own time: a busy page can handle it after the hold.
+  const clicked = pressedAt(event)
+  const pointer = isPointerClick(
+    {
+      target,
+      detail: event.detail,
+      pointerType: (event as Partial<PointerEvent>).pointerType,
+    },
+    clicked
+  )
+  if (!pointer) return
+  // With no pointer down of its own, the click's own time: the last
+  // pointer up on the page was another press's.
+  const at =
+    began === null
+      ? pressedAt({ timeStamp: event.timeStamp })
+      : Math.min(began, clicked)
+  if (at >= end) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+}
+
+// From the module's load: see "The press" above.
+if (typeof window !== 'undefined') {
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      beganAt = pressedAt(event)
+    },
+    true
+  )
+  window.addEventListener(
+    'pointercancel',
+    () => {
+      beganAt = null
+    },
+    true
+  )
+  window.addEventListener('click', swallow, true)
 }

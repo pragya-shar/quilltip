@@ -61,6 +61,46 @@ function Sheet({ step, shown, leaving, figure }: Props) {
 }
 
 const AMOUNT = 'review|20'
+/** A button that carries its own guard, which so starts with the button. */
+function Ask({
+  shown,
+  on,
+  pressed,
+}: {
+  shown: string
+  on: 'link' | 'money'
+  pressed: () => void
+}) {
+  const ref = useFreshAction<HTMLButtonElement>(shown)
+  return createElement(
+    'button',
+    { ref, [`data-${on}`]: '', onClick: pressed },
+    createElement('span', null, shown)
+  )
+}
+
+/** Two such buttons, one after the other at the same place. */
+function TwoOwn({ step }: { step: 'link' | 'review' }) {
+  const sheet = useSettlingPresses<HTMLDivElement>(step)
+  return createElement(
+    'div',
+    { ref: sheet },
+    step === 'link'
+      ? createElement(Ask, {
+          key: 'link',
+          shown: 'link|GABC',
+          on: 'link',
+          pressed: () => (confirmed += 1),
+        })
+      : createElement(Ask, {
+          key: 'money',
+          shown: AMOUNT,
+          on: 'money',
+          pressed: () => (sent += 1),
+        })
+  )
+}
+
 /** Two buttons that ask the wallet, one after the other at the same place,
  * each with its own guard: Confirm wallet, then the review's money button.
  * `same`: React keeps one element for both, as it does for two buttons at
@@ -118,6 +158,9 @@ function pressBefore(at: number) {
   clock = at
   document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
   document.body.dispatchEvent(new Event('pointerup', { bubbles: true }))
+  document.body.dispatchEvent(
+    new MouseEvent('click', { bubbles: true, detail: 1 })
+  )
 }
 
 type Where = 'money' | 'cancel' | 'link'
@@ -372,17 +415,25 @@ describe('a press that did not end on the button', () => {
 
 describe('a money button that takes the place of another wallet button', () => {
   const cases = [
-    { same: true, up: 100, name: 'one element for both, finger up at once' },
-    { same: true, up: 500, name: 'one element for both, finger up late' },
-    { same: false, up: 100, name: 'two elements, finger up at once' },
-    { same: false, up: 500, name: 'two elements, finger up late' },
+    { own: false, same: true, up: 100, name: 'one element, up at once' },
+    { own: false, same: true, up: 500, name: 'one element, up late' },
+    { own: false, same: false, up: 100, name: 'two elements, up at once' },
+    { own: false, same: false, up: 500, name: 'two elements, up late' },
+    { own: true, same: false, up: 100, name: 'own guards, up at once' },
+    { own: true, same: false, up: 500, name: 'own guards, up late' },
   ]
   it.each(cases)(
-    'sends nothing for a press that began on Confirm wallet and ended on it ($name)',
-    async ({ same, up }) => {
+    'sends nothing for a press that began on Confirm wallet and ended on it: $name',
+    async ({ own, same, up }) => {
       const render = (step: 'link' | 'review', at: number) => {
         clock = at
-        return act(() => root.render(createElement(Two, { step, same })))
+        return act(() =>
+          root.render(
+            own
+              ? createElement(TwoOwn, { step })
+              : createElement(Two, { step, same })
+          )
+        )
       }
       pressBefore(180_000)
       await render('link', 180_020)
