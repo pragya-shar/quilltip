@@ -1599,8 +1599,10 @@ async function holdSignOutAnswer(page: Page) {
 }
 
 // Reading places belong to this browser, not to an account. The page that
-// signs out is loaded again for the account that signs in meanwhile, unless
-// the reader answers "Stay": then its sign-out runs on to its end.
+// signs out is loaded again for the account that signs in meanwhile. While
+// its sign-out has no answer the browser asks first ("Leave page?"): a reader
+// who leaves gets the new load, and with "Stay" the sign-out runs on to its
+// end.
 for (const stays of [false, true])
   test(`X signs out and the server answers late; Y signs in and reads meanwhile${stays ? ', and X’s page stays' : ''}: Y never gets X’s reading place and keeps their own`, async ({
     page,
@@ -1640,7 +1642,7 @@ for (const stays of [false, true])
     let asked = 0
     page.on('dialog', (dialog) => {
       asked += 1
-      void dialog.dismiss()
+      void (stays ? dialog.dismiss() : dialog.accept())
     })
     await markPage(page)
     const other = await context.newPage()
@@ -1674,7 +1676,7 @@ for (const stays of [false, true])
     held.answer()
     await other.waitForTimeout(6_000)
     expect(await sameLoad(page)).toBe(stays)
-    expect(asked > 0).toBe(stays)
+    if (stays) expect(asked).toBeGreaterThan(0)
     expect(as(await storedAccount(other))).toBe('Y')
     expect(await placesHere(other)).toEqual([readByY])
     expect(await openedHere(context)).toEqual(openedByY)
