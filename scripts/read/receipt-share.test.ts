@@ -22,7 +22,8 @@ vi.mock('convex/react', () => ({
 }))
 
 const { ReceiptShare } = await import('@/components/read/ReceiptShare')
-const { SHARE_LINE_CHANGED } = await import('@/components/read/shareLine')
+const { SHARE_LINE_CHANGED, SHARE_LINE_NO_LINK } =
+  await import('@/components/read/shareLine')
 const { toastStore, dismissToast } = await import('@/system/toast')
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -186,6 +187,18 @@ describe('a receipt’s Share, once the line is known to have changed', () => {
     expect(shared[1]).toEqual({ url: plain() })
     expect(created).toHaveLength(1)
   })
+})
+
+it('a receipt gives no link and no words once the article is not public any more', async () => {
+  open()
+  press()
+  created[0]!.reject(refusal('NOT_FOUND'))
+  await settle()
+  press()
+  await settle()
+  expect(shared).toEqual([])
+  expect(toasts()).toEqual([SHARE_LINE_NO_LINK, SHARE_LINE_NO_LINK])
+  expect(created).toHaveLength(1)
 })
 
 describe('a receipt’s other shares keep their words', () => {

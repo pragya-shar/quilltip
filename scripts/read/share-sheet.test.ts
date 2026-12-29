@@ -255,6 +255,41 @@ describe('the Share sheet of a line', () => {
     expect(created).toHaveLength(1)
   })
 
+  it('gives no link and no words once the article is not public any more, also from a late answer', async () => {
+    const gone = Object.assign(new Error('refused'), {
+      data: { code: 'NOT_FOUND' },
+    })
+    for (const late of [false, true]) {
+      shared = []
+      copied.length = 0
+      created = []
+      act(() => root.render(null))
+      open()
+      act(() => button('Share').click())
+      if (late) {
+        await act(async () => {
+          vi.advanceTimersByTime(1500)
+          await Promise.resolve()
+        })
+        await settle()
+      }
+      const before = late ? 1 : 0
+      expect(shared).toHaveLength(before)
+      created[0]!.reject(gone)
+      await settle()
+      await settle()
+      expect(host.querySelector('[role="status"]')!.textContent).toBe(
+        SHARE_LINE_NO_LINK
+      )
+      act(() => button('Share').click())
+      act(() => button('Copy link').click())
+      await settle()
+      expect(shared).toHaveLength(before)
+      expect(copied).toEqual([])
+      expect(created).toHaveLength(1)
+    }
+  })
+
   it('says that the line stands twice here, and then shares no words as its place', async () => {
     const line = props.passage.text
     for (const [html, repeated] of [

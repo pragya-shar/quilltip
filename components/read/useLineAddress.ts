@@ -32,7 +32,9 @@ export type LineAddress = { url: string; changed: boolean }
  * server says that another sentence stands at the line's place now, or may
  * (`changed`); an answer that comes after the wait counts from the next
  * press. Only an address on this site is ever shared or copied: when the
- * fallback would leave it too, the answer is null and the sheet says so.
+ * fallback would leave it too, the answer is null and the sheet says so. So
+ * it is when the server says that the article is not public any more: no
+ * link would open, and its words are not passed on.
  */
 export function useLineAddress(
   props: Pick<
@@ -55,19 +57,21 @@ export function useLineAddress(
     if (!props) return Promise.resolve(null)
     const { passage, articleHref } = props
     /** The address from now on, for this press and the next ones. */
-    const use = (path: string, changed: boolean): LineAddress | null => {
+    const use = (path: string | null, changed: boolean) => {
       const origin = window.location.origin
       const url =
-        addressOnThisSite(path, origin) ??
-        addressOnThisSite(articleHref, origin)
-      const answer = url === null ? null : { url, changed }
+        path === null
+          ? null
+          : (addressOnThisSite(path, origin) ??
+            addressOnThisSite(articleHref, origin))
+      const answer: LineAddress | null = url === null ? null : { url, changed }
       if (mounted.current) {
-        if (answer) setAddress(answer)
-        else setFailed(true)
+        setAddress(answer)
+        setFailed(answer === null)
       }
       return answer
     }
-    made.current ??= new Promise<{ path: string; changed: boolean }>(
+    made.current ??= new Promise<{ path: string | null; changed: boolean }>(
       (resolve) => {
         // The first answer wins: the code, or the fallback after the wait.
         const repeated = repeatedHere(passage.text)
@@ -78,7 +82,7 @@ export function useLineAddress(
           () => resolve({ path: fallback, changed: false }),
           SHARE_CODE_WAIT_MS
         )
-        const answer = (path: string, changed = false) => {
+        const answer = (path: string | null, changed = false) => {
           clearTimeout(timer)
           resolve({ path, changed })
         }
@@ -94,11 +98,15 @@ export function useLineAddress(
         }).then(
           ({ code }) => answer(isShareCode(code) ? sharePath(code) : fallback),
           (error: { data?: { code?: unknown } } | null) => {
-            if (error?.data?.code !== 'LINE_CHANGED') return answer(fallback)
-            answer(articleHref, true)
+            const code = error?.data?.code
+            if (code !== 'LINE_CHANGED' && code !== 'NOT_FOUND')
+              return answer(fallback)
+            const changed = code === 'LINE_CHANGED'
+            const path = changed ? articleHref : null
+            answer(path, changed)
             // After the wait, the fallback with the old words in it is in
             // use: from now on it is this one.
-            made.current = made.current!.then(() => use(articleHref, true))
+            made.current = made.current!.then(() => use(path, changed))
           }
         )
       }
