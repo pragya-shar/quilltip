@@ -12,9 +12,17 @@ export const EARLY_TIP_TAKEN_ATTRIBUTE = 'data-early-taken'
 /** The window property that keeps the record until the bar takes it. */
 export const EARLY_TIP_PROPERTY = '__qtEarlyTip'
 
-/** A tip pressed before the scripts ran: when (ms since the epoch), the
- * amount the button stated (cents) and the page it was pressed on. */
-export type EarlyTip = { at: number; cents: number; path: string }
+/** A tip pressed before the scripts ran: when (`at`, ms since the epoch,
+ * for the limits; `made`, on the page's own clock, for whether it came with
+ * the page), the amount the button stated (cents) and the page it was
+ * pressed on. `made` is null when the record holds no time this page's
+ * clock could have given: such a press is never sent. */
+export type EarlyTip = {
+  at: number
+  made: number | null
+  cents: number
+  path: string
+}
 
 /**
  * How long the button stays pressed for a held press: the tip bar's own

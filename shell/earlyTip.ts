@@ -51,8 +51,17 @@ function isOwnPathname(path: string): boolean {
   }
 }
 
-/** Whether a value is a record the script made, in this document, now. */
-function isEarlyTip(value: unknown): value is EarlyTip {
+/** The press on the page's own clock, as the script recorded it: null
+ * when it is no number, below zero, or ahead of the clock now. */
+function madeOf(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  if (typeof performance === 'undefined') return null
+  return value >= 0 && value <= performance.now() ? value : null
+}
+
+/** Whether a value is a record the script made, in this document, now.
+ * Its time on the page's clock is read apart (`madeOf`). */
+function isEarlyTip(value: unknown): value is Omit<EarlyTip, 'made'> {
   if (!value || typeof value !== 'object') return false
   const { at, cents, path } = value as Record<string, unknown>
   const pageStart =
@@ -76,7 +85,9 @@ function isEarlyTip(value: unknown): value is EarlyTip {
  * is the button's pressed look, whatever the record held. The buttons lose
  * `data-early-tip` at once too, so from this call every press is the bar's
  * own (the bar no longer renders the attribute either). Null when there is
- * none, or when it is not a record the script made.
+ * none, or when it is not a record the script made. A record with no time
+ * on the page's clock is given with `made: null`: the bar sends nothing for
+ * it and says so.
  */
 export function takeEarlyTip(
   target: Record<string, unknown> = globalThis as unknown as Record<
@@ -97,5 +108,12 @@ export function takeEarlyTip(
   root
     ?.querySelectorAll(`[${EARLY_TIP_ATTRIBUTE}]`)
     .forEach((button) => button.removeAttribute(EARLY_TIP_ATTRIBUTE))
-  return isEarlyTip(recorded) ? recorded : null
+  if (!isEarlyTip(recorded)) return null
+  const { at, cents, path } = recorded
+  return {
+    at,
+    made: madeOf((recorded as { made?: unknown }).made),
+    cents,
+    path,
+  }
 }

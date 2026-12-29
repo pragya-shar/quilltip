@@ -58,6 +58,7 @@ describe('a tip pressed before the page scripts run', () => {
     button.click()
     expect(win[EARLY_TIP_PROPERTY]).toEqual({
       at: T,
+      made: expect.any(Number),
       cents: 100,
       path: location.pathname,
     })
@@ -65,6 +66,68 @@ describe('a tip pressed before the page scripts run', () => {
     // Pressed from that moment, for the eye and for assistive technology.
     expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(true)
     expect(button.getAttribute('aria-busy')).toBe('true')
+  })
+
+  /** A press whose event carries this time; `detail` above 0 for a
+   * pointer's click, 0 for the keyboard's. */
+  const pressAt = (timeStamp: number, detail = 0) => {
+    const event = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      detail,
+    })
+    Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+    button.dispatchEvent(event)
+    return (win[EARLY_TIP_PROPERTY] as { made: number }).made
+  }
+
+  /** A pointer goes up, anywhere on the page, at this time. */
+  const pointerUpAt = (timeStamp: number) => {
+    const event = new Event('pointerup', { bubbles: true })
+    Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+    button.dispatchEvent(event)
+  }
+
+  it('is recorded on the page’s own clock: the time of the event', () => {
+    const at = performance.now() - 5
+    expect(pressAt(at)).toBe(at)
+  })
+
+  // Before any pointer has gone up in this file: the script keeps the last
+  // one for the page's life, so this case stands before the next ones.
+  it('a pointer’s click with no pointer up before it keeps its own time', () => {
+    const at = performance.now() - 5
+    expect(pressAt(at, 1)).toBe(at)
+  })
+
+  it('a pointer’s click the page handled late (an engine that stamps a click when it is handled) has the time the pointer went up', () => {
+    const now = performance.now()
+    const up = now / 2
+    pointerUpAt(up)
+    expect(pressAt(now, 1)).toBe(up)
+  })
+
+  it('a pointer’s click stamped before the last pointer up keeps its own, earlier time', () => {
+    const now = performance.now()
+    pointerUpAt(now)
+    expect(pressAt(now / 2, 1)).toBe(now / 2)
+  })
+
+  it('a keyboard’s click after an old pointer up keeps its own time', () => {
+    const now = performance.now()
+    pointerUpAt(now / 4)
+    expect(pressAt(now, 0)).toBe(now)
+  })
+
+  it('with an event time later than the page’s clock (an engine that counts it otherwise): the clock’s own time, never a later one', () => {
+    const before = performance.now()
+    const made = pressAt(before + 60_000)
+    expect(made).toBeGreaterThanOrEqual(before)
+    expect(made).toBeLessThanOrEqual(performance.now())
+  })
+
+  it('with an event time of 0: recorded as made when the page began, so it came with the page', () => {
+    expect(pressAt(0)).toBe(0)
   })
 
   it('is held when the press lands on something inside the button (its icon)', () => {
@@ -143,12 +206,15 @@ describe('a tip pressed before the page scripts run', () => {
     }
   })
 
-  it('is served exactly as before: the same bytes as the script the lab checked', () => {
-    // SHA-256 of the 886-character script at 32c1163d. Moving it into its
-    // own module must not change one byte of what the page serves.
-    expect(EARLY_TIP_SCRIPT).toHaveLength(886)
+  it('is served byte for byte as the script the browser cases of a press before the page scripts ran with', () => {
+    // SHA-256 of the 1015-character script. A change to the script sets this
+    // anew in the same commit, after those cases have run on the new bytes
+    // in Chromium and WebKit (e2e/read.spec.ts, the cases that open the
+    // page before its scripts). Nothing else may change one byte of what
+    // the page serves.
+    expect(EARLY_TIP_SCRIPT).toHaveLength(1015)
     expect(createHash('sha256').update(EARLY_TIP_SCRIPT).digest('hex')).toBe(
-      '64e58beddf36e466de126771dc2a1f25d61ca7580ce902aed31c8b2d95990c75'
+      '50c656050e7b401f45c4876ac97d1bb16b71669fdf13d986b1bbd00b0c390495'
     )
   })
 
@@ -184,6 +250,7 @@ describe('the bar taking it', () => {
     button.click()
     expect(takeEarlyTip()).toEqual({
       at: T,
+      made: expect.any(Number),
       cents: 100,
       path: location.pathname,
     })
@@ -195,6 +262,31 @@ describe('the bar taking it', () => {
     button.click()
     expect(reached).toBe(1)
     expect(win[EARLY_TIP_PROPERTY]).toBeNull()
+  })
+
+  it('gets the press’s time on the page’s clock only when this page’s clock could have given it', () => {
+    const now = Date.now()
+    const record = { at: now, cents: 100, path: location.pathname }
+    const taken = (made: unknown) => {
+      win[EARLY_TIP_PROPERTY] =
+        made === undefined ? record : { ...record, made }
+      return takeEarlyTip()
+    }
+    const at = performance.now()
+    expect(taken(at)).toEqual({ ...record, made: at })
+    expect(taken(0)).toEqual({ ...record, made: 0 })
+    // No time, not a number, below zero, or ahead of the clock: the record
+    // is given with none, and the bar sends nothing for it.
+    for (const bad of [
+      undefined,
+      null,
+      '12',
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      -1,
+      performance.now() + 60_000,
+    ])
+      expect(taken(bad), String(bad)).toEqual({ ...record, made: null })
   })
 
   it('gets nothing from a record the script did not make, and clears it', () => {

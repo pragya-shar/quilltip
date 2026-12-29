@@ -88,6 +88,13 @@ const result = await Bun.build({
             ? { path: path.join(here, 'lineEngine.ts') }
             : undefined
         )
+        // The page's clock: the suite's presses stand for a reader who has
+        // been on the page a while, unless `?arrive=real` (./pageShown.ts).
+        build.onResolve({ filter: /^\.\/pageShown$/ }, (args) =>
+          args.importer.includes('/e2e/fixtures/')
+            ? undefined
+            : { path: path.join(here, 'pageShown.ts') }
+        )
         // The tip bar's money layer, delayed or failed by `?tipbar=`.
         build.onResolve({ filter: /\/liveTipLoader$/ }, (args) =>
           args.importer.includes('/e2e/fixtures/')
@@ -244,6 +251,14 @@ Bun.serve({
   idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url)
+    // A press the page's real clock would have refused (./pageShown.ts):
+    // one line, to name the cases that press with the page.
+    if (url.pathname === '/api/with-page') {
+      console.log(
+        `WITH-PAGE|${PORT}|${url.searchParams.get('run')}|${url.searchParams.get('ms')}`
+      )
+      return new Response(null, { status: 204 })
+    }
     // The icon sprite, as the app serves it (app/icons.svg/route.ts).
     if (url.pathname === '/icons.svg')
       return new Response(sprite, {
