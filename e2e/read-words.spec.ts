@@ -327,7 +327,7 @@ test('only the article’s own writer has the way to the tipped words', async ({
 test('with no tip there is no button, a failed newest tip still has one, and a failed read says so', async ({
   page,
 }) => {
-  const button = section(page).getByRole('button')
+  const button = section(page).getByRole('button', { name: 'See the words' })
   await open(page, `${WRITER}&words=none`)
   await expect(section(page)).toContainText('When a reader tips a sentence')
   await expect(button).toHaveCount(0)
@@ -421,9 +421,149 @@ test('from one tipped line to another, Back twice returns to each place the writ
   await expect(page).not.toHaveURL(/#w-/)
 })
 
+/** What Compare passages opens, under the way to the words. */
+const ranks = (page: Page) => page.locator('#passage-ranks')
+const compare = (page: Page) =>
+  section(page).getByRole('button', { name: 'Compare passages' })
+
+test('the writer compares passages by amount and time range, and nothing is read before they ask', async ({
+  page,
+}) => {
+  await open(page)
+  await expect(compare(page)).toHaveCount(0)
+  await open(page, WRITER)
+  await expect(compare(page)).toHaveAttribute('aria-expanded', 'false')
+  await expect(ranks(page)).toBeHidden()
+  await scrollQuiet(page)
+  expect(await page.evaluate(() => window.ranksAsked)).toEqual([])
+  expect((await compare(page).boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  await compare(page).focus()
+  await page.keyboard.press('Enter')
+  await expect(compare(page)).toHaveAttribute('aria-expanded', 'true')
+  await expect(compare(page)).toBeFocused()
+  await expect(ranks(page)).toContainText('Stellar testnet, before the fee')
+  const list = ranks(page).getByRole('list', { name: 'Top tipped passages' })
+  const rows = list.getByRole('listitem')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.nth(0)).toContainText('green cloth')
+  await expect(rows.nth(0)).toContainText('2 tips')
+  await expect(rows.nth(0)).toContainText('2 dollars 50')
+  await expect(rows.nth(1)).toContainText('1 tip')
+  await expect(ranks(page)).not.toContainText(/supporter|reader who|people/i)
+  const widths = await list
+    .locator('.qt-passage-ranks__track span')
+    .evaluateAll((bars) => bars.map((bar) => (bar as HTMLElement).style.width))
+  expect(widths).toEqual(['100%', '30%'])
+
+  const month = ranks(page).getByRole('button', { name: '30 days' })
+  await month.focus()
+  await page.keyboard.press('Enter')
+  await expect(month).toBeFocused()
+  await expect(month).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows).toHaveCount(1)
+  await ranks(page).getByRole('button', { name: '7 days' }).click()
+  await expect(ranks(page)).toContainText('No passage tips in this period.')
+  await expect(list).toHaveCount(0)
+  expect(await page.evaluate(() => window.ranksAsked)).toEqual([
+    'all',
+    '30d',
+    '7d',
+  ])
+  await compare(page).click()
+  await expect(ranks(page)).toBeHidden()
+  await expect(ranks(page)).toBeEmpty()
+})
+
+test('passages of more tips than one read counts are compared with lower bounds', async ({
+  page,
+}) => {
+  await open(page, `${WRITER}&heat=partial`)
+  await compare(page).click()
+  await expect(ranks(page)).toContainText('At least 2,000')
+  await expect(ranks(page)).toContainText('At least $1,383.25')
+  await expect(ranks(page)).toContainText('At least 1,124 tips')
+})
+
+test('a passage time range refreshes as the hour changes', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-01-17T12:59:30Z') })
+  await open(page, `${WRITER}&heat=rolling`)
+  await compare(page).click()
+  await ranks(page).getByRole('button', { name: '7 days' }).click()
+  await expect(ranks(page).getByRole('listitem')).toHaveCount(1)
+  await page.clock.fastForward(60_000)
+  await expect(ranks(page)).toContainText('No passage tips in this period.')
+})
+
+test('passages that cannot be compared leave the way to the words', async ({
+  page,
+}) => {
+  await open(page, `${WRITER}&heat=unavailable`)
+  await compare(page).click()
+  // Asked again after one and after three seconds.
+  await expect(ranks(page)).toContainText(
+    'The passages cannot be compared now.',
+    { timeout: 15_000 }
+  )
+  await expect(
+    section(page).getByRole('button', { name: 'See the words' })
+  ).toBeVisible()
+  await compare(page).click()
+  await expect(ranks(page)).toBeHidden()
+})
+
+for (const [width, height] of [
+  [390, 844],
+  [320, 568],
+] as const)
+  test(`at ${width} and 200% text the compared passages stay inside the page and clear of the bar`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height })
+    await page.addInitScript(() => {
+      const larger = () => {
+        if (document.documentElement)
+          document.documentElement.style.fontSize = '200%'
+        else requestAnimationFrame(larger)
+      }
+      larger()
+    })
+    await open(page, `${WRITER}&heat=partial`)
+    await compare(page).click()
+    const last = ranks(page).getByRole('listitem').last()
+    await expect(last).toBeVisible()
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth
+      )
+    ).toBeLessThanOrEqual(0)
+    for (const part of [
+      ranks(page).getByRole('button', { name: '7 days' }),
+      last,
+    ]) {
+      await part.evaluate((el) =>
+        el.scrollIntoView({ block: 'center', behavior: 'instant' })
+      )
+      await scrollQuiet(page)
+      const box = (await part.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
+      expect(
+        await part.evaluate((el) => {
+          const { left, right, top, bottom } = el.getBoundingClientRect()
+          const hit = document.elementFromPoint(
+            (left + right) / 2,
+            (top + bottom) / 2
+          )
+          return el.contains(hit)
+        })
+      ).toBe(true)
+    }
+  })
+
 declare global {
   interface Window {
     wordsAsked: number[]
+    ranksAsked: string[]
     mountReadFixtureLines?: () => void
   }
 }

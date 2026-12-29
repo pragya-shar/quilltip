@@ -27,6 +27,7 @@ import {
   HIGHLIGHT,
   HIGHLIGHT_PREFIX,
   LEDGER,
+  OTHER_WRITER,
   READER,
   TOKEN,
   UNICODE_PASSAGE,
@@ -34,6 +35,7 @@ import {
   WRITER,
   as,
   ev,
+  eventId,
   ingest,
   modules,
   prepare,
@@ -139,7 +141,8 @@ async function check(t: T, s: Seeded): Promise<WordsEntry[]> {
   )
   expect(
     entries.map((entry) => {
-      const { line, start, out, paidNetUnits, ...rest } = entry
+      const { on, line, start, out, paidNetUnits, ...rest } = entry
+      expect(on).toBe(rest.passage === null ? 'article' : 'words')
       expect(line === null).toBe(rest.passage === null)
       expect(start === null).toBe(rest.passage === null)
       expect([true, false, null]).toContain(out)
@@ -190,6 +193,48 @@ const settle = (to: number, gross: number, o = {}) =>
   )
 
 const newWorld = () => convexTest(schema, modules)
+
+/** One recorded payout, of the writer's address and to them unless `over`
+ * says otherwise. */
+const recordPayout = (
+  t: T,
+  s: Seeded,
+  {
+    ledger = LEDGER + 100,
+    ...over
+  }: Record<string, unknown> & {
+    ledger?: number
+  } = {}
+) =>
+  t.run((ctx) =>
+    ctx.db.insert('tabClaims', {
+      network: 'TESTNET',
+      chainEpoch: EPOCH,
+      eventId: eventId(ledger),
+      txHash: 'ef'.repeat(32),
+      ledger,
+      recipient: WRITER,
+      userId: s.authorId,
+      token: TOKEN,
+      amount: '1',
+      source: 'applied',
+      createdAt: Date.now(),
+      ...over,
+    })
+  )
+const OTHER_TOKEN = `C${'A'.repeat(55)}`
+
+/** The account proves it holds this wallet, now, and lets go of the one it
+ * had; null: it holds none. */
+const holds = (t: T, userId: Id<'users'>, stellarAddress: string | null) =>
+  t.run((ctx) =>
+    ctx.db.patch(
+      userId,
+      stellarAddress
+        ? { stellarAddress, stellarAddressVerifiedAt: Date.now() }
+        : { stellarAddress: undefined, stellarAddressVerifiedAt: undefined }
+    )
+  )
 
 describe('the writer’s tips by their words', () => {
   it('every state apart, and together what Balance shows', async () => {
@@ -356,33 +401,215 @@ describe('the writer’s tips by their words', () => {
     const s = await seed(t)
     await tip(t, s, { cents: 100 })
     await ingest(t, settle(10_000_000, 10_000_000))
-    const claim = async (over: object) =>
-      t.run((ctx) =>
-        ctx.db.insert('tabClaims', {
-          network: 'TESTNET',
-          chainEpoch: EPOCH,
-          eventId: '9999999999999999999-0000000001',
-          txHash: 'ef'.repeat(32),
-          ledger: LEDGER + 100,
-          recipient: WRITER,
-          userId: s.authorId,
-          token: TOKEN,
-          amount: '1',
-          source: 'applied',
-          createdAt: Date.now(),
-          ...over,
-        })
-      )
-    await claim({ recipient: READER })
-    await claim({ token: `C${'A'.repeat(55)}` })
-    await claim({ chainEpoch: 'testnet-earlier' })
-    await claim({ amount: '0' })
+    await recordPayout(t, s, { recipient: READER })
+    await recordPayout(t, s, { token: OTHER_TOKEN })
+    await recordPayout(t, s, { chainEpoch: 'testnet-earlier' })
+    await recordPayout(t, s, { network: 'MAINNET' })
+    await recordPayout(t, s, { amount: '0' })
+    // Nor does one from before the tip arrived.
+    await recordPayout(t, s, { ledger: LEDGER - 100 })
     expect((await all(t, s)).map((e) => e.out)).toEqual([false])
-    // Its own payout, behind more of another token than are looked at.
-    for (let i = 0; i < 50; i++)
-      await claim({ token: `C${'A'.repeat(55)}`, ledger: LEDGER + 200 + i })
-    await claim({})
-    expect((await all(t, s)).map((e) => e.out)).toEqual([null])
+    await recordPayout(t, s, { ledger: LEDGER + 101 })
+    expect((await all(t, s)).map((e) => e.out)).toEqual([true])
+  })
+
+  it('a search that ends before the payout says that it is not known', async () => {
+    for (const [others, out] of [
+      [49, true],
+      [50, null],
+    ] as const) {
+      const t = newWorld()
+      const s = await seed(t)
+      await tip(t, s, { cents: 100 })
+      await ingest(t, settle(10_000_000, 10_000_000))
+      // Its own payout is the 50th that is looked at, or the 51st.
+      for (let i = 0; i < others; i++)
+        await recordPayout(t, s, {
+          token: OTHER_TOKEN,
+          ledger: LEDGER + 10 + i,
+        })
+      await recordPayout(t, s)
+      expect((await all(t, s)).map((e) => e.out)).toEqual([out])
+    }
+  })
+
+  it('however many payouts came later, the first one after the tip counts', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await tip(t, s, { cents: 100 })
+    await ingest(t, settle(10_000_000, 10_000_000))
+    for (let i = 0; i < 60; i++)
+      await recordPayout(t, s, { ledger: LEDGER + 10 + i })
+    expect((await all(t, s)).map((e) => e.out)).toEqual([true])
+  })
+
+  it('a wallet that went to another account: what that one is paid is never “Paid to you”', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const net = (gross: number) => netOf(big(gross))
+    const outs = async (userId: Id<'users'>) =>
+      (await all(t, s, 50, { userId })).map((e) => e.out)
+    const paid = async (userId: Id<'users'>) =>
+      figures(await all(t, s, 50, { userId })).paid
+
+    // Paid out while it was theirs, then a tip that was not.
+    await tip(t, s, { cents: 100 })
+    await ingest(t, settle(10_000_000, 10_000_000))
+    await ingest(t, ev.claimed(WRITER, net(10_000_000)))
+    await tip(t, s, { cents: 50 })
+    await ingest(t, settle(15_000_000, 5_000_000))
+    expect(await outs(s.authorId)).toEqual([false, true])
+
+    // The other writer has a tip too, not paid out from their first wallet.
+    await tip(t, s, { cents: 10, articleId: s.otherArticleId })
+    await ingest(
+      t,
+      ev.tabSettled({
+        cumulative: big(1_000_000),
+        paidAfter: big(1_000_000),
+        gross: big(1_000_000),
+        writer: OTHER_WRITER,
+      })
+    )
+    expect(await outs(s.otherAuthorId)).toEqual([false])
+
+    // They change wallets with each other, and each is paid what the other's
+    // tips had brought to it.
+    vi.advanceTimersByTime(MINUTE)
+    await holds(t, s.authorId, null)
+    await holds(t, s.otherAuthorId, WRITER)
+    await holds(t, s.authorId, OTHER_WRITER)
+    expect(await outs(s.authorId)).toEqual([null, true])
+    expect(await outs(s.otherAuthorId)).toEqual([null])
+    await ingest(
+      t,
+      ev.claimed(WRITER, net(15_000_000) - net(10_000_000)),
+      ev.claimed(OTHER_WRITER, net(1_000_000))
+    )
+    expect(
+      await t.run(async (ctx) =>
+        (await ctx.db.query('tabClaims').collect()).map((c) => [
+          c.recipient,
+          c.userId,
+        ])
+      )
+    ).toEqual([
+      [WRITER, s.authorId],
+      [WRITER, s.otherAuthorId],
+      [OTHER_WRITER, s.authorId],
+    ])
+    expect(await outs(s.authorId)).toEqual([null, true])
+    expect(await paid(s.authorId)).toBe(97.5)
+    expect(await outs(s.otherAuthorId)).toEqual([null])
+    expect(await paid(s.otherAuthorId)).toBe(0)
+
+    // Changed back: the next tip is theirs again, and so is its payout. That
+    // one did not take the tip before.
+    vi.advanceTimersByTime(MINUTE)
+    await holds(t, s.otherAuthorId, null)
+    await holds(t, s.authorId, WRITER)
+    vi.advanceTimersByTime(MINUTE)
+    await tip(t, s, { cents: 25 })
+    await ingest(t, settle(17_500_000, 2_500_000))
+    expect(await outs(s.authorId)).toEqual([false, null, true])
+    await ingest(t, ev.claimed(WRITER, net(17_500_000) - net(15_000_000)))
+    expect(await outs(s.authorId)).toEqual([true, null, true])
+  })
+
+  it('two payouts in one ledger, of two accounts: the earlier one took the tip', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await tip(t, s, { cents: 100 })
+    await ingest(t, settle(10_000_000, 10_000_000))
+    const [first, second] = [eventId(LEDGER + 100), eventId(LEDGER + 100)]
+    const { authorId, otherAuthorId } = s
+    for (const [mine, theirs, out] of [
+      [first, second, true],
+      [second, first, null],
+    ] as const)
+      // Found in one order, and in the other.
+      for (const swap of [false, true]) {
+        const rows = [
+          { eventId: mine, userId: authorId },
+          { eventId: theirs, userId: otherAuthorId },
+        ]
+        if (swap) rows.reverse()
+        const ids: Id<'tabClaims'>[] = []
+        for (const row of rows) ids.push(await recordPayout(t, s, row))
+        expect((await all(t, s)).map((e) => e.out)).toEqual([out])
+        await t.run(async (ctx) => {
+          for (const id of ids) await ctx.db.delete(id)
+        })
+      }
+  })
+
+  it('tips of one page that arrived in another order, or at two wallets', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const older = await tip(t, s, { cents: 100 })
+    vi.advanceTimersByTime(1_000)
+    const newer = await tip(t, s, { cents: 50 })
+    await ingest(t, settle(15_000_000, 15_000_000))
+    const outs = async () => (await all(t, s)).map((e) => e.out)
+    // The newer one arrived first, and another account was paid after it.
+    const arrived = (id: Id<'tabReceipts'>, ledger: number) =>
+      t.run((ctx) => ctx.db.patch(id, { settledEventId: eventId(ledger) }))
+    await arrived(newer.receiptId, LEDGER + 10)
+    await recordPayout(t, s, { ledger: LEDGER + 20, userId: s.otherAuthorId })
+    await arrived(older.receiptId, LEDGER + 30)
+    await recordPayout(t, s, { ledger: LEDGER + 40 })
+    expect(await outs()).toEqual([null, true])
+    // The newer one was given to another wallet, which was paid nothing, and
+    // arrived there between the older one and its payout.
+    vi.advanceTimersByTime(2 * HOUR)
+    await arrived(newer.receiptId, LEDGER + 35)
+    await t.run((ctx) =>
+      ctx.db.patch(newer.receiptId, { writerAddress: OTHER_WRITER })
+    )
+    expect(await outs()).toEqual([null, true])
+    await recordPayout(t, s, {
+      ledger: LEDGER + 50,
+      recipient: OTHER_WRITER,
+    })
+    expect(await outs()).toEqual([true, true])
+  })
+
+  it('a tip to a wallet that is not the writer’s now: it is not said that there was no payout', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await tip(t, s, { cents: 100 })
+    await ingest(t, settle(10_000_000, 10_000_000))
+    expect((await all(t, s)).map((e) => e.out)).toEqual([false])
+    // However long ago the one of now was proved.
+    await t.run((ctx) =>
+      ctx.db.patch(s.authorId, { stellarAddress: `G${'B'.repeat(55)}` })
+    )
+    expect((await all(t, s)).map((e) => [e.state, e.out])).toEqual([
+      ['on-chain', null],
+    ])
+  })
+
+  it('a payout while no account holds the wallet leaves no record: it is not said that there was none', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const outs = async () => (await all(t, s)).map((e) => e.out)
+    await tip(t, s, { cents: 100 })
+    await ingest(t, settle(10_000_000, 10_000_000))
+    expect(await outs()).toEqual([false])
+    vi.advanceTimersByTime(MINUTE)
+    await holds(t, s.authorId, null)
+    expect(await outs()).toEqual([null])
+    await ingest(t, ev.claimed(WRITER, netOf(big(10_000_000))))
+    expect(await t.run((ctx) => ctx.db.query('tabClaims').collect())).toEqual(
+      []
+    )
+    expect(await outs()).toEqual([null])
+    // Theirs again: known for a tip from now on, and not for the one before.
+    await holds(t, s.authorId, WRITER)
+    vi.advanceTimersByTime(MINUTE)
+    await tip(t, s, { cents: 50 })
+    await ingest(t, settle(15_000_000, 5_000_000))
+    expect(await outs()).toEqual([false, null])
   })
 
   it('a changed payout address: each tip by the address it was paid to', async () => {
@@ -417,8 +644,8 @@ describe('the writer’s tips by their words', () => {
       await ctx.db.patch(receipt._id, { settledEventId: undefined })
     })
     const strip = (entry: WordsEntry) => {
-      const { line, start, out, paidNetUnits, ...rest } = entry
-      void [line, start, out, paidNetUnits]
+      const { on, line, start, out, paidNetUnits, ...rest } = entry
+      void [on, line, start, out, paidNetUnits]
       return rest
     }
     const same = async () => {
@@ -603,6 +830,81 @@ describe('the writer’s tips by their words', () => {
       ),
     ])
     expect(out.filter(({ text }) => !known.has(text))).toEqual([])
+  })
+
+  it('words that are not known are not a tip on the whole article', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const words = await tip(t, s, { cents: 100, highlight: HIGHLIGHT })
+    vi.advanceTimersByTime(1_000)
+    const whole = await tip(t, s, { cents: 50 })
+    const look = async () => {
+      const [ofWhole, ofWords] = await all(t, s)
+      return { ofWhole: ofWhole!, ofWords: ofWords! }
+    }
+    const where = (receiptId: string) =>
+      as(t, s.authorId).query(api.activity.wordsNow, { receiptId })
+    expect(await look()).toMatchObject({
+      ofWhole: { on: 'article', passage: null },
+      ofWords: { on: 'words', passage: HIGHLIGHT.text },
+    })
+
+    const rowOf = async (id: Id<'tabReceipts'>) =>
+      t.run(async (ctx) => (await ctx.db.get(id))!.tipRowId)
+    const wordsRow = (await rowOf(words.receiptId)) as Id<'highlightTips'>
+    const wholeRow = (await rowOf(whole.receiptId)) as Id<'tips'>
+    const stored = (await t.run((ctx) => ctx.db.get(wordsRow)))!
+    const unknown = async (title = 'on-writing-well') => {
+      const { ofWhole, ofWords } = await look()
+      expect(ofWords).toMatchObject({
+        on: 'unknown',
+        passage: null,
+        line: null,
+        start: null,
+        article: { id: s.articleId, title },
+        amountCents: 100,
+        netCents: 97.5,
+      })
+      expect(ofWords).not.toHaveProperty('passageWhole')
+      expect(await where(words.receiptId)).toMatchObject({ at: 'unknown' })
+      expect(ofWhole).toMatchObject({ on: 'article', passage: null })
+      expect(await where(whole.receiptId)).toMatchObject({ at: 'whole' })
+    }
+    // The row is of other words, of another article or writer, or is empty.
+    for (const [over, title] of [
+      [{ chainHighlightKey: 'ab'.repeat(32) }],
+      [{ chainHighlightKey: undefined }],
+      [{ chainHighlightKey: undefined, highlightText: 'words '.repeat(99) }],
+      [{ articleId: s.otherArticleId, articleTitle: 'Another' }, 'Article'],
+      [{ authorId: s.otherAuthorId }],
+      [{ highlightText: ' ' }],
+      [{ highlightText: '' }],
+    ] as const) {
+      await t.run((ctx) => ctx.db.patch(wordsRow, over))
+      await unknown(title)
+      await t.run((ctx) => ctx.db.replace(wordsRow, stored))
+    }
+    expect((await look()).ofWords.on).toBe('words')
+
+    // The receipt of one tip with the row of the other.
+    const point = (id: Id<'tabReceipts'>, tipRowId: typeof stored._id) =>
+      t.run((ctx) => ctx.db.patch(id, { tipRowId }))
+    await t.run((ctx) => ctx.db.patch(words.receiptId, { tipRowId: wholeRow }))
+    await unknown()
+    await point(words.receiptId, wordsRow)
+    await point(whole.receiptId, wordsRow)
+    expect((await look()).ofWhole).toMatchObject({
+      on: 'unknown',
+      passage: null,
+    })
+    await t.run((ctx) => ctx.db.patch(whole.receiptId, { tipRowId: wholeRow }))
+
+    // No row at all: the receipt itself says whether there were words.
+    await t.run(async (ctx) => {
+      await ctx.db.delete(wordsRow)
+      await ctx.db.delete(wholeRow)
+    })
+    await unknown('Article')
   })
 
   it('leaves out wallet tips, earlier test periods and tips that did not complete', async () => {
@@ -904,6 +1206,42 @@ describe('what one opening reads', () => {
       // The session and the user, and three of each tip.
       expect(cost.documents).toBe(2 + 3 * listed)
     }
+  })
+
+  it('of payouts, no more than two for each that took a tip', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await many(t, s, 25)
+    // All 25 arrived one after the other, with 60 payouts since.
+    const settled = async (event: (i: number) => string) =>
+      t.run(async (ctx) => {
+        const rows = await ctx.db
+          .query('tabReceipts')
+          .withIndex('by_author_accepted')
+          .collect()
+        for (const [i, { _id, tipRowId }] of rows.entries()) {
+          await ctx.db.patch(_id, {
+            status: 'SETTLED',
+            settledEventId: event(i),
+          })
+          await ctx.db.patch(tipRowId as Id<'highlightTips'>, {
+            status: 'CONFIRMED',
+          })
+        }
+      })
+    await settled(() => eventId(LEDGER + 9))
+    for (let i = 0; i < 60; i++)
+      await recordPayout(t, s, { ledger: LEDGER + 10 + 2 * i })
+    const base = 2 + 3 * 25
+    for (const articleId of [null, s.articleId]) {
+      const { documents } = await metered(t, s, articleId)
+      expect(documents).toBe(base + 2)
+    }
+    // Each of them with a payout of its own.
+    await settled((i) => eventId(LEDGER + 9 + 2 * i))
+    expect((await all(t, s)).map((e) => e.out)).toEqual(Array(25).fill(true))
+    const { documents } = await metered(t, s, null)
+    expect(documents).toBe(base + 2 * 25)
   })
 
   it('someone else’s article, and tips of an earlier test period', async () => {

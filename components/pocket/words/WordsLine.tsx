@@ -41,7 +41,9 @@ export function WordsLine({
           onClick={() => setOpen(!open)}
         >
           {line.words === null ? (
-            <span className="qt-words__whole">The whole article</span>
+            <span className="qt-words__whole">
+              {line.on === 'unknown' ? 'Words not known' : 'The whole article'}
+            </span>
           ) : (
             <span className="qt-words__words" dir="auto">
               {line.words}

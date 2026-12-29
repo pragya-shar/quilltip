@@ -45,6 +45,7 @@ function tip(cents: number, over: Partial<WordsEntry> = {}): WordsEntry {
     at: 1,
     txHash: null,
     baseUnits: { token: 'XLM', gross: '1000', net: '975' },
+    on: 'words',
     line: 'line',
     start: 0,
     out: false,
@@ -256,6 +257,36 @@ describe('the lines of an article', () => {
       ['line', false, 1],
       ['A line.', true, 1],
       [null, false, 1],
+    ])
+  })
+
+  it('keeps tips for words that are not known apart from those on the whole article', () => {
+    const none = { line: null, start: null, passage: null }
+    const unknown = { ...none, on: 'unknown' as const }
+    const whole = { ...none, on: 'article' as const }
+    const tips = [
+      tip(100, unknown),
+      tip(1, whole),
+      tip(10, unknown),
+      tip(2, { start: 10 }),
+      tip(4, whole),
+    ]
+    const lines = (inOrder: boolean) =>
+      wordsByArticle(tips, { inOrder })[0]!.lines.map((l) => [
+        l.on,
+        l.words,
+        l.again,
+        l.figures.map(({ cents }) => cents),
+      ])
+    expect(lines(true)).toEqual([
+      ['words', 'A line.', false, [1.95]],
+      ['unknown', null, false, [107.25]],
+      ['article', null, false, [4.875]],
+    ])
+    expect(lines(false).map(([on]) => on)).toEqual([
+      'unknown',
+      'article',
+      'words',
     ])
   })
 

@@ -30,8 +30,9 @@ export type WordsPlaceView =
 
 /**
  * What became of a share. `arrived`: in the writer's earnings, not paid out.
- * `paid`: paid out to the writer. `either`: one of these two, and which one
- * cannot be told. `coming`: accepted, on its way. `waiting`: the reader's
+ * `paid`: paid out to the writer. `either`: it arrived, and whether it is
+ * still there cannot be said, or it was paid out while the wallet was not
+ * this writer's. `coming`: accepted, on its way. `waiting`: the reader's
  * balance was short.
  */
 export const FIGURE_KINDS = [
@@ -119,7 +120,10 @@ export function figuresOf(entries: readonly WordsEntry[]): WordsFigure[] {
 export type WordsLine = {
   /** The article, the tipped sentences and the exact words. */
   key: string
-  /** The words, whole; null for tips on the whole article. */
+  /** What its tips were given for: known words, the whole article, or words
+   * that are not known. */
+  on: WordsEntry['on']
+  /** The words, whole; null where it is not `on` known words. */
   words: string | null
   /** Set where another line of the article has the same words: they were
    * tipped in another place, or in an earlier text. */
@@ -138,8 +142,8 @@ export type WordsArticle = {
 
 /**
  * The tips by article, newest tip first, each article's by the words. With
- * `inOrder`, the lines stand as the words do in the article, and tips on the
- * whole article after them; else the one tipped last comes first.
+ * `inOrder`, the lines stand as the words do in the article, and after them
+ * the tips with no known words; else the one tipped last comes first.
  */
 export function wordsByArticle(
   entries: readonly WordsEntry[],
@@ -153,8 +157,9 @@ export function wordsByArticle(
     const { id, title } = entry.article
     const article = articles.get(id) ?? { title, lines: new Map() }
     articles.set(id, article)
-    // One sentence id can stand for several choices of words in it.
-    const key = JSON.stringify([id, entry.line, wordsOf(entry)])
+    // One sentence id can stand for several choices of words in it. Tips for
+    // words that are not known are no tips on the whole article.
+    const key = JSON.stringify([id, entry.on, entry.line, wordsOf(entry)])
     const line = article.lines.get(key)
     if (line) line.push(entry)
     else article.lines.set(key, [entry])
@@ -169,6 +174,7 @@ export function wordsByArticle(
       const words = wordsOf(tips[0]!)
       return {
         key,
+        on: tips[0]!.on,
         words,
         again: words !== null && seen.get(words)! > 1,
         figures: figuresOf(tips),
