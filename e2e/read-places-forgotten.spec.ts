@@ -48,6 +48,8 @@ const remembered = (page: Page) =>
     ]).size
   }, KEYS)
 
+const opened = async (page: Page) =>
+  (await page.context().cookies()).some((cookie) => cookie.name === 'qt_opened')
 const forget = (page: Page, how: string) =>
   page.evaluate(
     ([how, newer, older, reset, visits]) => {
@@ -56,6 +58,8 @@ const forget = (page: Page, how: string) =>
         localStorage.setItem(older!, '[]')
         return
       }
+      document.cookie = 'qt_opened=; Path=/; Max-Age=0'
+      document.cookie = 'qt_finished=; Path=/; Max-Age=0'
       const count = Number(localStorage.getItem(reset!) ?? 0)
       localStorage.setItem(reset!, String(count + 1))
       localStorage.removeItem(newer!)
@@ -93,6 +97,7 @@ for (const [how, where, query = ''] of [
     await readOn(page)
     await readOn(page)
     expect(await remembered(page)).toBe(1)
+    expect(await opened(page)).toBe(true)
     if (where === 'this tab') await forget(page, how!)
     else {
       await elsewhere(context, (other) => forget(other, how!))
@@ -121,9 +126,18 @@ for (const [how, where, query = ''] of [
       await page.waitForTimeout(900)
       expect(held).toBe(times)
       expect(await remembered(page)).toBe(0)
+      // An automatic reload after a sign-out in another tab must not
+      // recreate a cleared cookie. A removal alone leaves it intact.
+      expect(await opened(page)).toBe(how === 'removed')
+      expect(
+        (await context.cookies()).some(
+          (cookie) => cookie.name === 'qt_finished'
+        )
+      ).toBe(false)
     }
     await readOn(page)
     expect(await remembered(page)).toBe(1)
+    expect(await opened(page)).toBe(true)
   })
 
 test('a place removed in another tab moves the page no more, with no scroll of the browser either', async ({
