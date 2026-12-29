@@ -31,6 +31,10 @@ export const EARLIER_CHECKING = 'Checking your earlier tip for this.'
 export const OWN_CHECKING = 'Checking your tip for this.'
 /** An earlier tip for the same choice was accepted or settled. */
 export const EARLIER_SENT = 'Your earlier tip was sent.'
+/** A tip pressed on an earlier load of the page never went: the server
+ * closed it, and can take it no more (lib/payments/leftovers.ts). */
+export const EARLIER_NOT_SENT =
+  'Your earlier tip was not sent. You were not charged.'
 /** An earlier tip for the same choice was closed and not accepted. Nothing
  * is said about a charge: the read gives no code that proves none, and part
  * of it may have been paid before it closed. */

@@ -118,7 +118,7 @@ export type PaymentsState = {
    * amount is not offered): nothing was sent, and the control says so
    * until its next press. */
   missedTaps: Record<string, true>
-  watches: { writer: number; earnings: number }
+  watches: { reader: number; writer: number; earnings: number }
   /** Mounted payments shells (the root layout mounts one). */
   shells: number
   /** Waiting tips their reader pressed Send on, for the engine to send,
@@ -155,7 +155,7 @@ let state: PaymentsState = {
   engine: 'idle',
   ...CLEARED,
   registrations: {},
-  watches: { writer: 0, earnings: 0 },
+  watches: { reader: 0, writer: 0, earnings: 0 },
   shells: 0,
   session: null,
   held: null,

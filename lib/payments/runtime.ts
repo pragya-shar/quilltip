@@ -299,13 +299,13 @@ export const shellRuntime: PaymentsRuntime = {
   useBalance: () => useStore((s) => viewsOf(s).balance),
   useTip: useShellTip,
   useActivity: (role) => {
-    useEffect(
-      () => (role === 'writer' ? paymentsActions.watch('writer') : undefined),
-      [role]
-    )
-    return useStore((s) =>
-      role === 'reader' ? viewsOf(s).readerActivity : viewsOf(s).writerActivity
-    )
+    useEffect(() => paymentsActions.watch(role), [role])
+    return useStore((s) => {
+      const { readerActivity, writerActivity } = viewsOf(s)
+      return role === 'reader'
+        ? (readerActivity.withNotSent ?? readerActivity)
+        : writerActivity
+    })
   },
   useEarnings: () => {
     useEffect(() => paymentsActions.watch('earnings'), [])

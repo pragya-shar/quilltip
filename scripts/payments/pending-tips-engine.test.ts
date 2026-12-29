@@ -159,7 +159,7 @@ afterEach(async () => {
   vi.unstubAllEnvs()
 })
 
-const KEY = 'quilltip-balance-outbox'
+const KEY = 'quilltip-balance-tips'
 const other = (
   requestId: string,
   o: Partial<OutboxEntry> = {}

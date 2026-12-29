@@ -47,6 +47,12 @@ export function statusCopy(item: ActivityItem): {
         tone: 'done',
       }
     case 'not-paid': {
+      if (item.notSent)
+        return {
+          label: 'Not sent, not charged',
+          detail: 'Your earlier tip was not sent. You were not charged.',
+          tone: 'plain',
+        }
       // Part of it was paid when the reader's paid amount is above zero.
       // The writer's share of a part can still read $0.00: then it is a
       // part, with no amount said.

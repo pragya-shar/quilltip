@@ -187,7 +187,7 @@ export const paymentsActions = {
     const { [id]: _missed, ...missedTaps } = current.missedTaps
     paymentsStore.set({ missedTaps })
   },
-  watch(kind: 'writer' | 'earnings') {
+  watch(kind: 'reader' | 'writer' | 'earnings') {
     const current = paymentsStore.get()
     paymentsStore.set({
       watches: { ...current.watches, [kind]: current.watches[kind] + 1 },

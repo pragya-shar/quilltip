@@ -26,7 +26,7 @@ import type {
 
 function memoryStore(initial?: string) {
   const data = new Map<string, string>()
-  if (initial !== undefined) data.set('quilltip-balance-outbox', initial)
+  if (initial !== undefined) data.set('quilltip-balance-tips', initial)
   return {
     data,
     getItem: (k: string) => data.get(k) ?? null,
@@ -384,7 +384,7 @@ describe('the stored outbox', () => {
     outbox.put(entry({ requestId: 'new-a' }))
     expect(outbox.list('u').map((e) => e.requestId)).toEqual(['new-a'])
     expect(outbox.list('v')).toEqual([])
-    expect(store.data.get('quilltip-balance-outbox')).not.toContain('old-b')
+    expect(store.data.get('quilltip-balance-tips')).not.toContain('old-b')
   })
 
   it('sign-out drops unsent tips and keeps signed ones for their outcome, without words', () => {
@@ -412,7 +412,7 @@ describe('the stored outbox', () => {
       passage: { text: '', startOffset: 3, endOffset: 17 },
       meta: { articleTitle: '', writerName: '', href: null },
     })
-    const raw = store.data.get('quilltip-balance-outbox')!
+    const raw = store.data.get('quilltip-balance-tips')!
     for (const word of ['A private line', 'Twenty grams', 'Mara', 'code-1'])
       expect(raw).not.toContain(word)
   })
@@ -420,7 +420,7 @@ describe('the stored outbox', () => {
   it('the sign-out cleanup runs it', async () => {
     const { cleanups } = await import('../../shell/signOut/pocket')
     const run = cleanups.find((c) => c.name === 'unsent tips')!
-    const before = window.localStorage.getItem('quilltip-balance-outbox')
+    const before = window.localStorage.getItem('quilltip-balance-tips')
     createOutbox().put(entry({ requestId: 'unsent-2' }), true)
     writeTipIds('u', ['unsent-2', 'renamed-2'])
     await run.run({ unfinished: [] } as never)
@@ -431,8 +431,7 @@ describe('the stored outbox', () => {
         k.startsWith('quilltip-tip-')
       )
     ).toEqual([])
-    if (before === null)
-      window.localStorage.removeItem('quilltip-balance-outbox')
+    if (before === null) window.localStorage.removeItem('quilltip-balance-tips')
   })
 })
 

@@ -270,14 +270,14 @@ describe('the stored outbox when a page opens', () => {
       setItem: (k: string, v: string) => void data.set(k, v),
     }
     data.set(
-      'quilltip-balance-outbox',
+      'quilltip-balance-tips',
       JSON.stringify([
         tip({ requestId: 'old', createdAt: now - OUTBOX_MAX_AGE_MS - 1 }),
         tip({ requestId: 'new', createdAt: now }),
       ])
     )
     createOutbox(store, () => now)
-    const raw = data.get('quilltip-balance-outbox')!
+    const raw = data.get('quilltip-balance-tips')!
     expect(raw).not.toContain('"old"')
     expect(raw).toContain('"new"')
   })

@@ -18,6 +18,7 @@ import {
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import type { RequestAnswer } from '../../lib/payments/reconcile'
 import { paymentsStore } from '../../lib/payments/store'
+import { pageLoad } from '../../lib/payments/pageLoad'
 import { paymentsActions } from '../../lib/payments/storeActions'
 import type { DeviceReading } from '../../lib/payments/live/signer'
 import type { TipTarget } from '../../lib/payments/types'
@@ -271,19 +272,26 @@ afterEach(async () => {
 })
 
 describe('the engine asks about tips not known yet', () => {
-  it('in groups the server takes whole: at most fifty keys a question', async () => {
-    start()
-    const outbox = createOutbox()
-    for (let i = 0; i < 30; i++) outbox.put(signed(`many-${i}`), true)
-    await mountEngine()
-    await vi.waitFor(() => expect(fake.questions.length).toBeGreaterThan(1), {
-      timeout: 3000,
-    })
-    // 30 tips, each by its request id and its prepared row: 60 keys.
-    const first = fake.questions.slice(0, 2)
-    expect(first.every((q) => q.length <= 50)).toBe(true)
-    expect(new Set(first.flat()).size).toBe(60)
-  })
+  it.each([
+    ['this load', () => pageLoad.mark()],
+    ['an earlier load', () => 'an-earlier-load'],
+  ])(
+    'of %s in groups the server takes whole: at most fifty keys a question',
+    async (_name, load) => {
+      start()
+      const outbox = createOutbox()
+      for (let i = 0; i < 30; i++)
+        outbox.put({ ...signed(`many-${i}`), load: load() }, true)
+      await mountEngine()
+      await vi.waitFor(() => expect(fake.questions.length).toBeGreaterThan(1), {
+        timeout: 3000,
+      })
+      // 30 tips, each by its request id and its prepared row: 60 keys.
+      const first = fake.questions.slice(0, 2)
+      expect(first.every((q) => q.length <= 50)).toBe(true)
+      expect(new Set(first.flat()).size).toBe(60)
+    }
+  )
 })
 
 describe('a device the engine could not read', () => {
@@ -737,10 +745,10 @@ describe('the engine’s own wiring', () => {
     )
     // Another tab removes it; no event reaches this page.
     const raw = JSON.parse(
-      window.localStorage.getItem('quilltip-balance-outbox')!
+      window.localStorage.getItem('quilltip-balance-tips')!
     )
     window.localStorage.setItem(
-      'quilltip-balance-outbox',
+      'quilltip-balance-tips',
       JSON.stringify(raw.filter((e: OutboxEntry) => e.requestId !== 'gone-1'))
     )
     await act(async () => {
