@@ -26,6 +26,7 @@ import {
   parseRecord,
   revEntry,
   takesFromOwner,
+  twoDrafts,
   unownedAccountCopy,
   type DraftRecord,
 } from './record'
@@ -552,7 +553,14 @@ export function emergencyWrite(
 ): SlotWrite {
   if (!storage || unownedAccountCopy(record)) return 'refused'
   const places = emergencyPlaces(storage)
-  const mine = places.filter(({ held }) => held.localId === record.localId)
+  // What another account's copy under this id holds and that account lacks
+  // is another draft's, and keeps its place.
+  const anothers = ({ held }: { held: DraftRecord }) =>
+    takesFromOwner(held, record) &&
+    (hasUnsyncedWords(held) || holdsDeviceOnly(held))
+  const mine = places.filter(
+    (place) => place.held.localId === record.localId && !anothers(place)
+  )
   // Only words built on the slot's replace them (each tab counts its own
   // revisions).
   const older = mine.filter(
@@ -568,6 +576,8 @@ export function emergencyWrite(
   ) {
     if (places.length > MAX_OWN_PLACES) return 'refused'
     key = `${OWN_EMERGENCY_KEY}${record.localId}`
+    if (places.some((place) => place.key === key && anothers(place)))
+      return 'taken'
   }
   if (!writePlace(key, record, storage)) return 'refused'
   // A second place these words were built on is not needed.
@@ -816,8 +826,8 @@ function settleVersions(storage: Storage | null): void {
     for (const { key, held } of versions) {
       if (key === draft.key) continue
       if (
-        holdsVersion(draft.held, held) ||
-        sameWords(draft.held, held) ||
+        (!takesFromOwner(held, draft.held) &&
+          (holdsVersion(draft.held, held) || sameWords(draft.held, held))) ||
         (!hasUnsyncedWords(held) && !holdsDeviceOnly(held)) ||
         keepInSlot(keptCopy(held), storage, localId, keptBase(held, held))
       )
@@ -885,6 +895,13 @@ async function recoverCopy(
       if (result.reason === 'failed') return
       continue
     }
+    if (twoDrafts(stored, held)) {
+      // Another account has the stored draft: its words, even the same, are
+      // not these. What the slot's own account has needs no copy here.
+      if (!hasUnsyncedWords(held) && !holdsDeviceOnly(held))
+        return clearEmergencyIf(held, storage)
+      break
+    }
     const same = sameWords(stored, held)
     // The store has the slot's words: the stored record is the slot's
     // version, has its words, or was built on it (it names it: newer words
@@ -941,20 +958,6 @@ export function clearEmergencyIf(
   storage: Storage | null | undefined = safeLocalStorage()
 ): void {
   clearEmergency(version.localId, storage, (held) => sameVersion(held, version))
-}
-
-/** Clears the slot when it holds draft `localId` with these words
- * (`words`, their fingerprint): they are kept as a copy now. */
-export function clearEmergencyOf(
-  localId: string,
-  words: string,
-  storage: Storage | null | undefined = safeLocalStorage()
-): void {
-  clearEmergency(
-    localId,
-    storage,
-    (held) => fingerprint(held.title, held.doc) === words
-  )
 }
 
 /** A draft's words kept as a draft of their own, beside the stored

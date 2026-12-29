@@ -16,6 +16,8 @@ import {
   hasUnsyncedWords,
   holdsDeviceOnly,
   holdsVersion,
+  takesFromOwner,
+  twoDrafts,
   visibleTo,
   type DraftRecord,
 } from './record'
@@ -154,15 +156,24 @@ export async function clearSyncedRecords(
 export async function removeDeleted(
   store: DeviceStore,
   storage: Storage | null,
-  draft: { localId: string | null; serverId: string | null }
+  draft: {
+    localId: string | null
+    serverId: string | null
+    /** It had no owner when the writer deleted it. */
+    ownerless?: boolean
+  }
 ): Promise<void> {
+  // Under its id here there may be another draft by now: another tab added
+  // it to an account.
   const its = (record: DraftRecord) =>
-    record.localId === draft.localId ||
-    (draft.serverId !== null && record.serverId === draft.serverId)
+    draft.serverId !== null && record.serverId !== null
+      ? record.serverId === draft.serverId
+      : record.localId === draft.localId &&
+        !(draft.ownerless && record.ownerId !== null)
   for (const record of (await store.list()).filter(its))
-    await store.remove(record.localId)
+    await store.remove(record.localId, its)
   for (const held of emergencyCopies(storage).filter(its))
-    clearEmergency(held.localId, storage)
+    clearEmergency(held.localId, storage, its)
 }
 
 /**
@@ -181,7 +192,11 @@ export async function deviceRecords(
   for (const slot of emergencyCopies(storage)) {
     const at = records.findIndex((r) => r.localId === slot.localId)
     if (at === -1) records.push(slot)
-    else if (records[at]!.rev < slot.rev && holdsVersion(slot, records[at]!))
+    else if (
+      records[at]!.rev < slot.rev &&
+      holdsVersion(slot, records[at]!) &&
+      !takesFromOwner(records[at]!, slot)
+    )
       records[at] = slot
   }
   return records
@@ -203,6 +218,7 @@ export async function unsyncedRecordsOf(
     const listed = records.find((r) => r.localId === held.localId)
     const inIt =
       listed &&
+      !twoDrafts(listed, held) &&
       (holdsVersion(listed, held) ||
         fingerprint(listed.title, listed.doc) ===
           fingerprint(held.title, held.doc))

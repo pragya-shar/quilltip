@@ -11,6 +11,8 @@
  *   4. Two tabs editing while waiting: server confirmation binds owner+id on
  *      the other tab's stored version without losing its words.
  *      Typed after it (4b, 4c), tab 2's words are a draft of their own.
+ *      Two accounts (4d to 4o): the first one's record here is never written
+ *      on, taken or removed by the second.
  *   5. Words typed while waiting for server confirmation: preserved and pushed
  *      in the next update with `forAccount`.
  *   6. Offline by hand (`addToAccount()` without `forAccount`): stays eager as
@@ -39,7 +41,14 @@ import {
   unownedAccountCopy,
   type DraftRecord,
 } from '../../lib/drafts/record'
-import { recoverEmergency, writeEmergency } from '../../lib/drafts/deviceStore'
+import {
+  clearEmergency,
+  emergencyCopies,
+  emergencyWrite,
+  recoverEmergency,
+  writeEmergency,
+} from '../../lib/drafts/deviceStore'
+import { removeDeleted } from '../../lib/drafts/maintenance'
 import { documentWords } from '../../lib/drafts/documentText'
 import { accountRefusal, makeAccountPort } from '../../hooks/write/accountPort'
 import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
@@ -209,7 +218,7 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     expect(finalStored?.serverId).toBe([...accountA.rows.keys()][0])
   })
 
-  it('4. two tabs: tab 2 edits the unowned draft while tab 1 waits; confirmation writes ownerId+serverId without losing tab 2’s words', async () => {
+  it('4. two tabs: tab 2 edits the unowned draft while tab 1 waits: the account gets what was pressed, the draft keeps every word without an owner, and the next press adds them to the same article', async () => {
     const {
       store,
       storage,
@@ -239,13 +248,34 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     // Server confirms tab 1's create.
     accountA.mode = 'ok'
     accountA.release()
-    expect(await claiming).toBe(true)
+    expect(await claiming).toBe(false)
 
-    const stored = await store.get(localId)
-    expect(stored?.ownerId).toBe('uA')
-    expect(stored?.serverId).toBeTruthy()
-    expect(unownedAccountCopy(stored!)).toBe(false)
-    expect(documentWords(stored!.doc)).toContain('added in tab two')
+    const both = 'from tab one added in tab two'
+    await tick(60_000)
+    expect(await store.get(localId)).toMatchObject({
+      ownerId: null,
+      serverId: null,
+      syncedRev: null,
+    })
+    expect(documentWords((await store.get(localId))!.doc)).toBe(both)
+    expect(accountA.calls).toHaveLength(1)
+    expect([...accountA.rows.values()].map((r) => r.content)).toEqual([
+      doc('from tab one'),
+    ])
+    // Tab 1 shows them, and says that they are on this device only.
+    expect(documentWords(tab1.editorDoc)).toBe(both)
+    expect(tab1.status).toEqual({ kind: 'device' })
+
+    expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+    await tick(60_000)
+    const [row] = [...accountA.rows.values()]
+    expect(accountA.rows.size).toBe(1)
+    expect(documentWords(row!.content)).toBe(both)
+    expect(await store.get(localId)).toMatchObject({
+      ownerId: 'uA',
+      serverId: row!.id,
+    })
+    expect(await store.list()).toHaveLength(1)
     await tab2.close()
   })
 
@@ -333,6 +363,446 @@ describe('addToAccount({ forAccount }) — deferred local ownership', () => {
     expect(own).toHaveLength(1)
     expect(own[0]).toMatchObject({ ownerId: null, serverId: null })
     expect(documentWords(own[0]!.doc)).toBe('from tab one left in the slot')
+  })
+
+  /** One signed-out draft open in two tabs; tab 1's account A confirmed it. */
+  async function twoTabsOneClaimed() {
+    const {
+      store,
+      storage,
+      localId,
+      session: tab1,
+    } = await makeSignedOutDraft('from tab one')
+    const tab2 = await DraftSession.open(
+      { store, storage, userId: null, account: null },
+      { kind: 'local', localId }
+    )
+    const shown: string[] = []
+    tab2.setReplaceHandler((next) => shown.push(documentWords(next)))
+    const accounts = {
+      uA: new FakeAccount('uA'),
+      uB: new FakeAccount('uB', 501),
+    }
+    tab1.setAccount('uA', accounts.uA)
+    return { store, storage, localId, tab1, tab2, shown, accounts }
+  }
+
+  it.each([
+    ['pressed, back from sign-in', 'A typed nothing more', false, true],
+    ['pressed, back from sign-in', 'A typed on', true, true],
+    ['added by hand', 'A typed nothing more', false, false],
+    ['added by hand', 'A typed on', true, false],
+  ])(
+    '4d. two tabs, two accounts: tab 2 (%s, %s) adds the draft to B: A’s draft here stays as it was, and B gets the words tab 2 shows as a draft of its own',
+    async (_, __, typedOn, pressed) => {
+      const { store, localId, tab1, tab2, shown, accounts } =
+        await twoTabsOneClaimed()
+      expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+      if (typedOn) tab1.change({ doc: doc('from tab one', 'private to A') })
+      await tick(60_000)
+      const before = await store.get(localId)
+
+      tab2.setAccount('uB', accounts.uB)
+      if (pressed)
+        expect(await tab2.addToAccount({ forAccount: 'uB' })).toBe(true)
+      else await tab2.addToAccount()
+      await tick(60_000)
+
+      expect(await store.get(localId)).toEqual(before)
+      const own = (await store.list()).filter((r) => r.localId !== localId)
+      expect(own).toHaveLength(1)
+      expect(own[0]).toMatchObject({
+        ownerId: 'uB',
+        serverId: [...accounts.uB.rows.keys()][0],
+      })
+      expect(own[0]!.localId).toBe(tab2.record.localId)
+      expect(documentWords(own[0]!.doc)).toBe('from tab one')
+      expect([...accounts.uB.rows.values()].map((r) => r.content)).toEqual([
+        doc('from tab one'),
+      ])
+      expect(accounts.uA.creates).toBe(1)
+      expect(shown.join(' ')).not.toContain('private to A')
+      expect(tab2.status).toEqual({ kind: 'saved' })
+      await tab2.close()
+      expect(await store.get(localId)).toEqual(before)
+    }
+  )
+
+  it('4e. two accounts answer at the same time: the record here is the first one’s, untouched by the second, and every later word of the second is kept', async () => {
+    const { store, localId, tab1, tab2, shown, accounts } =
+      await twoTabsOneClaimed()
+    accounts.uB.mode = 'hang'
+    tab2.setAccount('uB', accounts.uB)
+    const second = tab2.addToAccount({ forAccount: 'uB' })
+    await settle()
+    expect(accounts.uB.calls).toHaveLength(1)
+
+    expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+    tab1.change({ doc: doc('from tab one', 'private to A') })
+    // Less than the time an answer may take: the second one is still awaited.
+    await tick(10_000)
+    const before = await store.get(localId)
+    accounts.uB.mode = 'ok'
+    accounts.uB.release()
+    expect(await second).toBe(true)
+    await tick(60_000)
+    expect(await store.get(localId)).toEqual(before)
+
+    // B's own copy changed on another device: it is shown, and what A
+    // stored here is not.
+    const [row] = [...accounts.uB.rows.values()]
+    await tab2.applyAccountRow(row!)
+    const elsewhere = {
+      ...row!,
+      content: doc('from tab one', 'B elsewhere'),
+      updatedAt: row!.updatedAt + 50,
+    }
+    accounts.uB.rows.set(row!.id, elsewhere)
+    await tab2.applyAccountRow(elsewhere)
+    await tick(60_000)
+    expect(documentWords(tab2.record.doc)).toBe('from tab one B elsewhere')
+    expect(tab2.status).toEqual({ kind: 'saved' })
+    expect(await store.get(localId)).toEqual(before)
+
+    tab2.change({ doc: doc('from tab one', 'B elsewhere', 'B typed') })
+    await tick(60_000)
+    expect(await store.get(localId)).toEqual(before)
+    const own = (await store.list()).filter((r) => r.localId !== localId)
+    expect(own.map((r) => [r.ownerId, documentWords(r.doc)])).toEqual([
+      ['uB', 'from tab one B elsewhere B typed'],
+    ])
+    expect(tab2.status).toEqual({ kind: 'saved' })
+    expect(shown.join(' ')).not.toContain('private to A')
+    expect(accounts.uA.creates).toBe(1)
+    await tab2.close()
+  })
+
+  it.each([
+    ['at the same time', true],
+    ['after the first', false],
+  ])(
+    '4f. the second account answers %s and publishes: the first one’s record stays here',
+    async (_, together) => {
+      const { store, localId, tab1, tab2, accounts } = await twoTabsOneClaimed()
+      tab2.setAccount('uB', accounts.uB)
+      const press = () => tab2.addToAccount({ forAccount: 'uB' })
+      accounts.uB.mode = together ? 'hang' : 'ok'
+      const early = together ? press() : null
+      await settle()
+      expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+      const before = await store.get(localId)
+      expect(before?.ownerId).toBe('uA')
+      accounts.uB.mode = 'ok'
+      accounts.uB.release()
+      expect(await (early ?? press())).toBe(true)
+      expect(tab2.record.syncedRev).toBe(tab2.record.rev)
+      expect(tab2.record.serverId).not.toBe(before!.serverId)
+      await tab2.forget()
+      expect(await store.get(localId)).toEqual(before)
+    }
+  )
+
+  it.each([
+    ['changed', false],
+    ['published', true],
+  ])(
+    '4g. two accounts at the same time, and the second made this draft before (%s since): its words here are kept beside, and none of the first one’s are taken in',
+    async (_, published) => {
+      const { store, localId, tab1, tab2, shown, accounts } =
+        await twoTabsOneClaimed()
+      await accounts.uB.save({
+        localId,
+        id: null,
+        baseUpdatedAt: null,
+        clientId: localId,
+        title: 'My draft',
+        content: doc('what B has'),
+      })
+      const [old] = [...accounts.uB.rows.values()]
+      old!.published = published
+      accounts.uB.mode = 'hang'
+      tab2.setAccount('uB', accounts.uB)
+      const second = tab2.addToAccount({ forAccount: 'uB' })
+      await settle()
+      expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+      tab1.change({ doc: doc('from tab one', 'private to A') })
+      await tick(10_000)
+      const before = await store.get(localId)
+      accounts.uB.mode = 'ok'
+      accounts.uB.release()
+      await second
+      await tick(60_000)
+
+      expect(await store.get(localId)).toEqual(before)
+      const own = (await store.list()).filter((r) => r.localId !== localId)
+      expect(own.map((r) => documentWords(r.doc))).toEqual(['from tab one'])
+      expect(accounts.uB.rows.get(old!.id)!.content).toEqual(doc('what B has'))
+      expect(shown.join(' ')).not.toContain('private to A')
+      await tab2.close()
+    }
+  )
+
+  it('4h. the second account’s copy changes while it types: its words are kept beside, and the first one’s record is not removed', async () => {
+    const { store, localId, tab1, tab2, accounts } = await twoTabsOneClaimed()
+    accounts.uB.mode = 'hang'
+    tab2.setAccount('uB', accounts.uB)
+    const second = tab2.addToAccount({ forAccount: 'uB' })
+    await settle()
+    expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+    const before = await store.get(localId)
+    accounts.uB.mode = 'ok'
+    accounts.uB.release()
+    expect(await second).toBe(true)
+    const [row] = [...accounts.uB.rows.values()]
+    await tab2.applyAccountRow(row!)
+    accounts.uB.editElsewhere(row!.id, 'My draft', doc('B elsewhere'))
+    tab2.change({ doc: doc('from tab one', 'B typed') })
+    tab2.setCaret({ pos: 3, rev: 1, block: 0, size: 12 })
+    await tab2.applyAccountRow(accounts.uB.rows.get(row!.id)!)
+    await tick(60_000)
+    expect(await store.get(localId)).toEqual(before)
+    const own = (await store.list()).filter((r) => r.localId !== localId)
+    expect(own.map((r) => [r.ownerId, documentWords(r.doc)])).toEqual([
+      ['uB', 'from tab one B typed'],
+    ])
+    await tab2.close()
+    expect(await store.get(localId)).toEqual(before)
+  })
+
+  it('4i. another account signs in while the answer is awaited: a late yes gives the draft here to nobody, and what is typed since goes to neither account', async () => {
+    const { store, localId, session } = await makeSignedOutDraft('pressed by B')
+    const accounts = {
+      uA: new FakeAccount('uA'),
+      uB: new FakeAccount('uB', 501),
+    }
+    accounts.uB.mode = 'hang'
+    session.setAccount('uB', accounts.uB)
+    const pressed = session.addToAccount({ forAccount: 'uB' })
+    await settle()
+    session.setAccount('uA', accounts.uA)
+    session.change({ doc: doc('pressed by B', 'typed by A') })
+    await tick(1_000)
+    accounts.uB.mode = 'ok'
+    accounts.uB.release()
+    expect(await pressed).toBe(false)
+    await tick(60_000)
+    expect(accounts.uA.calls).toEqual([])
+    expect([...accounts.uB.rows.values()].map((r) => r.content)).toEqual([
+      doc('pressed by B'),
+    ])
+    const stored = await store.get(localId)
+    expect(stored).toMatchObject({ ownerId: null, serverId: null })
+    expect(documentWords(stored!.doc)).toBe('pressed by B typed by A')
+    expect(session.status).toEqual({ kind: 'device' })
+    expect(session.foreign).toBe(false)
+
+    // B signs in again: nothing A typed goes to B by itself.
+    session.setAccount('uB', accounts.uB)
+    await tick(60_000)
+    expect(accounts.uB.calls).toHaveLength(1)
+  })
+
+  it.each(
+    (['yes', 'no', 'never'] as const).flatMap((answer) => [
+      [answer, 'by hand', false] as const,
+      [answer, 'by a press', true] as const,
+    ])
+  )(
+    '4l. one page: B pressed and left, A adds the draft, then B is answered (%s; A %s): A’s draft is A’s, and “saved” means in A’s account',
+    async (answer, _, pressed) => {
+      const { store, localId, session } = await makeSignedOutDraft('the words')
+      const accounts = {
+        uA: new FakeAccount('uA'),
+        uB: new FakeAccount('uB', 501),
+      }
+      accounts.uB.mode = 'hang'
+      session.setAccount('uB', accounts.uB)
+      const first = session.addToAccount({ forAccount: 'uB' })
+      await tick(10)
+      session.setAccount(null, null)
+      await tick(10)
+      session.setAccount('uA', accounts.uA)
+      const second = pressed
+        ? session.addToAccount({ forAccount: 'uA' })
+        : session.addToAccount()
+      await tick(10)
+      accounts.uB.mode = answer === 'yes' ? 'ok' : 'refuse'
+      if (answer === 'yes') accounts.uB.release()
+      if (answer === 'no') accounts.uB.refuseHeld()
+      await tick(60_000)
+      expect(await first).toBe(false)
+      expect(await second).toBe(pressed ? true : undefined)
+
+      const [row] = [...accounts.uA.rows.values()]
+      expect(accounts.uA.creates).toBe(1)
+      expect(row!.content).toEqual(doc('the words'))
+      expect(session.status).toEqual({ kind: 'saved' })
+      expect(session.record).toMatchObject({ ownerId: 'uA', serverId: row!.id })
+      expect(await store.get(localId)).toMatchObject({
+        ownerId: 'uA',
+        serverId: row!.id,
+        baseUpdatedAt: row!.updatedAt,
+      })
+      // A's next words still go out.
+      session.change({ doc: doc('the words', 'and more') })
+      await tick(60_000)
+      expect(accounts.uA.rows.get(row!.id)!.content).toEqual(
+        doc('the words', 'and more')
+      )
+      expect(accounts.uB.rows.size).toBe(answer === 'yes' ? 1 : 0)
+    }
+  )
+
+  it('4m. B pressed and left, A typed on, B is back before the answer: B’s account gets nothing A typed until B presses again', async () => {
+    const { store, localId, session } = await makeSignedOutDraft('pressed by B')
+    const uB = new FakeAccount('uB', 501)
+    uB.mode = 'hang'
+    session.setAccount('uB', uB)
+    const pressed = session.addToAccount({ forAccount: 'uB' })
+    await tick(10)
+    session.setAccount('uA', new FakeAccount('uA'))
+    session.change({ doc: doc('pressed by B', 'typed by A') })
+    await tick(1_000)
+    session.setAccount('uB', uB)
+    await tick(10)
+    uB.mode = 'ok'
+    uB.release()
+    expect(await pressed).toBe(false)
+    await tick(60_000)
+    expect(uB.calls).toHaveLength(1)
+    expect([...uB.rows.values()].map((r) => r.content)).toEqual([
+      doc('pressed by B'),
+    ])
+    const stored = await store.get(localId)
+    expect(stored).toMatchObject({ ownerId: null, serverId: null })
+    expect(documentWords(stored!.doc)).toBe('pressed by B typed by A')
+    expect(session.status).toEqual({ kind: 'device' })
+  })
+
+  it('4n. a page of A’s that has not heard of the sign-out: its answer does not take what B typed in another tab', async () => {
+    const { store, localId, tab1, tab2, accounts } = await twoTabsOneClaimed()
+    accounts.uA.mode = 'hang'
+    const pressed = tab1.addToAccount({ forAccount: 'uA' })
+    await tick(10)
+    tab2.setAccount('uB', accounts.uB)
+    tab2.change({ doc: doc('from tab one', 'typed by B') })
+    await tick(1_000)
+    accounts.uA.mode = 'ok'
+    accounts.uA.release()
+    expect(await pressed).toBe(false)
+    await tick(60_000)
+    expect([...accounts.uA.rows.values()].map((r) => r.content)).toEqual([
+      doc('from tab one'),
+    ])
+    expect(await store.get(localId)).toMatchObject({ ownerId: null })
+
+    expect(await tab2.addToAccount({ forAccount: 'uB' })).toBe(true)
+    const [row] = [...accounts.uB.rows.values()]
+    expect(documentWords(row!.content)).toBe('from tab one typed by B')
+    expect(await store.get(localId)).toMatchObject({
+      ownerId: 'uB',
+      serverId: row!.id,
+    })
+  })
+
+  it('4o. this editor’s own words, on their way to the store as the account answers, are its own: the press goes through', async () => {
+    const { store, localId, session } = await makeSignedOutDraft('pressed')
+    const account = new FakeAccount('uA')
+    account.mode = 'hang'
+    session.setAccount('uA', account)
+    const pressed = session.addToAccount({ forAccount: 'uA' })
+    await tick(10)
+    // Stored, and the store's answer still to come, while more is typed.
+    const write = store.write.bind(store)
+    let answered = () => {}
+    const waits = new Promise<void>((resolve) => (answered = resolve))
+    store.write = async (...args) => {
+      const result = await write(...args)
+      await waits
+      return result
+    }
+    session.change({ doc: doc('pressed', 'more') })
+    await tick(1_000)
+    session.change({ doc: doc('pressed', 'more', 'and more') })
+    expect(documentWords((await store.get(localId))!.doc)).toBe('pressed more')
+    account.mode = 'ok'
+    account.release()
+    await tick(10)
+    expect(await store.get(localId)).toMatchObject({ ownerId: 'uA' })
+    answered()
+    await tick(60_000)
+    expect(await pressed).toBe(true)
+    const [row] = [...account.rows.values()]
+    expect(account.rows.size).toBe(1)
+    expect(documentWords(row!.content)).toBe('pressed more and more')
+    expect(await store.list()).toHaveLength(1)
+  })
+
+  it('4j. the emergency copy of one account is never dropped, or written over, for the other’s, even with the same words', async () => {
+    const { store, storage, localId, tab1, tab2, accounts } =
+      await twoTabsOneClaimed()
+    accounts.uB.mode = 'hang'
+    tab2.setAccount('uB', accounts.uB)
+    const second = tab2.addToAccount({ forAccount: 'uB' })
+    await settle()
+    expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+    const before = (await store.get(localId))!
+    accounts.uB.mode = 'ok'
+    accounts.uB.release()
+    expect(await second).toBe(true)
+
+    // A's copy, with a word on its way still: B publishes, or writes.
+    const unsent = { ...before, syncedRev: null }
+    writeEmergency(unsent, storage)
+    await tab2.forget()
+    expect(emergencyCopies(storage)).toEqual([unsent])
+    // A place of its own, while there is one.
+    const ofB = { ...before, ownerId: 'uB', serverId: null, syncedRev: null }
+    expect(emergencyWrite(ofB, storage)).toBe('written')
+    expect(emergencyCopies(storage)).toHaveLength(2)
+    expect(emergencyCopies(storage)).toEqual(
+      expect.arrayContaining([unsent, ofB])
+    )
+    clearEmergency(localId, storage)
+
+    // B's own copy: the same words, added to B by hand as the page closed.
+    writeEmergency(
+      {
+        ...before,
+        ownerId: 'uB',
+        serverId: null,
+        rev: before.rev + 1,
+        syncedRev: null,
+        lineage: [revEntry(before)],
+      },
+      storage
+    )
+    await recoverEmergency(store, storage)
+    expect(await store.get(localId)).toEqual(before)
+    const own = (await store.list()).filter((r) => r.localId !== localId)
+    expect(own.map((r) => [r.ownerId, documentWords(r.doc)])).toEqual([
+      ['uB', 'from tab one'],
+    ])
+    expect(emergencyCopies(storage)).toEqual([])
+  })
+
+  it('4k. a delete on the desk takes the draft that was deleted, not the one another tab added to an account under the same id here', async () => {
+    const { store, storage, localId, tab1, accounts } =
+      await twoTabsOneClaimed()
+    expect(await tab1.addToAccount({ forAccount: 'uA' })).toBe(true)
+    const before = await store.get(localId)
+    await removeDeleted(store, storage, {
+      localId,
+      serverId: null,
+      ownerless: true,
+    })
+    await removeDeleted(store, storage, { localId, serverId: 'b00001' })
+    expect(await store.get(localId)).toEqual(before)
+    await removeDeleted(store, storage, {
+      localId,
+      serverId: [...accounts.uA.rows.keys()][0]!,
+    })
+    expect(await store.get(localId)).toBeNull()
   })
 
   it('5. words typed in this tab while waiting are preserved and synced with forAccount', async () => {

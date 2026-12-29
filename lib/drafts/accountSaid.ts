@@ -3,6 +3,7 @@ import {
   fingerprint,
   holdsVersion,
   revEntry,
+  takesFromOwner,
   type DraftRecord,
 } from './record'
 
@@ -16,6 +17,10 @@ import {
  * over someone's words in the account. So each fact is written only on a
  * version it is true of, and leaving it out is always safe: the words are
  * then compared with the account's copy again.
+ *
+ * Nothing is written on a record that is another account's by now (another
+ * tab added the draft to it first), or that no account has: what one account
+ * said is not true of the other's draft.
  *
  * `mine` is the editor's record now, which names every version its words
  * were built on (`lineage`).
@@ -34,6 +39,22 @@ function holds(stored: DraftRecord, mine: DraftRecord, version: Version) {
     // A later version of this editor's own. It does not name words sent
     // while the device refused them.
     (stored.rev > version.rev && holdsVersion(mine, stored))
+  )
+}
+
+/** Whether `stored` is a draft this editor's account said nothing about:
+ * another account's or article's, or one no account has, unless this very
+ * answer gives it to `claimOwner`. */
+function notTheirs(
+  stored: DraftRecord,
+  mine: DraftRecord,
+  claimOwner?: string | null
+): boolean {
+  return (
+    takesFromOwner(stored, mine) ||
+    (stored.ownerId === null &&
+      mine.ownerId !== null &&
+      mine.ownerId !== claimOwner)
   )
 }
 
@@ -73,6 +94,7 @@ export function sentIn(
   sending: Version,
   sent: string[]
 ): DraftRecord | null {
+  if (takesFromOwner(stored, mine)) return null
   return holds(stored, mine, sending)
     ? { ...stored, sentFingerprints: sent }
     : null
@@ -87,7 +109,8 @@ export function createdIn(
   id: string,
   sent: string[],
   claimOwner?: string | null
-): DraftRecord {
+): DraftRecord | null {
+  if (notTheirs(stored, mine, claimOwner)) return null
   const out = withArticle(stored, mine, id, claimOwner)
   return holds(stored, mine, sending)
     ? { ...out, baseUpdatedAt: null, sentFingerprints: sent }
@@ -101,7 +124,8 @@ export function savedIn(
   version: Version,
   row: { id: string; updatedAt: number },
   claimOwner?: string | null
-): DraftRecord {
+): DraftRecord | null {
+  if (notTheirs(stored, mine, claimOwner)) return null
   const out = withArticle(stored, mine, row.id, claimOwner)
   if (holds(stored, mine, version))
     return {
@@ -128,6 +152,7 @@ export function basedIn(
   updatedAt: number,
   confirms: boolean
 ): DraftRecord | null {
+  if (notTheirs(stored, mine)) return null
   if (
     revEntry(stored) !== revEntry(mine) &&
     wordsOf(stored) !== words &&

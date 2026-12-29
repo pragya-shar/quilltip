@@ -141,16 +141,36 @@ export function unownedAccountCopy(record: DraftRecord): boolean {
 }
 
 /**
- * Whether writing `record` over `stored` would take the draft from the
- * account that has it. The account can confirm a draft (its owner and its id
- * there) without a new revision, so another tab that opened it before does
- * not see that by the revision. That tab's words are a version beside it.
+ * Whether two records under one local id are two drafts: of two accounts, or
+ * of two articles. Two tabs can add one draft to two accounts. Neither's
+ * words, facts or copies then stand for the other's, even when the words are
+ * the same.
+ */
+export function twoDrafts(a: DraftRecord, b: DraftRecord): boolean {
+  return (
+    (a.ownerId !== null && b.ownerId !== null && a.ownerId !== b.ownerId) ||
+    (a.serverId !== null && b.serverId !== null && a.serverId !== b.serverId)
+  )
+}
+
+/**
+ * Whether writing `record` over `stored` (or dropping `stored` for it) would
+ * take the draft from the account that has it. The account can confirm a
+ * draft (its owner and its id there) without a new revision, so another tab
+ * that opened it before does not see that by the revision. That tab's words
+ * are a version beside it. An earlier editor's backup is its writer's too,
+ * though nobody has said yet whose it is.
  */
 export function takesFromOwner(
   stored: DraftRecord,
   record: DraftRecord
 ): boolean {
-  return stored.ownerId !== null && stored.ownerId !== record.ownerId
+  return (
+    (stored.ownerId !== null && stored.ownerId !== record.ownerId) ||
+    (stored.awaitsOwner !== undefined &&
+      stored.awaitsOwner !== record.awaitsOwner) ||
+    twoDrafts(stored, record)
+  )
 }
 
 export function hasUnsyncedWords(record: DraftRecord): boolean {

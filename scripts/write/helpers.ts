@@ -152,14 +152,18 @@ export class FakeAccount implements AccountPort {
   private held: { request: SaveRequest; answer: Deferred<SaveResult> }[] = []
   /** `${author}:${clientId}` to the draft a create made. */
   private clients = new Map<string, string>()
-  private next = 1
   private clock = 1_000
   /** Rows created (not create calls: a repeated create makes none). */
   creates = 0
   /** Called with each request before it is answered (order checks). */
   onSave: ((request: SaveRequest) => void) | null = null
 
-  constructor(public authorId = 'u1') {}
+  /** `next`: the number of its first row. Real accounts never share a row's
+   * id; two fakes in one test need different ones. */
+  constructor(
+    public authorId = 'u1',
+    private next = 1
+  ) {}
 
   async save(request: SaveRequest): Promise<SaveResult> {
     this.calls.push(structuredClone(request))
@@ -192,6 +196,14 @@ export class FakeAccount implements AccountPort {
         answer.reject(error)
       }
     }
+  }
+
+  /** Refuses every held save, as a server fault would. */
+  refuseHeld() {
+    const held = this.held
+    this.held = []
+    for (const { answer } of held)
+      answer.reject(new Error('The account refused the call'))
   }
 
   get createCalls() {

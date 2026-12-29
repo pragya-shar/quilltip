@@ -265,7 +265,7 @@ describe('what the account said is written on the version it is true of', () => 
       baseFingerprint: print(sent),
     })
     const later = builtOn(sent, NEWER)
-    const out = savedIn(later, later, versionOf(sent), row)
+    const out = savedIn(later, later, versionOf(sent), row)!
     expect(out).toMatchObject({ syncedRev: 1, baseUpdatedAt: 1_010 })
     expect(hasUnsyncedWords(out)).toBe(true)
   })
@@ -288,7 +288,33 @@ describe('what the account said is written on the version it is true of', () => 
       serverId: 'a00001',
     })
     const guest = { ...theirs, ownerId: null }
-    expect(savedIn(guest, sent, versionOf(sent), row)).toEqual(guest)
+    expect(savedIn(guest, sent, versionOf(sent), row)).toBeNull()
+  })
+
+  it('nothing one account says is written on another account’s record, whatever its words', () => {
+    const sent = mine()
+    const theirs = { ...sent, ownerId: 'u2', serverId: 'b00001' }
+    const version = versionOf(sent)
+    expect(savedIn(theirs, sent, version, row)).toBeNull()
+    expect(savedIn(theirs, sent, version, row, 'u1')).toBeNull()
+    expect(createdIn(theirs, sent, version, 'a00001', ['x'])).toBeNull()
+    expect(createdIn(theirs, sent, version, 'a00001', ['x'], 'u1')).toBeNull()
+    expect(sentIn(theirs, sent, version, ['x'])).toBeNull()
+    expect(basedIn(theirs, sent, version.words, 1_010, true)).toBeNull()
+  })
+
+  it('nor on a draft no account has, unless that answer gives it to the account', () => {
+    const sent = mine()
+    const nobodys = { ...sent, ownerId: null }
+    const version = versionOf(sent)
+    expect(savedIn(nobodys, sent, version, row)).toBeNull()
+    expect(createdIn(nobodys, sent, version, 'a00001', ['x'])).toBeNull()
+    expect(basedIn(nobodys, sent, version.words, 1_010, true)).toBeNull()
+    expect(savedIn(nobodys, sent, version, row, 'u1')).toMatchObject({
+      ownerId: 'u1',
+      serverId: 'a00001',
+      syncedRev: 1,
+    })
   })
 
   it('a save heard late never takes the base back in time', () => {
