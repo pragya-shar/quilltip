@@ -34,11 +34,11 @@ const NOT_EARNINGS_WITHDRAW = new RegExp(
 // The balance (the Pocket) on the application shell, on fixture money
 // (e2e/fixtures/pocket): it opens over a place or an article and gives
 // them back, every money scenario says what it should, and money sheets
-// follow the focus rules. Run: bun run test:e2e:fixtures --suite pocket-chromium,pocket-webkit-phone,pocket-webkit-wide
+// follow the focus rules. Run: bun run test:e2e:fixtures --suite pocket-chromium-phone,pocket-chromium-wide,pocket-webkit-phone,pocket-webkit-wide
 
 test.skip(
   !process.env.POCKET_FIXTURES,
-  'Needs the Pocket fixture server (bun run test:e2e:fixtures --suite pocket-chromium)'
+  'Needs the Pocket fixture server (bun run test:e2e:fixtures --suite pocket-chromium-phone)'
 )
 
 const wide = () => (test.info().project.use.viewport?.width ?? 0) >= 1024

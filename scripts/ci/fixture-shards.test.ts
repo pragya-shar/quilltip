@@ -223,7 +223,8 @@ describe('suites from e2e/suites/', () => {
     expect(own.map((s) => [s.name, s.shard])).toEqual([
       ['newcomer', 'newcomer'],
       ['newcomer-article', 'newcomer'],
-      ['pocket-chromium', 'pocket-chromium'],
+      ['pocket-chromium-phone', 'pocket-chromium-phone'],
+      ['pocket-chromium-wide', 'pocket-chromium-wide'],
       ['pocket-webkit-phone', 'pocket-webkit-phone'],
       ['pocket-webkit-wide', 'pocket-webkit-wide'],
       ['add-money', 'add-money'],
@@ -411,7 +412,7 @@ describe('the article suite in two shards', () => {
   })
 })
 
-describe('the Pocket suite in three shards', () => {
+describe('the Pocket suite in four shards', () => {
   const pocketSuites = SURFACE_SUITES.filter(
     (suite) => suite.config === 'e2e/fixtures/pocket/playwright.config.ts'
   )
@@ -420,7 +421,8 @@ describe('the Pocket suite in three shards', () => {
 
   it('names every project of the config exactly once', () => {
     expect(pocketSuites.map((suite) => suite.name)).toEqual([
-      'pocket-chromium',
+      'pocket-chromium-phone',
+      'pocket-chromium-wide',
       'pocket-webkit-phone',
       'pocket-webkit-wide',
     ])
