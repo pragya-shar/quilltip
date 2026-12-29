@@ -1,6 +1,8 @@
-import { clearReturnTop } from '@/components/read/returnLine'
-import { clearReadingPlaces } from '@/hooks/read/readingPlace'
-import { clearVisits } from '@/hooks/read/visit'
+import {
+  clearReadingPlaces,
+  clearReturnTop,
+  clearVisits,
+} from '@/hooks/read/clearReading'
 import { TIP_ACCEPTED_ATTR, forgetTipAcceptedHere } from '../prePaint'
 
 /**

@@ -1,4 +1,5 @@
 import { VISIT_FIELD } from '@/system/modalHistory'
+import { VISITS_KEY, kept } from './clearReading'
 
 /**
  * What this tab keeps of one visit to an article: where its address landed,
@@ -15,7 +16,7 @@ import { VISIT_FIELD } from '@/system/modalHistory'
  * In `sessionStorage`, the latest 20; sign-out clears them with the reading
  * places. They hold positions, and no words.
  */
-export const VISITS_KEY = 'quilltip:reading-visits:v1'
+export { VISITS_KEY, clearVisits } from './clearReading'
 const VISIT_LIMIT = 20
 
 /** Where the reader was, as the article's place says it
@@ -63,16 +64,14 @@ function stored(): Visit[] {
   }
 }
 
-let current: Visit | null = null
-
 /** The visit this entry belongs to; null before its first note. */
 export function visit(): Readonly<Visit> | null {
   const on = onEntry()
   if (on === null) return null
   const last = typeof on === 'string' ? { id: on } : on
-  if (current?.id !== last.id)
-    current = stored().find(({ id }) => id === last.id) ?? last
-  return current
+  if (kept.visit?.id !== last.id)
+    kept.visit = stored().find(({ id }) => id === last.id) ?? last
+  return kept.visit
 }
 
 /**
@@ -89,7 +88,7 @@ export function noteVisit(fields: Omit<Visit, 'id'> = {}) {
     ...visit(),
     ...fields,
   }
-  current = next
+  kept.visit = next
   try {
     sessionStorage.setItem(
       VISITS_KEY,
@@ -104,15 +103,5 @@ export function noteVisit(fields: Omit<Visit, 'id'> = {}) {
   } catch {
     // Storage is blocked: the entry keeps the visit itself.
     writeEntry(next)
-  }
-}
-
-/** Forgets every visit in this tab. */
-export function clearVisits() {
-  current = null
-  try {
-    sessionStorage.removeItem(VISITS_KEY)
-  } catch {
-    // Storage is blocked; there is nothing to clear then.
   }
 }

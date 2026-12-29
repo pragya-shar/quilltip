@@ -1,19 +1,13 @@
+import { RETURN_KEY, store } from '@/hooks/read/clearReading'
+
 /**
  * Where the chosen line sat on the screen as the reader left the article to
  * sign in or set up, so the line comes back at the same place on return,
  * whatever the engine does with the scroll. Kept for this tab only, for one
  * page, and taken once. Nothing here names an account.
  */
-const RETURN_KEY = 'quilltip:return-line'
+export { clearReturnTop } from '@/hooks/read/clearReading'
 const RETURN_LIMIT_MS = 30 * 60 * 1000
-
-function store(): Storage | null {
-  try {
-    return window.sessionStorage
-  } catch {
-    return null
-  }
-}
 
 /** Records the chosen line's top on the screen for the page `path`. */
 export function saveReturnTop(path: string) {
@@ -50,13 +44,5 @@ export function takeReturnTop(path: string, now = Date.now()): number | null {
     return saved.top
   } catch {
     return null
-  }
-}
-
-export function clearReturnTop() {
-  try {
-    store()?.removeItem(RETURN_KEY)
-  } catch {
-    // Storage blocked: nothing was kept.
   }
 }
