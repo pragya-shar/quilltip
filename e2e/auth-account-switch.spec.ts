@@ -1739,6 +1739,86 @@ test('X signs out while an article is open in another tab: that tab puts no read
   await other.close()
 })
 
+test('X leaves an article above the end that a link led to and signs out in another tab: Back finds no line of theirs, before the server answers or after', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(90_000)
+  const readByX = await publishArticle(await newAccount(), 40)
+  await page.goto(`/signin?returnTo=${encodeURIComponent(readByX)}`)
+  await signInWithForm(page, X)
+  await page.waitForURL((url) => url.pathname === readByX, {
+    timeout: 20_000,
+  })
+  const article = page.getByRole('region', { name: 'Article text' })
+  await expect(article).toBeVisible({ timeout: 15_000 })
+  const last = await page.evaluate(
+    () => [...document.querySelectorAll('#read-body [id^="s-"]')].at(-1)!.id
+  )
+  /** What this tab keeps of its visits to articles. */
+  const visits = () =>
+    page.evaluate(
+      () =>
+        JSON.parse(
+          sessionStorage.getItem('quilltip:reading-visits:v1') ?? '[]'
+        ) as { put?: number; place?: object; alone?: true }[]
+    )
+
+  // A new visit: the link opens in a page of its own.
+  await page.goto('about:blank')
+  await page.goto(`${readByX}#${last}`)
+  await expect
+    .poll(async () => (await visits())[0]?.put, { timeout: 15_000 })
+    .toBeDefined()
+  await expect
+    .poll(
+      async () => {
+        await page.keyboard.press('ArrowUp', { delay: 100 })
+        await page.waitForTimeout(250)
+        return (await visits())[0]
+      },
+      { timeout: 15_000 }
+    )
+    .toMatchObject({ alone: true, place: expect.anything() })
+  expect(await placesHere(page)).toEqual([])
+  await page.goto('/privacy')
+
+  const other = await context.newPage()
+  const held = await holdSignOutAnswer(other)
+  await other.goto('/you')
+  const signOut = other.getByRole('button', { name: 'Sign out', exact: true })
+  await expect(signOut).toBeVisible({ timeout: 15_000 })
+  await signOut.click()
+  await held.asked
+  expect(await storedAccount(other)).not.toBeNull()
+
+  // The browser can bring its own scroll back. What must not come back is
+  // the line that this visit kept, nor a place for the next one.
+  const nothingOfTheirs = async () => {
+    await expect(article).toBeVisible({ timeout: 15_000 })
+    await expect
+      .poll(async () => (await visits()).filter(({ place }) => place), {
+        timeout: 15_000,
+      })
+      .toEqual([])
+    await page.waitForTimeout(600)
+    expect((await visits()).filter(({ place }) => place)).toEqual([])
+    expect(await placesHere(page)).toEqual([])
+    expect(await openedHere(context)).toEqual([])
+  }
+  await page.goBack()
+  await nothingOfTheirs()
+  await markPage(page)
+
+  held.answer()
+  await expect.poll(() => storedAccount(other), { timeout: 15_000 }).toBeNull()
+  await expect
+    .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+    .toBe(false)
+  await nothingOfTheirs()
+  await other.close()
+})
+
 /** Ends the session currently held by `page` on the server (deleting both
  * the session and its refresh tokens without touching `page`'s storage),
  * then delivers an expired-token AuthError so Convex Auth runs its real
