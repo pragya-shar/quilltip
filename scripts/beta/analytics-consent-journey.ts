@@ -590,6 +590,7 @@ async function main() {
           '/',
           FIXTURE_ARTICLE_PATH,
           `/${FIXTURE_WRITER}`,
+          '/library',
           '/terms',
           '/support',
           '/waitlist',
