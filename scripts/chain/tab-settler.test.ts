@@ -80,6 +80,8 @@ import {
   DEFAULT_SETTLE_AFTER_MS,
   MAX_DRAIN_RUNS,
   MAX_SETTLE_FOLLOW_UPS,
+  QUIET_MS,
+  QUIET_SETTLE_AFTER_MS,
   SETTLE_CRON_MINUTES,
   SETTLE_IDLE_MINUTES,
   nextRun,
@@ -2457,14 +2459,15 @@ describe('settlement soon after acceptance, by default', () => {
     /**
      * A day of tips at the given times, every one on a different pair, so no
      * two share a voucher: the most vouchers these times can give. The first
-     * tip of a window schedules the run; the run and its drains settle what
-     * waits, in batches of at most 32.
+     * tip of a window schedules the run, sooner after a quiet minute; the run
+     * and its drains settle what waits, in batches of at most 32.
      */
     function dayOf(arrivals: number[]) {
       let stroops = 0
       let transactions = 0
       let waiting = 0
       let runAt: number | null = null
+      let lastRunAt = -Infinity
       const settle = () => {
         while (waiting > 0) {
           const batch = Math.min(waiting, MAX_SETTLE_BATCH)
@@ -2472,11 +2475,13 @@ describe('settlement soon after acceptance, by default', () => {
           transactions++
           waiting -= batch
         }
+        lastRunAt = runAt ?? lastRunAt
         runAt = null
       }
       for (const at of [...arrivals].sort((a, b) => a - b)) {
         if (runAt !== null && at >= runAt) settle()
-        runAt ??= at + WINDOW
+        runAt ??=
+          at + (at - lastRunAt >= QUIET_MS ? QUIET_SETTLE_AFTER_MS : WINDOW)
         waiting++
       }
       settle()
@@ -2491,7 +2496,7 @@ describe('settlement soon after acceptance, by default', () => {
         return (seed + 1) / 0x80000001
       }
       const day = dayOf(Array.from({ length: TIPS }, () => random() * DAY))
-      expect(day.transactions).toBe(3_662)
+      expect(day.transactions).toBe(3_664)
       expect(day.xlm).toBeGreaterThan(9.2)
       expect(day.xlm).toBeLessThan(9.4)
     })
