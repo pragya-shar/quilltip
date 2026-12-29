@@ -1024,15 +1024,32 @@ describe('an ask for another account than the one signed in', () => {
     )
   const TIP = { requestId: 'press-1', articleId: 'a1', amountCents: 100 }
 
+  // `unnamed`: the code of an ask with no name. An older page shows the
+  // sentence it has for it, and the reader reads that nothing was sent.
   it.each([
-    ['a first gift', api.practice.grantFirst, { tip: TIP }, false, 'ALLOWED'],
-    ['a key for another phone', api.practice.grantKey, {}, true, 'ALLOWED'],
+    [
+      'a first gift',
+      api.practice.grantFirst,
+      { tip: TIP },
+      false,
+      'ALLOWED',
+      'WRONG_ACCOUNT',
+    ],
+    [
+      'a key for another phone',
+      api.practice.grantKey,
+      {},
+      true,
+      'ALLOWED',
+      'PRACTICE_PAUSED',
+    ],
     [
       'a renewal only',
       api.practice.grantKey,
       { renewOnly: true },
       true,
       'PRACTICE_NOT_RENEWABLE',
+      'PRACTICE_PAUSED',
     ],
     [
       'practice money again',
@@ -1040,10 +1057,11 @@ describe('an ask for another account than the one signed in', () => {
       {},
       true,
       'PRACTICE_TODAY_USED',
+      'WRONG_ACCOUNT',
     ],
   ] as const)(
     '%s: refused before any count, row, job or send, and with its own name it is answered',
-    async (_what, fn, more, started, its) => {
+    async (_what, fn, more, started, its, unnamed) => {
       const s = await setup()
       if (started) {
         expect((await first(s.as)).code).toBe('ALLOWED')
@@ -1068,17 +1086,15 @@ describe('an ask for another account than the one signed in', () => {
         signs: signs.n,
         reserves: afterReserve.attempts,
       }
-      const answers: Record<string, string> = {}
       for (const [what, forAccount] of notTheCaller(other)) {
-        answers[what] = (await ask({ forAccount })).code
+        const code = forAccount === undefined ? unnamed : 'WRONG_ACCOUNT'
         // The name is looked at first: nothing else of the ask is judged.
-        answers[`${what}, a key that is not protected`] = (
-          await ask({ forAccount, extractable: true })
-        ).code
+        for (const extractable of [false, true])
+          expect(
+            [what, extractable, (await ask({ forAccount, extractable })).code],
+            what
+          ).toEqual([what, extractable, code])
       }
-      expect(new Set(Object.values(answers))).toEqual(
-        new Set(['WRONG_ACCOUNT'])
-      )
       expect(await wholeStore(s.t)).toEqual(store)
       expect({
         sent: node.sent,

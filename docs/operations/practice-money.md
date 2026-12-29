@@ -277,7 +277,9 @@ user id):
 
 The server compares it with the caller before it counts, writes, schedules or
 sends anything. Another account's name, an empty one, or none at all is
-refused with `WRONG_ACCOUNT`, and neither account gets anything. The page takes
+refused with `WRONG_ACCOUNT`, and neither account gets anything. (With no name,
+`practice.grantKey` answers `PRACTICE_PAUSED`: a page from before the rule has a
+sentence for that code at this press, and none for the other.) The page takes
 the name from the passkey's own answer or from the account it was loaded for,
 never from what another tab stored since.
 

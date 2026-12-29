@@ -2850,7 +2850,9 @@ export const grantKey = action({
   },
   handler: async (ctx, args): Promise<GrantResult> => {
     const { userId, sessionId } = await requireCaller(ctx)
-    requireForAccount(userId, args.forAccount)
+    // A page opened before the rule has no words for the code of a wrong
+    // account at this press: it shows its own sentence for a pause, and stops.
+    requireForAccount(userId, args.forAccount, 'PRACTICE_PAUSED')
     requireProtectedKey(args.extractable)
     return grant(ctx, userId, {
       kind: 'key',
