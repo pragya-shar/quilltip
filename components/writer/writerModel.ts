@@ -4,6 +4,7 @@ import {
   safeImageSrc,
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
+import { shownLink, writerLinks } from '@/lib/profile/writerLinks'
 import { firstName } from '@/system/money/tip'
 import { publishedLabel, type IslandArticle } from '@/components/read/readModel'
 import { plainText } from './lines'
@@ -35,6 +36,8 @@ export type WriterPage = {
   avatar: string | null
   /** What the page draws: the photo's small copy, else the photo. */
   avatarShown: string | null
+  /** The writer's own links: the address, and what the page shows of it. */
+  links: { href: string; host: string; rest: string }[]
   /** `/{username}`: the canonical page. */
   href: string
   /** The verified payout address the dock's tip is signed to; null when
@@ -72,6 +75,8 @@ export type PageRead = {
     /** The small copy of the photo, where there is one. */
     avatarSmall?: string | null
     payTo: string | null
+    /** Absent from an older backend, and for an account with no article. */
+    links?: string[]
     /** Quilltip made this account: no person writes here. */
     sample?: boolean
   }
@@ -111,6 +116,11 @@ export function toWriterPage(
     avatarShown:
       safeImageSrc(read.avatarSmall, sources) ??
       safeImageSrc(read.avatar, sources),
+    // Checked once more: only an address the rule allows becomes a link.
+    links: writerLinks(read.links).map((href) => ({
+      href,
+      ...shownLink(href),
+    })),
     href: `/${encodeURIComponent(read.username)}`,
     payTo: read.payTo,
     ...(read.sample && { sample: true as const }),

@@ -64,7 +64,7 @@ async function expectDestination(page: Page, label: string, path: string) {
       ).toBeVisible()
       await expect(
         page.getByRole('button', {
-          name: /^(Name, handle and line|Choose your name and handle)/,
+          name: /^(Name, handle and links|Choose your name and handle)/,
         })
       ).toBeVisible()
       break

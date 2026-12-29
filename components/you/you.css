@@ -98,6 +98,21 @@
     flex-wrap: wrap;
     gap: var(--qt-space-2);
   }
+  .qt-you__links {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-3);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .qt-you__links > legend {
+    margin-block-end: var(--qt-space-1);
+  }
+  .qt-you__links > .qt-field__hint {
+    margin: 0;
+  }
   .qt-you__choices {
     display: flex;
     flex-direction: column;

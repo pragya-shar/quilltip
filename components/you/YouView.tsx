@@ -180,7 +180,7 @@ export function YouView({
         </Heading>
         {chosen ? (
           <ListRow
-            title="Name, handle and line"
+            title="Name, handle and links"
             subtitle={`${profile.name} · @${profile.username}`}
             onPress={() => sheetStack.open(PROFILE_SHEET)}
           />

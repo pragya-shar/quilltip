@@ -10,6 +10,7 @@ import { BalanceSourceContext } from '../../../shell/balance'
 import { ArticleView } from '../../../components/read/ArticleView'
 import { WriterView } from '../../../components/writer/WriterView'
 import type { WriterArticle } from '../../../components/writer/writerModel'
+import { shownLink, writerLinks } from '../../../lib/profile/writerLinks'
 import type { SharedLanding } from '../../../lib/share/landing'
 import { drawSharedLine } from '../../../lib/share/drawSharedLine'
 import { SHARED_LINE_PLACE_SCRIPT } from '../../../lib/share/sharedLinePlace'
@@ -298,6 +299,12 @@ const articleView = (
   />
 )
 
+// `?links=<address>`, once for each: the links the writer added.
+const writerLinksShown = writerLinks(query.getAll('links')).map((href) => ({
+  href,
+  ...shownLink(href),
+}))
+
 // `?page=writer`: the writer's page, as a reader sees it, its dock tipping
 // this article (the newest one), and two older articles under it.
 function writerView() {
@@ -340,6 +347,7 @@ function writerView() {
         bio: 'Writes about money, families and the things people keep.',
         avatar: null,
         avatarShown: null,
+        links: writerLinksShown,
         href: read.writer.href,
         payTo: read.writer.payTo,
         // `?sample=yes`: an account Quilltip made to test the site.
