@@ -2754,6 +2754,37 @@ test('a phone at 200% page zoom, 201 by 357: on the writer’s page the bar is p
   await expect.poll(() => wholeInView(note)).toBe(true)
 })
 
+// A script draws this page's bar. On a slow line it comes long after the
+// page, over the articles, where a tap may already be on its way.
+test('on the writer’s page the bar comes long after the page: a tap as it comes sends nothing and is answered, the next one is one tip', async ({
+  page,
+}, info) => {
+  const run = runOf(info)
+  await page.goto(
+    `${ARTICLE_PATH}?run=${run}&page=writer&arrive=real&dock=late`
+  )
+  // Both buttons are in the page. This is the one a signed-in reader sees.
+  const button = bar(page).locator('button.qt-tip__button')
+  await button.tap()
+  // The page itself was in view for longer than its limit by then.
+  expect(
+    await page.evaluate(
+      () =>
+        performance.now() -
+        performance.getEntriesByName('first-contentful-paint')[0]!.startTime
+    )
+  ).toBeGreaterThan(WITH_PAGE_MS)
+  await page.waitForTimeout(500)
+  expect((await sent(page, run)).accepted).toEqual([])
+  await expect(bar(page)).toContainText('Nothing sent')
+  await page.waitForTimeout(WITH_PAGE_MS)
+  expect((await sent(page, run)).accepted).toEqual([])
+  await button.tap()
+  await expect.poll(async () => (await sent(page, run)).accepted.length).toBe(1)
+  await page.waitForTimeout(500)
+  expect((await sent(page, run)).accepted).toHaveLength(1)
+})
+
 // Page Zoom 200% on a phone on its side: a view 406 by 146, with its
 // insets. Even the bar's first rows leave the article no room there, so
 // the bar sits open in the page's flow, at rest and with a line chosen.
