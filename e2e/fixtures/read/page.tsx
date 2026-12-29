@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import '../../../system/system.css'
@@ -20,7 +21,7 @@ import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { VisiblePair } from '../../../lib/auth/privateView'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
 import { ARTICLE, LINES } from './article'
-import { useFixturePair } from './convex-react'
+import { useFixturePair, useFixtureSession } from './convex-react'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
 import { RouteBoundary, UnguardedRead } from './routeBoundary'
@@ -356,6 +357,14 @@ function writerView() {
   )
 }
 
+/** The writer page: whose session this browser holds, known before the
+ * sign-in is confirmed, as the app's provider gives it. */
+const Session = ({ children }: { children: ReactNode }) => (
+  <VisiblePair.Provider value={useFixtureSession()}>
+    {children}
+  </VisiblePair.Provider>
+)
+
 function FixtureVisiblePair({ children }: { children: React.ReactNode }) {
   const pair = useFixturePair()
   return <VisiblePair.Provider value={pair}>{children}</VisiblePair.Provider>
@@ -378,7 +387,7 @@ const page = (
             {/* `?route=unguarded`: inside the stand-in for Next's boundary,
                 with a live read that has none of its own (routeBoundary). */}
             {query.get('page') === 'writer' ? (
-              writerView()
+              <Session>{writerView()}</Session>
             ) : query.get('route') === 'unguarded' ? (
               <RouteBoundary>
                 <UnguardedRead />

@@ -7851,3 +7851,42 @@ test('a passage time range refreshes as the hour changes', async ({ page }) => {
   await page.clock.fastForward(60_000)
   await expect(section).toContainText('No passage tips in this period.')
 })
+
+test("the writer's page has its tip bar at once, and keeps it through a slow sign-in", async ({
+  page,
+}) => {
+  await page.goto(`${ARTICLE_PATH}?run=${run}&page=writer&auth=delay-2500`)
+  const bar = page.locator('.qt-read__dock')
+  const button = bar.locator('button.qt-tip__button')
+  await expect(button).toBeVisible()
+  await button.evaluate((el) => Object.assign(el, { first: true }))
+  await expect(page.getByRole('button', { name: /^Follow/ })).toBeVisible()
+  expect(await button.evaluate((el) => 'first' in el)).toBe(true)
+  await expect(page.getByRole('button', { name: 'Edit profile' })).toHaveCount(
+    0
+  )
+})
+
+test("a writer's own page offers them no tip, not even before the sign-in stands", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const seen: string[] = []
+    Object.assign(window, { seen })
+    new MutationObserver(() => {
+      if (document.querySelector('.qt-read__dock')) seen.push('bar')
+    }).observe(document, { childList: true, subtree: true })
+  })
+  await page.goto(
+    `${ARTICLE_PATH}?run=${run}&page=writer&follow=own&auth=delay-1500`
+  )
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit profile' })).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Lines readers tipped' })
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Follow/ })).toHaveCount(0)
+  expect(
+    await page.evaluate(() => (window as unknown as { seen: string[] }).seen)
+  ).toEqual([])
+})

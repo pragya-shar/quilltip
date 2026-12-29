@@ -9,6 +9,11 @@ const reads = vi.hoisted(() => ({
   page: vi.fn<() => Promise<unknown>>(),
   moved: vi.fn<() => Promise<string | null | undefined>>(),
   proxyMissing: vi.fn<() => Promise<boolean>>(async () => false),
+  tippable: vi.fn<(id: string, limitMs: number) => Promise<boolean | null>>(
+    async () => null
+  ),
+  terms: undefined as unknown,
+  shown: null as unknown,
 }))
 vi.mock('@/lib/seo/publicContent', () => ({
   getWriterPage: reads.page,
@@ -17,11 +22,14 @@ vi.mock('@/lib/seo/publicContent', () => ({
 }))
 vi.mock('@/lib/seo/publicQuery', () => ({ publicQuery: async () => [] }))
 vi.mock('@/components/read/tipState', () => ({
-  articleTippable: async () => null,
-  publicTipTerms: async () => undefined,
+  articleTippable: reads.tippable,
+  publicTipTerms: async () => reads.terms,
 }))
 vi.mock('@/components/writer/WriterView', () => ({
-  WriterView: ({ writer }: { writer: { name: string } }) => writer.name,
+  WriterView: (props: { writer: { name: string } }) => {
+    reads.shown = props
+    return props.writer.name
+  },
 }))
 vi.mock('next/navigation', () => ({
   notFound: () => {
@@ -38,6 +46,7 @@ vi.mock('next/link', () => import('../../e2e/fixtures/system/link'))
 const { default: WriterPage, generateMetadata } =
   await import('../../app/(app)/(public)/[username]/(writer)/page')
 const { WRITER_NOT_FOUND_TITLE } = await import('@/lib/seo/notFoundTitles')
+const { READ_LIMIT_MS } = await import('@/shell/public/boundedRead')
 
 const args = {
   params: Promise.resolve({ username: 'tomas' }),
@@ -157,5 +166,107 @@ describe('the writer route: the page and its title agree', () => {
     const lengths = reads.page.mock.calls.map((call) => (call as unknown[])[1])
     expect(lengths.length).toBeGreaterThan(0)
     expect(new Set(lengths)).toEqual(new Set([20]))
+  })
+})
+
+describe('the article that the writer’s page offers a tip for', () => {
+  /** The page for a writer whose articles answer so, newest first. */
+  const page = async (
+    answers: (boolean | null)[],
+    { more = false, sample = false } = {}
+  ) => {
+    reads.terms = { priceAt: 1 }
+    reads.tippable.mockReset()
+    reads.tippable.mockImplementation(
+      async (id) => answers[Number(id.slice(1))]!
+    )
+    reads.page.mockResolvedValue({
+      writer: { ...FOUND.writer, sample },
+      articles: answers.map((_, at) => ({
+        articleId: `a${at}`,
+        slug: `article-${at}`,
+        title: `Article ${at}`,
+        href: `/tomas/article-${at}`,
+        first: '',
+        readMinutes: 1,
+        publishedAt: 1,
+        updatedAt: 1,
+      })),
+      more,
+    })
+    renderToStaticMarkup(await WriterPage(args))
+    const { tipArticle, nothingToTip } = reads.shown as {
+      tipArticle: { id: string } | null
+      nothingToTip: boolean
+    }
+    return {
+      tips: tipArticle?.id ?? null,
+      nothingToTip,
+      asked: reads.tippable.mock.calls.length,
+    }
+  }
+  const NO = false
+  const LATE = null
+
+  it.each([
+    ['the newest', [true, true, true, true], 'a0', 3],
+    ['the next one', [NO, true, true, true], 'a1', 3],
+    ['one after one that did not answer', [LATE, NO, true, true], 'a2', 3],
+    ['the fourth, when the first three take none', [NO, NO, NO, true], 'a3', 4],
+    [
+      'the fourth, when a first one did not answer',
+      [NO, LATE, NO, true],
+      'a3',
+      4,
+    ],
+  ])('is %s', async (_, answers, tips, asked) => {
+    expect(await page(answers)).toEqual({ tips, asked, nothingToTip: false })
+  })
+
+  it('is none, said only when every published article is known to take none', async () => {
+    for (const [answers, more, said] of [
+      [[NO, NO], false, true],
+      [[NO, NO, NO, NO, NO], false, true],
+      [[NO, NO, NO], true, false],
+      [[NO, LATE, NO], false, false],
+      [[NO, NO, NO, LATE], false, false],
+      // Past the articles that are asked for.
+      [Array<boolean>(7).fill(NO), false, false],
+    ] as const) {
+      const out = await page([...answers], { more })
+      expect(out, `${answers} ${more}`).toMatchObject({
+        tips: null,
+        nothingToTip: said,
+      })
+      expect(out.asked).toBe(Math.min(6, answers.length))
+    }
+  })
+
+  it('asks again only with the time that is left, and not once it is up', async () => {
+    vi.useFakeTimers()
+    for (const [takes, asked, tips] of [
+      [READ_LIMIT_MS, 3, null],
+      [READ_LIMIT_MS - 400, 4, 'a3'],
+    ] as const) {
+      const limits: number[] = []
+      const slow = page([NO, NO, NO, true])
+      reads.tippable.mockImplementation(async (id, limitMs) => {
+        limits.push(limitMs)
+        if (id === 'a0') vi.advanceTimersByTime(takes)
+        return id === 'a3'
+      })
+      expect(await slow).toEqual({ tips, asked, nothingToTip: false })
+      expect(limits[0]).toBe(READ_LIMIT_MS)
+      if (tips) expect(limits.at(-1)).toBe(400)
+    }
+    vi.useRealTimers()
+  })
+
+  it('is never asked for an account that Quilltip made', async () => {
+    expect(await page([true], { sample: true })).toEqual({
+      tips: null,
+      asked: 0,
+      nothingToTip: false,
+    })
   })
 })

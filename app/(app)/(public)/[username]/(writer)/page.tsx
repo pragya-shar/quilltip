@@ -39,8 +39,10 @@ type WriterPageProps = {
 
 /** Public lines on the page. */
 const LINES_SHOWN = 5
-/** Newest articles checked for one whose tips are on. */
+/** Newest articles checked for one whose tips are on: these first, and as
+ * many again only when none of these takes a tip. */
 const DOCK_CANDIDATES = 3
+const DOCK_CHECKS = 2 * DOCK_CANDIDATES
 
 /** The handle in the address, or null when it is not valid percent-coding. */
 function decoded(username: string): string | null {
@@ -150,22 +152,29 @@ export async function generateMetadata({
 }
 
 /**
- * The newest of the first few articles whose tips are on. `none` only when
- * every one of them is known to be off; a late or failed read is `unknown`
- * (no dock, and no sentence that says there is nothing to tip). The page
- * says "nothing to tip" only when these were all the published articles.
+ * The newest article whose tips are on, among the first few. `none` only
+ * when every article given is known to take no tip; a late or failed read, or
+ * one past the few that are asked for, is `unknown` (no dock, and no sentence
+ * that says there is nothing to tip).
  */
 async function newestTippable(
   articles: WriterArticle[],
   limitMs: number
 ): Promise<WriterArticle | 'none' | 'unknown'> {
-  const candidates = articles.slice(0, DOCK_CANDIDATES)
-  const answers = await Promise.all(
-    candidates.map((article) => articleTippable(article.id, limitMs))
-  )
-  const found = candidates.find((_, index) => answers[index] === true)
-  if (found) return found
-  return answers.every((answer) => answer === false) ? 'none' : 'unknown'
+  const endsAt = Date.now() + limitMs
+  let off = 0
+  for (let from = 0; from < DOCK_CHECKS; from += DOCK_CANDIDATES) {
+    const candidates = articles.slice(from, from + DOCK_CANDIDATES)
+    const left = endsAt - Date.now()
+    if (!candidates.length || left <= 0) break
+    const answers = await Promise.all(
+      candidates.map((article) => articleTippable(article.id, left))
+    )
+    const found = candidates.find((_, index) => answers[index] === true)
+    if (found) return found
+    off += answers.filter((answer) => answer === false).length
+  }
+  return off === articles.length ? 'none' : 'unknown'
 }
 
 /**
@@ -233,10 +242,7 @@ export default async function WriterPage({
       // Said only when it is known for every published article: tips are
       // set up (the terms are read), and each article was read as off.
       nothingToTip={
-        tipArticle === 'none' &&
-        Boolean(tipTerms) &&
-        !load.page.more &&
-        articles.length <= DOCK_CANDIDATES
+        tipArticle === 'none' && Boolean(tipTerms) && !load.page.more
       }
       tipTerms={tipTerms}
     />

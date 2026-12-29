@@ -27,7 +27,6 @@ const FIRST_LOAD_USERS = [
   'components/search/find.ts',
   'components/signin/SignInForm.tsx',
   'components/today/rowsSource.ts',
-  'components/writer/useOwnPage.ts',
   'hooks/profile/useProfile.ts',
   'hooks/shelf/useLiveShelf.ts',
   'hooks/write/deskQueries.ts',
