@@ -501,3 +501,55 @@ test('search uses visible words, tolerates hard breaks and skips ambiguous and o
   expect(match(doc(line))?.first).toBe('Café’s open late.')
   expect(match(doc(p(text("Cafe\u0301's open."))))?.fragment).toMatch(/^#w-/)
 })
+
+test('a writer match opens at the start even with a matching bio at the end', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    const authorId = await writer(ctx, 'tomr', 'Tomás Reyes', false)
+    const id = await article(ctx, authorId, 'steps', 'Lisbon')
+    const lines = [
+      'The steps were wet.',
+      'Tomás Reyes is a writer in Lisbon.',
+      'Follow tomr here.',
+    ]
+    await ctx.db.patch(id, {
+      title: 'The steps',
+      content: {
+        type: 'doc',
+        content: lines.map((text) => ({
+          type: 'paragraph',
+          content: [{ type: 'text', text }],
+        })),
+      },
+      searchContent: lines.join(' '),
+    })
+  })
+  for (const q of ['Reyes', 'tomr', 'Tomás Reyes']) {
+    const list = await t.query(api.search.find, { q })
+    expect(list.articles[0]).toMatchObject({
+      href: '/tomr/steps',
+      first: 'The steps were wet.',
+    })
+  }
+  const place = await t.query(api.search.find, { q: 'Lisbon' })
+  expect(place.articles[0]?.href).toMatch(/^\/tomr\/steps#w-/)
+})
+
+test('only a word start points to a sentence, including after a false match', () => {
+  const match = (text: string, q = 'nora') =>
+    sentenceSearch(q)({
+      title: 'Winter',
+      content: {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+      },
+    })
+  expect(match('The sailor was ignorant of the tide.')).toBeNull()
+  expect(match('7nora or 𐐀nora or éNora.')).toBeNull()
+  expect(match('The sailor was ignorant of Nora.')?.first).toBe(
+    'The sailor was ignorant of Nora.'
+  )
+  expect(match('Where is my ticket?', 'tick')?.first).toBe(
+    'Where is my ticket?'
+  )
+})

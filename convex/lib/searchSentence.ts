@@ -29,6 +29,20 @@ function fits(root: unknown) {
 const comparable = (text: string) =>
   normalizePassageText(text).replace(/[’‘]/g, "'").toLowerCase()
 
+// The public index permits a prefix on the final word. An infix
+// elsewhere in the text may just be a coincidence with a matching tag.
+function atWord(text: string, needle: string) {
+  for (
+    let at = text.indexOf(needle);
+    at >= 0;
+    at = text.indexOf(needle, at + 1)
+  ) {
+    if (!/[\p{L}\p{N}\p{M}]$/u.test(text.slice(Math.max(0, at - 2), at)))
+      return true
+  }
+  return false
+}
+
 /** Only a single matching sentence in the public reading form gets a
  * destination. Use the writer's same versioned words link. No search terms,
  * saved shares, extra database reads or preselection for payment. */
@@ -48,7 +62,7 @@ export function sentenceSearch(query: string) {
     if (hasLongCombiningRun(canonical.text)) return null
     let hit = null
     for (const line of sentencesOf(canonical)) {
-      if (!comparable(line.key).includes(needle)) continue
+      if (!atWord(comparable(line.key), needle)) continue
       if (hit || line.text.length > 240) return null
       hit = line
     }

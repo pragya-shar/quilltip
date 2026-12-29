@@ -107,13 +107,19 @@ async function articlesFor(
   }
   const results = []
   const match = sentenceSearch(q)
+  const terms = writerTerms(q)
   for (const article of rows) {
     if (!article.published || !article.slug.trim()) continue
     if (!isArticleListingReady(article)) continue
     const writer = await ctx.db.get(article.authorId)
     const username = writer?.username.trim()
     if (!writer || !username) continue
-    const found = match(article)
+    // A bio often comes at the end. Readers looking for the writer
+    // should start at the opening, even when their name is in the text.
+    const found =
+      terms.length && writerRank(writer, terms) !== undefined
+        ? null
+        : match(article)
     const opening = found ? null : openingOf(article.content)
     const first = opening?.paragraphs[0]
       ? firstSentence(opening.paragraphs[0])
@@ -129,6 +135,13 @@ async function articlesFor(
     })
   }
   return results
+}
+
+function writerTerms(q: string) {
+  return folded(q)
+    .split(' ')
+    .map((term) => term.replace(/^[@＠]+/, ''))
+    .filter(Boolean)
 }
 
 /** How well a writer matches: 0 is best. Undefined when a word is missing.
@@ -217,10 +230,7 @@ async function writersFor(
   indexed: boolean,
   hidden: ReadonlySet<Id<'users'>>
 ) {
-  const terms = folded(q)
-    .split(' ')
-    .map((term) => term.replace(/^[@＠]+/, ''))
-    .filter(Boolean)
+  const terms = writerTerms(q)
   const raw = q
     .toLowerCase()
     .split(' ')
