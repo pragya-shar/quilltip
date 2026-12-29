@@ -105,6 +105,9 @@ const settle = async () => {
 }
 
 const pathOf = (code: string) => `${location.origin}/p/${code}`
+const plain = () => `${location.origin}/tomas/the-ledger`
+const changed = () =>
+  Object.assign(new Error('refused'), { data: { code: 'LINE_CHANGED' } })
 const fallback = () =>
   `${location.origin}/tomas/the-ledger#top:~:text=She%20wrote%20down%20every%20coin%20she%20ever%20gave%20away.`
 
@@ -189,15 +192,12 @@ describe('the Share sheet of a line', () => {
     expect(shared[0]!.url).toBe(fallback())
   })
 
-  it('shares the article alone, and says so, once another sentence stands at the line’s place', async () => {
-    for (const [code, url, said] of [
-      [
-        'LINE_CHANGED',
-        `${location.origin}/tomas/the-ledger`,
-        SHARE_LINE_CHANGED,
-      ],
+  it('shares the article alone, without the old words, and says so, once another sentence stands at the line’s place', async () => {
+    const words = shareLineText(props.passage.text, props.writerName)
+    for (const [code, url, said, data] of [
+      ['LINE_CHANGED', plain(), SHARE_LINE_CHANGED, { url: plain() }],
       // Any other refusal says nothing about the line.
-      ['RATE_LIMITED', fallback(), ''],
+      ['RATE_LIMITED', fallback(), '', { url: fallback(), text: words }],
     ] as const) {
       shared = []
       copied.length = 0
@@ -210,7 +210,7 @@ describe('the Share sheet of a line', () => {
       )
       await settle()
       await settle()
-      expect(shared[0]!.url, code).toBe(url)
+      expect(shared, code).toEqual([data])
       expect(host.querySelector('[role="status"]')!.textContent).toBe(said)
       expect(host.textContent!.includes(SHARE_LINE_CHANGED), code).toBe(
         said !== ''
@@ -218,8 +218,41 @@ describe('the Share sheet of a line', () => {
       act(() => button('Copy link').click())
       await settle()
       expect(copied, code).toEqual([url])
+      // A later press hands over the same.
+      act(() => button('Share').click())
+      expect(shared, code).toEqual([data, data])
       expect(created).toHaveLength(1)
     }
+  })
+
+  it('has no old words in a share, a copy or a link from when a late answer says the line changed', async () => {
+    open()
+    act(() => button('Share').click())
+    await act(async () => {
+      vi.advanceTimersByTime(1500)
+      await Promise.resolve()
+    })
+    await settle()
+    // Not known yet.
+    expect(shared).toEqual([
+      {
+        url: fallback(),
+        text: shareLineText(props.passage.text, props.writerName),
+      },
+    ])
+    expect(host.textContent).not.toContain(SHARE_LINE_CHANGED)
+    created[0]!.reject(changed())
+    await settle()
+    await settle()
+    expect(host.querySelector('[role="status"]')!.textContent).toBe(
+      SHARE_LINE_CHANGED
+    )
+    act(() => button('Share').click())
+    expect(shared[1]).toEqual({ url: plain() })
+    act(() => button('Copy link').click())
+    await settle()
+    expect(copied).toEqual([plain()])
+    expect(created).toHaveLength(1)
   })
 
   it('says that the line stands twice here, and then shares no words as its place', async () => {
@@ -322,6 +355,32 @@ describe('the Share sheet of a line', () => {
     expect(shared[1]!.url).toBe(pathOf('abcd2345'))
     expect(created).toHaveLength(1)
     expect(host.querySelector('[role="status"]')!.textContent).toBe('')
+  })
+
+  it('says that the link is another one before that it is ready, and the second press has no old words', async () => {
+    const refusals: string[] = ['NotAllowedError']
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: (data: ShareData) => {
+        shared.push(data)
+        const name = refusals.shift()
+        return name
+          ? Promise.reject(Object.assign(new Error(name), { name }))
+          : Promise.resolve()
+      },
+    })
+    open()
+    act(() => button('Share').click())
+    created[0]!.reject(changed())
+    await settle()
+    await settle()
+    await settle()
+    expect(host.querySelector('[role="status"]')!.textContent).toBe(
+      SHARE_LINE_CHANGED
+    )
+    expect(host.textContent).not.toContain(SHARE_LINE_AGAIN)
+    act(() => button('Share').click())
+    expect(shared).toEqual([{ url: plain() }, { url: plain() }])
   })
 
   it('says nothing when the reader cancels the system sheet', async () => {

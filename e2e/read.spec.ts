@@ -2227,45 +2227,108 @@ test("the receipt's Share sends the tipped line's own address, once per press, a
   expect(cardReads).toEqual([])
 })
 
-test('once another sentence stands at the line’s place, Share gives the article alone', async ({
+/** The server's answer to a line whose place holds another sentence now. */
+async function lineChanged(page: Page, held?: Promise<void>) {
+  await page.route('**/api/mutations?*', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await held
+    await route.fulfill({
+      status: 409,
+      json: { data: { code: 'LINE_CHANGED' } },
+    })
+  })
+}
+const LINE_CHANGED_SAID =
+  'The article has changed since you opened it. The link opens the article.'
+
+for (const [ended, options] of [
+  ['a cancelled share', { cancel: true }],
+  ['a refused share', { refuseOnce: true }],
+] as const)
+  test(`once another sentence stands at the line’s place, Share gives the article alone, and again after ${ended}`, async ({
+    page,
+  }) => {
+    await stubReceiptShare(page, options)
+    await lineChanged(page)
+    const card = await tippedLine(page)
+    // All that is handed over: no anchor, which names a place in the text
+    // too, and none of the old words.
+    const url = new URL(ARTICLE_PATH, page.url()).href
+    const twice = [false, true].map((duringPress) => ({
+      url,
+      fileCount: 0,
+      duringPress,
+    }))
+    const calls = () => receiptShareCalls(page)
+    await press(page, shareLine(card))
+    await expect.poll(calls).toEqual(twice.slice(0, 1))
+    await expect(shareFeedback(page)).toHaveText(LINE_CHANGED_SAID)
+    await press(
+      page,
+      card.getByRole('button', { name: /^Share (article|now)$/ })
+    )
+    await expect.poll(calls).toEqual(twice)
+    await expect(
+      card.getByRole('button', { name: 'Share article' })
+    ).not.toHaveAttribute('aria-busy', 'true')
+    await page.keyboard.press('Escape')
+    await expect(card).toHaveCount(0)
+
+    // The first of the sheet's shares ends as the receipt's did.
+    await page.evaluate(() => {
+      ;(
+        window as Window & { receiptShareCalls?: unknown[] }
+      ).receiptShareCalls!.length = 0
+    })
+    await tapLine(page, 'rarely remembers')
+    await press(
+      page,
+      page
+        .locator('.qt-read__dock')
+        .getByRole('button', { name: 'Share', exact: true })
+    )
+    const sheet = page.getByRole('dialog', { name: 'Share this line' })
+    const share = sheet.getByRole('button', { name: 'Share', exact: true })
+    await press(page, share)
+    await expect.poll(calls).toEqual(twice.slice(0, 1))
+    const said = sheet.locator('.qt-share').getByRole('status')
+    await expect(said).toHaveText(LINE_CHANGED_SAID)
+    await expect(
+      sheet.locator('.qt-share p', { hasText: LINE_CHANGED_SAID })
+    ).toBeVisible()
+    await expect(
+      sheet.getByText('The link opens the article at this line.')
+    ).toHaveCount(0)
+    await press(page, share)
+    await expect.poll(calls).toEqual(twice)
+    await expect(said).toHaveText(LINE_CHANGED_SAID)
+  })
+
+test('an answer that comes late: the next share has none of the old words', async ({
   page,
 }) => {
-  await stubReceiptShare(page, {})
-  await page.route('**/api/mutations?*', (route) =>
-    route.request().method() === 'POST'
-      ? route.fulfill({
-          status: 409,
-          json: { data: { code: 'LINE_CHANGED' } },
-        })
-      : route.continue()
-  )
+  await stubReceiptShare(page, { cancel: true })
+  let answer!: () => void
+  await lineChanged(page, new Promise<void>((resolve) => (answer = resolve)))
   const card = await tippedLine(page)
   await press(page, shareLine(card))
-  // No anchor: it names a place in the text too.
-  const article = new URL(ARTICLE_PATH, page.url()).href
-  await expect
-    .poll(async () => (await receiptShareCalls(page)).map(({ url }) => url))
-    .toEqual([article])
-  await page.keyboard.press('Escape')
-  await expect(card).toHaveCount(0)
-
-  await tapLine(page, 'rarely remembers')
-  await press(
-    page,
-    page
-      .locator('.qt-read__dock')
-      .getByRole('button', { name: 'Share', exact: true })
-  )
-  const sheet = page.getByRole('dialog', { name: 'Share this line' })
-  await press(page, sheet.getByRole('button', { name: 'Share', exact: true }))
-  const said =
-    'The article has changed since you opened it. The link opens the article.'
-  await expect(sheet.locator('.qt-share').getByRole('status')).toHaveText(said)
-  await expect(sheet.locator('p', { hasText: said })).toBeVisible()
-  await expect(
-    sheet.getByText('The link opens the article at this line.')
-  ).toHaveCount(0)
-  expect((await receiptShareCalls(page)).at(-1)!.url).toBe(article)
+  const calls = () => receiptShareCalls(page)
+  // Not known yet: the article's link with the line's words.
+  await expect.poll(async () => (await calls()).length).toBe(1)
+  expect((await calls())[0]).toMatchObject({
+    url: expect.stringContaining('#top:~:text='),
+    text: `“${LINES.gate}” Tomás Reyes on Quilltip`,
+  })
+  await expect(shareFeedback(page)).toBeEmpty()
+  answer()
+  await expect(shareFeedback(page)).toHaveText(LINE_CHANGED_SAID)
+  await press(page, card.getByRole('button', { name: 'Share article' }))
+  await expect.poll(async () => (await calls()).length).toBe(2)
+  expect((await calls())[1]).toEqual({
+    url: new URL(ARTICLE_PATH, page.url()).href,
+    fileCount: 0,
+    duringPress: true,
+  })
 })
 
 // The words scroll under the buttons: a long line, or large text, never puts
@@ -2284,14 +2347,7 @@ for (const [width, height, size] of [
     await page.setViewportSize({ width, height })
     if (size !== 100) await textSize(page, size)
     await stubReceiptShare(page, {})
-    await page.route('**/api/mutations?*', (route) =>
-      route.request().method() === 'POST'
-        ? route.fulfill({
-            status: 409,
-            json: { data: { code: 'LINE_CHANGED' } },
-          })
-        : route.continue()
-    )
+    await lineChanged(page)
     await open(page)
     await tapLine(page, 'When I asked her why')
     await press(
@@ -2368,10 +2424,7 @@ for (const [width, height, size] of [
       for (const part of dialog.querySelectorAll('*')) part.scrollTop = 0
     })
     await press(page, share)
-    const said = sheet.locator('p', {
-      hasText:
-        'The article has changed since you opened it. The link opens the article.',
-    })
+    const said = sheet.locator('p', { hasText: LINE_CHANGED_SAID })
     await expect.poll(() => seen(said)).toBe(true)
     await expect(share).toBeInViewport({ ratio: 1 })
     await expect(copy).toBeInViewport({ ratio: 1 })

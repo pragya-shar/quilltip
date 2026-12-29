@@ -1,0 +1,235 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// What a receipt's Share hands over, whole: the address and the words. The
+// system's share and the clipboard are stand-ins; nothing is sent.
+let created: {
+  resolve: (value: { code: string }) => void
+  reject: (error: Error) => void
+}[] = []
+const copied: string[] = []
+vi.mock('@/system/clipboard', () => ({
+  copyText: async (text: string) => {
+    copied.push(text)
+    return true
+  },
+}))
+vi.mock('convex/react', () => ({
+  useMutation: () => () =>
+    new Promise((resolve, reject) => created.push({ resolve, reject })),
+}))
+
+const { ReceiptShare } = await import('@/components/read/ReceiptShare')
+const { SHARE_LINE_CHANGED } = await import('@/components/read/shareLine')
+const { toastStore, dismissToast } = await import('@/system/toast')
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+type Props = Parameters<typeof ReceiptShare>[0]
+const WORDS = 'She wrote down every coin she ever gave away.'
+const receipt: Props = {
+  article: {
+    id: 'a1' as Props['article']['id'],
+    href: '/tomas/the-ledger',
+    title: 'The ledger',
+    writer: { id: null, name: 'Tomás Reyes', firstName: 'Tomás' },
+    version: { contentVersion: 3 },
+  },
+  line: { startOffset: 120, endOffset: 164, text: WORDS },
+}
+
+let root: Root
+let host: HTMLDivElement
+let shared: ShareData[]
+/** The names of the errors the next shares end with. */
+let ends: string[]
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  created = []
+  shared = []
+  ends = []
+  copied.length = 0
+  for (const { id } of toastStore.get()) dismissToast(id)
+  native(true)
+  history.replaceState(null, '', '/tomas/the-ledger')
+  document.body.innerHTML = `<div id="read-body"><p>It rained. ${WORDS}</p></div>`
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  document.body.replaceChildren()
+  vi.useRealTimers()
+})
+
+function native(present: boolean) {
+  Object.defineProperty(navigator, 'share', {
+    configurable: true,
+    value: present
+      ? (data: ShareData) => {
+          shared.push(data)
+          const name = ends.shift()
+          return name
+            ? Promise.reject(Object.assign(new Error(name), { name }))
+            : Promise.resolve()
+        }
+      : undefined,
+  })
+}
+const open = (props: Props = receipt) =>
+  act(() => root.render(createElement(ReceiptShare, props)))
+const button = () => host.querySelector('button')!
+const press = () => act(() => button().click())
+const settle = async () => {
+  for (let i = 0; i < 4; i++)
+    await act(async () => {
+      await Promise.resolve()
+    })
+}
+const toasts = () => toastStore.get().map(({ title }) => title)
+const refusal = (code: string) =>
+  Object.assign(new Error('refused'), { data: { code } })
+
+const plain = () => `${location.origin}/tomas/the-ledger`
+const QUOTE = `“${WORDS}” Tomás Reyes on Quilltip`
+const withWords = () =>
+  `${plain()}#top:~:text=${encodeURIComponent(WORDS).replace(/-/g, '%2D')}`
+
+describe('a receipt’s Share, once the line is known to have changed', () => {
+  for (const [name, end] of [
+    ['a share that went', ''],
+    ['a cancelled share', 'AbortError'],
+    ['a refused share', 'NotAllowedError'],
+  ] as const)
+    it(`gives the article alone, at once and again after ${name}, and says so once`, async () => {
+      if (end) ends = [end, end]
+      open()
+      expect(button().textContent).toContain('Share this line')
+      press()
+      created[0]!.reject(refusal('LINE_CHANGED'))
+      await settle()
+      expect(shared).toEqual([{ url: plain() }])
+      expect(toasts()).toEqual([SHARE_LINE_CHANGED])
+      expect(button().textContent).toContain(
+        end === 'NotAllowedError' ? 'Share now' : 'Share article'
+      )
+      press()
+      await settle()
+      press()
+      await settle()
+      expect(shared).toEqual([
+        { url: plain() },
+        { url: plain() },
+        { url: plain() },
+      ])
+      expect(button().textContent).toContain('Share article')
+      expect(toasts()).toEqual([SHARE_LINE_CHANGED])
+      expect(created).toHaveLength(1)
+    })
+
+  it('says so only after the system’s share is gone', async () => {
+    let dismiss!: () => void
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: (data: ShareData) => {
+        shared.push(data)
+        return new Promise<void>((resolve) => (dismiss = resolve))
+      },
+    })
+    open()
+    press()
+    created[0]!.reject(refusal('LINE_CHANGED'))
+    await settle()
+    expect(shared).toEqual([{ url: plain() }])
+    expect(toasts()).toEqual([])
+    dismiss()
+    await settle()
+    expect(toasts()).toEqual([SHARE_LINE_CHANGED])
+  })
+
+  it('copies the article’s address where there is no system share', async () => {
+    native(false)
+    open()
+    press()
+    created[0]!.reject(refusal('LINE_CHANGED'))
+    await settle()
+    press()
+    await settle()
+    expect(copied).toEqual([plain(), plain()])
+    expect(toasts().sort()).toEqual(
+      ['Link copied', 'Link copied', SHARE_LINE_CHANGED].sort()
+    )
+  })
+
+  it('has no old words from when a late answer says so', async () => {
+    ends = ['AbortError']
+    open()
+    press()
+    await act(async () => {
+      vi.advanceTimersByTime(1500)
+      await Promise.resolve()
+    })
+    await settle()
+    expect(shared).toEqual([{ url: withWords(), text: QUOTE }])
+    expect(toasts()).toEqual([])
+    created[0]!.reject(refusal('LINE_CHANGED'))
+    await settle()
+    expect(toasts()).toEqual([SHARE_LINE_CHANGED])
+    expect(button().textContent).toContain('Share article')
+    press()
+    await settle()
+    expect(shared[1]).toEqual({ url: plain() })
+    expect(created).toHaveLength(1)
+  })
+})
+
+describe('a receipt’s other shares keep their words', () => {
+  it('a line’s own address goes with the line, the same after a cancel', async () => {
+    ends = ['AbortError']
+    open()
+    press()
+    created[0]!.resolve({ code: 'abcd2345' })
+    await settle()
+    press()
+    await settle()
+    const line = { url: `${location.origin}/p/abcd2345`, text: QUOTE }
+    expect(shared).toEqual([line, line])
+    expect(button().textContent).toContain('Share this line')
+    expect(toasts()).toEqual([])
+  })
+
+  it('any other refusal says nothing about the line', async () => {
+    open()
+    press()
+    created[0]!.reject(refusal('RATE_LIMITED'))
+    await settle()
+    expect(shared).toEqual([{ url: withWords(), text: QUOTE }])
+    expect(toasts()).toEqual([])
+  })
+
+  it('a Library text names the Library', async () => {
+    const credit = { by: 'Benjamin Franklin', library: true }
+    open({ ...receipt, article: { ...receipt.article, credit } })
+    press()
+    created[0]!.resolve({ code: 'abcd2345' })
+    await settle()
+    expect(shared[0]!.text).toBe(
+      `“${WORDS}” Benjamin Franklin, Quilltip Library`
+    )
+  })
+
+  it('a tip on the whole article shares the article, with no question', async () => {
+    open({ ...receipt, line: null })
+    expect(button().textContent).toContain('Share article')
+    press()
+    await settle()
+    expect(shared).toEqual([{ url: plain() }])
+    expect(created).toHaveLength(0)
+    expect(toasts()).toEqual([])
+  })
+})

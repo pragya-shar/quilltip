@@ -16,6 +16,11 @@ function repeatedHere(words: string): boolean {
   return !body || isRepeatedLine(body, words)
 }
 
+/** Where a press on Share or Copy link leads. `changed`: the server says that
+ * another sentence, or none, stands at the line's place now. The address is
+ * then the article's alone, and no share quotes the old words. */
+export type LineAddress = { url: string; changed: boolean }
+
 /**
  * A line's own address, made on the reader's first Share or Copy link
  * press (opening the sheet makes no share row), once per opening. A failure
@@ -25,8 +30,9 @@ function repeatedHere(words: string): boolean {
  * is said about it, and nothing is counted. Words that stand twice on this
  * page name no line, so that link is the article's alone. So it is when the
  * server says that another sentence stands at the line's place now, or may
- * (`changed`). Only an address on this site is ever shared or copied: when
- * the fallback would leave it too, the answer is null and the sheet says so.
+ * (`changed`); an answer that comes after the wait counts from the next
+ * press. Only an address on this site is ever shared or copied: when the
+ * fallback would leave it too, the answer is null and the sheet says so.
  */
 export function useLineAddress(
   props: Pick<
@@ -35,10 +41,9 @@ export function useLineAddress(
   > | null
 ) {
   const create = useMutation(api.shares.create)
-  const [address, setAddress] = useState<string | null>(null)
+  const [address, setAddress] = useState<LineAddress | null>(null)
   const [failed, setFailed] = useState(false)
-  const [changed, setChanged] = useState(false)
-  const made = useRef<Promise<string | null> | null>(null)
+  const made = useRef<Promise<LineAddress | null> | null>(null)
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
@@ -49,49 +54,56 @@ export function useLineAddress(
   const make = () => {
     if (!props) return Promise.resolve(null)
     const { passage, articleHref } = props
-    made.current ??= new Promise<{ path: string; stale?: true }>((resolve) => {
-      // The first answer wins: the code, or the fallback after the wait.
-      const repeated = repeatedHere(passage.text)
-      const fallback = {
-        path: repeated ? articleHref : wordsHref(articleHref, passage.text),
-      }
-      const timer = setTimeout(() => resolve(fallback), SHARE_CODE_WAIT_MS)
-      const answer = (made: { path: string; stale?: true }) => {
-        clearTimeout(timer)
-        resolve(made)
-      }
-      create({
-        articleId: props.articleId as Id<'articles'>,
-        passage: {
-          startOffset: passage.startOffset,
-          endOffset: passage.endOffset,
-        },
-        text: passage.text,
-        contentVersion: props.contentVersion,
-        repeated,
-      }).then(
-        ({ code }) =>
-          answer(isShareCode(code) ? { path: sharePath(code) } : fallback),
-        (error: { data?: { code?: unknown } } | null) =>
-          answer(
-            error?.data?.code === 'LINE_CHANGED'
-              ? { path: articleHref, stale: true }
-              : fallback
-          )
-      )
-    }).then(({ path, stale }) => {
+    /** The address from now on, for this press and the next ones. */
+    const use = (path: string, changed: boolean): LineAddress | null => {
       const origin = window.location.origin
-      const answer =
+      const url =
         addressOnThisSite(path, origin) ??
         addressOnThisSite(articleHref, origin)
+      const answer = url === null ? null : { url, changed }
       if (mounted.current) {
         if (answer) setAddress(answer)
         else setFailed(true)
-        if (stale) setChanged(true)
       }
       return answer
-    })
+    }
+    made.current ??= new Promise<{ path: string; changed: boolean }>(
+      (resolve) => {
+        // The first answer wins: the code, or the fallback after the wait.
+        const repeated = repeatedHere(passage.text)
+        const fallback = repeated
+          ? articleHref
+          : wordsHref(articleHref, passage.text)
+        const timer = setTimeout(
+          () => resolve({ path: fallback, changed: false }),
+          SHARE_CODE_WAIT_MS
+        )
+        const answer = (path: string, changed = false) => {
+          clearTimeout(timer)
+          resolve({ path, changed })
+        }
+        create({
+          articleId: props.articleId as Id<'articles'>,
+          passage: {
+            startOffset: passage.startOffset,
+            endOffset: passage.endOffset,
+          },
+          text: passage.text,
+          contentVersion: props.contentVersion,
+          repeated,
+        }).then(
+          ({ code }) => answer(isShareCode(code) ? sharePath(code) : fallback),
+          (error: { data?: { code?: unknown } } | null) => {
+            if (error?.data?.code !== 'LINE_CHANGED') return answer(fallback)
+            answer(articleHref, true)
+            // After the wait, the fallback with the old words in it is in
+            // use: from now on it is this one.
+            made.current = made.current!.then(() => use(articleHref, true))
+          }
+        )
+      }
+    ).then(({ path, changed }) => use(path, changed))
     return made.current
   }
-  return { address, failed, changed, make }
+  return { address, failed, make }
 }

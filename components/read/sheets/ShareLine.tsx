@@ -16,7 +16,7 @@ import {
   shareLineText,
   type ShareLineProps,
 } from '../shareLine'
-import { useLineAddress } from '../useLineAddress'
+import { useLineAddress, type LineAddress } from '../useLineAddress'
 
 /** Whether this browser can open the system share sheet. */
 function canShare(): boolean {
@@ -35,7 +35,7 @@ function canShare(): boolean {
  * (`SHARE_SHEET`).
  */
 export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
-  const { address, failed, changed, make } = useLineAddress(props)
+  const { address, failed, make } = useLineAddress(props)
   const [share] = useState(canShare)
   const [making, setMaking] = useState(false)
   // The browser refused a share that came after the wait for the address
@@ -43,12 +43,21 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
   // press shares at once.
   const [again, setAgain] = useState(false)
 
-  const shareAt = (url: string, afterWait: boolean) =>
+  const shareAt = ({ url, changed }: LineAddress, afterWait: boolean) =>
     navigator
-      .share({
-        url,
-        text: shareLineText(props.passage.text, props.writerName, props.credit),
-      })
+      .share(
+        // Not the old words, once the article is known to have others there.
+        changed
+          ? { url }
+          : {
+              url,
+              text: shareLineText(
+                props.passage.text,
+                props.writerName,
+                props.credit
+              ),
+            }
+      )
       .catch((error: unknown) => {
         // The reader's own cancel says nothing. Copy link stays either way.
         if (afterWait && (error as Error)?.name !== 'AbortError') setAgain(true)
@@ -60,17 +69,18 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
     if (address !== null) return void shareAt(address, false)
     if (making || failed) return
     setMaking(true)
-    void make().then((url) => {
+    void make().then((made) => {
       setMaking(false)
-      if (url !== null) void shareAt(url, true)
+      if (made !== null) void shareAt(made, true)
     })
   }
+  // That the link is another one comes before that it is ready.
   const said = failed
     ? SHARE_LINE_NO_LINK
-    : again
-      ? SHARE_LINE_AGAIN
-      : changed
-        ? SHARE_LINE_CHANGED
+    : address?.changed
+      ? SHARE_LINE_CHANGED
+      : again
+        ? SHARE_LINE_AGAIN
         : ''
 
   return (
@@ -117,8 +127,8 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
             </Button>
           ) : null}
           <CopyLinkChoice
-            href={address}
-            make={failed ? undefined : make}
+            href={address?.url ?? null}
+            make={failed ? undefined : async () => (await make())?.url ?? null}
             unavailable={failed ? SHARE_LINE_NO_LINK : undefined}
             primary={!share}
             confirm="label"
