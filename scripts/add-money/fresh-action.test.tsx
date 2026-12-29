@@ -620,9 +620,11 @@ describe('a press that began before the money button took the element under it',
       : host.querySelector('button')!
     ).dispatchEvent(event)
   }
-  /** Enter or Space goes down or comes up on the button. */
+  /** Enter or Space goes down or comes up on the button; `keypress`: the
+   * character of a key that is down, from which a button makes Enter's
+   * click. */
   const key = (
-    type: 'keydown' | 'keyup',
+    type: 'keydown' | 'keypress' | 'keyup',
     at: number,
     name: 'Enter' | ' ',
     repeat = false
@@ -713,6 +715,53 @@ describe('a press that began before the money button took the element under it',
     await later()
     key('keydown', 335_700, 'Enter')
     send('click', 335_700, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  // Chrome takes a key as two inputs, the key and then its character, and
+  // can handle them in two tasks. The button makes Enter's click from the
+  // second.
+  it('sends nothing for Enter that went down on Close when its keypress comes a task later, on the money button', async () => {
+    const close = await waiting(500_000)
+    key('keydown', 505_000, 'Enter')
+    await later()
+    await reviewed(505_020, close)
+    key('keypress', 505_030, 'Enter')
+    send('click', 505_030, 'money', 0)
+    expect(sent).toBe(0)
+    expect(cancelled).toBe(0)
+  })
+
+  it('sends nothing for a held Enter whose repeats each bring their keypress a task later', async () => {
+    const close = await waiting(510_000)
+    key('keydown', 515_000, 'Enter')
+    await later()
+    await reviewed(515_050, close)
+    for (const at of [515_500, 515_540, 517_000]) {
+      key('keydown', at, 'Enter', true)
+      await later()
+      key('keypress', at, 'Enter', true)
+      send('click', at, 'money', 0)
+      await later()
+    }
+    expect(sent).toBe(0)
+
+    key('keyup', 517_100, 'Enter')
+    await later()
+    key('keydown', 517_200, 'Enter')
+    await later()
+    key('keypress', 517_200, 'Enter')
+    send('click', 517_200, 'money', 0)
+    expect(sent).toBe(1)
+  })
+
+  it('takes Enter that went down on the money button, with its keypress a task later', async () => {
+    const close = await waiting(520_000)
+    await reviewed(525_050, close)
+    key('keydown', 525_100, 'Enter')
+    await later()
+    key('keypress', 525_101, 'Enter')
+    send('click', 525_101, 'money', 0)
     expect(sent).toBe(1)
   })
 

@@ -104,8 +104,8 @@ let lastDown: number | null = null
  * time. */
 const keys = new Map<string, number>()
 /** When the key went down whose event the browser handles in this task:
- * Enter clicks in the task of its keydown, Space in the task of its keyup.
- * `null` in every other task. */
+ * Enter clicks in the task of its keydown or of its keypress, Space in the
+ * task of its keyup. `null` in every other task. */
 let acting: number | null = null
 
 function acts(began: number) {
@@ -213,6 +213,16 @@ if (typeof window !== 'undefined') {
       if (!event.repeat) keys.set(key, pressedAt(event))
       else if (!keys.has(key)) keys.set(key, 0)
       acts(keys.get(key)!)
+    },
+    true
+  )
+  // A button makes Enter's click from the keypress, and Chrome takes that as
+  // an input of its own: it can come in a later task than the keydown.
+  window.addEventListener(
+    'keypress',
+    (event) => {
+      const began = event.key === 'Enter' ? keys.get('Enter') : undefined
+      if (began !== undefined) acts(began)
     },
     true
   )
