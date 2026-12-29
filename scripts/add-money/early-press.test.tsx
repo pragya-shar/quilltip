@@ -352,6 +352,46 @@ it('the list of wallets comes once they are read: a press on its way opens none'
   expect(connects).toBe(1)
 })
 
+// The first wallet takes the focus as the list comes. Enter that is still down
+// from the button before it repeats there, and each repeat clicks.
+it('the list of wallets comes while Enter is held from the button before it: none opens until Enter is pressed anew', async () => {
+  let connects = 0
+  await open({ ...CASES[0]!, search: 'closing' }, () => ({
+    connect: () => {
+      connects++
+      return new Promise(() => {})
+    },
+  }))
+  const enter = (at: number, repeat: boolean) =>
+    act(async () => {
+      clock = at
+      const target = document.activeElement as HTMLElement
+      // The browser clicks only for a key nobody stopped.
+      const made = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+        repeat,
+      })
+      Object.defineProperty(made, 'timeStamp', { value: at })
+      if (target.dispatchEvent(made)) event(target, 'click', 0)
+    })
+  button('Withdraw 4 XLM')!.focus()
+  await enter(10_000, false)
+  clock = 10_200
+  await until(() => expect(button(/Albedo/), words()).toBeDefined())
+  const first = document.querySelector('.qt-add__wallet')
+  expect(first).not.toBeNull()
+  expect(document.activeElement).toBe(first)
+  for (const at of [10_500, 10_550, 12_000]) await enter(at, true)
+  expect(connects).toBe(0)
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }))
+  })
+  await enter(12_100, false)
+  expect(connects).toBe(1)
+})
+
 // These two sign a short message and move no money, but the wallet opens.
 const CONFIRMS: {
   name: string
