@@ -89,6 +89,26 @@ async function pressAfterCheck(target: Locator) {
   await press(target)
 }
 
+/** Two presses at one place with no pause between them: the second lands on
+ * whatever is there then. The place must be at rest. */
+async function pressTwice(target: Locator) {
+  const page = target.page()
+  const box = (await target.boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  if (!hasTouch()) return page.mouse.dblclick(x, y)
+  await page.touchscreen.tap(x, y)
+  await page.touchscreen.tap(x, y)
+}
+
+/** The same after the button's step has settled (`settledPress`): the time is
+ * counted from the button, which can come long after its sheet. */
+async function settledDoublePress(target: Locator) {
+  await expect(target).toBeVisible()
+  await target.page().waitForTimeout(SETTLE_MS + 50)
+  await pressTwice(target)
+}
+
 /** The open Pocket: a sheet on a phone, the right panel on a desktop. */
 const pocket = (page: Page) =>
   wide()
@@ -4186,16 +4206,11 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
 
   test('a double press asks the wallet once', async ({ page }) => {
     const sheet = await openSheet(page, '&connected')
-    const button = withdrawButton(sheet)
-    await page.waitForTimeout(450)
-    if (hasTouch()) {
-      // Two taps at one place: the second lands on whatever is there then.
-      const at = (await button.boundingBox())!
-      const x = at.x + at.width / 2
-      const y = at.y + at.height / 2
-      await page.touchscreen.tap(x, y)
-      await page.touchscreen.tap(x, y)
-    } else await button.dblclick()
+    await settledDoublePress(withdrawButton(sheet))
+    // The counts first: a failure then says how often the wallet was asked.
+    await expect
+      .poll(() => log(page))
+      .toMatchObject({ signed: ['withdraw'], sent: ['withdraw'] })
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')
     ).toContainText('Withdrawn.')
@@ -4320,18 +4335,22 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       })
 })
 
-for (const { sheet: which, url, label, confirm } of [
+for (const { sheet: which, url, label, confirm, signs, ends } of [
   {
     sheet: 'the withdrawal',
     url: '/pocket?scenario=closing-ready&closing&balance=20&connected',
     label: 'Withdraw to your wallet',
     confirm: 'Withdraw 20 XLM',
+    signs: 'withdraw',
+    ends: 'Withdrawn.',
   },
   {
     sheet: 'the start of a withdrawal',
     url: '/pocket?start&role=reader&balance=20&connected',
     label: 'Start a withdrawal',
     confirm: 'Start the withdrawal',
+    signs: 'withdraw_start',
+    ends: 'Withdrawal started.',
   },
 ])
   test.describe(`${which}, while its request has no answer`, () => {
@@ -4444,6 +4463,51 @@ for (const { sheet: which, url, label, confirm } of [
       // The review works as any other after that.
       await settledPress(asks)
       await expect(asks).toHaveCount(0)
+    })
+
+    // The other side of "a double press asks the wallet once". The review
+    // comes on the heels of the press that opened the sheet, so it takes no
+    // press for a moment. The page's clock stands still for the presses, so
+    // how fast the machine is decides nothing.
+    test('a double press as the review arrives, or before its hold ends, asks no wallet; one after it asks once', async ({
+      page,
+    }) => {
+      const asks = content(page).getByRole('button', { name: confirm })
+      const log = () => page.evaluate(() => window.__wallet.log)
+      await page.clock.install()
+      await page.goto(url)
+      await drawn(page)
+      await hold(page)
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
+      await openIt(page)
+      await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await page.clock.runFor(250)
+      await held(page)
+      await expect(asks).toHaveCount(0)
+      await page.evaluate(() => window.__chain.answerRequest())
+      await expect(asks).toBeVisible()
+      await settled(page)
+      const unasked = () =>
+        expect
+          .poll(async () => ({ review: await asks.count(), ...(await log()) }))
+          .toMatchObject({ review: 1, signed: [], sent: [] })
+      await pressTwice(asks)
+      // In this time a wallet that was asked has signed. In two steps, so
+      // that a request on its way reaches the wallet in the first.
+      await page.clock.runFor(20)
+      await page.clock.runFor(SETTLE_MS - 40)
+      await unasked()
+      await pressTwice(asks)
+      await unasked()
+      // The hold is over: one press asks the wallet at once, and the presses
+      // before it add nothing.
+      await page.clock.runFor(70)
+      await press(asks)
+      await expect(asks).toHaveCount(0)
+      await page.clock.resume()
+      await expect.poll(log).toMatchObject({ signed: [signs], sent: [signs] })
+      await expect(content(page).getByRole('status')).toContainText(ends)
+      expect(await log()).toMatchObject({ signed: [signs], sent: [signs] })
     })
 
     test('closed and opened again it asks again, and the first answer changes nothing', async ({
@@ -6229,15 +6293,11 @@ test.describe('starting the withdrawal of an open balance', () => {
 
   test('a double press asks the wallet once', async ({ page }) => {
     const sheet = await openSheet(page, '&connected')
-    const button = startButton(sheet)
-    await page.waitForTimeout(450)
-    if (hasTouch()) {
-      const at = (await button.boundingBox())!
-      const x = at.x + at.width / 2
-      const y = at.y + at.height / 2
-      await page.touchscreen.tap(x, y)
-      await page.touchscreen.tap(x, y)
-    } else await button.dblclick()
+    await settledDoublePress(startButton(sheet))
+    // The counts first: a failure then says how often the wallet was asked.
+    await expect
+      .poll(() => log(page))
+      .toMatchObject({ signed: ['withdraw_start'], sent: ['withdraw_start'] })
     await expect(status(sheet)).toContainText('Withdrawal started.')
     expect(await log(page)).toMatchObject({
       signed: ['withdraw_start'],
