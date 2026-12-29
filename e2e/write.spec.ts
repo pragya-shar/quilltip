@@ -130,6 +130,57 @@ const countPresses = (page: Page) =>
 const presses = (page: Page) =>
   page.evaluate(() => (window as unknown as { __presses: number }).__presses)
 
+type Touch = { at: number; on: string; top: number }
+/**
+ * Notes each touch from now on as it lands: when, by the page's own clock,
+ * the button under it, and where the button `name` is at that moment.
+ */
+const watchTouches = (page: Page, name: string) =>
+  page.evaluate((name) => {
+    const w = window as unknown as { __touches: Touch[] }
+    w.__touches = []
+    const words = (button?: Element | null) => button?.textContent?.trim() ?? ''
+    window.addEventListener(
+      'pointerdown',
+      (event) => {
+        const under = document.elementFromPoint(event.clientX, event.clientY)
+        const named = [...document.querySelectorAll('dialog button')].find(
+          (button) => words(button) === name
+        )
+        w.__touches.push({
+          at: event.timeStamp,
+          on: words(under?.closest('button')),
+          top: named?.getBoundingClientRect().top ?? NaN,
+        })
+      },
+      true
+    )
+  }, name)
+
+/** How long a request for a passkey holds the button (`PROMPT_SEEN_MS`): a
+ * second touch in that time belongs to the first press, a later one is a
+ * press of its own. */
+const HELD_MS = 500
+/**
+ * The two touches since `watchTouches`. The gap is the real one: a busy
+ * machine can bring the second touch later than the test asked, and then the
+ * case says so in place of blaming the page.
+ */
+async function twoTouches(page: Page, asked: number) {
+  const touches = await page.evaluate(
+    () => (window as unknown as { __touches: Touch[] }).__touches
+  )
+  expect(touches).toHaveLength(2)
+  const [first, second] = touches as [Touch, Touch]
+  const gap = second.at - first.at
+  if (asked < HELD_MS)
+    expect(
+      gap,
+      `This run proves nothing: the second touch came ${Math.round(gap)} ms after the first, asked for ${asked}. Run it again on a quieter machine.`
+    ).toBeLessThan(HELD_MS)
+  return { gap, on: second.on, moved: second.top - first.top }
+}
+
 /** Resolves on the frame the page changes, so the next tap follows the
  * change as a finger's second tap would. */
 const changed = (page: Page, test: string) =>
@@ -1045,6 +1096,126 @@ test.describe('the account and the session', () => {
     expect(words((await account()).articles[0]!.content)).toBe(
       'First words. More words. And more.'
     )
+  })
+
+  /** Written signed out, then Publish and Kim signs in: the press goes on,
+   * and Kim types more. */
+  async function pressedByKim(page: Page) {
+    await startDraft(page)
+    await title(page).fill('The shared desk')
+    await typeInBody(page, 'Written signed out.')
+    await expect(status(page)).toHaveText('On this device')
+    await page.getByRole('button', { name: 'Publish', exact: true }).click()
+    // Signed out, the Publish sheet comes first; an existing writer
+    // signs in from it.
+    await press(
+      page,
+      page
+        .getByRole('dialog', { name: 'Publish' })
+        .getByRole('button', { name: 'I have an account' })
+    )
+    await page.getByRole('button', { name: 'Sign in as Kim' }).click()
+    await expect
+      .poll(
+        async () =>
+          (await account()).calls.filter((c) => c.name === 'write:saveDraft')
+            .length
+      )
+      .toBe(1)
+    await body(page).click()
+    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.type(' Typed after the press.')
+    await expect(body(page)).toHaveText(
+      'Written signed out. Typed after the press.'
+    )
+    return new URL(page.url()).pathname
+  }
+
+  /** The browser is Ama's now, then nobody's: the draft is on neither's desk
+   * nor shown at its address. */
+  async function notShownToTheNext(
+    context: BrowserContext,
+    page: Page,
+    address: string
+  ) {
+    const none = async (path: string) => {
+      await page.goto(path)
+      if (path === '/write')
+        await expect(page.getByRole('heading', { name: 'Write' })).toBeVisible()
+      await page.waitForTimeout(1_000)
+      await expect(page.getByText('Typed after the press')).toHaveCount(0)
+      await expect(page.getByText('The shared desk')).toHaveCount(0)
+      await expect(page.getByText('on this device')).toHaveCount(
+        path === address ? 1 : 0
+      )
+    }
+    await signIn(context, 'u2')
+    await none('/write')
+    await none(address)
+    await expect(
+      page.getByText('This draft is kept for another account')
+    ).toBeVisible()
+    await expect(
+      page.getByRole('link', { name: 'Go to your desk' })
+    ).toBeInViewport({ ratio: 1 })
+    await context.clearCookies({ name: 'qt_user' })
+    await page.goto('/write')
+    await page.waitForTimeout(1_000)
+    await expect(page.getByText('Typed after the press')).toHaveCount(0)
+    await page.goto(address)
+    await expect(page.getByText('You are signed out')).toBeVisible()
+    await expect(page.getByText('Typed after the press')).toHaveCount(0)
+    await signIn(context, 'u1')
+  }
+
+  test('a Publish kept over the sign-in, and the page goes before the account answers: what was typed since is shown to that writer only, and their next Publish adds it', async ({
+    context,
+    page,
+  }) => {
+    await control('/__delay?name=write:saveDraft&ms=45000')
+    const address = await pressedByKim(page)
+    await page.waitForTimeout(500)
+    await control('/__delay?name=write:saveDraft&ms=0')
+    await notShownToTheNext(context, page, address)
+
+    await page.goto(address)
+    await expect(body(page)).toHaveText(
+      'Written signed out. Typed after the press.'
+    )
+    await page.getByRole('button', { name: 'Publish', exact: true }).click()
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual(['Written signed out. Typed after the press.'])
+  })
+
+  test('a Publish kept over the sign-in, and another account is signed in as it arrives: the page keeps the words, says where they go, and publishes nothing', async ({
+    context,
+    page,
+  }) => {
+    await control('/__refuse?name=write:saveDraft&code=WRONG_ACCOUNT')
+    const address = await pressedByKim(page)
+    const said = page.locator('.qt-write__notices').getByRole('status')
+    await expect(said).toContainText(
+      'This browser is signed in to another account now'
+    )
+    await expect(said).toContainText(
+      'Nothing was published. This draft stays on this device, kept for the account you pressed Publish with. Sign in with that account to see it again.'
+    )
+    await expect(status(page)).toHaveText('On this device')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const overflow = await horizontalOverflow(page)
+    expect(overflow.offenders).toEqual([])
+    expect((await account()).articles).toEqual([])
+    await control('/__refuse?name=write:saveDraft')
+    await notShownToTheNext(context, page, address)
+
+    await page.goto(address)
+    await expect(body(page)).toHaveText(
+      'Written signed out. Typed after the press.'
+    )
+    await expect(
+      page.getByText('This browser is signed in to another account now')
+    ).toHaveCount(0)
   })
 
   for (const code of ['invalid-client-id', 'base-required'])
@@ -5323,8 +5494,8 @@ test.describe('a newcomer publishes with one press', () => {
     ).toBeVisible()
   })
 
-  for (const gap of [120, 300, 450] as const)
-    test(`a double tap (${gap} ms) on Create a passkey and publish after a refusal never presses I have an account`, async ({
+  for (const gap of [120, 300, 450, 800] as const)
+    test(`${gap < HELD_MS ? 'a double tap' : 'a second press'} (${gap} ms) on Create a passkey and publish after a refusal never presses I have an account`, async ({
       page,
     }, info) => {
       await page.setViewportSize({ width: 390, height: 844 })
@@ -5391,32 +5562,31 @@ test.describe('a newcomer publishes with one press', () => {
       // finger, even past the 400 ms settling guard.
       await button.scrollIntoViewIfNeeded()
       const at = await centre(button)
-      const beforeBox = await button.boundingBox()
       await countPresses(page)
+      await watchTouches(page, 'Create a passkey and publish')
       await tapAt(at.x, at.y)
       await page.waitForTimeout(gap)
-      const duringBox = await button.boundingBox()
-      expect(
-        Math.abs((duringBox?.y ?? 0) - (beforeBox?.y ?? 0))
-      ).toBeLessThanOrEqual(1)
-      const hitLabel = await page.evaluate(
-        ([x, y]) =>
-          document
-            .elementFromPoint(x, y)
-            ?.closest('button')
-            ?.textContent?.trim() ?? '',
-        [at.x, at.y] as const
-      )
-      expect(hitLabel).toBe('Create a passkey and publish')
       await tapAt(at.x, at.y)
+      const second = await twoTouches(page, gap)
+      expect(second.on).toBe('Create a passkey and publish')
+      expect(Math.abs(second.moved)).toBeLessThanOrEqual(1)
+      // A double tap asks for the passkey once, and a later press asks again.
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (window as unknown as { __createCalls?: number }).__createCalls
+          )
+        )
+        .toBe(gap < HELD_MS ? 2 : 3)
       await expect(note).toBeVisible()
       await expect(button).not.toHaveAttribute('data-loading')
-      if (gap < 400) expect(await presses(page)).toBe(1)
+      if (second.gap < 400) expect(await presses(page)).toBe(1)
       expect(
         await page.evaluate(
           () => (window as unknown as { __createCalls?: number }).__createCalls
         )
-      ).toBe(2)
+      ).toBe(gap < HELD_MS ? 2 : 3)
       await expect(sheet).toBeVisible()
       await expect(
         page.getByRole('button', { name: 'Create an account' })
@@ -6007,29 +6177,17 @@ test.describe('a passkey writer turns tips on', () => {
       // 400 ms settling guard.
       await button.scrollIntoViewIfNeeded()
       const at = await centre(button)
-      const goButton = sheet.getByRole('button', {
-        name: 'Go to your article',
-        exact: true,
-      })
-      const goBefore = await goButton.boundingBox()
       await countPresses(page)
+      await watchTouches(page, 'Go to your article')
       await tapAt(at.x, at.y)
       await page.waitForTimeout(gap)
-      const goDuring = await goButton.boundingBox()
-      expect((goDuring?.y ?? 0) - (goBefore?.y ?? 0)).toBeGreaterThanOrEqual(-1)
-      const hitLabel = await page.evaluate(
-        ([x, y]) =>
-          document
-            .elementFromPoint(x, y)
-            ?.closest('button')
-            ?.textContent?.trim() ?? '',
-        [at.x, at.y] as const
-      )
-      expect(hitLabel).toBe('Approve with passkey')
       await tapAt(at.x, at.y)
+      const second = await twoTouches(page, gap)
+      expect(second.on).toBe('Approve with passkey')
+      expect(second.moved).toBeGreaterThanOrEqual(-1)
       await expect(unused).toBeVisible()
       await expect(button).toBeVisible()
-      if (gap < 400) expect(await presses(page)).toBe(1)
+      if (second.gap < 400) expect(await presses(page)).toBe(1)
       expect((await store(page)).runs).toBe(2)
       await expect(page).toHaveURL(/\/write\//)
       await expect(sheet).toBeVisible()

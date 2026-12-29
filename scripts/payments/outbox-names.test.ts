@@ -51,6 +51,8 @@ const signed = {
   signature: 'sig',
   shareCode: 'code',
 } as unknown as NonNullable<OutboxEntry['submit']>
+/** What it was signed on: the payout address again, and what its end needs. */
+const signBase = { keyId: 7, cumulative: '5', expiresAt: NOW + 1_000 }
 const open = (store: ReturnType<typeof storage>) =>
   createOutbox(store, () => NOW)
 const ids = (entries: OutboxEntry[]) => entries.map((e) => e.requestId)
@@ -144,6 +146,7 @@ describe('a sign-out', () => {
     const full = (id: string) =>
       entry(id, {
         submit: signed,
+        signBase: { ...signBase, writer: 'GWRITER' },
         load: 'mark',
         payTo: 'GWRITER',
         shareCode: 'code',
@@ -161,10 +164,122 @@ describe('a sign-out', () => {
       const raw = store.getItem(name)!
       for (const secret of ['the words', 'GWRITER', 'code', '"A"', 'mark'])
         expect(raw).not.toContain(secret)
+      expect(store.at(name)[0]!.signBase).toEqual({ ...signBase, writer: '' })
     }
     expect(
       outbox.list('reader').map((kept) => entryFor(kept, 'reader|s', 'mark'))
     ).toMatchObject([{ leftover: true }, { leftover: true }])
+  })
+})
+
+describe('other people’s tips', () => {
+  const full = (id: string, userId: string) =>
+    entry(id, {
+      userId,
+      submit: signed,
+      signBase: { ...signBase, writer: 'GWRITER' },
+      load: 'mark',
+      payTo: 'GWRITER',
+      shareCode: 'code',
+      passage: { text: 'the words', startOffset: 1, endOffset: 9 },
+    })
+  const SECRETS = ['the words', 'GWRITER', 'code', '"A"', '"W"']
+
+  it.each([
+    ['nobody', null],
+    ['another reader', 'here'],
+  ])(
+    'keep no words under either name when %s is here, and stay',
+    (_n, here) => {
+      const store = storage()
+      // The earlier version wrote no load of the page.
+      const tips = (name: string, load?: string) => [
+        { ...full(`${name}-signed`, 'reader'), load },
+        entry(`${name}-unsigned`, { load }),
+      ]
+      store.setItem(OLD, JSON.stringify(tips('old')))
+      store.setItem(NEW, JSON.stringify(tips('new', 'mark')))
+      const outbox = open(store)
+      outbox.clearOthers(here)
+      for (const name of [OLD, NEW])
+        for (const secret of SECRETS)
+          expect(store.getItem(name)).not.toContain(secret)
+      expect(ids(outbox.list('reader'))).toEqual([
+        'new-signed',
+        'new-unsigned',
+        'old-signed',
+        'old-unsigned',
+      ])
+      expect(store.at(NEW)[0]).toMatchObject({
+        amountCents: 100,
+        articleId: 'article',
+        load: 'mark',
+        submit: { prepareId: 'prep', signature: 'sig' },
+        signBase: { ...signBase, writer: '' },
+        passage: { text: '', startOffset: 1, endOffset: 9 },
+      })
+      // No page sends them, not even the one they were pressed on. An
+      // earlier version sends a waiting tip only on a press.
+      expect(
+        outbox.list('reader').filter((kept) => pressedOn(kept, 'mark'))
+      ).toEqual([])
+      expect(store.at(OLD).map((e) => e.waiting)).toEqual([true, true])
+      for (const kept of outbox.list('reader'))
+        expect(entryFor(kept, 'reader|s', 'mark')).toMatchObject({
+          leftover: true,
+        })
+    }
+  )
+
+  it('leave the tips of the reader who is here as they are', () => {
+    const store = storage()
+    const mine = full('mine', 'here')
+    store.setItem(NEW, JSON.stringify([mine, full('other', 'reader')]))
+    store.setItem(OLD, JSON.stringify([mine]))
+    open(store).clearOthers('here')
+    expect(store.at(NEW)[0]).toEqual(mine)
+    expect(store.at(OLD)).toEqual([mine])
+  })
+
+  it('are written once: the next look finds nothing to change', () => {
+    const store = storage()
+    store.setItem(NEW, JSON.stringify([full('new', 'reader')]))
+    store.setItem(OLD, JSON.stringify([full('old', 'reader')]))
+    open(store).clearOthers(null)
+    let writes = 0
+    const setItem = store.setItem
+    store.setItem = (key, value) => {
+      writes += 1
+      setItem(key, value)
+    }
+    const outbox = open(store)
+    const before = outbox.version()
+    outbox.clearOthers(null)
+    outbox.clearOthers('here')
+    expect([writes, outbox.version()]).toEqual([0, before])
+  })
+
+  it('with nothing left but the payout address it was signed on: that goes too', () => {
+    const store = storage()
+    const bare = { ...entry('new'), meta: { articleTitle: '', writerName: '' } }
+    store.setItem(
+      NEW,
+      JSON.stringify([
+        { ...bare, taken: true, signBase: { ...signBase, writer: 'GWRITER' } },
+      ])
+    )
+    open(store).clearOthers(null)
+    expect(store.getItem(NEW)).not.toContain('GWRITER')
+  })
+
+  it('that a sign-out left are not sent either', () => {
+    const store = storage()
+    store.setItem(NEW, JSON.stringify([full('new', 'reader')]))
+    const outbox = open(store)
+    outbox.leaveAtSignOut()
+    outbox.clearOthers(null)
+    expect(store.at(NEW)[0]).toMatchObject({ taken: true })
+    expect(store.at(NEW)[0]!.load).toBeUndefined()
   })
 })
 

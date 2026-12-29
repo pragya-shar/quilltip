@@ -25,6 +25,7 @@ import {
   newLocalId,
   parseRecord,
   revEntry,
+  slotIsLater,
   takesFromOwner,
   twoDrafts,
   unownedAccountCopy,
@@ -243,6 +244,10 @@ function merged(stored: DraftRecord | null, next: DraftRecord): DraftRecord {
           : Math.max(stored.syncedRev, next.syncedRev),
   }
   if (out.syncedRev !== null && out.syncedRev > out.rev) out.syncedRev = out.rev
+  // The account has answered for the stored one: an editor that has not
+  // heard it does not ask again.
+  if (stored.ownerId === out.ownerId && !stored.askedToAdd)
+    delete out.askedToAdd
   if (stored.original && !next.original) out.original = stored.original
   if (
     next.sentFingerprints === undefined &&
@@ -921,11 +926,7 @@ async function recoverCopy(
     // The slot was built on the stored version (it names it, sent or
     // stored): those words are older, and the slot's go in the draft.
     // Not over an account's draft when they are no one's or another's.
-    if (
-      (owned ? held.rev >= stored.rev : held.rev > stored.rev) &&
-      holdsVersion(held, stored) &&
-      !takesFromOwner(stored, held)
-    ) {
+    if (slotIsLater(held, stored)) {
       const result = await store.write(held, stored.rev)
       if (result.ok) return clearEmergencyIf(held, storage)
       if (result.reason === 'failed') return
@@ -993,6 +994,7 @@ export function keptCopy(held: DraftRecord): DraftRecord {
     savedAt: held.savedAt,
     syncedRev: null,
   }
+  if (held.askedToAdd) copy.askedToAdd = true
   if (held.kept) copy.kept = held.kept
   if (held.original) copy.original = held.original
   return copy

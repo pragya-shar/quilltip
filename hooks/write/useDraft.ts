@@ -163,6 +163,7 @@ export function screenKey(session: DraftSession | null): string {
     session.localId,
     session.serverId,
     session.record.ownerId,
+    session.refusedForAnother,
     session.record.shareLine?.text ?? null,
   ])
 }

@@ -28,7 +28,10 @@
  * A retired page never takes a token again. A token whose account does not
  * read, or a stored session that cannot be read, counts as another account.
  */
+import { hasAuthToken, readableStorage } from '@/shell/prePaint'
+import { clearBrowserReadingAtSignOut } from '@/shell/signOut/clearAtPress'
 import { markRetirement } from '@/shell/signOut/retirement'
+import { marked } from '@/shell/signOut/state'
 import { FreshSignInRequired, SignInStorageUnavailable } from './moved'
 import { canSaveSignInStorage } from './storageProbe'
 import { observeEnd, refreshMatching, sessionEnds } from './sessionEnd'
@@ -391,8 +394,10 @@ async function checkedWithHold(
     // Only mark `'retired'` once the server actually ended the session and
     // cleared stored auth. Network errors and non-retirement nulls leave
     // `quilltip:shell:signed-in` untouched.
-    if (fromEnded && storedToken(gate) === '')
+    if (fromEnded && storedToken(gate) === '') {
       markRetirement(window.localStorage)
+      clearBrowserReadingAtSignOut(window.localStorage)
+    }
     // A bound page whose fetcher now returns nothing: reconcile only acts if
     // the stored session is actually gone or belongs to another account, so
     // a dropped network, slow refresh, or rejected token still in storage
@@ -535,6 +540,13 @@ export async function enter<T>(
     loadAfresh(stored)
     throw new AccountMoved()
   }
+  // If a prior session ended without settling (expired/revoked elsewhere or a
+  // page left mid-sign-out), clear browser-wide reading places and marks
+  // synchronously before the incoming account's token arrives, while keeping
+  // the incoming reader's kept sign-in intent intact.
+  const store = readableStorage()
+  if (store && marked(store) && !hasAuthToken(store))
+    clearBrowserReadingAtSignOut(store)
   let flight = enterFlights.get(gate)
   if (!flight) {
     flight = { active: 0, overlapped: false }

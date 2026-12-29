@@ -16,7 +16,7 @@ import {
   hasUnsyncedWords,
   holdsDeviceOnly,
   holdsVersion,
-  takesFromOwner,
+  slotIsLater,
   twoDrafts,
   visibleTo,
   type DraftRecord,
@@ -159,8 +159,10 @@ export async function removeDeleted(
   draft: {
     localId: string | null
     serverId: string | null
-    /** It had no owner when the writer deleted it. */
+    /** No account had it when the writer deleted it. */
     ownerless?: boolean
+    /** Whose it was all the same: that account had not answered yet. */
+    askedBy?: string | null
   }
 ): Promise<void> {
   // Under its id here there may be another draft by now: another tab added
@@ -169,7 +171,9 @@ export async function removeDeleted(
     draft.serverId !== null && record.serverId !== null
       ? record.serverId === draft.serverId
       : record.localId === draft.localId &&
-        !(draft.ownerless && record.ownerId !== null)
+        (!draft.ownerless ||
+          record.ownerId === null ||
+          (record.askedToAdd === true && record.ownerId === draft.askedBy))
   for (const record of (await store.list()).filter(its))
     await store.remove(record.localId, its)
   for (const held of emergencyCopies(storage).filter(its))
@@ -178,10 +182,10 @@ export async function removeDeleted(
 
 /**
  * The drafts on this device, each once: the store's, and each emergency copy
- * of a draft the store lacks, or of a later version built on the stored one
- * (IndexedDB refused that write). Another tab's version of a stored draft is
- * not shown in its place: the editor opens the stored one, and the next page
- * keeps the other as a copy.
+ * of a draft the store lacks, or that stands before the stored one (it
+ * refused that write: `slotIsLater`). Another tab's version of a stored
+ * draft is not shown in its place: the editor opens the stored one, and the
+ * next page keeps the other as a copy.
  */
 export async function deviceRecords(
   store: DeviceStore,
@@ -192,12 +196,7 @@ export async function deviceRecords(
   for (const slot of emergencyCopies(storage)) {
     const at = records.findIndex((r) => r.localId === slot.localId)
     if (at === -1) records.push(slot)
-    else if (
-      records[at]!.rev < slot.rev &&
-      holdsVersion(slot, records[at]!) &&
-      !takesFromOwner(records[at]!, slot)
-    )
-      records[at] = slot
+    else if (slotIsLater(slot, records[at]!)) records[at] = slot
   }
   return records
 }

@@ -52,6 +52,7 @@ export const privacySections: LegalSection[] = [
     paragraphs: [
       'We use cookies and similar technologies to keep you signed in, remember preferences, secure the Service and, only if you allow optional product analytics, store a random analytics identifier in your browser. You can control cookies through your browser settings, but disabling them may limit functionality.',
       'Drafts you write before you sign in are kept in this browser, on this device.',
+      'Quilltip keeps drafts in this browser. Anyone using this browser can open a draft started without signing in, including changes made to it while signed in, until it is added to an account or published. Signing out normally removes copies saved in full to your account. A copy can stay if another account signs in before sign-out finishes, or if something in it is saved only in this browser. Quilltip then shows it only when you sign in to that account again.',
       'If you save a first tip, this browser keeps a short note: a random number for that tip, when it ends, and whether you have signed out since. With it, the tip can still be dropped after you sign out without a connection. The note stays in this browser after you sign out. We remove it once the tip was sent, was dropped or has ended, at the latest when you next open Quilltip here with a connection.',
     ],
   },

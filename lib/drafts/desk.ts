@@ -2,6 +2,7 @@ import { firstLine, wordCount } from './readingText'
 import {
   editorTitle,
   hasUnsyncedWords,
+  needsAdding,
   visibleTo,
   type DraftRecord,
 } from './record'
@@ -30,8 +31,11 @@ export type DeskDraft = {
   localId: string | null
   /** Only this device has it: the account has no copy. */
   onDevice: boolean
-  /** Written signed out: on no account yet. */
+  /** Written signed out: on no account yet, or its writer's account has
+   * not said so. */
   ownerless: boolean
+  /** The writer whose account has not said so. */
+  askedBy: string | null
   /** Written signed out, offered to the writer signed in now: labelled so
    * it is never taken for one of their own. */
   offered: boolean
@@ -50,7 +54,8 @@ function fromRecord(record: DraftRecord): DeskDraft {
     serverId: record.serverId,
     localId: record.localId,
     onDevice: !record.serverId,
-    ownerless: record.ownerId === null,
+    ownerless: needsAdding(record),
+    askedBy: record.askedToAdd ? record.ownerId : null,
     offered: false,
     unsynced: hasUnsyncedWords(record),
   }
@@ -103,6 +108,7 @@ export function deskDrafts(
       localId: record?.localId ?? null,
       onDevice: false,
       ownerless: false,
+      askedBy: null,
       offered: false,
       unsynced: false,
     })

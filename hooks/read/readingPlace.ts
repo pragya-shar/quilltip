@@ -1,3 +1,10 @@
+import {
+  FINISHED_COOKIE,
+  OPENED_COOKIE,
+  READING_PLACE_KEY,
+  writeCookie,
+} from './clearReading'
+
 /**
  * The reader's places: the one definition the article view (writer) and
  * Today's "Your place" row (reader) import. They belong to this browser,
@@ -31,13 +38,13 @@
  * chosen, so resume never selects a line or arms the tip bar; an anchor
  * would turn the return off.
  */
-export const READING_PLACE_KEY = 'quilltip:reading-position:v2'
-export const FINISHED_COOKIE = 'qt_finished'
-export const OPENED_COOKIE = 'qt_opened'
+export {
+  FINISHED_COOKIE,
+  OPENED_COOKIE,
+  READING_PLACE_KEY,
+  clearReadingPlaces,
+} from './clearReading'
 export const PLACE_LIMIT = 20
-/** The legacy store of `lib/articles/readingProgress.ts`, cleared with these. */
-const LEGACY_PROGRESS_KEY = 'quilltip:reading-progress:v1'
-const COOKIE_ATTRIBUTES = 'Path=/; Max-Age=31536000; SameSite=Lax'
 /** Share of the body that has passed the bottom of the screen at the end. */
 export const FINISHED_AT = 0.98
 const SENTENCE_CHARS = 80
@@ -210,15 +217,6 @@ export function withOpened(ids: string[], id: string): string[] {
   return [id, ...ids.filter((other) => other !== id)].slice(0, PLACE_LIMIT)
 }
 
-function writeCookie(name: string, ids: string[]) {
-  const value = ids.map(encodeURIComponent).join(',')
-  // Secure wherever the page is served over https.
-  const secure = location.protocol === 'https:' ? '; Secure' : ''
-  document.cookie = value
-    ? `${name}=${value}; ${COOKIE_ATTRIBUTES}${secure}`
-    : `${name}=; Path=/; Max-Age=0; SameSite=Lax${secure}`
-}
-
 /**
  * The finished ids for the cookie: the store's, newest first, then ids the
  * cookie already holds for places since removed, at most 20.
@@ -299,24 +297,5 @@ export function markOpened(articleId: string) {
     )
   } catch {
     // Cookies may be blocked; reading is unaffected.
-  }
-}
-
-/**
- * Forgets every reading place in this browser: the store, the legacy
- * scroll positions and both cookies. The shell calls it on sign-out.
- */
-export function clearReadingPlaces() {
-  try {
-    localStorage.removeItem(READING_PLACE_KEY)
-    localStorage.removeItem(LEGACY_PROGRESS_KEY)
-  } catch {
-    // Storage may be blocked; there is nothing to clear then.
-  }
-  try {
-    writeCookie(FINISHED_COOKIE, [])
-    writeCookie(OPENED_COOKIE, [])
-  } catch {
-    // Cookies may be blocked.
   }
 }

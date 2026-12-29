@@ -14,6 +14,13 @@ export type DraftRecord = {
   serverId: string | null
   /** The account the words belong to; null for a draft written signed out. */
   ownerId: string | null
+  /** The writer in `ownerId` pressed Publish signed out and signed in, and
+   * their account has not said yet that it took the draft. From that press
+   * on the words are theirs on this device; the account is not sent them
+   * again without a press (`needsAdding`). It goes with that account's
+   * answer. A page of an earlier version does not know it, and takes the
+   * draft as that writer's own. */
+  askedToAdd?: true
   title: string
   doc: JSONContent
   /** Rises with every change written here. */
@@ -122,6 +129,13 @@ export function visibleTo(record: DraftRecord, userId: string | null): boolean {
   if (record.awaitsOwner !== undefined) return false
   if (unownedAccountCopy(record)) return false
   return record.ownerId === null || record.ownerId === userId
+}
+
+/** Whether no account is known to have this draft or to be sending it: it
+ * was written signed out, or its writer's account has not answered the press
+ * that adds it. It goes to an account only by a press. */
+export function needsAdding(record: DraftRecord): boolean {
+  return record.ownerId === null || record.askedToAdd === true
 }
 
 /**
@@ -292,6 +306,9 @@ export function parseRecord(value: unknown): DraftRecord | null {
   if (kept) record.kept = kept
   if (sent.length) record.sentFingerprints = [...new Set(sent)]
   if (typeof v.awaitsOwner === 'string') record.awaitsOwner = v.awaitsOwner
+  // Said only of a writer's draft that has no article yet.
+  if (v.askedToAdd === true && record.ownerId !== null && !record.serverId)
+    record.askedToAdd = true
   // A caret place that does not read is dropped: it is a convenience.
   const caret = parseCaret(v.caret)
   if (caret) record.caret = caret
@@ -413,6 +430,21 @@ export function holdsVersion(
 ): boolean {
   const entry = revEntry(version)
   return revEntry(record) === entry || (record.lineage ?? []).includes(entry)
+}
+
+/**
+ * Whether `slot`, a draft's emergency copy, stands before the stored one: it
+ * was built on that and is later, or it is that very version and says whose
+ * it is, while the store has not heard it (a press gave it to its writer,
+ * and the page ended or the store refused).
+ */
+export function slotIsLater(slot: DraftRecord, stored: DraftRecord): boolean {
+  const given = slot.ownerId !== null && stored.ownerId === null
+  return (
+    (slot.rev > stored.rev || (given && slot.rev === stored.rev)) &&
+    holdsVersion(slot, stored) &&
+    !takesFromOwner(stored, slot)
+  )
 }
 
 /** Whether `record`'s words were built on words with fingerprint `fp`

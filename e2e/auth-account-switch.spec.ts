@@ -1482,11 +1482,15 @@ test('a sign-out that ends on this device only, its load refused: the page reads
   expect(await storedAccount(page)).toBeNull()
 })
 
-/** Publishes one real article on the local backend and returns its path. */
-async function publishArticle(account: {
-  email: string
-  password: string
-}): Promise<string> {
+/** Publishes one real article on the local backend and returns its path.
+ * With `more` paragraphs after the first it is long enough to scroll. */
+async function publishArticle(
+  account: {
+    email: string
+    password: string
+  },
+  more = 0
+): Promise<string> {
   const tokens = await sessionOf(account)
   const client = new ConvexHttpClient(CONVEX_URL!)
   client.setAuth(tokens.token)
@@ -1503,6 +1507,15 @@ async function publishArticle(account: {
           type: 'paragraph',
           content: [{ type: 'text', text: 'First sentence of the chapter.' }],
         },
+        ...Array.from({ length: more }, (_, at) => ({
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: `Paragraph ${at + 2} goes on for a while. It has a second sentence, so that the page has something to keep a place in.`,
+            },
+          ],
+        })),
       ],
     },
     forAccount: user._id,
@@ -1515,6 +1528,164 @@ async function publishArticle(account: {
   })) as { slug: string }
   return `/${user.username}/${published.slug}`
 }
+
+/** The articles this browser keeps a reading place in, by address. */
+const placesHere = (page: Page): Promise<string[]> =>
+  page.evaluate(() =>
+    (
+      JSON.parse(
+        localStorage.getItem('quilltip:reading-position:v2') ?? '[]'
+      ) as { href: string }[]
+    ).map((place) => place.href)
+  )
+
+/** The articles this browser tells the server it opened, by id. */
+const openedHere = async (context: BrowserContext): Promise<string[]> =>
+  (await context.cookies())
+    .filter((cookie) => cookie.name === 'qt_opened')
+    .flatMap((cookie) => decodeURIComponent(cookie.value).split(','))
+    .filter(Boolean)
+
+/** Reads down the article at `path` until this browser keeps the place. */
+async function readDown(page: Page, path: string) {
+  await expect(
+    page
+      .getByRole('region', { name: 'Article text' })
+      .getByText('First sentence of the chapter.')
+  ).toBeVisible({ timeout: 15_000 })
+  await expect
+    .poll(
+      async () => {
+        await page.evaluate(() => window.scrollBy(0, 160))
+        await page.waitForTimeout(250)
+        return placesHere(page)
+      },
+      { timeout: 15_000 }
+    )
+    .toContain(path)
+}
+
+/** Lets this page's sign-out reach the server and keeps the answer back
+ * until `answer()`. `asked` resolves once the server has been asked. */
+async function holdSignOutAnswer(page: Page) {
+  let reached!: () => void
+  let answer!: () => void
+  const asked = new Promise<void>((done) => (reached = done))
+  const free = new Promise<void>((done) => (answer = done))
+  await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+    const server = ws.connectToServer()
+    const held = new Set<number>()
+    ws.onMessage((message) => {
+      if (
+        typeof message === 'string' &&
+        message.includes('"udfPath":"auth:signOut"')
+      ) {
+        held.add((JSON.parse(message) as { requestId: number }).requestId)
+        reached()
+      }
+      server.send(message)
+    })
+    server.onMessage((message) => {
+      if (
+        typeof message === 'string' &&
+        message.includes('"ActionResponse"') &&
+        held.has((JSON.parse(message) as { requestId: number }).requestId)
+      )
+        return void free.then(() => ws.send(message))
+      ws.send(message)
+    })
+  })
+  return { asked, answer }
+}
+
+// Reading places belong to this browser, not to an account. The page that
+// signs out is loaded again for the account that signs in meanwhile. While
+// its sign-out has no answer the browser asks first ("Leave page?"): a reader
+// who leaves gets the new load, and with "Stay" the sign-out runs on to its
+// end.
+for (const stays of [false, true])
+  test(`X signs out and the server answers late; Y signs in and reads meanwhile${stays ? ', and X’s page stays' : ''}: Y never gets X’s reading place and keeps their own`, async ({
+    page,
+    context,
+  }) => {
+    test.setTimeout(90_000)
+    const author = await newAccount()
+    const Y = await newAccount()
+    const [readByX, readByY] = [
+      await publishArticle(author, 40),
+      await publishArticle(author, 40),
+    ]
+    const yTokens = await sessionOf(Y)
+    named(accountOf(yTokens.token), 'Y')
+    const held = await holdSignOutAnswer(page)
+
+    await page.goto(`/signin?returnTo=${encodeURIComponent(readByX)}`)
+    await signInWithForm(page, X)
+    await page.waitForURL((url) => url.pathname === readByX, {
+      timeout: 20_000,
+    })
+    named(await storedAccount(page), 'X')
+    await readDown(page, readByX)
+    const openedByX = await openedHere(context)
+    expect(openedByX).toHaveLength(1)
+
+    await page.goto('/you')
+    const signOut = page.getByRole('button', { name: 'Sign out', exact: true })
+    await expect(signOut).toBeVisible({ timeout: 15_000 })
+    if (stays)
+      await page.evaluate(() =>
+        window.addEventListener('beforeunload', (event) => {
+          event.preventDefault()
+          event.returnValue = ''
+        })
+      )
+    let asked = 0
+    page.on('dialog', (dialog) => {
+      asked += 1
+      void (stays ? dialog.dismiss() : dialog.accept())
+    })
+    await markPage(page)
+    const other = await context.newPage()
+    await other.goto('/robots.txt')
+    expect(await placesHere(other)).toEqual([readByX])
+
+    await signOut.click()
+    await held.asked
+    // The server has not answered: X's session is still stored here, and
+    // X's reading is gone already.
+    expect(as(await storedAccount(other))).toBe('X')
+    expect(await placesHere(other)).toEqual([])
+    expect(await openedHere(context)).toEqual([])
+
+    // Y signs in in another tab of this browser, and reads.
+    await other.evaluate(
+      ([jwtKey, refresh, value]) => {
+        localStorage.setItem(jwtKey, value.token)
+        localStorage.setItem(refresh, value.refreshToken)
+      },
+      [tokenKey(), refreshKey(), yTokens] as const
+    )
+    await other.goto(readByY)
+    await readDown(other, readByY)
+    expect(await placesHere(other)).toEqual([readByY])
+    const openedByY = await openedHere(context)
+    expect(openedByY).toHaveLength(1)
+    expect(openedByY).not.toEqual(openedByX)
+
+    // The late answer, and well past the limit a sign-out waits for one.
+    held.answer()
+    await other.waitForTimeout(6_000)
+    expect(await sameLoad(page)).toBe(stays)
+    if (stays) expect(asked).toBeGreaterThan(0)
+    expect(as(await storedAccount(other))).toBe('Y')
+    expect(await placesHere(other)).toEqual([readByY])
+    expect(await openedHere(context)).toEqual(openedByY)
+    // And after a load, as Y's own next visit would find it.
+    await other.reload()
+    expect(await placesHere(other)).toEqual([readByY])
+    expect(await openedHere(context)).toEqual(openedByY)
+    await other.close()
+  })
 
 /** Ends the session currently held by `page` on the server (deleting both
  * the session and its refresh tokens without touching `page`'s storage),
