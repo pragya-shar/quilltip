@@ -30,7 +30,7 @@ const article = {
   title: 'The ledger',
   href: '/tomas/the-ledger',
   tippable: true,
-  version: 1,
+  version: { contentVersion: 3 },
   writer: {
     name: 'Tomás Reyes',
     firstName: 'Tomás',
@@ -62,10 +62,11 @@ afterEach(() => {
 })
 
 function pressShare(
-  chosen: typeof line | (Omit<typeof line, 'anchor'> & { anchor: null })
+  chosen: typeof line | (Omit<typeof line, 'anchor'> & { anchor: null }),
+  of = article
 ) {
   act(() =>
-    root.render(createElement(ShareLineButton, { article, line: chosen }))
+    root.render(createElement(ShareLineButton, { article: of, line: chosen }))
   )
   const button = host.querySelector('button')!
   expect(button.getAttribute('aria-label')).toBe('Share')
@@ -80,6 +81,7 @@ describe('Share beside Keep', () => {
         id: SHARE_SHEET,
         props: {
           articleId: 'a1',
+          contentVersion: 3,
           passage: {
             startOffset: 120,
             endOffset: 168,
@@ -98,6 +100,13 @@ describe('Share beside Keep', () => {
     expect((opened[0]!.props as { fallbackHref: string }).fallbackHref).toBe(
       '/tomas/the-ledger'
     )
+  })
+
+  it('says 0 for an article from before versions, never nothing', () => {
+    pressShare(line, { ...(article as object), version: {} } as never)
+    expect(
+      (opened[0]!.props as { contentVersion?: number }).contentVersion
+    ).toBe(0)
   })
 
   it('is a declared sheet of the read package, titled for a line', () => {

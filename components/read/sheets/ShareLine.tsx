@@ -10,6 +10,7 @@ import { Text } from '@/system/components/Text'
 import { ShareIcon } from '@/system/icons'
 import {
   SHARE_LINE_AGAIN,
+  SHARE_LINE_CHANGED,
   SHARE_LINE_NOTE,
   SHARE_LINE_NO_LINK,
   shareLineText,
@@ -34,7 +35,7 @@ function canShare(): boolean {
  * (`SHARE_SHEET`).
  */
 export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
-  const { address, failed, make } = useLineAddress(props)
+  const { address, failed, changed, make } = useLineAddress(props)
   const [share] = useState(canShare)
   const [making, setMaking] = useState(false)
   // The browser refused a share that came after the wait for the address
@@ -64,7 +65,13 @@ export default function ShareLine({ props }: SheetBodyProps<ShareLineProps>) {
       if (url !== null) void shareAt(url, true)
     })
   }
-  const said = failed ? SHARE_LINE_NO_LINK : again ? SHARE_LINE_AGAIN : ''
+  const said = failed
+    ? SHARE_LINE_NO_LINK
+    : again
+      ? SHARE_LINE_AGAIN
+      : changed
+        ? SHARE_LINE_CHANGED
+        : ''
 
   return (
     <div className="qt-share">

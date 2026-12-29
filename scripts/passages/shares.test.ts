@@ -19,6 +19,7 @@ import {
   MAX_SHAREABLE_CHARACTERS,
   MAX_SHAREABLE_SENTENCES,
   MAX_SHARE_QUOTE,
+  MAX_SHOWN_TEXT,
   RECONCILE_BATCH,
   SHARES_PER_USER_PER_HOUR,
   SHARE_CODE_ALPHABET,
@@ -571,6 +572,211 @@ describe('create', () => {
       status: 'exact',
     })
     expect(await shareTide(t, ids.article)).toEqual({ code })
+  })
+})
+
+describe('create from a page open since before an edit', () => {
+  /** What such a page sends: the place, words and version it shows. */
+  const shown = (content: unknown, sentence: number, contentVersion = 1) => {
+    const { start, end, text } = sentencesOf(canonicalText(content))[sentence]!
+    return {
+      passage: { startOffset: start, endOffset: end },
+      text,
+      contentVersion,
+    }
+  }
+  const share = (
+    client: Client,
+    articleId: Id<'articles'>,
+    sent: Partial<ReturnType<typeof shown>> & {
+      passage: ReturnType<typeof shown>['passage']
+    }
+  ) => client.mutation(api.shares.create, { articleId, ...sent })
+  /** The link of what stands at this place now, which a page that sends the
+   * place alone gets. */
+  const linkAt = async (
+    { reader, ids }: Awaited<ReturnType<typeof setup>>,
+    { passage }: ReturnType<typeof shown>
+  ) => (await share(reader, ids.article, { passage })).code
+
+  const MORNING = 'The gulls are up. '
+  /** The third sentence is about the letter in one, about the train in the
+   * other, at the same offsets and with the same words. */
+  const LETTER = doc('Wait. The train is late.', 'Wait. The letter is here.')
+  const TRAIN = doc(
+    'Morning came. It rains. Wait. The train is late.',
+    'Wait. The letter is here.'
+  )
+
+  for (const [name, before, after, sentence] of [
+    [
+      'its line moved down and another sentence stands there',
+      ORIGINAL,
+      doc(
+        `${MORNING}The ferry leaves at seven. The tide decides the rest of the morning.`,
+        'People read on the crossing. A man folds his newspaper into eighths.'
+      ),
+      1,
+    ],
+    [
+      'its line changed by one letter',
+      ORIGINAL,
+      doc(
+        'The ferry leaves at seven. The tide decided the rest of the morning.',
+        'People read on the crossing. A man folds his newspaper into eighths.'
+      ),
+      1,
+    ],
+    ['its line occurs twice and the other copy stands there', LETTER, TRAIN, 2],
+  ] as const)
+    for (const linked of [false, true])
+      test(`${name}${linked ? ', with a link of its own' : ''}: LINE_CHANGED, nothing written`, async () => {
+        const world = await setup(before)
+        const { t, ids, reader } = world
+        const sent = shown(before, sentence)
+        await edit(t, ids.article, after)
+        const other = linked ? await linkAt(world, sent) : null
+        const was = await snapshot(t)
+        for (const client of [t, reader])
+          expect(await errorCode(share(client, ids.article, sent))).toBe(
+            'LINE_CHANGED'
+          )
+        expect(await snapshot(t)).toEqual(was)
+        // The same page loaded again shares what it shows then.
+        const now = shown(after, sentence, 2)
+        if (now.passage.startOffset === sent.passage.startOffset) {
+          const { code } = await share(reader, ids.article, now)
+          if (other) expect(code).toBe(other)
+          expect(await t.query(api.shares.resolve, { code })).toMatchObject({
+            status: 'exact',
+            passage: { text: now.text },
+          })
+        }
+      })
+
+  test('no sentence stands at its place now: LINE_CHANGED too', async () => {
+    const { t, ids, reader } = await setup()
+    const sent = shown(ORIGINAL, 3)
+    await edit(t, ids.article, doc('The ferry leaves at seven.'))
+    expect(await errorCode(share(reader, ids.article, sent))).toBe(
+      'LINE_CHANGED'
+    )
+    expect(
+      await errorCode(share(reader, ids.article, { passage: sent.passage }))
+    ).toBe('INVALID_PASSAGE')
+  })
+
+  test('the limits on a passage keep their own answers for the words the page shows', async () => {
+    const long = doc(
+      `${'word '.repeat(110)}end.`,
+      `${'word '.repeat(700)}end.`,
+      'One. Two.'
+    )
+    const { t, ids, reader } = await setup(long)
+    for (const sentence of [0, 1])
+      expect(
+        await errorCode(share(reader, ids.article, shown(long, sentence)))
+      ).toBe('PASSAGE_TOO_LONG')
+    const both = {
+      passage: {
+        startOffset: shown(long, 2).passage.startOffset,
+        endOffset: shown(long, 3).passage.endOffset,
+      },
+      text: 'One. Two.',
+      contentVersion: 1,
+    }
+    expect(await errorCode(share(t, ids.article, both))).toBe(
+      'SINGLE_SENTENCE_ONLY'
+    )
+    await share(reader, ids.article, both)
+  })
+
+  test('an edit elsewhere refuses no line that occurs once', async () => {
+    const { t, ids, reader } = await setup()
+    const { code } = await share(reader, ids.article, shown(ORIGINAL, 1))
+    await edit(
+      t,
+      ids.article,
+      doc(
+        'The ferry leaves at seven. The tide decides the rest of the morning.',
+        'Nobody reads on the crossing.'
+      )
+    )
+    const was = await snapshot(t)
+    expect(await share(t, ids.article, shown(ORIGINAL, 1))).toEqual({ code })
+    expect(await snapshot(t)).toEqual(was)
+  })
+
+  test('a line that occurs twice is shared at the version the page shows', async () => {
+    const { t, ids, reader } = await setup(LETTER)
+    const { code } = await share(reader, ids.article, shown(LETTER, 2))
+    expect(await t.query(api.shares.resolve, { code })).toMatchObject({
+      status: 'exact',
+      passage: { sentenceStart: 2, text: 'Wait.' },
+    })
+    // An article from before versions counts as 0, as `resolve` answers it.
+    await t.run((ctx) =>
+      ctx.db.patch(ids.article, { contentVersion: undefined })
+    )
+    await share(t, ids.article, shown(LETTER, 2, 0))
+    expect(await errorCode(share(t, ids.article, shown(LETTER, 2, 1)))).toBe(
+      'LINE_CHANGED'
+    )
+  })
+
+  test('what a page leaves out is not checked: an older page shares as before', async () => {
+    for (const [before, after, sentence] of [
+      [ORIGINAL, doc(`${MORNING}${SHARED} The end is near now.`), 1],
+      [LETTER, TRAIN, 2],
+    ] as const) {
+      const { t, ids, reader } = await setup(before)
+      const { passage, text } = shown(before, sentence)
+      await edit(t, ids.article, after)
+      const { code } = await share(reader, ids.article, { passage })
+      expect(await t.query(api.shares.resolve, { code })).toMatchObject({
+        status: 'exact',
+      })
+      // The words alone cannot tell two copies apart.
+      if (before === LETTER)
+        expect(await share(t, ids.article, { passage, text })).toEqual({ code })
+    }
+  })
+
+  test('the same words in another written form are the same words', async () => {
+    const accents = doc('Zoë  waited at the café.\nThen she left.')
+    const { ids, reader } = await setup(accents)
+    const sent = shown(accents, 0)
+    for (const text of [
+      sent.text,
+      sent.text.normalize('NFD'),
+      ` ${sent.text.replace(/ +/g, '\n')}\u00a0`,
+    ])
+      await share(reader, ids.article, { ...sent, text })
+    // A run of sentences: with a space between them, as a link answers it,
+    // or with none, as a full-width stop is written.
+    const wide = doc('船は七時に出る。潮が朝を決める。終わり。')
+    const world = await setup(wide)
+    const [first, second] = sentencesOf(canonicalText(wide))
+    for (const between of ['', ' '])
+      await share(world.reader, world.ids.article, {
+        passage: { startOffset: first!.start, endOffset: second!.end },
+        text: `${first!.text}${between}${second!.text}`,
+        contentVersion: 1,
+      })
+    expect((await snapshot(world.t)).shares).toHaveLength(1)
+  })
+
+  test('words longer than any line can be are other words', async () => {
+    const { t, ids, reader } = await setup()
+    const sent = shown(ORIGINAL, 1)
+    const padded = sent.text.padEnd(MAX_SHOWN_TEXT, ' ')
+    expect(
+      await errorCode(
+        share(reader, ids.article, { ...sent, text: `${padded} ` })
+      )
+    ).toBe('LINE_CHANGED')
+    expect((await snapshot(t)).shares).toHaveLength(0)
+    await share(reader, ids.article, { ...sent, text: padded })
   })
 })
 

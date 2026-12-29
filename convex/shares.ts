@@ -14,7 +14,9 @@
  *   text (`contentVersion`): it is found by its place, and after an edit the
  *   same place can hold another copy. Signed out, a share is one sentence.
  *   Signed-out and signed-in sharing have separate budgets, spent on a new
- *   row only.
+ *   row only. A page open since before an edit sends the words and the
+ *   version it shows: when another sentence stands at its offsets now, the
+ *   answer is `LINE_CHANGED` and no link, never a link to the other one.
  * - Before 29 December 2026 a signed-in share got a personal code per sharer.
  *   Those rows (`kind: 'personal'`, with `createdBy`) stay and resolve as
  *   before; no new one is made.
@@ -63,6 +65,8 @@ import {
   identifyRange,
   passageIndexOf,
   passageMatchesAt,
+  passageText,
+  normalizePassageText,
   rangeOfSentences,
   sentenceRange,
   sentenceRangeText,
@@ -75,6 +79,12 @@ import { readingForm } from './lib/readingForm'
 
 /** Longest quote a share stores; a longer passage cannot be shared. */
 export const MAX_SHARE_QUOTE = 500
+/**
+ * Longest words a page may send with a passage, in UTF-16 units: composing
+ * (NFC) makes a text at most four times shorter. Longer ones are not read and
+ * count as other words.
+ */
+export const MAX_SHOWN_TEXT = 4 * MAX_SHARE_QUOTE
 /**
  * An article past any of these is not searched for shares: its text in
  * UTF-16 units, its hard breaks (and other inline non-text nodes), its
@@ -405,17 +415,45 @@ async function freeRandomCode(ctx: MutationCtx): Promise<string> {
 }
 
 /**
+ * Whether the words a page shows are the passage's words now. Two forms are
+ * the same words: `quote`, as links store and answer it, with a space between
+ * its sentences, and `current`, as the article has it, where a full-width
+ * stop ends a sentence with no space after it.
+ */
+export function showsWords(
+  shown: string,
+  quote: string,
+  current: string
+): boolean {
+  if (shown.length > MAX_SHOWN_TEXT) return false
+  const words = normalizePassageText(shown)
+  return words === quote || words === normalizePassageText(current)
+}
+
+/**
  * Creates a share for a passage of a published article, or finds the one that
  * exists, and returns its code.
  * Errors (`ConvexError` data `code`): `NOT_FOUND` (missing or unpublished,
  * alike), `ARTICLE_TOO_LONG` (with `maxSentences`), `INVALID_PASSAGE`,
  * `SINGLE_SENTENCE_ONLY` (signed out, more than one sentence),
- * `PASSAGE_TOO_LONG` (with `max`), `SHARING_NOT_CONFIGURED` (a new line, no
- * secret), `RATE_LIMITED` (with `retryAfterMs`). `ARTICLE_TOO_LONG` also
- * carries `maxCharacters` and `maxBreaks`. A quote is never shortened.
+ * `PASSAGE_TOO_LONG` (with `max`), `LINE_CHANGED` (the page sent its words or
+ * its version, and another sentence, or none, stands at these offsets now),
+ * `SHARING_NOT_CONFIGURED` (a new line, no secret), `RATE_LIMITED` (with
+ * `retryAfterMs`). `ARTICLE_TOO_LONG` also carries `maxCharacters` and
+ * `maxBreaks`. A quote is never shortened.
  */
 export const create = mutation({
-  args: { articleId: v.id('articles'), passage: passageRefValidator },
+  args: {
+    articleId: v.id('articles'),
+    passage: passageRefValidator,
+    /** The passage's whole sentences as the page shows them. Without it (an
+     * older page) the words are not checked. */
+    text: v.optional(v.string()),
+    /** The version of the text the offsets were read in, 0 for an article
+     * with none. It decides only for a line that occurs more than once, whose
+     * words are the same at both places. Without it, it is not checked. */
+    contentVersion: v.optional(v.number()),
+  },
   returns: v.object({ code: v.string() }),
   handler: async (ctx, args) => {
     const article = await ctx.db.get(args.articleId)
@@ -447,17 +485,37 @@ export const create = mutation({
       args.passage.startOffset,
       args.passage.endOffset
     )
-    if (!range) throw new ConvexError({ code: 'INVALID_PASSAGE' })
-    const userId = await getAuthUserId(ctx)
-    if (!userId && range.sentenceEnd !== range.sentenceStart) {
-      throw new ConvexError({ code: 'SINGLE_SENTENCE_ONLY' })
+    const shown = args.text
+    if (!range) {
+      throw new ConvexError({
+        code: shown === undefined ? 'INVALID_PASSAGE' : 'LINE_CHANGED',
+      })
     }
     const quote = sentenceRangeText(
       sentences,
       range.sentenceStart,
       range.sentenceEnd
     )
-    if (quote.length > MAX_SHARE_QUOTE) {
+    const tooLong = quote.length > MAX_SHARE_QUOTE
+    // Before the limits on a passage: with other words here, they would be
+    // said of a passage the page does not show. A long passage whose words are
+    // not read is only too long.
+    if (
+      shown !== undefined &&
+      !(tooLong && shown.length > MAX_SHOWN_TEXT) &&
+      !showsWords(
+        shown,
+        quote,
+        passageText(canonical, range.startOffset, range.endOffset)
+      )
+    ) {
+      throw new ConvexError({ code: 'LINE_CHANGED' })
+    }
+    const userId = await getAuthUserId(ctx)
+    if (!userId && range.sentenceEnd !== range.sentenceStart) {
+      throw new ConvexError({ code: 'SINGLE_SENTENCE_ONLY' })
+    }
+    if (tooLong) {
       throw new ConvexError({ code: 'PASSAGE_TOO_LONG', max: MAX_SHARE_QUOTE })
     }
     const { passageId, ambiguous } = await identifyRange(
@@ -467,6 +525,16 @@ export const create = mutation({
       range,
       index
     )
+    // The words are the same at both places: only the version tells whether
+    // this is the copy the page shows. Before an existing link is looked up,
+    // which would be the other copy's.
+    if (
+      ambiguous &&
+      args.contentVersion !== undefined &&
+      args.contentVersion !== (article.contentVersion ?? 0)
+    ) {
+      throw new ConvexError({ code: 'LINE_CHANGED' })
+    }
     const now = Date.now()
     const row = {
       articleId: article._id,

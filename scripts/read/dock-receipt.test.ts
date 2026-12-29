@@ -80,6 +80,7 @@ function draw({
         id: 'a1' as Id<'articles'>,
         href: '/tomas/the-ledger',
         title: 'The Ledger',
+        version: { contentVersion: 1 },
         credit,
         // Quilltip takes the tips for a text it put up itself.
         writer: credit

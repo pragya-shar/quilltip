@@ -2218,10 +2218,53 @@ test("the receipt's Share sends the tipped line's own address, once per press, a
     {
       args: {
         passage: { startOffset: line.startOffset, endOffset: line.endOffset },
+        text: LINES.gate,
+        contentVersion: ARTICLE.contentVersion,
       },
     },
   ])
   expect(cardReads).toEqual([])
+})
+
+test('once another sentence stands at the line’s place, Share gives the article alone', async ({
+  page,
+}) => {
+  await stubReceiptShare(page, {})
+  await page.route('**/api/mutations?*', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({
+          status: 409,
+          json: { data: { code: 'LINE_CHANGED' } },
+        })
+      : route.continue()
+  )
+  const card = await tippedLine(page)
+  await press(page, shareLine(card))
+  // No anchor: it names a place in the text too.
+  const article = new URL(ARTICLE_PATH, page.url()).href
+  await expect
+    .poll(async () => (await receiptShareCalls(page)).map(({ url }) => url))
+    .toEqual([article])
+  await page.keyboard.press('Escape')
+  await expect(card).toHaveCount(0)
+
+  await tapLine(page, 'rarely remembers')
+  await press(
+    page,
+    page
+      .locator('.qt-read__dock')
+      .getByRole('button', { name: 'Share', exact: true })
+  )
+  const sheet = page.getByRole('dialog', { name: 'Share this line' })
+  await press(page, sheet.getByRole('button', { name: 'Share', exact: true }))
+  const said =
+    'The article has changed since you opened it. The link opens the article.'
+  await expect(sheet.getByRole('status')).toHaveText(said)
+  await expect(sheet.locator('p', { hasText: said })).toBeVisible()
+  await expect(
+    sheet.getByText('The link opens the article at this line.')
+  ).toHaveCount(0)
+  expect((await receiptShareCalls(page)).at(-1)!.url).toBe(article)
 })
 
 test("the receipt's Share copies the address where there is no system share", async ({

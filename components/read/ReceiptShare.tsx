@@ -33,6 +33,7 @@ export function ReceiptShare({
     line
       ? {
           articleId: article.id,
+          contentVersion: article.version.contentVersion ?? 0,
           passage: line,
           fallbackHref: line.anchor
             ? `${article.href}#${line.anchor}`

@@ -14,6 +14,9 @@ export const SHARE_SHEET = 'read-share'
 
 export type ShareLineProps = {
   articleId: string
+  /** The version of the text this page shows (0 when it has none): the
+   * offsets below are counted in it. */
+  contentVersion: number
   /** The chosen line: the offsets the tip's prepare sends. */
   passage: { startOffset: number; endOffset: number; text: string }
   /** The full name of who wrote it. */
@@ -28,6 +31,11 @@ export type ShareLineProps = {
 export const SHARE_LINE_TITLE = 'Share this line'
 
 export const SHARE_LINE_NOTE = 'The link opens the article at this line.'
+
+/** Said instead once the writer's edit is known to have moved or changed the
+ * line since this page was opened. */
+export const SHARE_LINE_CHANGED =
+  'The article has changed since you opened it. The link opens the article.'
 
 /**
  * What `navigator.share` sends with a line's address. No title field: some

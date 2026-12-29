@@ -26,6 +26,7 @@ export function ShareLineButton({
       onClick={() => {
         const props: ShareLineProps = {
           articleId: article.id,
+          contentVersion: article.version.contentVersion ?? 0,
           passage: {
             startOffset: line.startOffset,
             endOffset: line.endOffset,

@@ -27,14 +27,19 @@ vi.mock('convex/react', () => ({
 
 const { default: ShareLine } =
   await import('@/components/read/sheets/ShareLine')
-const { shareLineText, SHARE_LINE_NO_LINK, SHARE_LINE_AGAIN } =
-  await import('@/components/read/shareLine')
+const {
+  shareLineText,
+  SHARE_LINE_NO_LINK,
+  SHARE_LINE_AGAIN,
+  SHARE_LINE_CHANGED,
+} = await import('@/components/read/shareLine')
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 const props = {
   articleId: 'a1',
+  contentVersion: 3,
   passage: {
     startOffset: 120,
     endOffset: 168,
@@ -114,6 +119,10 @@ describe('the Share sheet of a line', () => {
     expect(created[0]!.args).toEqual({
       articleId: 'a1',
       passage: { startOffset: 120, endOffset: 168 },
+      // The words and the version this page shows: the server gives no link
+      // to another sentence that stands there now.
+      text: 'She wrote down every coin she ever gave away.',
+      contentVersion: 3,
     })
     expect(button('Share').getAttribute('aria-busy')).toBe('true')
     // A second press while it is made asks for nothing more.
@@ -142,6 +151,39 @@ describe('the Share sheet of a line', () => {
     await settle()
     await settle()
     expect(shared[0]!.url).toBe(fallback())
+  })
+
+  it('shares the article alone, and says so, once another sentence stands at the line’s place', async () => {
+    for (const [code, url, said] of [
+      [
+        'LINE_CHANGED',
+        `${location.origin}/tomas/the-ledger`,
+        SHARE_LINE_CHANGED,
+      ],
+      // Any other refusal says nothing about the line.
+      ['RATE_LIMITED', fallback(), ''],
+    ] as const) {
+      shared = []
+      copied.length = 0
+      created = []
+      act(() => root.render(null))
+      open()
+      act(() => button('Share').click())
+      created[0]!.reject(
+        Object.assign(new Error('refused'), { data: { code } })
+      )
+      await settle()
+      await settle()
+      expect(shared[0]!.url, code).toBe(url)
+      expect(host.querySelector('[role="status"]')!.textContent).toBe(said)
+      expect(host.textContent!.includes(SHARE_LINE_CHANGED), code).toBe(
+        said !== ''
+      )
+      act(() => button('Copy link').click())
+      await settle()
+      expect(copied, code).toEqual([url])
+      expect(created).toHaveLength(1)
+    }
   })
 
   it('stops waiting after 1.5 s, with the same fallback', async () => {
