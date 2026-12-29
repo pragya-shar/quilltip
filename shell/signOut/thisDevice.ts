@@ -12,6 +12,7 @@ import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { signInSession } from '@/lib/auth/session'
 import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
 import { hasAuthToken } from '../prePaint'
+import { clearBrowserReadingAtSignOut } from './clearAtPress'
 import { markSignedIn, type MarkerStorage } from './state'
 import { noteSignedOutThisDevice, noteTipsLeft } from './note'
 import { savedTipsHere, signedOutOfSavedTips } from './savedTipNote'
@@ -236,6 +237,7 @@ async function endOnce(
   signInSession.settle()
   clearIntent()
   forgetLostPasskey()
+  clearBrowserReadingAtSignOut(storage)
   if (storage && hasAuthToken(storage)) markSignedIn(storage)
   forgetAllRememberedWallets(storage)
   const answered = signOut ? await settlesWithin(signOut, limitMs) : false

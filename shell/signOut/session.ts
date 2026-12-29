@@ -35,6 +35,7 @@ import {
   forgetAllRememberedWallets,
 } from '@/lib/wallet/remembered-wallet'
 import { hasAuthToken } from '../prePaint'
+import { clearBrowserReadingAtSignOut } from './clearAtPress'
 import {
   SIGN_OUT_SERVER_LIMIT_MS,
   eraseAgainOnLeave,
@@ -91,6 +92,20 @@ export type SignOutOutcome = 'confirmed' | 'this-device' | 'unverified'
 /** The packages' cleanups, told what did not finish before sign-out. */
 const cleanUp = (after: SignOutAfter) =>
   runSignOutCleanups(SIGN_OUT_CLEANUPS, after)
+
+/** Browser-wide reading places and marks already cleared at the confirmed
+ * press: skipped at the end of that same sign-out so they are never cleared a
+ * second time after another account or guest reads meanwhile. */
+const CLEARED_AT_PRESS = new Set([
+  'the first tip mark',
+  'reading places',
+  'kept tip and keep',
+])
+const cleanUpAfterPress = (after: SignOutAfter) =>
+  runSignOutCleanups(
+    SIGN_OUT_CLEANUPS.filter((cleanup) => !CLEARED_AT_PRESS.has(cleanup.name)),
+    after
+  )
 
 /**
  * What a shell load or a change to signed out does: with no token held,
@@ -225,14 +240,22 @@ export async function signOutEverywhere(
   signOut: () => Promise<void>,
   userId: string | null,
   storage: MarkerStorage | null = browserStorage(),
-  run: (after: SignOutAfter) => Promise<unknown> = cleanUp,
+  run?: (after: SignOutAfter) => Promise<unknown>,
   end: () => void = signedOut
 ): Promise<SignOutOutcome> {
-  signInSession.settle()
-  clearIntent()
-  forgetLostPasskey()
-  if (storage && hasAuthToken(storage)) markSignedIn(storage)
-  const outcome = await signOutHere(signOut, storage, { userId }, run)
+  if (!inFlight) {
+    signInSession.settle()
+    clearIntent()
+    forgetLostPasskey()
+    clearBrowserReadingAtSignOut(storage)
+    if (storage && hasAuthToken(storage)) markSignedIn(storage)
+  }
+  const outcome = await signOutHere(
+    signOut,
+    storage,
+    { userId },
+    run ?? cleanUpAfterPress
+  )
   if (outcome === 'this-device') noteSignedOutThisDevice()
   if (outcome !== 'unverified') end()
   return outcome
