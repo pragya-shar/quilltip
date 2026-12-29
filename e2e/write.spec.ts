@@ -5126,6 +5126,29 @@ test.describe('a newcomer publishes with one press', () => {
       const said = page.getByRole('alert').filter({ hasText: 'Not published' })
       await expect(said).toBeInViewport({ ratio: 1, timeout: 15_000 })
       await expect(said).toContainText('Press Publish to try again.')
+      // At 200% text on the smallest phone no word of it is cut in two.
+      const usual = page.viewportSize()!
+      await page.setViewportSize({ width: 320, height: 568 })
+      const root = page.locator('html')
+      await root.evaluate((html) => (html.style.fontSize = '200%'))
+      expect(
+        await said.evaluate((notice) => {
+          const cut: string[] = []
+          const texts = document.createTreeWalker(notice, NodeFilter.SHOW_TEXT)
+          while (texts.nextNode()) {
+            const text = texts.currentNode as Text
+            for (const { 0: word, index } of text.data.matchAll(/\S+/g)) {
+              const range = document.createRange()
+              range.setStart(text, index)
+              range.setEnd(text, index + word.length)
+              if (range.getClientRects().length > 1) cut.push(word)
+            }
+          }
+          return cut
+        })
+      ).toEqual([])
+      await root.evaluate((html) => (html.style.fontSize = ''))
+      await page.setViewportSize(usual)
       await expect(sheet).toBeHidden()
       await expect(title(page)).toHaveValue('The shelf')
       await expect(body(page)).toHaveText('Written signed out. Then published.')
