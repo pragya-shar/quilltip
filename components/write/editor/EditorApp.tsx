@@ -34,7 +34,7 @@ import { SETTLE_DOC_MS } from '@/hooks/write/useSettledDoc'
 import { watchPointer } from '@/hooks/write/useSettlingPresses'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
 import { useCaretPlace } from '@/hooks/write/useCaretPlace'
-import { hasSentence } from '@/lib/drafts/shareLine'
+import { LOST_SHARE_LINE, publishedSentence } from '@/lib/drafts/shareLine'
 import { EditorFrame } from '../EditorFrame'
 import { AccountRowWatch } from './AccountRowWatch'
 import { EditorNotices, notSavedText } from './EditorNotices'
@@ -185,11 +185,11 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
 
   // After edits the share line is looked up again by its words: when
   // typing pauses, and at once before Publish.
-  const shareLine = session?.record.shareLine?.text ?? null
+  const shareLine = session?.record.shareLine ?? null
   const checkShareLine = useCallback(() => {
     if (!session || !shareLine || session.held || session.locked) return
-    if (hasSentence(session.editorDoc, shareLine)) return
-    session.setShareLine(null)
+    if (publishedSentence(session.editorDoc, shareLine)) return
+    if (shareLine.text) session.setShareLine(LOST_SHARE_LINE)
     setShareLineLost(true)
   }, [session, shareLine])
   useEffect(() => {
@@ -284,7 +284,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         (shareLine !== null &&
           !session.held &&
           !session.locked &&
-          !hasSentence(session.editorDoc, shareLine))
+          !publishedSentence(session.editorDoc, shareLine))
       checkShareLine()
       if (!auth.userId) {
         if (forAccount !== undefined) return
@@ -567,8 +567,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             title={title}
             doc={doc}
             shareLine={shareLine}
-            onChoose={(text) => {
-              session.setShareLine({ text })
+            onChoose={(choice) => {
+              session.setShareLine(choice)
               setShareLineLost(false)
               showToast({
                 title: 'Share line chosen',

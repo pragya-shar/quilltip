@@ -1,7 +1,11 @@
 'use client'
 
 import { useEffect, useState, type ComponentType } from 'react'
+import { useVisibleAuth } from '@/lib/auth/privateView'
+import { useQueryState } from '@/lib/convex/useQueryState'
+import { api } from '@/lib/convex/api'
 import { readAnchor } from '@/lib/tiptap/readAnchors'
+import { JUST_PUBLISHED_LINE_KEY } from './liveArrival'
 import { loadLiveArrival, type LiveArrivalProps } from './liveArrivalLoader'
 import { READ_TITLE_ID } from './readIds'
 import type { IslandArticle } from './readModel'
@@ -9,7 +13,7 @@ import type { IslandArticle } from './readModel'
 /**
  * The slot above the tip bar where the Write package's arrival runs, once:
  * only when `armed` (see `liveArrival.ts`), only for the article's author,
- * and only when Write has shipped its loader. It unmounts on `done`, on
+ * with Write loaded on demand. It unmounts on `done`, on
  * Escape, and when the reader leaves the page.
  */
 export function LiveArrivalSlot({
@@ -18,24 +22,59 @@ export function LiveArrivalSlot({
   own,
   onDone,
 }: {
-  article: IslandArticle
+  article: Pick<IslandArticle, 'id' | 'href' | 'version'> & {
+    writer: Pick<IslandArticle['writer'], 'id'>
+  }
   armed: boolean
   own: boolean
   onDone: () => void
 }) {
-  const run = armed && own && loadLiveArrival !== null
+  // Spend the selection even when authentication fails, the account
+  // changed or the writer module never loads. Render itself stays pure.
+  const [selectedLine] = useState(() => {
+    try {
+      return armed ? sessionStorage.getItem(JUST_PUBLISHED_LINE_KEY) : null
+    } catch {
+      return null
+    }
+  })
+  useEffect(() => {
+    if (!armed) return
+    try {
+      sessionStorage.removeItem(JUST_PUBLISHED_LINE_KEY)
+    } catch {
+      // The browser may block storage.
+    }
+  }, [armed])
+  // The payout wallet can be shared by two accounts. Only the signed-in
+  // writer may see this tab's line and publication actions.
+  const { isAuthenticated } = useVisibleAuth()
+  const check = armed && own && isAuthenticated
+  const viewer = useQueryState(api.users.getCurrentUser, check ? {} : 'skip')
+  const run =
+    check &&
+    viewer.status === 'success' &&
+    !!viewer.data &&
+    viewer.data._id === article.writer.id
+  // An optional writer card must never replace the article with an error.
+  const dismiss = check && viewer.status !== 'pending' && !run
+  useEffect(() => {
+    if (dismiss) onDone()
+  }, [dismiss, onDone])
   const [Arrival, setArrival] =
     useState<ComponentType<LiveArrivalProps> | null>(null)
 
   useEffect(() => {
-    if (!run || !loadLiveArrival) return
+    if (!run) return
     let live = true
     loadLiveArrival().then(
       (module) => {
         if (live) setArrival(() => module.default)
       },
       // No arrival is no loss: the article is already there.
-      () => onDone()
+      () => {
+        if (live) onDone()
+      }
     )
     return () => {
       live = false
@@ -56,7 +95,10 @@ export function LiveArrivalSlot({
   return (
     <div className="qt-read__arrival">
       <Arrival
+        key={article.id}
         articleId={article.id}
+        contentVersion={article.version.contentVersion}
+        selectedLine={selectedLine}
         title={title}
         href={article.href}
         lineHref={(p, k) => `${article.href}#${readAnchor(p, k)}`}

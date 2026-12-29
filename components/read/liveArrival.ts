@@ -4,12 +4,12 @@
  * the article with `?live=1`. The view removes the parameter for every
  * visitor and consumes the token, so neither survives a reload, a shared
  * link or history; the arrival runs only when the token names this
- * article, is under a minute old, and the viewer is its author (the tip
- * bar knows: `own-article`). The parameter alone does nothing, and nothing
+ * article, is under a minute old, and the signed-in viewer is its author. The parameter alone does nothing, and nothing
  * the server sends depends on it.
  */
 export const LIVE_PARAM = 'live'
 export const JUST_PUBLISHED_KEY = 'quilltip:just-published:v1'
+export const JUST_PUBLISHED_LINE_KEY = 'quilltip:just-published-line:v1'
 export const JUST_PUBLISHED_MAX_AGE_MS = 60_000
 
 export type LiveArrivalCheck = {
@@ -82,9 +82,10 @@ export function takeLiveArrival(articleId: string): boolean {
       '',
       `${location.pathname}${check.search}${location.hash}`
     )
-  if (check.consume)
+  if (check.search !== null)
     try {
-      sessionStorage.removeItem(JUST_PUBLISHED_KEY)
+      if (check.consume) sessionStorage.removeItem(JUST_PUBLISHED_KEY)
+      if (!check.armed) sessionStorage.removeItem(JUST_PUBLISHED_LINE_KEY)
     } catch {
       // Nothing to spend when storage is blocked.
     }

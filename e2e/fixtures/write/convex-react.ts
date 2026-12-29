@@ -257,6 +257,15 @@ const client = {
   get bound() {
     return fixtureUser()
   },
+  connectionState: () => ({ isWebSocketConnected: navigator.onLine }),
+  subscribeToConnectionState: (changed: () => void) => {
+    window.addEventListener('offline', changed)
+    window.addEventListener('online', changed)
+    return () => {
+      window.removeEventListener('offline', changed)
+      window.removeEventListener('online', changed)
+    }
+  },
   // As the real client: a query this page already follows answers with the
   // value it holds (which may be a moment behind the account), not a fresh
   // read.

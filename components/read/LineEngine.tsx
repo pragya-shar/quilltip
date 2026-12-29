@@ -530,7 +530,11 @@ export function LineEngine({
 
   // `?live=1` and the publish token are read once and cleared, for every
   // visitor; the arrival runs only for the author (see liveArrival.ts).
+  const arrivalChecked = useRef<string | null>(null)
   useEffect(() => {
+    // Replaying this effect would consume the token twice and hide the card.
+    if (arrivalChecked.current === article.id) return
+    arrivalChecked.current = article.id
     onArrival(takeLiveArrival(article.id))
   }, [article.id, onArrival])
 

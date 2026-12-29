@@ -43,8 +43,13 @@ type CopyLinkChoiceProps = {
   /** How a copy is confirmed: a toast (default), or the button's own
    * words, `LINK_COPIED` for `LINK_COPIED_MS`, with no toast. */
   confirm?: 'toast' | 'label'
+  /** With inline confirmation, identify the link when there are several. */
+  copiedLabel?: string
   /** The toast after a copy. Defaults to `COPY_LINK_TOAST`. */
   toast?: { title?: string; description?: string }
+  /** When the source withdraws its link, discard an open or delayed
+   * copy-by-hand fallback without replacing the button or losing focus. */
+  linkRevision?: number
   /** Told whether the copy worked. */
   onCopied?: (copied: boolean) => void
   children: ReactNode
@@ -64,6 +69,8 @@ export function CopyLinkChoice({
   unavailable,
   primary,
   confirm = 'toast',
+  copiedLabel = LINK_COPIED,
+  linkRevision = 0,
   toast,
   onCopied,
   children,
@@ -81,6 +88,14 @@ export function CopyLinkChoice({
   const offered = unavailable ? null : (href ?? pressedHref)
   const saysCopied = copied !== null && copied.href === offered
   const fieldShown = byHand && offered !== null
+  const revision = useRef(linkRevision)
+  useLayoutEffect(() => {
+    if (revision.current === linkRevision) return
+    revision.current = linkRevision
+    setByHand(false)
+    setPressedHref(null)
+  }, [linkRevision])
+
   const waiting = href === null && !make && !unavailable
   const waitShown = useLateFlag(waiting)
   // The sheet can close while the browser copies: after that, nothing here
@@ -95,7 +110,9 @@ export function CopyLinkChoice({
   /** Whether this address is still the one to give: another can come while
    * the browser copies. */
   const stands = (target: string) =>
-    !now.current.unavailable && (now.current.href ?? target) === target
+    linkRevision === revision.current &&
+    !now.current.unavailable &&
+    (now.current.href ?? target) === target
 
   useEffect(() => {
     mounted.current = true
@@ -152,7 +169,7 @@ export function CopyLinkChoice({
     copying.current = true
     setBusy(true)
     const target = href ?? (await make!())
-    if (target === null) {
+    if (target === null || linkRevision !== revision.current) {
       copying.current = false
       if (mounted.current) setBusy(false)
       return
@@ -172,10 +189,10 @@ export function CopyLinkChoice({
           title: toast?.title ?? COPY_LINK_TOAST.title,
           description: toast?.description ?? COPY_LINK_TOAST.description,
         })
-    } else if (here) {
+    } else if (here && linkRevision === revision.current) {
       setByHand(true)
     }
-    onCopied?.(worked)
+    if (linkRevision === revision.current) onCopied?.(worked)
   }
 
   return (
@@ -188,13 +205,13 @@ export function CopyLinkChoice({
         unavailable={unavailable ?? waiting}
         onClick={() => void copy()}
       >
-        {saysCopied ? LINK_COPIED : children}
+        {saysCopied ? copiedLabel : children}
       </Button>
       {confirm === 'label' ? (
         // Present before the copy, so a screen reader hears the words arrive
         // (a focused button's new name is not always read).
         <span className="qt-visually-hidden" aria-live="polite">
-          {saysCopied ? LINK_COPIED : ''}
+          {saysCopied ? copiedLabel : ''}
         </span>
       ) : null}
       {fieldShown ? (
