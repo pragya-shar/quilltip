@@ -966,32 +966,35 @@ export async function recoverEmergency(
 async function recoverCopy(
   held: DraftRecord,
   store: DeviceStore,
-  storage: Storage | null
-): Promise<void> {
+  storage: Storage | null,
+  wanted: () => boolean = () => slotHolds(held, storage)
+): Promise<boolean> {
+  const kept = () => {
+    clearEmergencyIf(held, storage)
+    return true
+  }
   // A write that meets a newer revision looks again (another page wrote).
   // Recovery acts on the version it read only while the slot still holds
   // it: gone or replaced, the page that put it there has stored or kept
   // these words, or words built on them, since.
   for (let round = 0; round < 3; round++) {
     const stored = await store.get(held.localId)
-    if (!slotHolds(held, storage)) return
+    if (!wanted()) return true
     if (!stored) {
       // Its writer added it, and the page ended before this place went.
       const added = isPrivateId(held.localId)
         ? await store.get(draftIdOf(held.localId))
         : null
-      if (added && tookThePlaceOf(added, held))
-        return clearEmergencyIf(held, storage)
+      if (added && tookThePlaceOf(added, held)) return kept()
       const result = await store.write(held, null)
-      if (result.ok) return clearEmergencyIf(held, storage)
-      if (result.reason === 'failed') return
+      if (result.ok) return kept()
+      if (result.reason === 'failed') return false
       continue
     }
     if (twoDrafts(stored, held)) {
       // Another account has the stored draft: its words, even the same, are
       // not these. What the slot's own account has needs no copy here.
-      if (!hasUnsyncedWords(held) && !holdsDeviceOnly(held))
-        return clearEmergencyIf(held, storage)
+      if (!hasUnsyncedWords(held) && !holdsDeviceOnly(held)) return kept()
       break
     }
     const same = sameWords(stored, held)
@@ -1009,29 +1012,52 @@ async function recoverCopy(
       !owned &&
       (holdsVersion(stored, held) || (same && held.rev <= stored.rev))
     )
-      return clearEmergencyIf(held, storage)
+      return kept()
     // The slot was built on the stored version (it names it, sent or
     // stored): those words are older, and the slot's go in the draft.
     // Not over an account's draft when they are no one's or another's.
     if (slotIsLater(held, stored)) {
       const result = await store.write(held, stored.rev)
-      if (result.ok) return clearEmergencyIf(held, storage)
-      if (result.reason === 'failed') return
+      if (result.ok) return kept()
+      if (result.reason === 'failed') return false
       continue
     }
     if (owned ? !hasUnsyncedWords(held) && !holdsDeviceOnly(held) : same)
-      return clearEmergencyIf(held, storage)
+      return kept()
     break
   }
   // Another tab's version: both are kept, the slot's words as a copy,
   // once (the editor that left them, or another page, may have kept them
   // already). A copy the writer deletes later stays deleted.
-  const kept = await store.keep(keptCopy(held), undefined, {
-    wanted: () => slotHolds(held, storage),
+  const copy = await store.keep(keptCopy(held), undefined, {
+    wanted,
     onto: keptBase(held, held),
     instead: (record) => tookThePlaceOf(held, record),
   })
-  if (kept) clearEmergencyIf(held, storage)
+  return copy ? kept() : !wanted()
+}
+
+/**
+ * Stores the last words of a draft that its page has left (`left`), as the
+ * next page would from the emergency slot: over the version they were built
+ * on, or as a copy beside another tab's. `inSlot`: the slot holds them. It
+ * could not take them otherwise, and they are only here. Returns whether this
+ * device has them now.
+ */
+export async function storeLeft(
+  left: DraftRecord,
+  store: DeviceStore,
+  storage: Storage | null,
+  inSlot: boolean
+): Promise<boolean> {
+  if (store.kind === 'indexeddb')
+    return recoverCopy(left, store, storage, inSlot ? undefined : () => true)
+  // The slot is the store here. Another tab's version was in the way.
+  if (inSlot) return true
+  const copy = await store.keep(keptCopy(left), left.localId, {
+    onto: keptBase(left, left),
+  })
+  return copy !== null
 }
 
 const sameWords = (a: DraftRecord, b: DraftRecord) =>

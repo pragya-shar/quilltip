@@ -86,7 +86,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   /** The draft whose kept Publish the account did not take, until Publish
    * is pressed again. */
   const [notPublished, setNotPublished] = useState<typeof session>(null)
-  /** The writer's own draft being added to the account, and the one that the
+  /** The draft being added to the writer's account, and the one that the
    * account did not take, until the next press. */
   const [adding, setAdding] = useState<typeof session>(null)
   const [notAdded, setNotAdded] = useState<typeof session>(null)
@@ -360,8 +360,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     [auth.userId, router, session, shareLineLost, shareLine, checkShareLine]
   )
 
-  /** Add to your account, on the writer's own draft. */
-  const addOwn = useCallback(async () => {
+  /** Add to your account, on a draft that no account has. */
+  const addDraft = useCallback(async () => {
     if (!session || !auth.userId) return
     setNotPublished(null)
     setNotAdded(null)
@@ -570,7 +570,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   return (
     <EditorFrame
       onClose={storeAndLeave}
-      status={<EditorStatus status={status} signedIn={!!auth.userId} />}
+      status={<EditorStatus status={status} />}
       actions={actions}
     >
       {rowWatch}
@@ -582,7 +582,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
           own={session.writersOwn}
           adding={adding === session}
           notAdded={notAdded === session}
-          onAdd={() => void addOwn()}
+          onAdd={() => void addDraft()}
           rowTrouble={session.rowTrouble}
           rowStopped={rowGaveUp}
           onReadAgain={readAgain}

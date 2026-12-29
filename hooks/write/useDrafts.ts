@@ -20,6 +20,7 @@ import { draftIdOf, type DraftRecord } from '@/lib/drafts/record'
 import { deskDrafts, type DeskDraft } from '@/lib/drafts/desk'
 import { markDraftsHere } from '@/lib/drafts/draftsHere'
 import type { DeskTips } from '@/lib/drafts/deskTips'
+import type { NotAdded } from '@/lib/drafts/notAdded'
 import { DESK_PAGE, deskDraftsQuery, deskPublishedQuery } from './deskQueries'
 
 /** How long a deleted draft can be brought back before it goes. */
@@ -88,10 +89,10 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
   // This device's drafts have not come after OPEN_SLOW_MS.
   const [deviceSlow, setDeviceSlow] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
-  // The writer's own draft being added (its id here), and the title of one
-  // that the account did not take.
+  // The writer's own draft being added (its id here), and the drafts that
+  // the last press did not add.
   const [adding, setAdding] = useState<string | null>(null)
-  const [failedAdd, setFailedAdd] = useState<string | null>(null)
+  const [notAdded, setNotAdded] = useState<readonly NotAdded[]>([])
   const [deleteVersion, setDeleteVersion] = useState(0)
 
   const reload = useCallback(async () => {
@@ -269,30 +270,31 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
     [drafts, signedIn]
   )
 
-  const addToAccount = useCallback(async () => {
-    if (!auth.userId) return
-    if (!device) return
-    const { writeStore, DraftSession, safeLocalStorage, makeAccountPort } =
-      device
-    const store = await writeStore()
-    const port = makeAccountPort(convex, auth.userId)
-    for (const draft of ownerless) {
-      if (!draft.localId) continue
-      const session = await DraftSession.open(
+  /** Adds the drafts the writer chose, as the desk showed them: one that has
+   * changed since, or is gone, stays as it is, and the desk says so. */
+  const addToAccount = useCallback(
+    async (chosen: readonly DeskDraft[]) => {
+      const { userId } = auth
+      if (!userId || !device) return
+      const { addChosen, writeStore, safeLocalStorage, makeAccountPort } =
+        device
+      setNotAdded([])
+      const ids = new Set(chosen.map((d) => d.localId))
+      const missed = await addChosen(
         {
-          store,
-          userId: auth.userId,
-          account: port,
+          store: await writeStore(),
+          userId,
+          account: makeAccountPort(convex, userId),
           storage: safeLocalStorage(),
         },
-        { kind: 'local', localId: draft.localId }
+        (records ?? []).filter((r) => ids.has(r.localId))
       )
-      await session.addToAccount()
-      await session.settled()
-      await session.close()
-    }
-    await reload()
-  }, [auth.userId, convex, ownerless, reload, device])
+      await reload()
+      setNotAdded(missed)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [auth.userId, convex, records, reload, device]
+  )
 
   /** Adds one draft that this writer wrote signed in, on their tap. */
   const addOwn = useCallback(
@@ -301,7 +303,7 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
       if (!userId || !device || !draft.localId || adding !== null) return
       const { writeStore, DraftSession, safeLocalStorage, makeAccountPort } =
         device
-      setFailedAdd(null)
+      setNotAdded([])
       setAdding(draft.localId)
       let added = false
       try {
@@ -321,7 +323,10 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
         await reload()
         setAdding(null)
         if (added) showToast({ title: 'Added to your account', tone: 'done' })
-        else setFailedAdd(draft.title.trim() || 'Untitled')
+        else
+          setNotAdded([
+            { title: draft.title.trim() || 'Untitled', why: 'kept' },
+          ])
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -364,7 +369,7 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
     /** This draft is being added now. A draft with no copy on this device
      * has no id here: it is in the account already. */
     isAdding: (draft: DeskDraft) => adding !== null && draft.localId === adding,
-    failedAdd,
+    notAdded,
     addOwn,
     remove,
     undo,

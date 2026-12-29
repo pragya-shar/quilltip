@@ -37,13 +37,7 @@ import {
   type DraftRecord,
 } from '../../lib/drafts/record'
 import { DraftSession, sendWaitingDrafts } from '../../lib/drafts/session'
-import {
-  FakeAccount,
-  MemoryStorage,
-  doc,
-  freshStore,
-  putStored,
-} from './helpers'
+import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
 
 const settle = async () => {
   for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r))
@@ -1213,24 +1207,5 @@ describe('its address', () => {
     const page = await open(at, 'uA')
     expect(page.serverId).toBe('a00009')
     expect(page.loading).toBe(true)
-  })
-})
-
-describe('this version makes none', () => {
-  it('a guest’s draft that a signed-in writer changes stays as it is today', async () => {
-    const storage = new MemoryStorage()
-    const made = await freshStore(storage)
-    const at = { ...made, storage, localId: newLocalId() }
-    await putStored(at.idb, {
-      ...privateDraft(at.localId, 'a guest’s'),
-      ownerId: null,
-    })
-    const page = await open(at, 'uA')
-    typed(page, 'later')
-    await tick(60_000)
-    const records = await deviceRecords(at.store, storage)
-    expect(records.map((r) => r.localId)).toEqual([at.localId])
-    expect(records[0]!.ownerId).toBeNull()
-    expect(page.status).toEqual({ kind: 'device' })
   })
 })

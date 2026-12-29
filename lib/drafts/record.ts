@@ -422,6 +422,33 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value ?? null)
 }
 
+/** Whether two values of a record are equal: the order of an object's keys
+ * and a field that is not set do not count. It ends at the first
+ * difference, so it is cheap where one letter was typed. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a))
+    return (
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, i) => sameValue(item, b[i]))
+    )
+  if (!isObject(a) || !isObject(b)) return false
+  return Object.keys({ ...a, ...b }).every((key) => sameValue(a[key], b[key]))
+}
+
+/** Whether two records hold the same draft to the letter: title, document,
+ * the sentence chosen, and all that is kept with them on this device. */
+export function sameDraft(a: DraftRecord, b: DraftRecord): boolean {
+  return (
+    a.title === b.title &&
+    sameValue(a.shareLine, b.shareLine) &&
+    sameValue(a.original, b.original) &&
+    sameValue(a.kept, b.kept) &&
+    sameValue(a.doc, b.doc)
+  )
+}
+
 /** The title the account stores for what the writer typed. */
 export function accountTitle(title: string): string {
   return title.trim() ? title : 'Untitled'

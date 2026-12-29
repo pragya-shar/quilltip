@@ -46,6 +46,7 @@ import {
   hasWords,
   keptBase,
   readEmergency,
+  storeLeft,
   tookThePlaceOf,
   type DeviceStore,
   type SlotWrite,
@@ -79,6 +80,7 @@ import {
   needsAdding,
   newLocalId,
   privateIdOf,
+  sameDraft,
   slotIsLater,
   takesFromOwner,
   twoDrafts,
@@ -363,9 +365,15 @@ export class DraftSession {
    * version of it. */
   private slotTaken = false
 
+  /** The draft without an owner that this private one was started on, as it
+   * was then: a writer who takes back every change is on it again. */
+  private startedOn: DraftRecord | null = null
   /** Whether the private draft that the press adds was deleted before it:
    * the store says when it is asked to write the draft. */
   private deleted: 'perhaps' | 'yes' | null = null
+  /** The draft without an owner that this page left, while its last words
+   * are nowhere on this device but in this page. */
+  private onlyHere: DraftRecord | null = null
 
   /** Names the text that the editor holds: a new name means another draft's
    * text (a copy, `fork`). A draft that only takes another id keeps it, and
@@ -735,7 +743,7 @@ export class DraftSession {
           : { kind: 'not-saved', oneSlot: true }
     if (latest === 0 && !this.record.serverId) return { kind: 'new' }
     if (!this.syncs) {
-      if (!this.writersOwn) return { kind: 'device' }
+      if (this.record.ownerId === null) return { kind: 'device' }
       // The account did not take it for its size: another press meets the
       // same, so say that until the text changes.
       return this.limitOver
@@ -763,8 +771,10 @@ export class DraftSession {
   }
 
   /** True while leaving could lose words: a device write is waiting or has
-   * failed and the account does not hold the latest words. */
+   * failed and the account does not hold the latest words, or the last words
+   * of the draft this page left are not on this device yet. */
   get needsLeaveGuard(): boolean {
+    if (this.onlyHere) return true
     if (this.held || this.locked || this.gone) return false
     const latest = this.record.rev
     if ((this.record.syncedRev ?? -1) >= latest) return false
@@ -799,7 +809,7 @@ export class DraftSession {
     if (this.closed || this.held || this.locked || this.gone || this.loading)
       return
     if (this.record.awaitsOwner !== undefined) return
-    this.ownWords()
+    this.intoOwnDraft()
     if (next.title !== undefined) this.record.title = next.title
     if (next.doc !== undefined) {
       this.record.doc = next.doc
@@ -812,16 +822,145 @@ export class DraftSession {
     this.limitOver = null
     this.failures = 0
     this.stopped = false
-    this.scheduleDevice()
+    this.storeSoon()
     this.scheduleAccount(this.accountDelayMs)
     this.onChange()
   }
 
+  /** The words here are stored in a moment, unless the writer took back all
+   * that they changed: then the page goes back to the draft it was. */
+  private storeSoon() {
+    if (
+      this.startedOn &&
+      isPrivateId(this.record.localId) &&
+      sameDraft(this.record, this.startedOn)
+    )
+      this.takeBack(this.startedOn)
+    else this.scheduleDevice()
+  }
+
+  /** The draft has no owner, and a writer is signed in: they may read it, and
+   * what they change goes into a draft of their own (`intoOwnDraft`). */
+  private get onlyRead(): boolean {
+    return (
+      this.userId !== null &&
+      this.record.ownerId === null &&
+      this.record.serverId === null &&
+      this.record.awaitsOwner === undefined
+    )
+  }
+
+  /**
+   * A signed-in writer's first change on a draft that has no owner: the words
+   * are theirs from here on, in a private draft of their own. Whose they are
+   * is the account this page was last sure of, never one that signs in later.
+   * The draft they started on stays on this device as it was before the
+   * change, and this page does not write it again. No account is told. The
+   * editor goes on in the same text (`surface`).
+   */
+  private intoOwnDraft() {
+    if (!this.onlyRead) return
+    const left = this.snapshot()
+    this.leaveAsItWas(left)
+    const localId = privateIdOf(newLocalId())
+    this.holdOpen(localId)
+    this.record = {
+      localId,
+      serverId: null,
+      ownerId: this.userId,
+      title: left.title,
+      doc: left.doc,
+      rev: left.rev,
+      baseUpdatedAt: null,
+      baseFingerprint: null,
+      shareLine: left.shareLine,
+      savedAt: left.savedAt,
+      syncedRev: null,
+    }
+    if (left.original) this.record.original = left.original
+    if (left.kept) this.record.kept = left.kept
+    this.startedOn = left.rev > 0 ? left : null
+    this.sent.clear()
+    this.storedRev = null
+    this.safeRev = 0
+    this.safeSnapshot = { rev: 0, title: left.title, doc: left.doc }
+    this.ownRev = 0
+    this.foreignRev = -1
+    this.deviceFailedAt = null
+    this.slotTaken = false
+    this.slotted = []
+  }
+
+  /** The draft without an owner that this page leaves: its last words are
+   * put on this device if they are not there yet, as its own. */
+  private leaveAsItWas(left: DraftRecord) {
+    const stored = this.storedRev === left.rev && this.safeRev >= left.rev
+    if (left.rev === 0 || stored) {
+      this.release(left.localId)
+      return
+    }
+    this.onlyHere = left
+    const inSlot = this.safeRev >= left.rev || this.keepLeft()
+    if (inSlot) this.onlyHere = null
+    void this.inTurn(async () => {
+      const answered = this.watchStore()
+      try {
+        const kept = await storeLeft(left, this.store, this.storage, inSlot)
+        if (kept && this.onlyHere === left) this.onlyHere = null
+      } finally {
+        answered()
+        this.unanswered = false
+        this.release(left.localId)
+        this.onChange()
+      }
+    })
+  }
+
+  /** Puts the words of the draft that this page left in the emergency slot,
+   * if this device has them nowhere. Returns whether it has them now. */
+  private keepLeft(): boolean {
+    if (!this.onlyHere) return true
+    if (emergencyWrite(this.onlyHere, this.storage) !== 'written') return false
+    this.onlyHere = null
+    return true
+  }
+
+  /**
+   * The writer took back every change: the page is on the draft without an
+   * owner again, and their private one goes. Only once the store is seen to
+   * hold that draft with these very words: else the private one is the only
+   * copy of them (another tab changed or deleted the other), and it is
+   * stored. The editor shows the same text, so nothing is put into it.
+   */
+  private takeBack(start: DraftRecord) {
+    const own = this.record
+    void this.inTurn(async () => {
+      const stored = await this.store.get(start.localId).catch(() => null)
+      if (this.record !== own) return
+      if (!sameDraft(own, start)) return this.writeDevice()
+      if (!stored || stored.ownerId !== null || !sameDraft(stored, start))
+        return this.writeDevice()
+      this.holdOpen(stored.localId)
+      this.standOn(stored)
+      this.learn()
+      this.startedOn = null
+      this.onChange()
+      // Another tab's words in it stay, as a private draft.
+      const mine = (held: DraftRecord) =>
+        !takesFromOwner(held, own) && holdsVersion(own, held)
+      clearEmergency(own.localId, this.storage, mine)
+      await this.store.remove(own.localId, mine)
+      this.release(own.localId)
+    })
+  }
+
   /** Where the caret is (kept on this device, never sent, no new
    * revision): written with the next device write, or on its own within a
-   * second, and when the page hides or the draft closes. */
+   * second, and when the page hides or the draft closes. Not on a draft that
+   * the signed-in writer only reads: opening it changes nothing. */
   setCaret(caret: DraftCaret) {
     if (this.closed || this.loading || this.gone || this.forgotten) return
+    if (this.onlyRead) return
     const now = this.record.caret
     if (
       now &&
@@ -843,7 +982,7 @@ export class DraftSession {
    * other field as stored. (Opening checks the place against the words.) */
   private async writeCaret(): Promise<void> {
     const caret = this.record.caret
-    if (!caret || this.forgotten) return
+    if (!caret || this.forgotten || this.onlyRead) return
     if (this.record.awaitsOwner !== undefined) return
     const shown = this.record.rev
     await this.store.update(this.record.localId, (stored) =>
@@ -853,23 +992,26 @@ export class DraftSession {
     )
   }
 
-  /** The sentence chosen in Read it (kept on this device). */
+  /** The sentence chosen in Read it (kept on this device). `LOST_SHARE_LINE`
+   * is no choice of the writer's: the page found the sentence gone, and says
+   * so in the draft only where this writer may change it. */
   setShareLine(shareLine: DraftRecord['shareLine']) {
     if (this.closed || this.locked || this.gone) return
-    this.ownWords()
+    if (this.onlyRead && shareLine?.text === '') return
+    this.intoOwnDraft()
     this.record.shareLine = shareLine
     this.record.rev += 1
     this.ownRev = this.record.rev
     this.typedHere = true
-    this.scheduleDevice()
+    this.storeSoon()
     // The text did not change: the account is asked for nothing new, and
     // the status comes back to Saved at once.
     this.scheduleAccount(0)
     this.onChange()
   }
 
-  /** The writer who pressed changes a draft without an owner: from now on
-   * it is theirs, and waits for a press like before (`askedToAdd`). */
+  /** The writer pressed on a draft without an owner: from now on it is
+   * theirs, and waits for its account's answer (`askedToAdd`). */
   private ownWords() {
     if (this.record.ownerId !== null || this.pressedBy === null) return
     if (this.pressedBy !== this.userId) return
@@ -895,6 +1037,8 @@ export class DraftSession {
         await this.addToAccount({ forAccount: this.userId })
         return
       }
+      // Gone from this device since the desk listed it.
+      if (this.record.rev === 0) return
       this.record.ownerId = this.userId
       delete this.record.askedToAdd
       this.record.rev += 1
@@ -1025,6 +1169,7 @@ export class DraftSession {
     if (!this.held) return
     this.held = false
     this.notice = null
+    this.intoOwnDraft()
     if (!this.record.original) this.record.original = this.record.doc
     this.record.doc = this.editorDoc
     this.record.rev += 1
@@ -1095,9 +1240,29 @@ export class DraftSession {
       this.timers.clearTimeout(this.deviceTimer)
       this.deviceTimer = null
     }
-    const run = this.deviceChain.then(() => this.writeDevice())
+    return this.inTurn(() => this.writeDevice())
+  }
+
+  /** Runs `job` once the store has answered what this page asked before. */
+  private inTurn(job: () => Promise<void>): Promise<void> {
+    const run = this.deviceChain.then(job)
     this.deviceChain = run.catch(() => {})
     return run
+  }
+
+  /** While the store owes an answer: past DEVICE_SLOW_MS the words go to the
+   * emergency slot. Returns what to call once it has answered. */
+  private watchStore(): () => void {
+    if (this.store.kind !== 'indexeddb') return () => {}
+    const slow = this.timers.setTimeout(() => {
+      this.unanswered = true
+      this.stalled = true
+      // The newest words, not only this write's: the writer may have
+      // typed on since and stopped, and nothing else would put those
+      // in the slot before the page hides.
+      this.deviceSlow(this.snapshot())
+    }, DEVICE_SLOW_MS)
+    return () => this.timers.clearTimeout(slow)
   }
 
   private async writeDevice(tries = 0): Promise<void> {
@@ -1121,17 +1286,7 @@ export class DraftSession {
     this.record.lineage = extendLineage(this.record.lineage, [
       revEntry(snapshot),
     ])
-    const slow =
-      this.store.kind === 'indexeddb'
-        ? this.timers.setTimeout(() => {
-            this.unanswered = true
-            this.stalled = true
-            // The newest words, not only this write's: the writer may have
-            // typed on since and stopped, and nothing else would put those
-            // in the slot before the page hides.
-            this.deviceSlow(this.snapshot())
-          }, DEVICE_SLOW_MS)
-        : null
+    const answered = this.watchStore()
     this.writing = revEntry(snapshot)
     let result = await this.store.write(snapshot, this.storedRev)
     // The store holds this very revision with these very words: this
@@ -1151,7 +1306,7 @@ export class DraftSession {
       result.stored.ownerId !== snapshot.ownerId
     )
       result = await this.store.write(snapshot, result.stored.rev)
-    if (slow !== null) this.timers.clearTimeout(slow)
+    answered()
     // The draft took another id while the store was asked: this answer is
     // about the record it had. Its next write says what is stored of it.
     if (this.record.localId !== snapshot.localId) {
@@ -1287,6 +1442,17 @@ export class DraftSession {
   /** Shows the copy another tab stored, which holds everything of this
    * editor's. Its words that the account lacks are that tab's to send. */
   private takeStored(stored: DraftRecord) {
+    this.standOn(stored)
+    this.foreignRev = stored.rev
+    this.learn()
+    this.checkOpening(stored.doc)
+    this.onReplace(this.editorDoc, this.record.title)
+    this.onChange()
+  }
+
+  /** The draft in memory is `stored`, as the device has it: nothing of this
+   * editor's own is in it. */
+  private standOn(stored: DraftRecord) {
     this.record = { ...stored }
     this.based()
     this.storedRev = stored.rev
@@ -1299,11 +1465,6 @@ export class DraftSession {
     this.deviceFailedAt = null
     this.slotTaken = false
     this.ownRev = 0
-    this.foreignRev = stored.rev
-    this.learn()
-    this.checkOpening(stored.doc)
-    this.onReplace(this.editorDoc, this.record.title)
-    this.onChange()
   }
 
   /** Before acting on a change made elsewhere: another tab may have
@@ -1366,7 +1527,8 @@ export class DraftSession {
    * them in.
    */
   pageHidden(): boolean {
-    if (!this.hasOwnWords) return true
+    const left = this.keepLeft()
+    if (!this.hasOwnWords) return left
     const latest = this.record.rev
     const safe = this.keepNow()
     // The account save too: it notes what it sends in the store first.
@@ -1376,7 +1538,7 @@ export class DraftSession {
         void this.flushDevice().then(() => this.writeCaret())
         if (this.syncs) void this.push()
       }, 0)
-    return safe || (this.record.syncedRev ?? -1) >= latest
+    return left && (safe || (this.record.syncedRev ?? -1) >= latest)
   }
 
   // -------------------------------------------------------------------------
@@ -2480,6 +2642,12 @@ export class DraftSession {
       })
       .catch(() => null)
     const stored = held !== null
+    // The writer's first change left this draft while its words were kept:
+    // the page is on their own draft, and the copy is a draft beside it.
+    if (this.record !== old) {
+      this.release(copy.localId)
+      return
+    }
     if (held && held.localId !== copy.localId) {
       this.holdOpen(held.localId)
       this.release(copy.localId)
@@ -2631,6 +2799,7 @@ export class DraftSession {
   close(): Promise<void> {
     this.closing ??= (async () => {
       try {
+        this.keepLeft()
         if (this.hasOwnWords) this.keepNow()
         await this.flushDevice()
         if (this.caretTimer !== null) {

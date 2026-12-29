@@ -116,17 +116,19 @@ function saveTimeoutMs(): number {
 }
 
 /**
- * The draft to open, for a page drawn as `new`: the one the address bar
- * names, if it names one. After a rename in place (shell/address.ts), Back
- * or Forward to that history entry draws the page from the router's saved
- * tree, which still says `new`; the bar has the draft's own address, and
- * opening `new` there would start an empty draft in its place.
+ * The draft to open, for a page drawn as `new` or as a draft of this device:
+ * the one the address bar names, if it names one. After a rename in place
+ * (shell/address.ts), Back or Forward to that history entry draws the page
+ * from the router's saved tree, which still has the first address. The bar
+ * has the draft's own: opening `new` would start an empty draft in its
+ * place, and a draft without an owner that a signed-in writer changed would
+ * show without their words, which are in a draft of their own.
  */
 export function addressInBar(
   address: DraftAddress,
   pathname: string
 ): DraftAddress {
-  if (address.kind !== 'new') return address
+  if (address.kind === 'account') return address
   const match = /^\/write\/([^/]+)$/.exec(pathname)
   const id = match ? decodeURIComponent(match[1]!) : null
   // Checked in the page's order: `new` would also read as an article id.

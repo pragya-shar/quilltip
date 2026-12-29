@@ -59,7 +59,7 @@ export function EditorNotices({
   adding?: boolean
   /** The account did not take the draft at that press. */
   notAdded?: boolean
-  /** Adds the writer's own draft to their account. */
+  /** Adds the draft to the account of the writer signed in now. */
   onAdd?: () => void
   /** The account's copy could not be read just now. */
   rowTrouble: boolean
@@ -76,18 +76,21 @@ export function EditorNotices({
   onClose: () => void
   /** Signs in and comes back to this draft. */
   onSignIn: () => void
-  /** Whether a writer is signed in now. */
+  /** Whether a writer is signed in now: a draft that no account has can be
+   * added from here, one without an owner before the first word too. */
   signedIn?: boolean
   onStopUpload: () => void
   onDismissUpload: () => void
 }) {
-  const line = statusSentence(status, { signedIn })
-  const add = own && (adding || status.kind === 'device')
+  const line = statusSentence(status)
+  const add = signedIn && (adding || status.kind === 'device')
   return (
     <div className="qt-write__notices">
       {add ? (
         <div className="qt-write__own">
-          <p className="qt-write__status-line">{OWN_DRAFT}</p>
+          <p className="qt-write__status-line">
+            {status.kind === 'device' ? line : OWN_DRAFT}
+          </p>
           <Button variant="secondary" loading={adding} onClick={onAdd}>
             {ADD_TO_ACCOUNT}
           </Button>
@@ -108,8 +111,8 @@ export function EditorNotices({
           live
           title="This browser is signed in to another account now"
         >
-          {own
-            ? 'This draft was not added. It stays on this device, kept for the account that wrote it. Sign in with that account to see it again.'
+          {own || notAdded
+            ? 'This draft was not added. It stays on this device, kept for the account you were signed in with. Sign in with that account to see it again.'
             : 'Nothing was published. This draft stays on this device, kept for the account you pressed Publish with. Sign in with that account to see it again.'}
         </Notice>
       ) : null}
