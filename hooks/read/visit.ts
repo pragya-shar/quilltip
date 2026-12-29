@@ -31,6 +31,8 @@ export type VisitPlace = {
 
 export type Visit = {
   id: string
+  /** The browser restored a page that predates a clear or sign-out. */
+  back?: true
   /** When the page landed on the line its address names. */
   landed?: number
   /** The scroll the page last put itself at, for that line. */
@@ -97,12 +99,15 @@ export function visit(): Readonly<Visit> | null {
  */
 export function noteVisit(fields: Omit<Visit, 'id'> = {}) {
   if (!history.state) return
+  const previous = visit()
   const next: Visit = {
-    id:
-      prefix() +
-      Date.now().toString(36) +
-      Math.random().toString(36).slice(2, 8),
-    ...visit(),
+    ...(previous ?? {
+      id:
+        prefix() +
+        Date.now().toString(36) +
+        Math.random().toString(36).slice(2, 8),
+      ...(onEntry() !== null ? { back: true as const } : {}),
+    }),
     ...fields,
   }
   current = next

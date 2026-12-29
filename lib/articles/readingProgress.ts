@@ -1,4 +1,5 @@
-const key = 'quilltip:reading-progress:v1'
+export const LEGACY_PROGRESS_KEY = 'quilltip:reading-progress:v1'
+const key = LEGACY_PROGRESS_KEY
 const limit = 20
 
 export type ReadingPosition = { id: string; ratio: number; offset: number }
@@ -22,6 +23,29 @@ export function readReadingProgress(): ReadingPosition[] {
       .slice(0, limit)
   } catch {
     return []
+  }
+}
+
+/** Trim scroll offsets to the same twenty articles as Shelf. A finished
+ * article can displace an older one even though it needs no offset. */
+export function retainProgress(
+  places: readonly { articleId: string }[],
+  restore?: ReadingPosition
+) {
+  try {
+    const allowed = new Set(places.map((p) => p.articleId))
+    const before = readReadingProgress()
+    const entries = before.filter((p) => allowed.has(p.id))
+    if (
+      restore &&
+      allowed.has(restore.id) &&
+      !entries.some((p) => p.id === restore.id)
+    )
+      entries.unshift(restore)
+    if (restore || entries.length !== before.length)
+      localStorage.setItem(key, JSON.stringify(entries.slice(0, limit)))
+  } catch {
+    // A blocked store cannot prevent removal of the main entry.
   }
 }
 

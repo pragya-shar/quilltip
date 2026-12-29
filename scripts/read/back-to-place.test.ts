@@ -31,7 +31,11 @@ async function open(
     held = false,
     gap = 0,
     visited,
+    onSave,
+    observe,
   }: {
+    onSave?: () => void
+    observe?: () => void
     held?: boolean
     gap?: number
     visited?: { ratio: number; offset: number }
@@ -56,14 +60,19 @@ async function open(
           : box().top <= LINE && box().top + box().height > LINE,
       held: () => held,
       visited: () => visited,
-      onRestored: done,
+      onSave,
+      onRestored: () => {
+        done()
+        observe?.()
+      },
       onScrolled: (top, still) => told.push([top, still]),
     })
     return null
   }
   root = createRoot(document.createElement('div'))
   await act(async () => root!.render(createElement(View)))
-  if (!held) await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1))
+  if (!held && !observe)
+    await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1))
   return told
 }
 
@@ -106,6 +115,83 @@ afterEach(async () => {
 })
 
 describe('back at a saved place', () => {
+  it('ignores an offset outside the 20 places on a fresh open', async () => {
+    const restored = vi.fn()
+    await open(0, 1900, { onSave: vi.fn(), observe: restored })
+    await new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(done))
+    )
+    expect(moves).toEqual([])
+    expect(restored).not.toHaveBeenCalled()
+  })
+
+  it('forgets a removed article even with an old offset and a same-tab Back position', async () => {
+    const restored = vi.fn()
+    localStorage.setItem('quilltip:reading-position:v2', '[]')
+    const onSave = vi.fn()
+    await open(0, 1900, {
+      onSave,
+      observe: restored,
+      visited: { offset: 0.45, ratio: 0.5 },
+    })
+    await new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(done))
+    )
+    expect(moves).toEqual([])
+    expect(readReadingProgress()).toEqual([])
+    expect(restored).not.toHaveBeenCalled()
+    y = 1800
+    window.dispatchEvent(new Event('scroll'))
+    window.dispatchEvent(new Event('pagehide'))
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it.each(['clear here', 'clear elsewhere', 'removed elsewhere', 'new'])(
+    'on reload a browser scroll does not recreate a place after %s',
+    async (scenario) => {
+      history.replaceState({ __NA: true }, '')
+      const onSave = vi.fn()
+      try {
+        noteVisit()
+        if (scenario === 'removed elsewhere') {
+          noteVisit({ place: { ratio: 0.5, offset: 0.45 } })
+          localStorage.setItem('quilltip:reading-position:v2', '[]')
+        } else if (scenario !== 'new') {
+          clearReadingPlaces()
+          if (scenario === 'clear here') clearVisits()
+        }
+        noteVisit()
+        await open(0, 1900, { onSave, observe: vi.fn() })
+        y = 1400
+        window.dispatchEvent(new Event('scroll'))
+        window.dispatchEvent(new Event('pagehide'))
+        expect(onSave).toHaveBeenCalledTimes(scenario === 'new' ? 1 : 0)
+        window.dispatchEvent(new Event('wheel'))
+        y = 1800
+        window.dispatchEvent(new Event('scroll'))
+        window.dispatchEvent(new Event('pagehide'))
+        expect(onSave).toHaveBeenCalledTimes(scenario === 'new' ? 2 : 1)
+      } finally {
+        history.replaceState(null, '')
+        clearVisits()
+      }
+    }
+  )
+  it('does not publish a restoration if a different tab cleared between two frames', async () => {
+    const queue: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
+      queue.push(cb)
+    )
+    const restored = vi.fn()
+    await open(0, 1900, { observe: restored })
+    queue.shift()!(1)
+    expect(moves.length).toBeGreaterThan(0)
+    clearReadingPlaces()
+    expect(queue.length).toBeGreaterThan(0)
+    for (const cb of queue) cb(2)
+    expect(restored).not.toHaveBeenCalled()
+  })
+
   it('does not move a page the browser already put back', async () => {
     await open(1590, 1590 + LINE - 10)
     expect(moves).toEqual([])
@@ -166,11 +252,14 @@ describe('the place saved', () => {
   const frame = () => new Promise((done) => requestAnimationFrame(done))
 
   it('drops a pending save when another tab cleared history before this tab heard about it', async () => {
-    await open(900, 0, { held: true })
+    const told = await open(900, 0, { held: true })
     laidOut()
     await frame()
     scrollTo(1000)
+    const calls = told.length
     clearReadingPlaces()
+    scrollTo(1050)
+    expect(told).toHaveLength(calls)
     window.dispatchEvent(new Event('pagehide'))
     expect(place()).toBeUndefined()
     window.dispatchEvent(new Event('popstate'))
@@ -181,6 +270,27 @@ describe('the place saved', () => {
     scrollTo(1200)
     window.dispatchEvent(new Event('pagehide'))
     expect(place()?.offset).toBe(0.3)
+  })
+
+  it('does not revive a place removed in a second tab during the save delay', async () => {
+    const { savePlace, removePlace } = await import('@/hooks/read/readingPlace')
+    const onSave = vi.fn()
+    savePlace({
+      articleId: ARTICLE,
+      href: '/writer/title',
+      title: 'Title',
+      percent: 0.5,
+      sentence: 'One.',
+      updatedAt: 1,
+    })
+    await open(900, 0, { held: true, onSave })
+    laidOut()
+    await frame()
+    scrollTo(1000)
+    expect(removePlace(ARTICLE)).not.toBeNull()
+    window.dispatchEvent(new Event('pagehide'))
+    expect(onSave).not.toHaveBeenCalled()
+    expect(place()).toBeUndefined()
   })
 
   it('discards a suspended save and ignores wheel input inside a sheet when Back closes it', async () => {

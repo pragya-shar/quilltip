@@ -39,6 +39,42 @@ beforeEach(() => {
 })
 
 describe('reading places on the Shelf', () => {
+  test('removes the scroll offset too, restores it only on Undo and never overwrites newer work', async () => {
+    const { saveReadingProgress, readReadingProgress } =
+      await import('../../lib/articles/readingProgress')
+    const a = place('a', { at: 43, gap: 107 })
+    const pos = { id: 'a', offset: 0.25, ratio: 0.35 }
+    localStorage.setItem(READING_PLACE_KEY, JSON.stringify([a, place('b')]))
+    saveReadingProgress(pos)
+    const removed = removePlace('a')!
+    expect(readReadingProgress()).toEqual([])
+    restorePlace(removed)
+    expect(readReadingProgress()).toEqual([pos])
+    expect(JSON.parse(localStorage.getItem(READING_PLACE_KEY)!)[0]).toEqual(a)
+    removePlace('a')
+    localStorage.setItem(
+      READING_PLACE_KEY,
+      JSON.stringify([place('a', { updatedAt: 62 })])
+    )
+    saveReadingProgress({ ...pos, offset: 0.5 })
+    restorePlace(removed)
+    expect(readReadingProgress()[0]?.offset).toBe(0.5)
+    expect(readShelfPlaces()[0]?.updatedAt).toBe(62)
+  })
+
+  test('retries the clear marker after a full store has made room', async () => {
+    const { clearReadingPlaces, readingGeneration } =
+      await import('../../hooks/read/readingPlace')
+    localStorage.setItem(READING_PLACE_KEY, JSON.stringify([place('a')]))
+    const write = localStorage.setItem
+    localStorage.setItem = (k, v) => {
+      if (localStorage.getItem(READING_PLACE_KEY)) throw Error('quota')
+      write(k, v)
+    }
+    expect(clearReadingPlaces()).toBe(true)
+    expect(readingGeneration()).toBe(1)
+  })
+
   test('shows started, unfinished places with a title, newest first as stored', () => {
     localStorage.setItem(
       READING_PLACE_KEY,

@@ -10,7 +10,8 @@ const desktop = { width: 1440, height: 900 }
 
 export default defineConfig({
   testDir: '../..',
-  testMatch: /read(-cover|-credited|-sentences|-tip-bar-fit|-words)?\.spec\.ts/,
+  testMatch:
+    /read(-cover|-credited|-sentences|-tip-bar-fit|-places-forgotten|-words)?\.spec\.ts/,
   globalSetup: '../../global-setup.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,

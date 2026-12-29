@@ -31,6 +31,13 @@
  * chosen, so resume never selects a line or arms the tip bar; an anchor
  * would turn the return off.
  */
+import {
+  LEGACY_PROGRESS_KEY,
+  readReadingProgress,
+  retainProgress,
+  type ReadingPosition,
+} from '@/lib/articles/readingProgress'
+
 // A counter shared by tabs. No titles, timestamps or article IDs. A
 // suspended tab must reject a delayed write even before its storage event.
 const RESET_KEY = 'quilltip:reading-reset:v1'
@@ -48,7 +55,7 @@ export const FINISHED_COOKIE = 'qt_finished'
 export const OPENED_COOKIE = 'qt_opened'
 export const PLACE_LIMIT = 20
 /** The legacy store of `lib/articles/readingProgress.ts`, cleared with these. */
-export const LEGACY_PROGRESS_KEY = 'quilltip:reading-progress:v1'
+export { LEGACY_PROGRESS_KEY }
 const COOKIE_ATTRIBUTES = 'Path=/; Max-Age=31536000; SameSite=Lax'
 /** Share of the body that has passed the bottom of the screen at the end. */
 export const FINISHED_AT = 0.98
@@ -157,6 +164,28 @@ export function readPlaces(): ReadingPlace[] {
   }
 }
 
+/** Back can still use its own entry when this browser denies storage. */
+export function placesReadable() {
+  try {
+    localStorage.getItem(READING_PLACE_KEY)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** An older browser can already have two different sets of 20.
+ * Reconcile at entry to Shelf and the article, never in the scroll loop. */
+export function resumePlaces() {
+  const places = readPlaces()
+  try {
+    if (localStorage.getItem(READING_PLACE_KEY) !== null) retainProgress(places)
+  } catch {
+    // Reading doesn't require local storage.
+  }
+  return places
+}
+
 /** Cuts a sentence to 80 characters at a word, with an ellipsis. */
 export function shortSentence(sentence: string): string {
   const text = sentence.replace(/\s+/g, ' ').trim()
@@ -247,8 +276,14 @@ export function finishedIds(
   )
 }
 
-function writePlaces(places: ReadingPlace[]) {
+/** Shelf removes one place without changing the two Today cookies. */
+export function storePlaces(places: ReadingPlace[], restore?: ReadingPosition) {
   localStorage.setItem(READING_PLACE_KEY, JSON.stringify(places))
+  retainProgress(places, restore)
+}
+
+function writePlaces(places: ReadingPlace[], restore?: ReadingPosition) {
+  storePlaces(places, restore)
   writeCookie(
     FINISHED_COOKIE,
     finishedIds(places, cookieIds(document.cookie, FINISHED_COOKIE))
@@ -267,7 +302,11 @@ export function savePlace(
 }
 
 /** A removed place and where it stood, for `restorePlace`. */
-export type RemovedPlace = { place: ReadingPlace; index: number }
+export type RemovedPlace = {
+  place: ReadingPlace
+  index: number
+  progress?: ReadingPosition
+}
 
 /**
  * Forgets the place of one article (see the header for what it keeps).
@@ -279,8 +318,9 @@ export function removePlace(articleId: string): RemovedPlace | null {
     const index = places.findIndex((p) => p.articleId === articleId)
     if (index < 0) return null
     const place = places[index]!
+    const progress = readReadingProgress().find((p) => p.id === articleId)
     writePlaces(places.filter((_, i) => i !== index))
-    return { place, index }
+    return { place, index, progress }
   } catch {
     return null
   }
@@ -296,7 +336,7 @@ export function restorePlace(removed: RemovedPlace) {
     if (places.some((p) => p.articleId === removed.place.articleId)) return
     const next = [...places]
     next.splice(Math.min(removed.index, next.length), 0, removed.place)
-    writePlaces(next.slice(0, PLACE_LIMIT))
+    writePlaces(next.slice(0, PLACE_LIMIT), removed.progress)
   } catch {
     // Storage may be blocked; there is nothing to restore then.
   }
@@ -320,13 +360,15 @@ export function markOpened(articleId: string) {
  */
 export function clearReadingPlaces() {
   const next = readingGeneration() + 1
-  let reset = false
-  try {
-    localStorage.setItem(RESET_KEY, String(next))
-    reset = readingGeneration() === next
-  } catch {
-    /* Still clear the individual stores and cookies. */
+  const invalidate = () => {
+    try {
+      localStorage.setItem(RESET_KEY, String(next))
+      return readingGeneration() === next
+    } catch {
+      return false
+    }
   }
+  const reset = invalidate()
   for (const key of [READING_PLACE_KEY, LEGACY_PROGRESS_KEY]) {
     try {
       localStorage.removeItem(key)
@@ -341,7 +383,8 @@ export function clearReadingPlaces() {
       /* Cookies can be blocked separately. */
     }
   }
-  return reset
+  // The first write can fail at quota. Removing the two lists frees space.
+  return reset || invalidate()
 }
 
 /** A position can still be queued in a second tab when history is cleared. */

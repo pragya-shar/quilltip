@@ -26,6 +26,24 @@ const save = (articleId: string, updatedAt: number, finished = false) =>
 const ids = () => readPlaces().map((p) => p.articleId)
 
 describe('removing a place, with Undo', () => {
+  it('evicts offsets when finishing other articles pushes the first article off Shelf', async () => {
+    const { saveReadingProgress, readReadingProgress } =
+      await import('@/lib/articles/readingProgress')
+    save('first', 1)
+    const progress = { id: 'first', ratio: 0.4, offset: 0.28 }
+    saveReadingProgress(progress)
+    const removed = removePlace('first')!
+    expect(readReadingProgress()).toEqual([])
+    restorePlace(removed)
+    expect(readReadingProgress()).toEqual([progress])
+    for (let i = 0; i < 19; i++) save('finished' + i, i + 2, true)
+    expect(readReadingProgress()).toEqual([progress])
+    save('last', 30, true)
+    expect(ids()).toHaveLength(20)
+    expect(ids()).not.toContain('first')
+    expect(readReadingProgress()).toEqual([])
+  })
+
   beforeEach(() => clearReadingPlaces())
 
   it('forgets the place but not that the article was opened or finished', () => {
