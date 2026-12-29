@@ -4,6 +4,7 @@ import { query, type QueryCtx } from './_generated/server'
 import { LIBRARY_TEXTS, pathOf } from '../lib/library/texts'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
 import { creditOf, libraryIsOpen, textsToOpen } from './lib/articleCredit'
+import { sentenceSearch } from './lib/searchSentence'
 import { isArticleListingReady } from './lib/articleListingReady'
 import { getReadingRoomIndexState, token } from './lib/readingRoomIndex'
 import { loadTestAccountIds, withoutWriters } from './lib/testAccounts'
@@ -28,7 +29,7 @@ const articleValidator = v.object({
   articleId: v.id('articles'),
   title: v.string(),
   href: v.string(),
-  /** The article's first sentence. */
+  /** The matching sentence when the link names one, else the opening. */
   first: v.string(),
   writer: v.object({ name: v.string(), username: v.string() }),
   readMinutes: v.number(),
@@ -105,21 +106,23 @@ async function articlesFor(
     return []
   }
   const results = []
+  const match = sentenceSearch(q)
   for (const article of rows) {
     if (!article.published || !article.slug.trim()) continue
     if (!isArticleListingReady(article)) continue
     const writer = await ctx.db.get(article.authorId)
     const username = writer?.username.trim()
     if (!writer || !username) continue
-    const opening = openingOf(article.content)
+    const found = match(article)
+    const opening = found ? null : openingOf(article.content)
     const first = opening?.paragraphs[0]
       ? firstSentence(opening.paragraphs[0])
       : (article.excerpt?.trim() ?? '')
     results.push({
       articleId: article._id,
       title: article.title.trim(),
-      href: `/${encodeURIComponent(username)}/${encodeURIComponent(article.slug)}`,
-      first,
+      href: `/${encodeURIComponent(username)}/${encodeURIComponent(article.slug)}${found?.fragment ?? ''}`,
+      first: found?.first ?? first,
       writer: { name: writer.name?.trim() || username, username },
       readMinutes:
         article.readTime ?? estimateArticleReadingMinutes(article.content),

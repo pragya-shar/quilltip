@@ -5,6 +5,8 @@ import { convexTest } from 'convex-test'
 import { expect, test, vi } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { MutationCtx } from '../../convex/_generated/server'
+import { textVersion, wordsAnchor } from '../../lib/passages/textVersion'
+import { sentenceSearch } from '../../convex/lib/searchSentence'
 import schema from '../../convex/schema'
 import { api, internal } from '../../convex/_generated/api'
 import { syncReadingRoomWriter } from '../../convex/lib/readingRoomIndex'
@@ -425,4 +427,77 @@ test('a two-word name is found when its first word is common', async () => {
       (w) => w.username
     )
   ).toEqual(['al'])
+})
+
+test('an exact phrase finds the later sentence without leaking the search into its link', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    const authorId = await ctx.db.insert('users', {
+      email: 'noor@example.test',
+      username: 'noor',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const id = await article(ctx, authorId, 'hello', 'morning')
+    await ctx.db.patch(id, {
+      title: 'Hello',
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'What is this? Is it good or bad?' },
+            ],
+          },
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'I think ' },
+              { type: 'text', text: 'it’s good.', marks: [{ type: 'bold' }] },
+            ],
+          },
+        ],
+      },
+      searchContent:
+        'Hello What is this? Is it good or bad? I think it’s good.',
+    })
+  })
+  const found = await t.query(api.search.find, { q: 'I think it’s good' })
+  expect(found.articles).toHaveLength(1)
+  expect(found.articles[0]!.first).toBe('I think it’s good.')
+  const before = 'What is this? Is it good or bad?'
+  const text = before + 'I think it’s good.'
+  expect(found.articles[0]!.href).toBe(
+    '/noor/hello#' +
+      wordsAnchor({
+        version: textVersion(text),
+        startOffset: before.length,
+        endOffset: text.length,
+      })
+  )
+  for (const q of ['good', 'hello']) {
+    const list = await t.query(api.search.find, { q })
+    expect(list.articles[0]!.href).toBe('/noor/hello')
+  }
+})
+
+test('search uses visible words, tolerates hard breaks and skips ambiguous and oversized articles', () => {
+  const text = (text: string) => ({ type: 'text', text })
+  const p = (...content: unknown[]) => ({ type: 'paragraph', content })
+  const doc = (...content: unknown[]) => ({
+    title: 'Winter',
+    content: { type: 'doc', content },
+  })
+  const match = sentenceSearch("Café's open")
+  const line = p(
+    text('A reason. Café’s'),
+    { type: 'hardBreak' },
+    text('open late.')
+  )
+  expect(match(doc(line, line))).toBeNull()
+  expect(match(doc(p(text('x'.repeat(20_000)), line)))).toBeNull()
+  expect(match(doc(p(text('Café’s open ' + 'x'.repeat(250)))))).toBeNull()
+  expect(match(doc(line))?.first).toBe('Café’s open late.')
+  expect(match(doc(p(text("Cafe\u0301's open."))))?.fragment).toMatch(/^#w-/)
 })

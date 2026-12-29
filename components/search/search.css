@@ -141,6 +141,14 @@
   .qt-search__first[dir='rtl'] {
     max-height: 2lh;
   }
+  /* Clipping a matching sentence can hide the very words searched for. */
+  .qt-search__first[data-match] {
+    display: block;
+    overflow-wrap: anywhere;
+    max-height: none;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+  }
   /* A row's link covers it: a tap anywhere opens the article (its Read
    * more) or the writer's page (their name). */
   .qt-search__link {
