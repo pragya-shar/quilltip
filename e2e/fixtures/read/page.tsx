@@ -300,7 +300,8 @@ const articleView = (
 )
 
 // `?page=writer`: the writer's page, as a reader sees it, its dock tipping
-// this article (the newest one), and two older articles under it.
+// this article (the newest one), and two older articles under it. `&newer=1`:
+// one more came out since, and the dock is for that one.
 function writerView() {
   const read = toReadArticle(articleFixture, Date.UTC(2026, 10, 28))
   const newest: WriterArticle = {
@@ -331,6 +332,17 @@ function writerView() {
       publishedIso: '2026-10-02',
     })
   )
+  const newer: WriterArticle = {
+    ...newest,
+    id: `${read.id.slice(0, -1)}9` as WriterArticle['id'],
+    slug: 'the-key-nobody-asked-for',
+    title: 'The key nobody asked for',
+    href: `${read.writer.href}/the-key-nobody-asked-for`,
+    first: 'It hung by the door for years.',
+    published: 'Nov 27',
+    publishedIso: '2026-11-27',
+  }
+  const articles = [...(query.has('newer') ? [newer] : []), newest, ...older]
   return (
     <WriterView
       writer={{
@@ -346,11 +358,11 @@ function writerView() {
         // `?sample=yes`: an account Quilltip made to test the site.
         ...(query.get('sample') === 'yes' && { sample: true as const }),
       }}
-      articles={[newest, ...older]}
+      articles={articles}
       more={false}
-      shown={3}
+      shown={articles.length}
       lines={[]}
-      tipArticle={newest}
+      tipArticle={articles[0]!}
       nothingToTip={false}
       tipTerms={tipTerms}
     />

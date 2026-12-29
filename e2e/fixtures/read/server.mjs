@@ -101,6 +101,10 @@ const result = await Bun.build({
             ? undefined
             : { path: path.join(here, 'liveTipLoader.ts') }
         )
+        // The writer page's dock code, held back by `?dock=stalled`.
+        build.onResolve({ filter: /^\.\/dockCode$/ }, () => ({
+          path: path.join(here, 'dockCode.ts'),
+        }))
         // The arrival after a first publish: a stand-in for Write's.
         build.onResolve({ filter: /\/liveArrivalLoader$/ }, (args) =>
           args.importer.includes('/e2e/fixtures/')

@@ -3979,3 +3979,180 @@ for (const [font, wide] of FONTS)
       expect(await fits(part)).toEqual(WHOLE_ON_SCREEN)
     }
   })
+
+// A reader with an account presses the tip on a writer's page while signed
+// out, and signs in for it. The page then tips what was pressed, at that
+// amount or less, or says that it cannot: never a newer article in its place.
+
+/** What the server says to anyone about the pressed article now. */
+type Now = { public: boolean; minTipCents: number }
+const WRITER_NAME = ARTICLE.author.name
+const STILL: Now = { public: true, minTipCents: 10 }
+
+/** The writer's page after that sign-in. `answers`: what the server says at
+ * each time it is asked, the last one from then on; null: no answer. */
+async function backOnWriterPage(
+  page: Page,
+  info: TestInfo,
+  { answers, query = '' }: { answers: (Now | null)[]; query?: string }
+) {
+  const run = runOf(info)
+  await page.goto(
+    `${ARTICLE_PATH}?run=${run}&pay=signed-out&offer=high&cold=1&gift=save&signin=sheet&page=writer`
+  )
+  await expect(
+    page.getByRole('heading', { level: 1, name: WRITER_NAME })
+  ).toBeVisible()
+  await networkQuiet(page)
+  await expect(tip(page)).toHaveAccessibleName('Tip Tomás $1')
+  await tip(page).tap()
+  await start(page).getByRole('button', { name: 'I have an account' }).tap()
+  await expect(
+    page.getByRole('dialog', { name: 'Sign in to Quilltip' })
+  ).toBeVisible()
+  // Marked as the sign-in that follows it marks it.
+  const kept = await page.evaluate(() => {
+    const key = 'quilltip:sign-in-intent'
+    const record = JSON.parse(sessionStorage.getItem(key) ?? 'null')
+    sessionStorage.setItem(
+      key,
+      JSON.stringify({ ...record, signedIn: true, account: 'u1' })
+    )
+    return record?.intent
+  })
+  expect(kept).toMatchObject({
+    kind: 'tip',
+    path: ARTICLE_PATH,
+    articleId: ARTICLE._id,
+    amount: { cents: 100 },
+  })
+  let asked = 0
+  await page.route('**/fixture/api/query', (route) => {
+    const { path, args } = route.request().postDataJSON() as {
+      path: string
+      args: [{ articleId?: string; id?: string }]
+    }
+    const now = answers[Math.min(Math.floor(asked / 3), answers.length - 1)]
+    asked += 1
+    if (!now) return route.fulfill({ status: 503, body: '' })
+    const about = args[0].id ?? args[0].articleId
+    if (about) expect(about).toBe(ARTICLE._id)
+    const { _id: _, ...row } = ARTICLE
+    const value = {
+      'articles:getArticleById': now.public ? row : null,
+      'balance:tipContext': { tippable: now.public, reason: null },
+      'balance:publicTipTerms': {
+        perTipCents: 1000,
+        minTipCents: now.minTipCents,
+        quickTipMaxCents: 500,
+        defaultTipCents: 500,
+        priceUsd: 0.1,
+        priceAt: Date.now(),
+        priceMaxAgeMs: 30 * 60_000,
+      },
+    }[path]
+    if (value === undefined) throw new Error(`[test] ${path} is not answered`)
+    return route.fulfill({ json: { status: 'success', value } })
+  })
+  // Everyone is offered $5 first now.
+  await page.goto(`${ARTICLE_PATH}?run=${run}&page=writer&cents=500${query}`)
+  await expect(
+    page.getByRole('heading', { level: 1, name: WRITER_NAME })
+  ).toBeVisible()
+}
+
+const money = (page: Page) => bar(page).locator('button.qt-tip__button')
+
+/** The dock tips the pressed article at the pressed $1: its button and its
+ * words say so, and one press sends that, once. */
+async function tipsWhatWasPressed(page: Page, info: TestInfo) {
+  await expect(money(page)).toHaveText('Tip Tomás $1')
+  const about = bar(page).getByRole('link', { name: TITLE })
+  await expect(about).toHaveAttribute('href', ARTICLE_PATH)
+  await page.screenshot({ path: info.outputPath('pressed.png') })
+  // Nothing went out by itself. A button that came by itself takes no press
+  // in its first second.
+  await page.waitForTimeout(1_100)
+  expect(await sent(page, runOf(info))).toEqual({ requests: 0, accepted: [] })
+  await money(page).tap()
+  await expect
+    .poll(async () => (await sent(page, runOf(info))).accepted)
+    .toMatchObject([{ cents: 100, target: { articleId: ARTICLE._id } }])
+  await page.waitForTimeout(500)
+  expect((await sent(page, runOf(info))).requests).toBe(1)
+}
+
+/** The dock says `words` and offers no tip, now or later. */
+async function tipsNothing(page: Page, info: TestInfo, words: string) {
+  await expect(bar(page).getByRole('status')).toHaveText(words)
+  await expect(money(page)).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('said.png') })
+  await page.waitForTimeout(1_100)
+  await expect(money(page)).toHaveCount(0)
+  expect(await sent(page, runOf(info))).toEqual({ requests: 0, accepted: [] })
+}
+const NOT_CHECKED = 'Quilltip could not check that article just now.'
+
+for (const [name, query] of [
+  ['with larger amounts offered first', ''],
+  ['with a newer article out', '&newer=1'],
+] as const)
+  test(`signed in for a tip on the writer’s page, ${name}: the bar tips the pressed article at the pressed amount`, async ({
+    page,
+  }, info) => {
+    await backOnWriterPage(page, info, { answers: [STILL], query })
+    await tipsWhatWasPressed(page, info)
+    if (query)
+      await expect(bar(page)).not.toContainText('newest article', {
+        useInnerText: true,
+      })
+  })
+
+for (const [name, now, words] of [
+  [
+    'is not public any more',
+    { ...STILL, public: false },
+    'You can no longer tip the article you chose.',
+  ],
+  [
+    'takes no tip that small any more',
+    { ...STILL, minTipCents: 200 },
+    'The article you chose no longer takes a tip that small.',
+  ],
+] as const)
+  test(`signed in for a tip on the writer’s page, and the pressed article ${name}: that is said, and no other one is offered`, async ({
+    page,
+  }, info) => {
+    await backOnWriterPage(page, info, { answers: [now], query: '&newer=1' })
+    await tipsNothing(page, info, words)
+  })
+
+test('signed in for a tip on the writer’s page, and the server does not answer: no tip until Try again has an answer', async ({
+  page,
+}, info) => {
+  await backOnWriterPage(page, info, {
+    answers: [null, STILL],
+    query: '&newer=1',
+  })
+  await tipsNothing(page, info, NOT_CHECKED)
+  await bar(page).getByRole('button', { name: 'Try again' }).tap()
+  await tipsWhatWasPressed(page, info)
+})
+
+for (const query of ['', '&newer=1'])
+  test(`signed in for a tip on the writer’s page, and the bar’s code stalls${query && ', with a newer article out'}: one press on what the bar offers ends on the pressed article and amount`, async ({
+    page,
+  }, info) => {
+    await backOnWriterPage(page, info, {
+      answers: [STILL],
+      query: `&dock=stalled${query}`,
+    })
+    // No tip button before the bar gives up on that code either.
+    await expect(money(page)).toHaveCount(0)
+    await tipsNothing(page, info, NOT_CHECKED)
+    await expect(bar(page).getByRole('link')).toHaveCount(0)
+    const at = page.url()
+    await bar(page).getByRole('button', { name: 'Try again' }).tap()
+    await tipsWhatWasPressed(page, info)
+    expect(page.url()).toBe(at)
+  })
