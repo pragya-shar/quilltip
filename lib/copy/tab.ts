@@ -261,7 +261,7 @@ export const COLLECT = {
   unconfigured: 'Collecting is unavailable on this network right now.',
   networkChanged:
     'We can’t verify where to collect these tips. Reload before trying again.',
-  unavailable: 'We couldn’t check your balance. We’ll try again shortly.',
+  unavailable: 'We couldn’t check your balance. We’ll try again.',
   incomplete:
     'We can’t show your full history here. We’ve hidden incomplete totals. You can still collect any available balance.',
   waiting: 'Waiting for settlement',
