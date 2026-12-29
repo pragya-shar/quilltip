@@ -64,13 +64,16 @@ const asked = vi.hoisted(() => {
 /** The page the bar is on: its flow, once its code has loaded. */
 const page = vi.hoisted(() => ({
   arm: async (): Promise<unknown> => null,
-  open: (_tip: unknown): void => {},
+  open: (_tip: unknown, _options?: unknown): void => {},
   toasts: 0,
 }))
 vi.mock('@/shell/firstTipBar', async (original) => ({
   ...((await original()) as object),
   armFirstTip: () => page.arm(),
-  openFirstTip: (tip: unknown) => (page.open(tip), true),
+  openFirstTip: (tip: unknown, options: unknown) => (
+    page.open(tip, options),
+    true
+  ),
 }))
 vi.mock('@/system/toast', () => ({ showToast: () => void page.toasts++ }))
 vi.mock('@/components/read/FirstTipHandoff', () => ({ default: () => null }))
@@ -1181,6 +1184,46 @@ describe('the writer the page shows goes with the press', () => {
       expect.objectContaining({ from: '/tomas' })
     )
   })
+
+  it.each([
+    ['on the writer’s page: that page', true, { from: here.pathname }],
+    ['on the article: none', false, {}],
+  ])(
+    'when the press waited, and the sheet takes it, %s',
+    async (_name, away, from) => {
+      const open = vi.fn()
+      Object.assign(page, { open, arm: async () => null })
+      const taken = pressReady(
+        { current: null },
+        {
+          kind: 'tip',
+          article: {
+            id: 'a1',
+            href: '/tomas/ledger',
+            title: 'The ledger',
+            writer: { name: 'Tomás Reyes', payTo: 'GWRITERPAYEE' },
+          } as never,
+          passage: null,
+          ceiling: { cents: 100, display: '$1.00', short: '$1' } as never,
+          short: (amount) => ({ ...amount, display: amount.short! }),
+          away,
+          at: here.pathname,
+          next: () => {},
+          unasked: false,
+        },
+        null,
+        () => () => {},
+        () => {}
+      )
+      expect(taken).toBe(true)
+      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+      expect(open).toHaveBeenCalledWith(payeeIntent, {
+        articleTitle: 'The ledger',
+        payTo: 'GWRITERPAYEE',
+        ...from,
+      })
+    }
+  )
 
   it('to a ready press', () => {
     const press = vi.fn((_tip: unknown, _options: unknown) => true)

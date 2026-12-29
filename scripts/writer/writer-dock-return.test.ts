@@ -63,6 +63,18 @@ const world = vi.hoisted(() => {
     sheets: [] as unknown[],
     pushed: [] as string[],
     setAmounts: [] as number[],
+    /** The account this page is bound to, as its session says. */
+    bound: (() => null) as () => string | null,
+    /** What the server says of an article now, by its id. */
+    server: {} as Record<
+      string,
+      { row: Record<string, unknown> | null; tippable: boolean }
+    >,
+    /** The smallest and the largest tip now; null: no price. */
+    terms: null as Record<string, unknown> | null,
+    /** How the server answers: by default at once. */
+    answer: (async () => {}) as () => Promise<void>,
+    asked: [] as string[],
     status: (() => {}) as (status: string) => void,
   }
 })
@@ -99,6 +111,38 @@ vi.mock('@/shell/balance', () => ({
 }))
 vi.mock('@/hooks/auth/useAuthPhase', () => ({
   useAuthPhase: () => useWorld().auth,
+}))
+vi.mock('@/hooks/auth/useBoundAccount', () => ({
+  useBoundAccount: () => {
+    useWorld()
+    return world.bound()
+  },
+}))
+// The bar takes no press in a page's first moments (pageShown.ts has its own
+// tests); the presses here come later.
+vi.mock('@/components/read/pageShown', () => ({
+  cameWithPage: () => false,
+  showingArticle: () => {},
+}))
+vi.mock('@/components/newcomer/live/passkeyHttp', () => ({
+  convexHttp: async (
+    _url: string,
+    _kind: string,
+    fn: Record<symbol, string>,
+    args: { id?: string; articleId?: string },
+    token: unknown
+  ) => {
+    const name = fn[Symbol.for('functionName')]!
+    world.asked.push(name)
+    if (token !== null) throw new Error('asked as somebody')
+    await world.answer()
+    const now = world.server[(args.id ?? args.articleId)!]
+    if (name === 'articles:getArticleById') return now?.row ?? null
+    if (name === 'balance:tipContext')
+      return { tippable: now?.tippable ?? false, reason: null }
+    if (name === 'balance:publicTipTerms') return world.terms
+    throw new Error(name)
+  },
 }))
 vi.mock('@/components/writer/useOwnPage', () => ({
   useOwnPage: () => {
@@ -244,6 +288,24 @@ const piece = (id: string, slug: string, title: string) =>
   })
 const PIECE = piece('k17a8bcd9efgh0jkmnpqrstvwxyz1234a', 'one', 'One')
 const NEWER = piece('k17a8bcd9efgh0jkmnpqrstvwxyz1234b', 'two', 'Two')
+/** An article as the server gives it to anyone. */
+const onServer = (
+  article: typeof PIECE,
+  over: Record<string, unknown> = {}
+) => ({
+  slug: article.slug,
+  title: article.title,
+  updatedAt: 1,
+  contentVersion: 3,
+  author: {
+    id: PAGE.userId,
+    name: 'Noor Writer',
+    username: 'noor',
+    stellarAddress: 'GNOORPAYOUT',
+  },
+  ...over,
+})
+const TERMS = { minTipCents: 10, perTipCents: 500, quickTipMaxCents: 500 }
 const PROPS = {
   userId: PAGE.userId,
   firstName: 'Noor',
@@ -326,7 +388,7 @@ const pressed = (
   )
   if (!signedIn) return
   holds(by)
-  markIntentSignedIn(at)
+  markIntentSignedIn(by.split('|')[0]!, at)
 }
 /** The press on this page, the sheet it opens, and the sign-in there: what
  * the sheet was given is kept, as the sheet keeps it. */
@@ -335,7 +397,7 @@ const throughSignIn = async (session = 'reader-a|s1') => {
   await vi.waitFor(() => expect(world.signIn).toHaveLength(1))
   expect(saveIntent(world.signIn.pop())).toBe(true)
   holds(session)
-  markIntentSignedIn()
+  markIntentSignedIn(session.split('|')[0]!)
   await act(async () => {
     paymentsStore.setSession(session)
     world.set({ auth: 'signed-in', own: false })
@@ -354,7 +416,10 @@ const said = () =>
     .map((e) => e.textContent?.trim())
     .filter(Boolean)
 
-const GONE = 'The article you wanted to tip is no longer here.'
+const GONE = 'You can no longer tip the article you chose.'
+const HIGHER = 'The article you chose no longer takes a tip that small.'
+const CHECKING = 'Checking the article you wanted to tip.'
+const FAILED = 'Quilltip could not check that article just now.'
 const OTHER =
   'Another account is signed in now. Check the amount before you tip.'
 
@@ -367,7 +432,14 @@ beforeEach(async () => {
   vi.doMock('@/components/writer/dockCode', () => code())
   vi.doUnmock('@/components/read/signInPress')
   ;({ paymentsStore } = await import('@/lib/payments/store'))
-  vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+  world.bound = () => paymentsStore.get().session?.split('|')[0] ?? null
+  world.server = {
+    [PIECE.id]: { row: onServer(PIECE), tippable: true },
+    [NEWER.id]: { row: onServer(NEWER), tippable: true },
+  }
+  world.terms = TERMS
+  world.answer = async () => {}
+  world.asked = []
   window.history.replaceState(null, '', '/noor')
   sessionStorage.clear()
   localStorage.clear()
@@ -491,14 +563,17 @@ describe('back on the writer page after a sign-in', () => {
     quiet()
   })
 
-  it('reads who signed in before it decides whose offer it is', async () => {
-    vi.mocked(paymentsStore.readSession).mockImplementation(() =>
-      paymentsStore.setSession('reader-a|s1')
-    )
+  it('signed in, and not yet known as whom: waits, and draws no tip button', async () => {
     await show()
     await settle()
     pressed()
-    await act(async () => world.set({ auth: 'signed-in' }))
+    world.bound = () => null
+    await signIn('reader-a|s1')
+    expect(said()).toEqual([CHECKING])
+    expect(tipButton()).toBeUndefined()
+    expect(readIntent()).not.toBeNull()
+    world.bound = () => 'reader-a'
+    await act(async () => world.set({ usual: 200 }))
     await settle()
     expect(tipButton()?.textContent).toBe('Tip Noor $1')
     expect(said()).toEqual([])
@@ -529,7 +604,7 @@ describe('back on the writer page after a sign-in', () => {
     quiet()
   })
 
-  it('never offers more than was pressed, when no amount is that small', async () => {
+  it('never offers more than was pressed, when the reader’s own amounts are larger', async () => {
     world.set({ choices: [200, 500] })
     await show()
     await settle()
@@ -540,18 +615,185 @@ describe('back on the writer page after a sign-in', () => {
     quiet()
   })
 
-  it('a newer article: says that the one pressed is not here, and keeps nothing', async () => {
+  it('the same article, and larger amounts are offered to everyone now: still the pressed one', async () => {
+    await show()
+    await settle()
+    pressed({ amount: money(50) })
+    world.set({ choices: [50, 100, 200, 500] })
+    await signIn('reader-a|s1')
+    expect(world.setAmounts).toEqual([50])
+    expect(tipButton()?.textContent).toBe('Tip Noor $0.50')
+    expect(host.textContent).toContain('Goes to One')
+    quiet()
+  })
+
+  it('a newer article: the bar tips the one that was pressed, by name, and sends only that', async () => {
     const draw = await show()
     await settle()
     pressed()
     await draw({ article: NEWER })
     await signIn('reader-a|s1')
-    expect(said()).toEqual([GONE])
-    expect(host.textContent).toContain('Goes to Two')
-    expect(world.setAmounts).toEqual([])
-    expect(tipButton()?.textContent).toBe('Tip Noor $5')
+    expect(said()).toEqual([])
+    expect(tipButton()?.textContent).toBe('Tip Noor $1')
+    expect(host.textContent).toContain('Goes to One.')
+    expect(host.textContent).not.toContain('newest')
+    expect(host.textContent).not.toContain('Two')
+    expect(host.querySelector('a.qt-link')?.getAttribute('href')).toBe(
+      '/noor/one'
+    )
     expect(readIntent()).toBeNull()
     quiet()
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1_050))
+    })
+    await act(async () => tipButton()!.click())
+    expect(world.sent).toEqual([{ articleId: PIECE.id, cents: 100 }])
+  })
+
+  it('has its title and address as they are now', async () => {
+    const draw = await show()
+    await settle()
+    pressed()
+    world.server[PIECE.id]!.row = onServer(PIECE, {
+      slug: 'one-again',
+      title: 'One,  again',
+    })
+    await draw({ article: NEWER })
+    await signIn('reader-a|s1')
+    expect(host.textContent).toContain('Goes to One, again.')
+    expect(host.querySelector('a.qt-link')?.getAttribute('href')).toBe(
+      '/noor/one-again'
+    )
+    quiet()
+  })
+
+  it.each([
+    [
+      'is not public any more',
+      () => (world.server[PIECE.id]!.row = null),
+      GONE,
+    ],
+    [
+      'has its tips off',
+      () => (world.server[PIECE.id]!.tippable = false),
+      GONE,
+    ],
+    [
+      'is another writer’s now',
+      () =>
+        (world.server[PIECE.id]!.row = onServer(PIECE, {
+          author: { ...onServer(PIECE).author, id: 'user-ama' },
+        })),
+      GONE,
+    ],
+    [
+      'takes no tip that small',
+      () => (world.terms = { ...TERMS, minTipCents: 200 }),
+      HIGHER,
+    ],
+  ])(
+    'the pressed article %s: says so, once, with no button for another one',
+    async (_name, change, words) => {
+      const draw = await show()
+      await settle()
+      pressed()
+      change()
+      await draw({ article: NEWER })
+      await signIn('reader-a|s1')
+      expect(said()).toEqual([words])
+      expect(host.textContent).toBe(words)
+      expect(host.querySelectorAll('a, button')).toHaveLength(0)
+      expect(world.setAmounts).toEqual([])
+      expect(readIntent()).toBeNull()
+      quiet()
+    }
+  )
+
+  describe('no answer about the pressed article', () => {
+    const again = () =>
+      [...host.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Try again'
+      )
+    it.each([
+      ['refused', () => (world.answer = () => Promise.reject(new Error('no')))],
+      ['without a price', () => (world.terms = null)],
+    ])(
+      '%s: says so, keeps the tip, and Try again asks once more',
+      async (_name, fail) => {
+        await show()
+        await settle()
+        pressed()
+        fail()
+        await signIn('reader-a|s1')
+        expect(said()).toEqual([FAILED])
+        expect(tipButton()).toBeUndefined()
+        // The pressed amount is not used up.
+        expect(readIntent()).toMatchObject({ amount: money1 })
+        world.answer = async () => {}
+        world.terms = TERMS
+        world.asked = []
+        await act(async () => again()!.click())
+        await settle()
+        expect(world.asked).toHaveLength(3)
+        expect(said()).toEqual([])
+        expect(tipButton()?.textContent).toBe('Tip Noor $1')
+        expect(readIntent()).toBeNull()
+        quiet()
+      }
+    )
+
+    it('and a new load of the page asks again, also with a newer article', async () => {
+      await show()
+      await settle()
+      pressed()
+      world.answer = () => Promise.reject(new Error('no'))
+      await signIn('reader-a|s1')
+      expect(said()).toEqual([FAILED])
+      act(() => root.unmount())
+      root = createRoot(host)
+      world.answer = async () => {}
+      await show({ article: NEWER })
+      await settle()
+      expect(tipButton()?.textContent).toBe('Tip Noor $1')
+      expect(host.textContent).toContain('Goes to One.')
+      quiet()
+    })
+
+    it('while it is awaited: words, no button; and an answer to an earlier ask changes nothing', async () => {
+      const waits: (() => void)[] = []
+      world.answer = () => new Promise((done) => waits.push(done))
+      await show()
+      await settle()
+      pressed()
+      await signIn('reader-a|s1')
+      expect(said()).toEqual([CHECKING])
+      expect(tipButton()).toBeUndefined()
+      expect(readIntent()).not.toBeNull()
+      // The reader signs out in between, and another one signs in.
+      const first = waits.splice(0)
+      await act(async () => {
+        paymentsStore.setSession(null)
+        world.set({ auth: 'signed-out' })
+      })
+      expect(link()?.textContent).toMatch(/^Tip Noor/)
+      world.answer = async () => {}
+      await signIn('reader-b|s9')
+      expect(tipButton()?.textContent).toBe('Tip Noor $5')
+      expect(readIntent()).toBeNull()
+      await act(async () => first.forEach((done) => done()))
+      await settle()
+      expect(tipButton()?.textContent).toBe('Tip Noor $5')
+      expect(world.setAmounts).toEqual([])
+      quiet()
+    })
+  })
+
+  it('with nothing pressed, asks the server nothing', async () => {
+    await show()
+    await settle()
+    await signIn('reader-a|s1')
+    expect(tipButton()?.textContent).toBe('Tip Noor $5')
+    expect(world.asked).toEqual([])
   })
 
   it('no article to tip any more: says so in the bar’s place, once', async () => {
@@ -568,10 +810,23 @@ describe('back on the writer page after a sign-in', () => {
     act(() => root.unmount())
     root = createRoot(host)
     pressed()
+    world.server[PIECE.id]!.tippable = false
     await draw()
     await settle()
     expect(said()).toEqual([GONE])
     expect(readIntent()).toBeNull()
+    quiet()
+  })
+
+  it('no article to tip as this page was made, and the pressed one takes tips: that one', async () => {
+    const { NoDock } = await import('@/components/writer/NoDock')
+    paymentsStore.setSession('reader-a|s1')
+    world.set({ auth: 'signed-in' })
+    pressed()
+    await act(async () => root.render(h(NoDock, PROPS)))
+    await settle()
+    expect(tipButton()?.textContent).toBe('Tip Noor $1')
+    expect(host.textContent).toContain('Goes to One.')
     quiet()
   })
 
@@ -601,6 +856,7 @@ describe('back on the writer page after a sign-in', () => {
     await signIn('user-noor|s1', true)
     expect(host.textContent).toBe('')
     expect(readIntent()).toBeNull()
+    expect(world.setAmounts).toEqual([])
     quiet()
   })
 
@@ -789,7 +1045,17 @@ describe('the dock’s wait for its own code', () => {
       await throughSignIn()
       await draw({ article: NEWER })
       await pass(100)
-      expect(toArticle()?.getAttribute('href')).toBe('/noor/two')
+      // Not that one: the pressed article, asked about again by a new load.
+      expect(toArticle()).toBeUndefined()
+      expect(said()).toEqual([FAILED])
+      const again = [...host.querySelectorAll('button')]
+      expect(again.map((b) => b.textContent?.trim())).toEqual(['Try again'])
+      const reload = vi
+        .spyOn(window.location, 'reload')
+        .mockImplementation(() => {})
+      await act(async () => again[0]!.click())
+      expect(reload).toHaveBeenCalledTimes(1)
+      expect(readIntent()).toMatchObject({ articleId: PIECE.id })
       expect(tipButton()).toBeUndefined()
       quiet()
     }
@@ -811,11 +1077,11 @@ describe('the dock’s wait for its own code', () => {
   })
 
   it.each([
-    ['the same article', PIECE, 'Tip Noor $1', [], [100]],
-    ['a newer one', NEWER, 'Tip Noor $5', [GONE], []],
+    ['the same article', PIECE],
+    ['a newer one', NEWER],
   ] as const)(
-    'code that comes after the sign-in, and %s: the offer first, then the button',
-    async (_name, article, words, says, amounts) => {
+    'code that comes after the sign-in, and %s: the pressed tip first, then the button',
+    async (_name, article) => {
       vi.useFakeTimers()
       const whole = await real()
       let come = (_code: Code) => {}
@@ -830,9 +1096,10 @@ describe('the dock’s wait for its own code', () => {
       await act(async () => come(whole))
       await pass(100)
       expect(toArticle()).toBeUndefined()
-      expect(tipButton()?.textContent).toBe(words)
-      expect(said()).toEqual(says)
-      expect(world.setAmounts).toEqual(amounts)
+      expect(tipButton()?.textContent).toBe('Tip Noor $1')
+      expect(host.textContent).toContain('Goes to One')
+      expect(said()).toEqual([])
+      expect(world.setAmounts).toEqual([100])
       expect(readIntent()).toBeNull()
       quiet()
     }

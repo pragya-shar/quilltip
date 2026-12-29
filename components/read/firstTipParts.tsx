@@ -463,7 +463,7 @@ export function pressReady(
    * for this tip (null: no price came), or sign-in with the tip kept. */
   const answer = (
     here: Waited,
-    { tip, toSignIn }: ReturnType<typeof prepareReadSignIn>
+    { tip, from, toSignIn }: ReturnType<typeof prepareReadSignIn>
   ) => {
     if (here.stopped) {
       // Stopped by a later press or Escape: said as a closed passkey is,
@@ -483,7 +483,9 @@ export function pressReady(
     // Another page by now: the press was for what is no longer here.
     if (here.left) return
     if (theirs) showToast({ title: words.signedIn })
-    else if (!openFirstTip(tip, details)) toSignIn()
+    // The sheet's own sign-in ends on the page that was pressed (`from`).
+    else if (!openFirstTip(tip, { ...details, ...(from ? { from } : {}) }))
+      toSignIn()
   }
   if (tip)
     void challengeAtPress(onStop).then((here) => {
