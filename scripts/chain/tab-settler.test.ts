@@ -3228,6 +3228,132 @@ describe('settler freshness (#647)', () => {
     })
   })
 
+  it.each(['TAB_CONTRACT_ID', 'CHAIN_EPOCH'] as const)(
+    'does not inherit a successful run when %s changes, even before a new run or after a new lease',
+    async (field) => {
+      const t = convexTest(schema, modules)
+      const fake = new FakeTab()
+      const fresh = () =>
+        t.query(internal.chain.settlerStatus.readSettlerFreshness, {})
+      const previous = depsFor(t, fake)
+      expect((await runSettlementCycle(previous)).status).toBe('nothing_due')
+      expect(await fresh()).toMatchObject({ level: 'ok', lastOkAt: T0 })
+      vi.advanceTimersByTime(MIN)
+      vi.stubEnv(field, field === 'CHAIN_EPOCH' ? EPOCH + '-next' : TOKEN)
+      const missing = { level: 'warning', lastOkAt: null, ageMs: null }
+      expect(await fresh()).toMatchObject(missing)
+      const next = depsFor(t, fake)
+      expect(await next.ledger.acquireLease('next')).toBe(true)
+      expect(await fresh()).toMatchObject(missing)
+      await previous.ledger.recordRun(Date.now())
+      await t.mutation(internal.tabSettlement.recordSettlerRun, {
+        at: Date.now(),
+      })
+      expect(await fresh()).toMatchObject(missing)
+      await next.ledger.releaseLease('next')
+      await next.ledger.recordRun(Date.now())
+      expect(await fresh()).toMatchObject({ level: 'ok', lastOkAt: T0 + MIN })
+      vi.advanceTimersByTime(MIN)
+      await previous.ledger.recordRun(Date.now())
+      expect(await fresh()).toMatchObject({ level: 'ok', lastOkAt: T0 + MIN })
+    }
+  )
+
+  it('refuses an old worker after lease handover and ignores a later legacy timestamp', async () => {
+    const t = convexTest(schema, modules)
+    const first = ledgerOf(t),
+      next = ledgerOf(t)
+    const fresh = () =>
+      t.query(internal.chain.settlerStatus.readSettlerFreshness, {})
+    await first.acquireLease('first')
+    await first.releaseLease('first')
+    await next.acquireLease('next')
+    await first.recordRun(T0)
+    expect(await fresh()).toMatchObject({ level: 'warning', lastOkAt: null })
+    await next.releaseLease('next')
+    await next.recordRun(T0)
+    vi.advanceTimersByTime(MIN)
+    await t.mutation(internal.tabSettlement.recordSettlerRun, {
+      at: Date.now(),
+    })
+    expect(await fresh()).toMatchObject({ lastOkAt: T0, ageMs: MIN })
+  })
+
+  it('a legacy lease may have changed hands since lastOkAt and never proves a good run', async () => {
+    const t = convexTest(schema, modules)
+    await run(t, async (ctx) => {
+      await ctx.db.insert('chainLeases', {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        name: 'settler',
+        holder: 'legacy',
+        expiresAt: 0,
+        lastOkAt: T0,
+      })
+    })
+    expect(
+      await t.query(internal.chain.settlerStatus.readSettlerFreshness, {})
+    ).toMatchObject({ level: 'warning', lastOkAt: null })
+  })
+
+  it.each([5, 50, 1000, 60000])(
+    'bounds action clock skew of %i ms at the database clock',
+    async (ahead) => {
+      const t = convexTest(schema, modules)
+      const ledger = ledgerOf(t)
+      expect(await ledger.acquireLease('clock')).toBe(true)
+      await ledger.recordRun(T0 + 61000)
+      expect(await lastOkAt(t)).toBeNull()
+      await ledger.recordRun(T0 + ahead)
+      expect(
+        await t.query(internal.chain.settlerStatus.readSettlerFreshness, {})
+      ).toMatchObject({ level: 'ok', lastOkAt: await lastOkAt(t), ageMs: 0 })
+      expect(await lastOkAt(t)).toBeLessThanOrEqual(Date.now() + 1)
+    }
+  )
+
+  it('an immediate successor sees the good run even if the successor fails', async () => {
+    const t = convexTest(schema, modules)
+    const deps = depsFor(t, new FakeTab())
+    const release = deps.ledger.releaseLease
+    deps.ledger.releaseLease = async (holder) => {
+      await release(holder)
+      expect(await ledgerOf(t).acquireLease('a different worker')).toBe(true)
+    }
+    expect((await runSettlementCycle(deps)).status).toBe('nothing_due')
+    expect(
+      await t.query(internal.chain.settlerStatus.readSettlerFreshness, {})
+    ).toMatchObject({ level: 'ok', lastOkAt: T0 })
+  })
+
+  it('releases the lease even if writing the status fails', async () => {
+    const t = convexTest(schema, modules)
+    const deps = depsFor(t, new FakeTab())
+    deps.ledger.recordRun = async () => {
+      throw new Error('status unavailable')
+    }
+    await expect(runSettlementCycle(deps)).rejects.toThrow('status unavailable')
+    expect(await ledgerOf(t).acquireLease('following')).toBe(true)
+    expect(await lastOkAt(t)).toBeNull()
+  })
+
+  it('an idle check from an older action is accepted without claiming a scoped time', async () => {
+    const t = convexTest(schema, modules)
+    const legacy = await t.mutation(internal.tabSettlement.fallbackRun, {
+      ledger: LEDGER,
+    })
+    expect(legacy.status).toBe('nothing_due')
+    expect(await lastOkAt(t)).toBeNull()
+    const current = await t.mutation(internal.tabSettlement.fallbackRun, {
+      ledger: LEDGER,
+      scope: { network: 'TESTNET', chainEpoch: EPOCH, tabContractId: TAB },
+    })
+    expect(current.status).toBe('nothing_due')
+    expect(
+      await t.query(internal.chain.settlerStatus.readSettlerFreshness, {})
+    ).toMatchObject({ level: 'ok', lastOkAt: await lastOkAt(t) })
+  })
+
   it('records each run that does not fail, also with nothing due; not a busy, failed or thrown run', async () => {
     const t = convexTest(schema, modules)
     const fake = new FakeTab()

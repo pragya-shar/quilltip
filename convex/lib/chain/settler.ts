@@ -1123,7 +1123,9 @@ export async function runSettlementCycle(
   let result: CycleResult
   try {
     result = await settleOnce(deps, run)
-    if (listed.length || left().length) await recordOk(deps, result)
+    // A following run can take the lease immediately after release. Record
+    // the primary cycle while its claim to this lease can still be checked.
+    await recordOk(deps, result)
   } finally {
     // After the first cycle, whatever became of it. Nothing here throws.
     for (const contract of listed) {
@@ -1136,7 +1138,6 @@ export async function runSettlementCycle(
     await deps.ledger.releaseLease(deps.holder)
   }
   if (listed.length || left().length) return { ...result, extras }
-  await recordOk(deps, result)
   return result
 }
 

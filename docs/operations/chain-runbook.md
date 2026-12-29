@@ -1166,12 +1166,23 @@ bunx convex run chain/tabOutside:acknowledge '{"chainEpoch":"…","eventId":"…
 `/ops/chain` shows "Last settler run" with a warning after 25 minutes and an
 alert after 24 hours. The age is the time since the last settler run that
 ended without an error and did not fail. The settler records it on its
-`settler` lease row (`chainLeases.lastOkAt`) after each such run, whether or
+`settler` lease row (`chainLeases.lastOkScope.at`) after each such run, whether or
 not anything was due. The fallback runs every minute while anything waits and
 every 10 minutes while nothing does, so 25 minutes is two missed runs at the
 least. A tip that waits longer than 5 minutes logs `TAB_SETTLER_LAG` before that
-if the settler runs at all. "None recorded" means no such run since this field
-was added.
+if the settler runs at all. "None recorded" means no matching run for the
+configured network, epoch and primary balance contract. The first release with
+this check ignores timestamps without a matching `lastOkScope`. After a
+change, wait for a new run and verify the current configuration. A late answer
+from a previous holder cannot renew the time. A successful idle run tells you
+the job is running. Check the fee account separately and check each listed
+contract's pending receipts and settlement events before declaring it ready.
+
+For a rollback, keep the optional `chainLeases.lastOkScope` validator while
+rows with this field exist. Older workers cannot attest to the active contract.
+Do not rely on an older status page during rollback. A worker still running
+at rollback can finish a payment before an older backend refuses its status
+write. Reconcile the original transaction before taking further action.
 With `SETTLEMENT_ENABLED=true`, "None recorded" is a warning at once: a
 settler that fails from its first run (for example with
 `TAB_SETTLER_UNAVAILABLE`, a saved secret that is not a seed) never records

@@ -1025,6 +1025,16 @@ export const chainTables = {
      * `/ops/chain` for settler freshness; no other lease sets it.
      */
     lastOkAt: v.optional(v.number()),
+    // Acquisition changes network and epoch even when the run later fails.
+    // Keep the successful run's identity separate from the current holder.
+    lastOkScope: v.optional(
+      v.object({
+        at: v.number(),
+        network: chainNetworkValidator,
+        chainEpoch: v.string(),
+        tabContractId: v.string(),
+      })
+    ),
   }).index('by_name', ['name']),
 
   /**

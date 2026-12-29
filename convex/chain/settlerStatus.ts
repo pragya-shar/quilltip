@@ -13,6 +13,15 @@ import {
   settlerFreshness,
 } from '../lib/chain/settler'
 import { opsUserIds } from './indexer'
+import { readChainEnv } from '../lib/chain/env'
+
+function activeChain() {
+  try {
+    return readChainEnv()
+  } catch {
+    return null
+  }
+}
 
 async function freshness(ctx: QueryCtx) {
   const lease = await ctx.db
@@ -20,7 +29,14 @@ async function freshness(ctx: QueryCtx) {
     .withIndex('by_name', (q) => q.eq('name', 'settler'))
     .unique()
   const settlementEnabled = process.env.SETTLEMENT_ENABLED?.trim() === 'true'
-  const fresh = settlerFreshness(lease?.lastOkAt, Date.now())
+  const chain = activeChain()
+  const scope = lease?.lastOkScope
+  const matches =
+    chain &&
+    scope?.network === chain.network &&
+    scope.chainEpoch === chain.chainEpoch &&
+    scope.tabContractId === chain.tabContractId
+  const fresh = settlerFreshness(matches ? scope.at : undefined, Date.now())
   return {
     ...fresh,
     // With settlement on, no good run at all is not "unknown" but missing
