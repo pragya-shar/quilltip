@@ -23,6 +23,7 @@ import {
 } from '../../convex/lib/write/document'
 import {
   DocumentTooLarge,
+  READING_LIMITS,
   sanitizeReadingDoc,
 } from '../../lib/tiptap/sanitizeReadingDoc'
 
@@ -283,6 +284,93 @@ describe('write.saveDraft refusals', () => {
     expect(await w.t.run((ctx) => ctx.db.query('articles').collect())).toEqual(
       []
     )
+  })
+
+  describe.each([
+    {
+      what: 'pictures',
+      limit: READING_LIMITS.images,
+      node: {
+        type: 'resizableImage',
+        attrs: { src: 'https://files.example.test/api/storage/ledger' },
+      },
+    },
+    {
+      what: 'videos',
+      limit: READING_LIMITS.embeds,
+      node: {
+        type: 'youtube',
+        attrs: { src: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+      },
+    },
+  ])('$what in one article', ({ limit, node }) => {
+    const words = { type: 'paragraph', content: [{ type: 'text', text: 'W.' }] }
+    const holding = (count: number) => ({
+      type: 'doc',
+      content: [words, ...Array.from({ length: count }, () => node)],
+    })
+    beforeEach(() => {
+      vi.stubEnv('CONVEX_CLOUD_URL', 'https://files.example.test')
+    })
+
+    test(`${limit} are saved and published`, async () => {
+      const w = await setup()
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'Full',
+        content: holding(limit),
+      })
+      await publishDraft(w.writer, d.id)
+      const stored = (await row(w, d.id))!
+      expect(stored.published).toBe(true)
+      expect(stored.content.content).toHaveLength(limit + 1)
+    })
+
+    test('one more is refused on save, and nothing is written', async () => {
+      const w = await setup()
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'Full',
+        content: holding(limit),
+      })
+      const before = await row(w, d.id)
+      for (const args of [
+        { title: 'New' },
+        { title: 'Full', id: d.id, baseUpdatedAt: d.updatedAt },
+      ])
+        expect(
+          await errorCode(
+            w.writer.mutation(api.write.saveDraft, {
+              ...args,
+              content: holding(limit + 1),
+            })
+          )
+        ).toBe('draft-too-large')
+      expect(await row(w, d.id)).toEqual(before)
+      const all = await w.t.run((ctx) => ctx.db.query('articles').collect())
+      expect(all).toHaveLength(1)
+    })
+
+    test('a draft from before the limit is not published, and is saved once it holds fewer', async () => {
+      const w = await setup()
+      const d = await w.writer.mutation(api.write.saveDraft, {
+        title: 'Earlier',
+        content: holding(1),
+      })
+      await w.t.run((ctx) =>
+        ctx.db.patch(d.id, { content: holding(limit + 5) })
+      )
+      expect(await errorCode(publishDraft(w.writer, d.id))).toBe(
+        'document-too-large'
+      )
+      expect((await row(w, d.id))!.published).toBe(false)
+      await w.writer.mutation(api.write.saveDraft, {
+        id: d.id,
+        baseUpdatedAt: d.updatedAt,
+        title: 'Earlier',
+        content: holding(limit),
+      })
+      await publishDraft(w.writer, d.id)
+      expect((await row(w, d.id))!.published).toBe(true)
+    })
   })
 
   test('a published article is refused', async () => {
