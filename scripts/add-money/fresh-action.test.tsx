@@ -25,14 +25,21 @@ let root: Root
 let host: HTMLDivElement
 let sent = 0
 let cancelled = 0
+let confirmed = 0
 /** The frames asked for and not yet drawn. */
 let frames = new Map<number, () => void>()
 let asked = 0
 
-type Props = { step: string; shown: string | null; leaving?: boolean }
+type Props = {
+  step: string
+  shown: string | null
+  leaving?: boolean
+  /** A figure beside the amount that moves by itself: a price, a fee. */
+  figure?: string
+}
 /** A money sheet as the flows build it: the sheet's own guard around it, the
  * new one on the button that asks the wallet. */
-function Sheet({ step, shown, leaving }: Props) {
+function Sheet({ step, shown, leaving, figure }: Props) {
   const sheet = useSettlingPresses<HTMLDivElement>(step, undefined, leaving)
   const money = useFreshAction<HTMLButtonElement>(shown)
   return createElement(
@@ -42,7 +49,7 @@ function Sheet({ step, shown, leaving }: Props) {
       ? createElement(
           'button',
           { ref: money, 'data-money': '', onClick: () => (sent += 1) },
-          createElement('span', null, shown ?? 'busy')
+          createElement('span', null, `${shown ?? 'busy'} ${figure ?? ''}`)
         )
       : null,
     createElement(
@@ -50,6 +57,46 @@ function Sheet({ step, shown, leaving }: Props) {
       { 'data-cancel': '', onClick: () => (cancelled += 1) },
       'Cancel'
     )
+  )
+}
+
+const AMOUNT = 'review|20'
+/** Two buttons that ask the wallet, one after the other at the same place,
+ * each with its own guard: Confirm wallet, then the review's money button.
+ * `same`: React keeps one element for both, as it does for two buttons at
+ * the same position of a sheet's content. */
+function Two({ step, same }: { step: 'link' | 'review'; same: boolean }) {
+  const sheet = useSettlingPresses<HTMLDivElement>(step)
+  const link = useFreshAction<HTMLButtonElement>(
+    step === 'link' ? 'link|GABC' : null
+  )
+  const money = useFreshAction<HTMLButtonElement>(
+    step === 'review' ? AMOUNT : null
+  )
+  return createElement(
+    'div',
+    { ref: sheet },
+    step === 'link'
+      ? createElement(
+          'button',
+          {
+            key: same ? 'one' : 'link',
+            ref: link,
+            'data-link': '',
+            onClick: () => (confirmed += 1),
+          },
+          'Confirm wallet'
+        )
+      : createElement(
+          'button',
+          {
+            key: same ? 'one' : 'money',
+            ref: money,
+            'data-money': '',
+            onClick: () => (sent += 1),
+          },
+          createElement('span', null, AMOUNT)
+        )
   )
 }
 
@@ -73,7 +120,7 @@ function pressBefore(at: number) {
   document.body.dispatchEvent(new Event('pointerup', { bubbles: true }))
 }
 
-type Where = 'money' | 'cancel'
+type Where = 'money' | 'cancel' | 'link'
 /** One event on a button, with the time `at` as its own and as the page's.
  * On the money button it goes to the text inside it, as a real press does. */
 function send(type: string, at: number, on: Where, detail = 0) {
@@ -108,7 +155,6 @@ function press(
   send('click', at, on, by === 'pointer' ? 1 : 0)
 }
 
-const AMOUNT = 'review|20'
 /** A sheet opened by a press at `opened`, whose review draws `wait` later, in
  * a frame `late` after that. Returns the time of that frame. */
 async function review(opened: number, wait: number, late: number | null = 0) {
@@ -135,6 +181,7 @@ beforeEach(() => {
   root = createRoot(host)
   sent = 0
   cancelled = 0
+  confirmed = 0
   frames = new Map()
 })
 
@@ -244,6 +291,19 @@ describe('what the button would do', () => {
     expect(sent).toBe(3)
   })
 
+  it('holds nothing new when a figure beside the amount moves by itself', async () => {
+    const drawn = await review(105_000, 3_000)
+    press(drawn + 420)
+    expect(sent).toBe(1)
+
+    const moved = drawn + 5_000
+    await show({ step: 'review', shown: AMOUNT, figure: '$1.02' }, moved)
+    frame(moved)
+    expect(host.querySelector('[data-money]')!.textContent).toContain('$1.02')
+    press(moved + 10)
+    expect(sent).toBe(2)
+  })
+
   it('starts no hold for a button with nothing to ask', async () => {
     pressBefore(110_000)
     await show({ step: 'checking', shown: null }, 110_020)
@@ -280,6 +340,14 @@ describe('a press that did not end on the button', () => {
     expect(sent).toBe(1)
   })
 
+  it('is forgotten when it ended in a click elsewhere', async () => {
+    const drawn = await review(145_000, 6_000)
+    press(drawn + 100, { on: 'cancel' })
+    expect(cancelled).toBe(1)
+    send('click', drawn + 600, 'money', 1)
+    expect(sent).toBe(1)
+  })
+
   it('costs the next click one press when that click has no pointer down of its own', async () => {
     const drawn = await review(150_000, 6_000)
     send('pointerdown', drawn + 100, 'money')
@@ -300,6 +368,42 @@ describe('a press that did not end on the button', () => {
     send('click', 158_000 + SETTLE_MS, 'money', 1)
     expect(sent).toBe(1)
   })
+})
+
+describe('a money button that takes the place of another wallet button', () => {
+  const cases = [
+    { same: true, up: 100, name: 'one element for both, finger up at once' },
+    { same: true, up: 500, name: 'one element for both, finger up late' },
+    { same: false, up: 100, name: 'two elements, finger up at once' },
+    { same: false, up: 500, name: 'two elements, finger up late' },
+  ]
+  it.each(cases)(
+    'sends nothing for a press that began on Confirm wallet and ended on it ($name)',
+    async ({ same, up }) => {
+      const render = (step: 'link' | 'review', at: number) => {
+        clock = at
+        return act(() => root.render(createElement(Two, { step, same })))
+      }
+      pressBefore(180_000)
+      await render('link', 180_020)
+      frame(180_020)
+      const first = host.querySelector('button')
+
+      // Long after Confirm wallet came: the finger goes down on it, the
+      // review takes its place by itself, and the finger comes up.
+      send('pointerdown', 185_000, 'link')
+      await render('review', 185_050)
+      frame(185_050)
+      expect(host.querySelector('button') === first).toBe(same)
+      send('pointerup', 185_050 + up, 'money')
+      send('click', 185_050 + up, 'money', 1)
+      expect(sent).toBe(0)
+      expect(confirmed).toBe(0)
+
+      press(185_050 + 700)
+      expect(sent).toBe(1)
+    }
+  )
 })
 
 describe('the sheet’s own holds', () => {

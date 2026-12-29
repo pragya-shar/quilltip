@@ -30,18 +30,21 @@ import { SETTLE_MS } from './useSettlingPresses'
  * again in the first frame after that, which a slow phone draws later. With
  * no frame (a hidden tab) the first start stands until one comes.
  *
- * The press: its time is the finger going down on the button, not coming up.
- * A finger that went down in the hold and came up after it chose its place
- * before the amount could be read. The cost: a long press that began in the
- * hold is lost, and so is one click with no pointer down of its own that
- * follows a press which slid off the button. A lost press is safe.
+ * The press: its time is the finger going down, not coming up, and wherever
+ * on the page it went down. A finger that went down in the hold and came up
+ * after it chose its place before the amount could be read. A finger that
+ * went down on another button, which this one then took the place of, chose
+ * that other button: React can keep the same element for both, and the
+ * browser then clicks this one. The cost: a long press that began in the hold
+ * is lost, and so is one click with no pointer down of its own that follows a
+ * press which made no click the page saw. A lost press is safe.
  */
 export function useFreshAction<T extends HTMLElement>(
   shown: string | null
 ): RefObject<T | null> {
   const ref = useRef<T>(null)
   const until = useRef(0)
-  /** When the pointer now down went down on the button. */
+  /** When the press now under way began, anywhere on the page. */
   const downAt = useRef<number | null>(null)
 
   // Before paint, so no press lands between the change and the hold.
@@ -58,16 +61,16 @@ export function useFreshAction<T extends HTMLElement>(
     const onButton = (event: Event) =>
       event.target instanceof Node && !!ref.current?.contains(event.target)
     const down = (event: PointerEvent) => {
-      // A press that begins elsewhere ends the one noted here.
-      downAt.current = onButton(event) ? pressedAt(event) : null
+      downAt.current = pressedAt(event)
     }
     const cancel = () => {
       downAt.current = null
     }
     const swallow = (event: MouseEvent) => {
-      if (!onButton(event)) return
+      // Any click ends the press, also one made elsewhere.
       const began = downAt.current
       downAt.current = null
+      if (!onButton(event)) return
       // The press's own time: a busy page can handle it after the hold.
       const clicked = pressedAt(event)
       const pointer = isPointerClick(
@@ -79,7 +82,7 @@ export function useFreshAction<T extends HTMLElement>(
         clicked
       )
       if (!pointer) return
-      // With no pointer down on the button, the click's own time: the last
+      // With no pointer down of its own, the click's own time: the last
       // pointer up on the page was another press's.
       const at =
         began === null
