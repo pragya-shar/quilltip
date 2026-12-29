@@ -227,6 +227,18 @@ export function ownTipFields(tip: TipRow) {
   }
 }
 
+/**
+ * A reader's own row, as the older lists of sent tips answer it, without what
+ * was not written for the reader: an operator's note on a held payment, and
+ * the share that the reader came from.
+ */
+export function ownTipRow<T extends Doc<'tips'> | Doc<'highlightTips'>>(
+  tip: T
+) {
+  const { reviewNote: _note, sourceShareId: _share, ...own } = tip
+  return own
+}
+
 const receivedFields = {
   articleId: v.id('articles'),
   /** The caller. */
