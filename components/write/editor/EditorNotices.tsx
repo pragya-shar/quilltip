@@ -32,6 +32,7 @@ export function EditorNotices({
   rowTrouble,
   rowStopped,
   onReadAgain,
+  notPublished,
   published,
   upload,
   onKeepEditing,
@@ -48,6 +49,9 @@ export function EditorNotices({
   /** Reading it was tried a few times and stopped. */
   rowStopped: boolean
   onReadAgain: () => void
+  /** Publish was pressed, the writer signed in for it, and the account did
+   * not take the draft. */
+  notPublished: boolean
   /** The article, when this draft is published. */
   published: { articleId: string; title: string } | null
   upload: UploadState
@@ -72,6 +76,11 @@ export function EditorNotices({
       ) : null}
       {status.kind === 'device-only' && status.reason === 'signed-out' ? (
         <SignedOutNotice onSignIn={onSignIn} />
+      ) : null}
+      {notPublished && status.kind !== 'locked' ? (
+        <Notice tone="failure" live title="Not published">
+          Press Publish to try again.
+        </Notice>
       ) : null}
       {notice?.kind === 'held' ? (
         <Notice

@@ -83,6 +83,9 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   })
   /** The chosen share line went with an edit (the Publish sheet says so). */
   const [shareLineLost, setShareLineLost] = useState(false)
+  /** The draft whose kept Publish the account did not take, until Publish
+   * is pressed again. */
+  const [notPublished, setNotPublished] = useState<typeof session>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   // So the press that opens Publish is known to the sheets' press guard.
   useEffect(() => watchPointer(), [])
@@ -277,6 +280,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const openPublish = useCallback(
     async (kept?: { name: string; handle: string }, forAccount?: string) => {
       if (!session) return
+      setNotPublished(null)
       // The line chosen in Read it, looked up now: typing may not have
       // paused.
       const lost =
@@ -328,7 +332,10 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         if (forAccount !== auth.userId) return
         if (session.record.ownerId === null) {
           const claimed = await session.addToAccount({ forAccount })
-          if (!claimed) return
+          if (!claimed) {
+            if (!session.left) setNotPublished(session)
+            return
+          }
         } else if (session.record.ownerId !== forAccount) {
           return
         }
@@ -549,6 +556,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
           rowTrouble={session.rowTrouble}
           rowStopped={rowGaveUp}
           onReadAgain={readAgain}
+          notPublished={notPublished === session}
           published={
             session.locked && session.serverId
               ? { articleId: session.serverId, title }
