@@ -1,6 +1,7 @@
 'use client'
 
 import { useLayoutEffect, useRef, useState } from 'react'
+import { words as copy } from '../words'
 
 /** Rows a long line keeps, however little room the sheet has
  * (newcomer.css, `data-long`). */
@@ -10,7 +11,8 @@ const ROWS = 3
  * The words the tip is for, every one of them. A line of more than three rows
  * takes the room the sheet has left; what does not fit there scrolls in its own
  * box, so the writer, the amount and the buttons stay where they are. The box
- * is then a keyboard stop, and its last row fades while more is under it.
+ * is then a keyboard stop with a name, and its last row fades while more is
+ * under it.
  */
 export function ChosenLine({ text }: { text: string }) {
   const box = useRef<HTMLParagraphElement>(null)
@@ -47,8 +49,10 @@ export function ChosenLine({ text }: { text: string }) {
       dir="auto"
       data-long={long ? '' : undefined}
       data-more={more ? '' : undefined}
-      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- words that scroll need a keyboard stop to be read to their end
+      // Words that scroll need a keyboard stop, to be read to their end.
       tabIndex={scrolls ? 0 : undefined}
+      role={scrolls ? 'group' : undefined}
+      aria-label={scrolls ? copy.chosen : undefined}
     >
       <span>{text}</span>
     </p>

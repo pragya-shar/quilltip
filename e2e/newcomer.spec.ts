@@ -1942,6 +1942,9 @@ test.describe('the chosen words in the sheet', () => {
       ).toEqual({ sideways: false, rtl })
       const before = await createButton(page).boundingBox()
       await expect(quote(page)).toHaveAttribute('tabindex', '0')
+      await expect(
+        sheet(page).getByRole('group', { name: 'The words you chose' })
+      ).toHaveText(await quote(page).innerText())
       await expect(async () => {
         await page.keyboard.press('Tab')
         await expect(quote(page)).toBeFocused({ timeout: 100 })
@@ -2044,6 +2047,82 @@ test.describe('the chosen words in the sheet', () => {
     await nothingSent()
   })
 
+  test('the open sheet changes under long words: the button and the reader’s place in the words stay', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 640 })
+    const auth = await authenticator(page, context, browserName)
+    const show = async (query: string) => {
+      await page.goto(`/tomas/ledger${query}`)
+      await page
+        .locator('[data-line="4"]')
+        .evaluate((el) => (el as HTMLElement).click())
+      await pressTip(page)
+      await expect(quote(page)).toHaveAttribute('data-more', '')
+    }
+    const primary = sheet(page).locator('.qt-newcomer__actions .qt-button')
+    /** The button, and the first row the reader sees, halfway into the words. */
+    const places = async () => ({
+      button: await settledBox(primary.first()),
+      words: await quote(page).evaluate((el) => ({
+        top: el.getBoundingClientRect().top,
+        read: el.scrollTop,
+      })),
+    })
+    const readOn = () => quote(page).evaluate((el) => el.scrollTo(0, 150))
+
+    // The offer comes late.
+    await show('?words=longest&offer=held')
+    await expect(sheet(page).locator('[data-unread]')).toHaveCount(1)
+    await readOn()
+    let before = await places()
+    expect(before.words.read).toBe(150)
+    await letOfferGo(page)
+    await expect(sheet(page)).toContainText('$5 of practice money')
+    expect(await places()).toEqual(before)
+
+    // The passkey is cancelled: a sentence comes above the button.
+    await auth.cancelNext()
+    await createPasskey(page)
+    const none = sheet(page).getByText('No account was made. Nothing was sent.')
+    await expect(none).toBeVisible()
+    expect(await places()).toEqual(before)
+    await expect(none).toBeInViewport({ ratio: 1 })
+
+    // Nobody answers the next one: more words, and other buttons under it.
+    await auth.ignoreNext()
+    await createPasskey(page)
+    await expect(sheet(page).getByText(/^Still waiting\./)).toBeVisible({
+      timeout: 10_000,
+    })
+    // The busy button gives the 8 px its taller neighbours take, as over a
+    // short line.
+    const asked = await places()
+    expect(asked.words).toEqual(before.words)
+    expect(before.button!.y - asked.button!.y).toBeCloseTo(8, 0)
+    await sheet(page).getByRole('button', { name: 'Cancel' }).tap()
+    await expect(none).toBeVisible()
+    expect(await places()).toEqual(before)
+    expect(await prompts(page)).toEqual(['create', 'create'])
+
+    // Offline, then Try again: the sentence goes, and the words get its room.
+    await show('?words=longest&prepare=offline')
+    await expect(sheet(page)).toContainText(
+      'You are offline. Nothing was sent.'
+    )
+    await readOn()
+    before = await places()
+    await sheet(page).getByRole('button', { name: 'Try again' }).tap()
+    await expect(createButton(page)).toBeVisible()
+    expect(await places()).toEqual(before)
+    // Every word can still be read.
+    await quote(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
+    await expect.poll(() => endIsRead(page)).toBe(true)
+    expect(await prompts(page)).toEqual([])
+  })
+
   test('a reading font that comes late moves no button, and the end is still read', async ({
     page,
     context,
@@ -2081,6 +2160,7 @@ test.describe('the chosen words in the sheet', () => {
     await openWords(page, context, browserName, '')
     await expect(quote(page)).toHaveText(LINE)
     await expect(quote(page)).not.toHaveAttribute('tabindex')
+    await expect(quote(page)).not.toHaveAttribute('role')
     await expect(quote(page)).not.toHaveAttribute('data-more')
     expect(await endIsRead(page)).toBe(true)
     // Larger text while the sheet is open: now it scrolls, and says so.
