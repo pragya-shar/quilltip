@@ -7,6 +7,7 @@ import {
   clearPracticeRecord,
 } from '@/lib/stellar/practice-storage'
 import { getSafeReturnPath } from '@/lib/auth/safeReturnPath'
+import { exactBalance } from '@/lib/tab-ui/amounts'
 import { bytesToHex } from '@/lib/stellar/bytes'
 import {
   Wallet,
@@ -441,7 +442,7 @@ export default function WalletPractice({ active }: { active: boolean }) {
                   {missing
                     ? 'This account needs testnet funding.'
                     : balance !== null
-                      ? `${Number(balance).toFixed(2)} test XLM available`
+                      ? `${exactBalance(balance)} test XLM available`
                       : 'Balance unavailable. Check before sending.'}
                 </p>
                 <button

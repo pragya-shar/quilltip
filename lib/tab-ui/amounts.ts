@@ -32,6 +32,15 @@ export function stroopsToInput(stroops: string): string {
   return fraction ? `${whole}.${fraction}` : whole.toString()
 }
 
+/**
+ * An account's own balance as the network gives it ("10.5000000"), with every
+ * stroop of it: "10.5". A rounded figure could show more than is there (#676).
+ */
+export function exactBalance(balance: string): string {
+  const stroops = parseXlm(balance)
+  return stroops === null ? balance : stroopsToInput(stroops)
+}
+
 export function xlm(n: number): string {
   return (BigInt(n) * STROOPS_PER_XLM).toString()
 }
