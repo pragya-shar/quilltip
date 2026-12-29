@@ -1432,6 +1432,21 @@ describe('a press past the renewal window', () => {
   })
 })
 
+describe("a press for this phone's key, with another account signed in by then", () => {
+  it('the sheet says that the tip was not sent, and why: never the start of a new account', async () => {
+    const el = await show(100, { refused: 'reader-changed', user: 'reader-1' })
+    expect({
+      title: el.querySelector('h3')?.textContent,
+      notice: notice(el),
+      offered: buttons(el),
+    }).toEqual({
+      title: words.readerChangedTitle,
+      notice: words.refused['reader-changed'],
+      offered: [words.keepReading],
+    })
+  })
+})
+
 describe('a press past the renewal window, while it runs and with no passkey named', () => {
   async function renewalSheet(credential: string | null) {
     const { paymentsStore } = await import('@/lib/payments/store')

@@ -56,6 +56,7 @@ const HERE_REFUSALS = [
   'rate-limited',
   'price',
   'sign-in-again',
+  'reader-changed',
 ] as const
 type HereRefusal = (typeof HERE_REFUSALS)[number]
 const hereRefusal = (value: unknown): HereRefusal | null =>

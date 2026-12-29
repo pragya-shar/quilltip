@@ -1079,7 +1079,8 @@ export function createFlow(deps: Deps) {
    * grant is asked and nothing is sent, the sheet says so, and nothing of
    * the first reader's run stays (as at a sign-out): its tip ends, its
    * practice key and mark here go, and the next open by the account now
-   * signed in starts afresh.
+   * signed in starts afresh. With its sheet closed (it closes for the wait)
+   * that sheet opens to say it, and that opening keeps these words.
    */
   const otherAccount = (
     reader: string | null,
@@ -1088,6 +1089,9 @@ export function createFlow(deps: Deps) {
     barRefused()
     dropRun(reader)
     set({ name: 'refused', reason })
+    if (!intent || ui.shown?.()) return
+    resumed = intent
+    ui.open(intent)
   }
 
   /** Nothing of `reader`'s run stays here: their mark and keys (by their own
@@ -1189,6 +1193,7 @@ export function createFlow(deps: Deps) {
     barRefused()
     lock.release()
     set({ name: 'refused', reason: 'sign-in-again', why })
+    ui.open(intent!)
   }
 
   /**
@@ -2070,10 +2075,11 @@ export function createFlow(deps: Deps) {
         lock.prime?.()
         return
       }
-      // Opened for a press on the bar whose passkey stopped: it says so, for
-      // that press. Any other tip is its own.
+      // Opened for a press on the bar whose passkey stopped, or whose reader
+      // changed: it says so, for that press. Any other tip is its own. A
+      // changed reader's sheet has no press, so it holds no other tab back.
       if (stopped) {
-        lock.prime?.()
+        if (view.name !== 'refused') lock.prime?.()
         return
       }
       // A press's renewal view does not outlive its sheet.
