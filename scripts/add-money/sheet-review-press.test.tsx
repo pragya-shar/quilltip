@@ -74,6 +74,7 @@ function review(
         onWithdrawFirst: ready ? withdrawFirst : null,
         practiceStays,
         primary: 'Add $10',
+        asks: 'review|$10',
         againLabel: 'Also set up quick tips',
         busy: false,
         onPrimary: (press) => presses.push(press),
