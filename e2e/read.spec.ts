@@ -4667,6 +4667,35 @@ test('by keyboard: the arrows move between sentences, Enter chooses, Escape lets
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
 })
 
+test("a shared line's Share is reached with Tab alone, and gets the focus back", async ({
+  page,
+}) => {
+  test.skip(touch(page), 'Keyboard on the desktop projects')
+  await open(page, '&shared=line')
+  const share = page
+    .locator('.qt-read__dock')
+    .getByRole('button', { name: 'Share', exact: true })
+  await expect(share).toBeVisible()
+  // Safari on a Mac stops only at a button that says it is a stop. Another
+  // engine can stop at every button, so the page is asked as well.
+  await expect(share).toHaveAttribute('tabindex', '0')
+  await page.locator('#read-body').focus()
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Tab')
+    if (await share.evaluate((el) => el === document.activeElement)) break
+  }
+  await expect(share).toBeFocused()
+  await page.keyboard.press('Enter')
+  const sheet = page.getByRole('dialog', { name: 'Share this line' })
+  await expect(sheet).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  await expect(share).toBeFocused()
+  await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
+    LINES.quote
+  )
+})
+
 test('kept lines come back on open, and ?highlight= lands on one with nothing chosen', async ({
   page,
 }) => {
