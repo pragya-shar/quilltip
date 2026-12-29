@@ -112,6 +112,8 @@ export function AmountStep({
           enterKeyHint="done"
           value={text}
           error={error ?? undefined}
+          // The press on Review keeps its place, so the error says itself.
+          errorAnnouncement="live"
           onChange={(event) => {
             setText(event.target.value)
             if (error)
