@@ -127,6 +127,7 @@ async function tap(at: number) {
     (b) => b.textContent?.trim() === 'Withdraw 4 XLM'
   )!
   await act(async () => {
+    button.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     button.dispatchEvent(new Event('pointerup', { bubbles: true }))
     button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
   })
