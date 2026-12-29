@@ -468,6 +468,7 @@ export function TipBar({
   const waitForKey = (stated: Stated) => {
     waitSession.current = pairNow()
     waitPress.current = stated
+    early.clearMissed()
     setWaitingKey(true)
   }
   // A check that never answers does not hold the press: past the limit

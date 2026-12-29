@@ -1278,6 +1278,9 @@ describe('a press on it that was not meant for this page', () => {
     await sends(tip)
   }
 
+  const event = (type: string) =>
+    Object.assign(new Event(type), { persisted: true })
+
   describe('made in the first moments of the page', () => {
     beforeEach(() => void (pageClock.real = true))
     afterEach(() => void (pageClock.real = false))
@@ -1346,6 +1349,47 @@ describe('a press on it that was not meant for this page', () => {
       await nextPressSends(tip)
     })
 
+    it('pressed again and again while the page comes up: nothing, then one tip for the press after it', async () => {
+      const tip = controller()
+      render({ live: live(tip) })
+      await pressAt(100, () => button(/^Tip this line \$1$/)!)
+      await pressAt(100, () => button(NOT_SENT)!)
+      await pressAt(WITH_PAGE_MS - 300, () => button(NOT_SENT)!)
+      refused(tip)
+      await pressAt(200, () => button(NOT_SENT)!)
+      await sends(tip)
+    })
+
+    it('refused, then pressed while the key check runs: the button drops "Nothing sent" as it takes the press', async () => {
+      const tip = controller()
+      render({ live: live(tip, RENEWING, 'checking') })
+      await pressAt(250, () => button(/^Tip this line \$1$/)!)
+      refused(tip)
+      await pressAt(WITH_PAGE_MS, () => button(NOT_SENT)!)
+      expect(heldText()).toBe('Tip this line $1')
+      expect(said()).toBe('')
+      expect(
+        host
+          .querySelector('[data-when="held"] button')
+          ?.getAttribute('aria-busy')
+      ).toBe('true')
+      render({ live: live(tip, RENEWING, 'unknown') })
+      await flush()
+      await sends(tip)
+    })
+
+    it('put away while the key check runs: the wait ends then, and a press as the page comes back is refused too', async () => {
+      const tip = controller()
+      render({ live: live(tip, RENEWING, 'checking') })
+      await pressAt(2 * WITH_PAGE_MS, () => button(/^Tip this line \$1$/)!)
+      await act(async () => void window.dispatchEvent(event('pagehide')))
+      await act(async () => void window.dispatchEvent(event('pageshow')))
+      await wait(100)
+      refused(tip)
+      await pressAt(200, () => button(NOT_SENT)!)
+      refused(tip)
+    })
+
     it('a wallet account’s set-up opens its sheet at once, as before: it sends nothing', async () => {
       const tip = controller()
       render({ live: live(tip, { passkey: false, practiceCents: null }) })
@@ -1355,8 +1399,14 @@ describe('a press on it that was not meant for this page', () => {
     })
   })
 
-  const event = (type: string) =>
-    Object.assign(new Event(type), { persisted: true })
+  it('with no load of the page known: nothing', async () => {
+    const tip = controller()
+    render({ live: { ...live(tip), load: undefined } })
+    await flush()
+    await press(/^Tip this line \$1$/)
+    refused(tip)
+  })
+
   /** How a browser puts a page away, and brings it back. */
   const away: [string, () => void][] = [
     [
@@ -1409,6 +1459,18 @@ describe('a press on it that was not meant for this page', () => {
         return
       }
       await sends(tip)
+    })
+
+    it('while the code that takes two quick presses loads', async () => {
+      const tip = controller()
+      render({ live: live(tip) })
+      await flush()
+      const target = button(/^Tip this line \$1$/)!
+      act(() => target.click())
+      act(() => target.click())
+      act(() => leave?.())
+      await flush()
+      await end(tip)
     })
 
     it('while the code that takes the press loads', async () => {

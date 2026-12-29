@@ -67,28 +67,29 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('a press for practice money, before its key step', () => {
-  /** The browser answers for the lock later than the press. */
-  function slowLock() {
-    let give = () => {}
-    Object.defineProperty(navigator, 'locks', {
-      configurable: true,
-      value: {
-        request: async (
-          _name: string,
-          _options: unknown,
-          run: (lock: object) => unknown
-        ) => {
-          await new Promise<void>((resolve) => {
-            give = resolve
-          })
-          return run({})
-        },
-        query: async () => ({ held: [] }),
+/** The browser answers for the lock later than the press. */
+function slowLock() {
+  let give = () => {}
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: async (
+        _name: string,
+        _options: unknown,
+        run: (lock: object) => unknown
+      ) => {
+        await new Promise<void>((resolve) => {
+          give = resolve
+        })
+        return run({})
       },
-    })
-    return () => give()
-  }
+      query: async () => ({ held: [] }),
+    },
+  })
+  return () => give()
+}
+
+describe('a press for practice money, before its key step', () => {
   const PAIR = 'reader-1|s1'
   let runs = 0
   const start = vi.fn(() => {
@@ -169,7 +170,10 @@ describe('a press for practice money that waited before it came here', () => {
     paymentsStore.readSession()
     const start = vi.fn(() => true)
     const missed = vi.fn()
+    const give = slowLock()
     pressHere(PAIR, start, missed, load())
+    await settle()
+    give()
     await settle()
     expect(start).not.toHaveBeenCalled()
     expect(missed).toHaveBeenCalledTimes(1)
