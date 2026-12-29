@@ -9,6 +9,7 @@ import type { SheetBodyProps } from '@/shell/sheets/types'
 import { Button } from '@/system/components/Button'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { words } from '../words'
+import { ChosenLine } from './ChosenLine'
 
 export type SavedTipProps =
   | { /** The article it was opened on; null from the balance. */ on?: unknown }
@@ -48,11 +49,7 @@ export default function SavedTipSheet({
   return (
     <div className="qt-newcomer" data-view="saved">
       <p className="qt-newcomer__named">{savedWords.tip(saved.about)}</p>
-      {saved.passage ? (
-        <p className="qt-newcomer__line">
-          <span>{saved.passage.text}</span>
-        </p>
-      ) : null}
+      {saved.passage ? <ChosenLine text={saved.passage.text} /> : null}
       <p className="qt-newcomer__notice" id="qt-newcomer-saved">
         {savedWords.kept(saved.endsAt, saved.elsewhere === true)}{' '}
         {savedWords.tipAgain}
