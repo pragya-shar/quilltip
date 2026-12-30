@@ -18,6 +18,7 @@ import {
   type SendQueue,
 } from '../../lib/payments/send-queue'
 import type { JobStatus } from '../../lib/payments/tip-machine'
+import { afterSubmitRefusal } from '../../lib/tab-ui/tip-flow'
 
 const READER = { userId: 'reader', readerAddress: 'GREADER' }
 const NO_ANSWER_MS = 15_000
@@ -41,6 +42,12 @@ let read: () => void
 let signs: () => void
 /** What happens once the voucher is saved, right before it leaves. */
 let signed: () => void
+/** How the server takes each release, in turn: it closes the prepare, once
+ * nothing more is said here. */
+type Release = 'closed' | 'false' | 'an error' | 'UNAUTHENTICATED' | 'no answer'
+let releases: Release[]
+/** The prepares whose tips the server has accepted. */
+let accepted: Set<string>
 /** Whether this page load may still send its tips. */
 let mine: boolean
 /** How often the page saw the balance close. */
@@ -59,11 +66,12 @@ const refused = (code: string) =>
   ({ kind: 'refused', code, message: null }) as const
 const signer: QueueSigner = {
   scope: { readerAddress: READER.readerAddress },
-  // The order of the real flow: prepare, sign, save, submit.
+  // The order of the real flow: prepare, sign, save, submit, and the release
+  // of a signed tip that was refused.
   async send(entry, _key, deps) {
+    let submit = entry.submit
     try {
       read()
-      let submit = entry.submit
       if (!submit) {
         const { prepareId } = (await deps.prepareTip({
           requestId: entry.requestId,
@@ -87,7 +95,14 @@ const signer: QueueSigner = {
     } catch (error) {
       const { data } = error as { data?: { code: string } }
       if (!data) throw error
-      return refused(data.code)
+      return submit
+        ? afterSubmitRefusal(
+            { code: data.code, message: null },
+            deps.releasePrepare,
+            entry.requestId,
+            submit.prepareId
+          )
+        : refused(data.code)
     }
   },
 }
@@ -106,6 +121,14 @@ const entry = (requestId: string, more: Partial<OutboxEntry> = {}) => {
   outbox.put(made, true)
   return made
 }
+/** The page looks at its kept tips again, and asks for each that no press of
+ * its reader has to send. */
+const resumes = async () => {
+  for (const tip of outbox.list(READER.userId))
+    if (!tip.waiting) queue.enqueue(tip)
+  await passes(NO_ANSWER_MS)
+  await queue.idle()
+}
 const stored = () => outbox.list(READER.userId).map((tip) => tip.requestId)
 const passes = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
 
@@ -121,6 +144,8 @@ beforeEach(() => {
   read = () => {}
   signs = () => {}
   signed = () => {}
+  releases = []
+  accepted = new Set()
   mine = true
   closings = 1
   outbox = createOutbox()
@@ -141,13 +166,19 @@ beforeEach(() => {
         calls.push(`prepare ${requestId}`)
         return answered('prepare', { prepareId: `p-${requestId}` })
       }) as never,
-      submitTip: (async () => {
+      submitTip: (async ({ prepareId }: { prepareId: string }) => {
         calls.push('submit')
+        accepted.add(prepareId)
         return answered('submit', { status: 'ACCEPTED' })
       }) as never,
       releasePrepare: async ({ requestId, prepareId }) => {
         calls.push(`release ${prepareId ?? requestId}`)
-        return true
+        const how = releases.shift() ?? 'closed'
+        if (how === 'no answer') return new Promise<boolean>(() => {})
+        if (how === 'an error') throw new Error('Server Error')
+        if (how === 'UNAUTHENTICATED')
+          throw Object.assign(new Error(how), { data: { code: how } })
+        return how === 'closed'
       },
     },
     closings: () => closings,
@@ -310,7 +341,11 @@ describe('a voucher that is saved, and has not left', () => {
 
   it.each([
     [59_000, ['submit'], { status: 'sent' }],
-    [60_000, [], { status: 'failed', code: 'TAB_PREPARE_EXPIRED' }],
+    [
+      60_000,
+      ['release p-a'],
+      { status: 'failed', code: 'TAB_PREPARE_EXPIRED' },
+    ],
   ])(
     'the age counts from the press, three minutes before its tip was made: confirmed after %i ms',
     async (ms, more, end) => {
@@ -329,7 +364,7 @@ describe('a voucher that is saved, and has not left', () => {
     signed = () => now('closed')
     queue.enqueue(entry('a'))
     await queue.idle()
-    expect(calls).toEqual(['lock', 'prepare a', 'sign'])
+    expect(calls).toEqual(['lock', 'prepare a', 'sign', 'release p-a'])
     expect(reports).toEqual([['a', { status: 'failed', code: 'NOT_SENT' }]])
     expect(stored()).toEqual([])
   })
@@ -520,5 +555,150 @@ describe('the balance closes and is open again before the turn of a tip with a s
     await queue.idle()
     expect(calls).toEqual(['lock', 'submit', 'lock', 'submit'])
     expect(reports.at(-1)).toEqual(['a', { status: 'sent' }])
+  })
+})
+
+describe('a tip is signed as the balance closes, so its voucher never leaves', () => {
+  const failures: Release[] = [
+    'an error',
+    'UNAUTHENTICATED',
+    'false',
+    'no answer',
+  ]
+  const ended = {
+    reports: ['a', { status: 'failed', code: 'NOT_SENT' }],
+    stored: [],
+    accepted: 0,
+  }
+  const end = () => ({
+    reports: reports.at(-1),
+    stored: stored(),
+    accepted: accepted.size,
+  })
+
+  it('its prepare is closed: it ends as not sent', async () => {
+    signs = () => void (closings += 1)
+    queue.enqueue(entry('a'), closings)
+    await queue.idle()
+    expect(calls).toEqual(['lock', 'prepare a', 'sign', 'release p-a'])
+    expect(end()).toEqual(ended)
+  })
+
+  it.each(failures)(
+    'the release fails (%s), and the balance is open again: it is not sent later, and ends as not sent',
+    async (how) => {
+      releases = [how]
+      signs = () => void (closings += 1)
+      queue.enqueue(entry('a'), closings)
+      await passes(NO_ANSWER_MS)
+      await queue.idle()
+      await resumes()
+      await resumes()
+      expect(calls).toEqual([
+        'lock',
+        'prepare a',
+        'sign',
+        'release p-a',
+        'release a',
+      ])
+      expect(end()).toEqual(ended)
+    }
+  )
+
+  it.each(failures)(
+    'the release fails (%s) while the balance is still closed: it is not sent once it is open again',
+    async (how) => {
+      releases = [how]
+      signs = () => {
+        closings += 1
+        now('closed')
+      }
+      queue.enqueue(entry('a'), closings)
+      await passes(NO_ANSWER_MS)
+      await queue.idle()
+      now('yes')
+      await resumes()
+      await resumes()
+      expect(calls).not.toContain('submit')
+      expect(end()).toEqual(ended)
+    }
+  )
+
+  it('the next press of the same tip is one tip', async () => {
+    releases = ['an error']
+    signs = () => void (closings += 1)
+    queue.enqueue(entry('a'), closings)
+    await queue.idle()
+    await resumes()
+    signs = () => {}
+    queue.enqueue(entry('b'), closings)
+    await queue.idle()
+    expect(reports.at(-1)).toEqual(['b', { status: 'sent' }])
+    expect([...accepted]).toEqual(['p-b'])
+  })
+})
+
+describe('a voucher has left, its answer is lost, and the balance closes and is open again', () => {
+  const closesAndOpens = async () => {
+    closings += 1
+    now('closed')
+    await passes(1_000)
+    now('yes')
+  }
+  const oneTip = () => {
+    expect(reports.at(-1)).toEqual(['a', { status: 'sent' }])
+    expect(reports.map(([, { status }]) => status)).not.toContain('failed')
+    expect([...accepted]).toEqual(['p-a'])
+    expect(calls.filter((call) => call.startsWith('release'))).toEqual([])
+  }
+
+  it.each(['after', 'before'])(
+    'it is asked for again, and is one accepted tip, never "not sent": it closes %s the wait for the answer is over',
+    async (when) => {
+      held.add('submit')
+      queue.enqueue(entry('a'), closings)
+      await passes(100)
+      expect(calls).toEqual(['lock', 'prepare a', 'sign', 'submit'])
+      if (when === 'before') await closesAndOpens()
+      await passes(NO_ANSWER_MS)
+      await queue.idle()
+      if (when === 'after') await closesAndOpens()
+      held.clear()
+      await resumes()
+      expect(calls).toEqual([
+        'lock',
+        'prepare a',
+        'sign',
+        'submit',
+        'lock',
+        'submit',
+      ])
+      oneTip()
+    }
+  )
+
+  // Only a stand-in signer can do this: the real flow signs one voucher for a
+  // press, and never another one once a submit was made.
+  it('a second voucher that was saved for the press does not make it one that never left', async () => {
+    vi.spyOn(signer, 'send').mockImplementationOnce(
+      async ({ requestId }, _key, deps) => {
+        const { prepareId } = (await deps.prepareTip({
+          requestId,
+        } as never)) as { prepareId: string }
+        const voucher = { prepareId, receipt, signature: 'first' } as never
+        deps.saveSubmit(requestId, voucher)
+        await deps.submitTip(voucher)
+        // Its answer is lost here.
+        const second = { prepareId, receipt, signature: 'second' } as never
+        deps.saveSubmit(requestId, second)
+        return { kind: 'unconfirmed' }
+      }
+    )
+    queue.enqueue(entry('a'), closings)
+    await queue.idle()
+    expect(reports).toEqual([['a', { status: 'checking' }]])
+    await closesAndOpens()
+    await resumes()
+    oneTip()
   })
 })

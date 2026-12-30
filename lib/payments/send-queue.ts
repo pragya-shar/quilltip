@@ -551,7 +551,12 @@ export function createSendQueue(
         saveSubmit: (requestId, submit) => {
           const kept =
             ours(requestId) && deps.outbox.update(requestId, { submit })
-          if (kept) saved = true
+          if (kept) {
+            saved = true
+            // Until its submit passes the guard, it has not left. An earlier
+            // voucher of this press may have.
+            if (!left) unsent.add(pressOf(fresh))
+          }
           return kept
         },
         // Saved before the press's first signature: every later signature

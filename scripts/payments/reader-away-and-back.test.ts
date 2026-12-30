@@ -12,13 +12,22 @@
 import { act, createElement as h, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import {
   engineMemoryForTest,
   forgetEngineMemory,
 } from '../../components/payments/PaymentsEngine'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
+import { loadReceipt } from '../../components/read/receiptLoader'
 import { TipBar } from '../../components/read/TipBar'
 import {
   PrivateView,
@@ -275,6 +284,9 @@ vi.mock('convex/react', async () => {
   })
 })
 lineActsFirst()
+// The bar says "Sent" until its receipt has covered it: here on a fast machine
+// and on a slow one.
+beforeAll(async () => void (await loadReceipt()))
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
   useRouter: () => ({ push: () => {} }),
@@ -285,6 +297,7 @@ vi.mock('@/components/read/pageShown', () => ({
   showingArticle: () => {},
 }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/components/read/dockReceipt.css', () => ({}))
 vi.mock('@/components/newcomer/newcomer.css', () => ({}))
 vi.mock('@/shell/Dock', () => ({
   Dock: ({ children }: { children: unknown }) => children,
@@ -656,7 +669,7 @@ describe.each(Object.entries(pages))('%s', (_name, page) => {
       await runs(ms)
       expect(books()).toMatchObject({ signed: 0, rows: [] })
       await shows('current')
-      await runs(1_500)
+      await runs(700)
       expect(button()!.textContent).toContain('Sent $1')
       expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
     }
@@ -675,7 +688,7 @@ describe.each(Object.entries(pages))('%s', (_name, page) => {
     await runs(20_000)
     expect(books()).toMatchObject({ signed: 0, rows: [], stored: [] })
     await tap()
-    await runs(1_500)
+    await runs(700)
     expect(button()!.textContent).toContain('Sent $1')
     expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
   })
@@ -1010,6 +1023,29 @@ describe('a reader who asks to withdraw, and cancels it', () => {
     }
   )
 
+  it('a signed tip whose prepare could not be closed is not sent later: it ends as not sent, and the next press is one tip', async () => {
+    await opens()
+    server.late = { prepare: 50, sign: 1_000, submit: 100 }
+    await press()
+    await runs(200)
+    await closesAndOpens()
+    server.takesToken = false
+    await runs(1_000)
+    expect(count('tabs:releasePrepare')).toBe(1)
+    expect(books()).toMatchObject({ rows: ['open'], stored: [[false, true]] })
+    server.takesToken = true
+    await runs(30_000, 500)
+    expect(control()!.state).toMatchObject(NOT_SENT)
+    expect(count('tabs:submitTip')).toBe(0)
+    expect(books()).toEqual({
+      signed: 1,
+      accepted: 0,
+      rows: ['closed'],
+      stored: [],
+    })
+    await nextIsOneTip()
+  })
+
   it('a tip in line behind another one ends too, also when the balance is open again before its turn', async () => {
     await opens()
     server.late = { prepare: 50, sign: 0, submit: 4_000 }
@@ -1151,6 +1187,32 @@ describe('a reader who asks to withdraw, and cancels it', () => {
       })
     }
   )
+
+  it('a tip whose voucher has left and whose answer is lost is one accepted tip, never "not sent", when the balance closes and is open again', async () => {
+    await opens()
+    server.late = { prepare: 50, sign: 0, submit: 300_000 }
+    server.lateEnds = 20_000
+    await press()
+    await runs(16_000, 200)
+    expect(phase()).toBe('checking')
+    expect(count('tabs:submitTip')).toBe(1)
+    await closesAndOpens()
+    server.lateEnds = 100
+    const seen = new Set<string | undefined>()
+    for (let gone = 0; gone < 30_000; gone += 200) {
+      await runs(200, 200)
+      seen.add(phase())
+    }
+    // The balance lists it by then: it is asked about, and not sent again.
+    expect([...seen]).toEqual(['checking', 'sent'])
+    expect(count('tabs:submitTip')).toBe(1)
+    expect(books()).toEqual({
+      signed: 1,
+      accepted: 1,
+      rows: ['accepted'],
+      stored: [],
+    })
+  })
 
   it('the next press goes under an id that this browser has used before, and is one tip', async () => {
     await opens()
