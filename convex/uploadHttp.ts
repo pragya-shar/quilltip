@@ -1,7 +1,8 @@
 import { ConvexError } from 'convex/values'
 import { httpAction } from './_generated/server'
 import { internal } from './_generated/api'
-import { readImage } from './lib/imageUpload'
+import { PictureRefusedError, readImage } from './lib/imageUpload'
+import { PICTURE_REFUSED } from '../lib/security/pictureRefusal'
 
 const headers = {
   'Access-Control-Allow-Origin': '*',
@@ -47,7 +48,12 @@ export const upload = httpAction(async (ctx, request) => {
     let blob: Blob
     try {
       blob = await readImage(request)
-    } catch {
+    } catch (error) {
+      if (error instanceof PictureRefusedError)
+        return Response.json(
+          { code: PICTURE_REFUSED },
+          { status: 400, headers }
+        )
       return new Response(
         'Upload must be a PNG, JPEG, GIF or WebP image up to 10MB',
         { status: 400, headers }

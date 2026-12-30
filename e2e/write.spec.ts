@@ -3210,6 +3210,96 @@ test.describe('the editor', () => {
     await control('/__fail?name=upload&on=0')
   })
 
+  test('a picture that can’t be used says so and asks for another; one that was lost on the way says to try again', async ({
+    context,
+    page,
+  }) => {
+    const refused =
+      'This picture can’t be used. The file may be damaged. Choose another one.'
+    const again = 'The picture did not upload. Try again.'
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+      'base64'
+    )
+    const choose = (name: string, mimeType: string, buffer: Buffer) =>
+      page.locator('input[type=file]').setInputFiles({ name, mimeType, buffer })
+    const good = () => choose('shelf.png', 'image/png', png)
+    const tickets = async () =>
+      (await account()).calls.filter(
+        (c) => c.name === 'uploadIngress:issueTicket'
+      ).length
+    const pictures = body(page).locator('figure img')
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await typeInBody(page, 'Before after.')
+
+    // The browser cannot open it: nothing of it leaves the device.
+    await choose('torn.jpg', 'image/jpeg', Buffer.from('not a picture'))
+    await expect(page.getByText(refused)).toBeVisible()
+    await expect(page.getByText(/Try again/)).toHaveCount(0)
+    expect(await tickets()).toBe(0)
+
+    // A damaged GIF goes up as it is, and the endpoint refuses it. The words
+    // typed meanwhile and the place of the caret stay.
+    for (let i = 0; i < 'after.'.length; i++)
+      await page.keyboard.press('ArrowLeft', { delay: 30 })
+    await expect
+      .poll(() => page.evaluate(() => getSelection()!.anchorOffset))
+      .toBe('Before '.length)
+    // The editor reads the caret a moment after the browser moves it.
+    await page.waitForTimeout(200)
+    await control('/__delay?name=upload&ms=1500')
+    await choose('torn.gif', 'image/gif', Buffer.from('GIF89a, and no more'))
+    await expect(page.getByText(/Adding the picture/)).toBeVisible()
+    await page.keyboard.type('and ')
+    await expect(page.getByText(refused)).toBeVisible()
+    await expect(page.getByText(/Try again/)).toHaveCount(0)
+    expect(await tickets()).toBe(1)
+    await page.keyboard.type('long ')
+    await expect(body(page)).toHaveText('Before and long after.')
+    await expect(pictures).toHaveCount(0)
+    await control('/__delay?name=upload&ms=0')
+
+    // Whole on the smallest phone, in large text.
+    const size = page.viewportSize()!
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    const said = page.getByText(refused)
+    await said.scrollIntoViewIfNeeded()
+    await expect(said).toBeInViewport({ ratio: 1 })
+    expect(
+      await said.evaluate((el) => {
+        const words = document.createRange()
+        words.selectNodeContents(el)
+        const { left, right } = words.getBoundingClientRect()
+        return left >= 0 && right <= innerWidth
+      })
+    ).toBe(true)
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = ''
+    })
+    await page.setViewportSize(size)
+
+    // Lost on the way: the same picture can go through.
+    await page.route('**/__upload', (route) => route.abort())
+    await good()
+    await expect(page.getByText(again)).toBeVisible()
+    await expect(page.getByText(refused)).toHaveCount(0)
+    await page.unroute('**/__upload')
+    await good()
+    await expect(pictures).toHaveCount(1)
+    await expect(page.getByText(again)).toHaveCount(0)
+
+    // After a refusal another picture goes in, and the sentence goes.
+    await choose('torn.gif', 'image/gif', Buffer.from('GIF89a, and no more'))
+    await expect(page.getByText(refused)).toBeVisible()
+    await good()
+    await expect(pictures).toHaveCount(2)
+    await expect(page.getByText(refused)).toHaveCount(0)
+  })
+
   test('Read it on a draft with no words yet: Write’s own sentence, never the reader’s not-available state', async ({
     page,
   }) => {

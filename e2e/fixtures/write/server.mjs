@@ -27,6 +27,11 @@
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
+import {
+  PictureRefusedError,
+  readImage,
+} from '../../../convex/lib/imageUpload.ts'
+import { PICTURE_REFUSED } from '../../../lib/security/pictureRefusal.ts'
 import { seedProblem } from './collectible.ts'
 import { call, hold, markSent, newId, reset, stateOf } from './backend.mjs'
 
@@ -178,7 +183,11 @@ Bun.serve({
         : json({ code: answer.body.data?.code ?? 'CHECK_UNAVAILABLE' })
     }
     if (url.pathname === '/__upload' && request.method === 'POST') {
-      const bytes = await request.arrayBuffer()
+      // The endpoint's own reader and answer (convex/uploadHttp.ts).
+      const picture = await readImage(request).catch((error) => {
+        if (error instanceof PictureRefusedError) return null
+        throw error
+      })
       const wait = s.delays.get('upload') ?? 0
       if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
       // Storage refusing, in its own words.
@@ -186,10 +195,11 @@ Bun.serve({
         return new Response('Internal: storage bucket q-77 refused the write', {
           status: 500,
         })
+      if (!picture) return json({ code: PICTURE_REFUSED }, 400)
       const storageId = newId('s')
       s.uploads.set(storageId, {
-        bytes,
-        type: request.headers.get('content-type') ?? 'image/png',
+        bytes: await picture.arrayBuffer(),
+        type: picture.type,
       })
       return json({ storageId })
     }

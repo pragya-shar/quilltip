@@ -70,6 +70,9 @@ export class UnusableImageError extends Error {
   }
 }
 
+/** The browser cannot read the file: damaged, or no picture. */
+export class UnreadableImageError extends UnusableImageError {}
+
 export type Area = { x: number; y: number; width: number; height: number }
 
 /** The size to draw at: within the box, aspect ratio kept, never larger. */
@@ -233,14 +236,7 @@ export const browserCodec: ImageCodec = {
             source: img,
           })
         )
-      img.onerror = () =>
-        settle(() =>
-          reject(
-            new Error(
-              'Could not read image. The file may be corrupt or unsupported.'
-            )
-          )
-        )
+      img.onerror = () => settle(() => reject(new UnreadableImageError()))
       img.src = url
     })
   },
@@ -304,7 +300,8 @@ export async function shrinkImage(
   try {
     image = await codec.decode(file, signal)
   } catch (error) {
-    if (strict && !isAbort(error)) throw new UnusableImageError()
+    if (strict && !isAbort(error) && !(error instanceof UnusableImageError))
+      throw new UnusableImageError()
     throw error
   }
   if (smallEnough(file, image.width, image.height, target)) return file

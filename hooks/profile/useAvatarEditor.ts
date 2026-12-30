@@ -5,7 +5,8 @@ import { useConvex, useMutation } from 'convex/react'
 import { api } from '@/convex/_generated/api'
 import { saveFailureMessage } from '@/lib/profile/handleEditor'
 import { pendingProfile } from '@/lib/profile/pendingProfile'
-import { profilePhotoFile } from '@/lib/imageShrink'
+import { profilePhotoFile, UnreadableImageError } from '@/lib/imageShrink'
+import { PICTURE_REFUSED_COPY } from '@/lib/security/pictureRefusal'
 import { uploadAvatarFile } from '@/lib/upload'
 
 export type AvatarResult = { ok: true } | { ok: false; message: string }
@@ -40,7 +41,10 @@ export function useAvatarEditor() {
           }
         return { ok: true }
       } catch (error) {
-        const reason = saveFailureMessage(error, '')
+        const reason =
+          error instanceof UnreadableImageError
+            ? PICTURE_REFUSED_COPY
+            : saveFailureMessage(error, '')
         return {
           ok: false,
           message: `Your photo was not saved.${reason ? ` ${reason}` : ''}`,

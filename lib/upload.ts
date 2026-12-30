@@ -11,6 +11,10 @@ import { api } from '@/convex/_generated/api'
 import { convexErrorMessage } from '@/lib/feedback/convexErrorMessage'
 import { Id } from '@/convex/_generated/dataModel'
 import { shrinkImage } from '@/lib/imageShrink'
+import {
+  PICTURE_REFUSED,
+  PICTURE_REFUSED_COPY,
+} from '@/lib/security/pictureRefusal'
 
 export const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
 
@@ -60,12 +64,30 @@ interface UploadResult {
   success: boolean
   url?: string
   error?: string
+  /** The picture itself was refused: the same file is refused again. */
+  refused?: true
 }
 
 interface UploadProgress {
   loaded: number
   total: number
   percentage: number
+}
+
+/** The endpoint's code for a refused picture, never its text. */
+function isRefusal(xhr: XMLHttpRequest): boolean {
+  if (xhr.status !== 400) return false
+  try {
+    return JSON.parse(xhr.responseText)?.code === PICTURE_REFUSED
+  } catch {
+    return false
+  }
+}
+
+const REFUSED: UploadResult = {
+  success: false,
+  error: PICTURE_REFUSED_COPY,
+  refused: true,
 }
 
 function makeAbortError(message = 'Upload canceled'): DOMException {
@@ -113,6 +135,7 @@ export async function uploadFile(
     const result = await new Promise<{
       storageId?: Id<'_storage'>
       error?: string
+      refused?: boolean
       aborted?: boolean
     }>((resolve) => {
       const xhr = new XMLHttpRequest()
@@ -142,7 +165,10 @@ export async function uploadFile(
             resolve({ error: 'Failed to parse upload response' })
           }
         } else {
-          resolve({ error: 'Failed to upload file to storage' })
+          resolve({
+            error: 'Failed to upload file to storage',
+            refused: isRefusal(xhr),
+          })
         }
       })
 
@@ -165,6 +191,8 @@ export async function uploadFile(
     if (result.aborted) {
       throw makeAbortError()
     }
+
+    if (result.refused) return REFUSED
 
     if (result.error || !result.storageId) {
       return {
@@ -221,6 +249,7 @@ export async function uploadAvatarFile(
     const result = await new Promise<{
       storageId?: Id<'_storage'>
       error?: string
+      refused?: boolean
     }>((resolve) => {
       const xhr = new XMLHttpRequest()
 
@@ -243,7 +272,10 @@ export async function uploadAvatarFile(
             resolve({ error: 'Failed to parse upload response' })
           }
         } else {
-          resolve({ error: 'Failed to upload file to storage' })
+          resolve({
+            error: 'Failed to upload file to storage',
+            refused: isRefusal(xhr),
+          })
         }
       })
 
@@ -256,6 +288,8 @@ export async function uploadAvatarFile(
       xhr.setRequestHeader('Content-Type', file.type)
       xhr.send(file)
     })
+
+    if (result.refused) return REFUSED
 
     if (result.error || !result.storageId) {
       return {
