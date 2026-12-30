@@ -42,7 +42,14 @@ import {
 import type { PasskeyPublishHooks } from '@/hooks/write/usePasskeyPublish'
 import { useBoundAccount } from '@/hooks/auth/useBoundAccount'
 import { useSessionQuery } from '@/hooks/write/useSessionQuery'
-import { publishWhenSaved, retryBase } from '@/lib/drafts/publishWhenSaved'
+import { isDraftCovered } from '@/hooks/write/useDraft'
+import { useWriterAuth } from '@/hooks/write/useWriterAuth'
+import {
+  PUBLISH_WAIT_MS,
+  publishWhenSaved,
+  retryBase,
+  type PublishOutcome,
+} from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
 import { shownExtras } from '@/lib/drafts/publishExtras'
@@ -88,25 +95,60 @@ const wrongAccountWords = (serverId: string | null) =>
   serverId === null ? WRONG_ACCOUNT_ON_DEVICE : WRONG_ACCOUNT_IN_ACCOUNT
 const OFFLINE_WORDS =
   'You are offline, so nothing was published. Publish again when you are back online.'
-/** A retry that ended because the writer left the sheet, or went offline. */
+/** A retry that ended because the writer left the sheet, went offline,
+ * timed out waiting for sign-in confirmation, or switched accounts. */
 const LEFT = Symbol('left')
 const OFFLINE = Symbol('offline')
+const NOT_SAVED = Symbol('not-saved')
+const SWITCHED = Symbol('switched')
+const NOT_SAVED_WORDS =
+  'Your latest words are not saved to your account yet. Nothing was published. Try again when they are.'
 
 export function usePublish(props: PublishProps) {
   const { session, shareLineLost } = props
   const router = useRouter()
   const convex = useConvex()
   const boundAccount = useBoundAccount()
+  const auth = useWriterAuth()
   useSyncExternalStore(
     session.subscribe,
     () => session.version,
     () => session.version
   )
+  const covered = isDraftCovered(session, auth)
+  const stored = session.status.kind !== 'not-saved' && !session.needsLeaveGuard
+  const authState = useRef({
+    loading: auth.loading,
+    userId: auth.userId,
+    covered,
+  })
+  authState.current = {
+    loading: auth.loading,
+    userId: auth.userId,
+    covered,
+  }
+  const waiters = useRef(new Set<() => void>())
+  useEffect(() => {
+    for (const wake of [...waiters.current]) wake()
+  }, [auth.loading, auth.userId, covered, session.version])
+  useEffect(() => {
+    const active = waiters.current
+    return () => {
+      for (const wake of [...active]) wake()
+      active.clear()
+    }
+  }, [])
   // The account's own reads go out only with a session: signed out there
   // is nothing to read, so a signed-out writer's sheet never waits on them
   // or fails with them (useSessionQuery).
-  const user = useSessionQuery(api.users.getCurrentUser)
-  const link = useSessionQuery(api.walletLink.getMyWalletLink)
+  const liveUser = useSessionQuery(api.users.getCurrentUser)
+  const liveLink = useSessionQuery(api.walletLink.getMyWalletLink)
+  const lastUser = useRef(liveUser)
+  const lastLink = useRef(liveLink)
+  if (liveUser !== undefined) lastUser.current = liveUser
+  if (liveLink !== undefined) lastLink.current = liveLink
+  const user = covered && liveUser === undefined ? lastUser.current : liveUser
+  const link = covered && liveLink === undefined ? lastLink.current : liveLink
   const updateProfile = useMutation(api.users.updateProfile)
   const keepFirst = useMutation(api.handles.keepFirstProfile)
   const publishDraft = useMutation(api.write.publish)
@@ -132,6 +174,70 @@ export function usePublish(props: PublishProps) {
         .get()
         .some((entry) => entry.id === 'write-publish' && entry.open),
     []
+  )
+  /** While sign-in is being re-checked (`covered`), hold any unsent publish
+   * step without sending; resume only if the same writer is confirmed within
+   * `deadline`. */
+  const waitUntilConfirmed = useCallback(
+    (
+      targetAccount: string | undefined,
+      deadline: number
+    ): Promise<
+      'ready' | 'left' | 'timeout' | 'wrong-account' | 'signed-out'
+    > => {
+      const checkNow = ():
+        | 'ready'
+        | 'left'
+        | 'timeout'
+        | 'wrong-account'
+        | 'signed-out'
+        | 'wait' => {
+        if (!onSheet()) return 'left'
+        if (authState.current.covered || authState.current.loading) {
+          return Date.now() >= deadline ? 'timeout' : 'wait'
+        }
+        if (targetAccount !== undefined) {
+          if (!authState.current.userId) return 'signed-out'
+          if (authState.current.userId !== targetAccount) return 'wrong-account'
+          // Wait for EditorApp's effect to restore session.account after
+          // checking ends so saveNow() never sees syncs === false.
+          if (session.record.ownerId === targetAccount && !session.syncs) {
+            return Date.now() >= deadline ? 'timeout' : 'wait'
+          }
+        }
+        return 'ready'
+      }
+      const initial = checkNow()
+      if (initial !== 'wait') return Promise.resolve(initial)
+      return new Promise((resolve) => {
+        let done = false
+        let stopStack: () => void = () => {}
+        const finish = (
+          outcome: 'ready' | 'left' | 'timeout' | 'wrong-account' | 'signed-out'
+        ) => {
+          if (done) return
+          done = true
+          window.clearTimeout(timer)
+          stopStack()
+          waiters.current.delete(wake)
+          resolve(outcome)
+        }
+        const wake = () => {
+          const next = checkNow()
+          if (next !== 'wait') finish(next)
+        }
+        const timer = window.setTimeout(
+          () => {
+            const next = checkNow()
+            finish(next === 'wait' ? 'timeout' : next)
+          },
+          Math.max(0, deadline - Date.now())
+        )
+        waiters.current.add(wake)
+        stopStack = sheetStack.subscribe(wake)
+      })
+    },
+    [onSheet, session]
   )
   /** The account says the article is already published: its address. */
   const [alreadyLive, setAlreadyLive] = useState<string | null>(null)
@@ -239,6 +345,7 @@ export function usePublish(props: PublishProps) {
       setFailure(null)
       setWrongAccount(false)
       try {
+        let deadline = Date.now() + PUBLISH_WAIT_MS
         // Capture the intended account once on the press so both the first
         // publish attempt and any waited retry carry the first press's account.
         const targetAccount =
@@ -247,10 +354,21 @@ export function usePublish(props: PublishProps) {
           boundAccount ??
           session.record.ownerId ??
           (user?._id ? String(user._id) : undefined)
+        const gateBeforeProfile = await waitUntilConfirmed(
+          targetAccount,
+          deadline
+        )
+        if (gateBeforeProfile === 'left' || gateBeforeProfile === 'signed-out')
+          return
+        if (gateBeforeProfile === 'timeout') {
+          setFailure(NOT_SAVED_WORDS)
+          return
+        }
         if (
-          targetAccount !== undefined &&
-          user &&
-          String(user._id) !== targetAccount
+          gateBeforeProfile === 'wrong-account' ||
+          (targetAccount !== undefined &&
+            user &&
+            String(user._id) !== targetAccount)
         ) {
           setWrongAccount(true)
           setFailure(wrongAccountWords(session.serverId))
@@ -270,6 +388,19 @@ export function usePublish(props: PublishProps) {
             return
           }
           username = saved.username
+          // The name and link took their own time; the words get all of theirs.
+          deadline = Date.now() + PUBLISH_WAIT_MS
+        }
+        const gateBeforeSave = await waitUntilConfirmed(targetAccount, deadline)
+        if (gateBeforeSave === 'left' || gateBeforeSave === 'signed-out') return
+        if (gateBeforeSave === 'timeout') {
+          setFailure(NOT_SAVED_WORDS)
+          return
+        }
+        if (gateBeforeSave === 'wrong-account') {
+          setWrongAccount(true)
+          setFailure(wrongAccountWords(session.serverId))
+          return
         }
         const online = () =>
           (
@@ -278,50 +409,79 @@ export function usePublish(props: PublishProps) {
             }
           ).connectionState?.().isWebSocketConnected ?? true
         // The account must hold exactly what the writer sees, within a
-        // few seconds; and the writer must still be here.
-        const outcome = await publishWhenSaved({
-          session,
-          stillOpen: onSheet,
-          online,
-          publish: async (id, base) => {
-            const seenExtras = shown
-            const send = (at: number) =>
-              publishDraft({
-                id: id as Id<'articles'>,
-                baseUpdatedAt: at,
-                permanentCopy: id === copyOffer && id === copyFor,
-                shown: seenExtras,
-                ...(coverRemoved ? { removeCover: true } : {}),
-                ...(tagsRemoved ? { removeTags: true } : {}),
-                ...(targetAccount !== undefined
-                  ? { forAccount: targetAccount }
-                  : {}),
-              })
-            // The words the writer saw, as saved: a retry publishes these or
-            // nothing.
-            const seen = session.record.baseFingerprint
-            try {
-              return await send(base)
-            } catch (error) {
-              // The account's time moved since this device's last save. The
-              // saving model hears the account's copy through its
-              // subscription: if that copy holds exactly the words saved
-              // here (a change that was not to the text: a mint, a tip), it
-              // takes the account's time as its base, and Publish asks once
-              // more at it. Otherwise the refusal stands: the draft changed
-              // somewhere else, and the editor says so.
-              const refusal = refusalCode(error)
-              if (refusal?.code !== 'draft-changed') throw error
-              const moved = await retryBase(session, refusal.updatedAt, seen)
-              if (moved === null) throw error
-              // The second ask is held to the first one's rules: the writer
-              // is still on the sheet, and online.
-              if (!onSheet()) throw LEFT
-              if (!online()) throw OFFLINE
-              return send(moved)
+        // few seconds; and the writer must still be here. If sign-in re-check
+        // starts mid-save (pausing sync), wait within the same deadline and
+        // try once more only if the same writer is confirmed in time.
+        let outcome!: PublishOutcome<Awaited<ReturnType<typeof publishDraft>>>
+        while (true) {
+          outcome = await publishWhenSaved({
+            session,
+            stillOpen: onSheet,
+            online,
+            waitMs: Math.max(0, deadline - Date.now()),
+            publish: async (id, base) => {
+              const ensureConfirmed = async () => {
+                const gate = await waitUntilConfirmed(targetAccount, deadline)
+                if (gate === 'left' || gate === 'signed-out') throw LEFT
+                if (gate === 'timeout') throw NOT_SAVED
+                if (gate === 'wrong-account') throw SWITCHED
+              }
+              await ensureConfirmed()
+              const seenExtras = shown
+              const send = (at: number) =>
+                publishDraft({
+                  id: id as Id<'articles'>,
+                  baseUpdatedAt: at,
+                  permanentCopy: id === copyOffer && id === copyFor,
+                  shown: seenExtras,
+                  ...(coverRemoved ? { removeCover: true } : {}),
+                  ...(tagsRemoved ? { removeTags: true } : {}),
+                  ...(targetAccount !== undefined
+                    ? { forAccount: targetAccount }
+                    : {}),
+                })
+              // The words the writer saw, as saved: a retry publishes these or
+              // nothing.
+              const seen = session.record.baseFingerprint
+              try {
+                return await send(base)
+              } catch (error) {
+                // The account's time moved since this device's last save. The
+                // saving model hears the account's copy through its
+                // subscription: if that copy holds exactly the words saved
+                // here (a change that was not to the text: a mint, a tip), it
+                // takes the account's time as its base, and Publish asks once
+                // more at it. Otherwise the refusal stands: the draft changed
+                // somewhere else, and the editor says so.
+                const refusal = refusalCode(error)
+                if (refusal?.code !== 'draft-changed') throw error
+                const moved = await retryBase(session, refusal.updatedAt, seen)
+                if (moved === null) throw error
+                // The second ask is held to the first one's rules: the writer
+                // is still on the sheet, confirmed, and online.
+                await ensureConfirmed()
+                if (!onSheet()) throw LEFT
+                if (!online()) throw OFFLINE
+                return send(moved)
+              }
+            },
+          })
+          if (
+            outcome.kind === 'not-saved' &&
+            (authState.current.covered || authState.current.loading) &&
+            Date.now() < deadline
+          ) {
+            const resumed = await waitUntilConfirmed(targetAccount, deadline)
+            if (resumed === 'ready') continue
+            if (resumed === 'left' || resumed === 'signed-out') return
+            if (resumed === 'wrong-account') {
+              setWrongAccount(true)
+              setFailure(wrongAccountWords(session.serverId))
+              return
             }
-          },
-        })
+          }
+          break
+        }
         if (outcome.kind === 'left') return
         if (outcome.kind === 'offline') {
           setFailure(OFFLINE_WORDS)
@@ -332,9 +492,7 @@ export function usePublish(props: PublishProps) {
             setWrongAccount(true)
             setFailure(wrongAccountWords(session.serverId))
           } else {
-            setFailure(
-              'Your latest words are not saved to your account yet. Nothing was published. Try again when they are.'
-            )
+            setFailure(NOT_SAVED_WORDS)
           }
           return
         }
@@ -359,7 +517,14 @@ export function usePublish(props: PublishProps) {
           setFailure(OFFLINE_WORDS)
           return
         }
-        if (refusalCode(error)?.code === 'WRONG_ACCOUNT') {
+        if (error === NOT_SAVED) {
+          setFailure(NOT_SAVED_WORDS)
+          return
+        }
+        if (
+          error === SWITCHED ||
+          refusalCode(error)?.code === 'WRONG_ACCOUNT'
+        ) {
           setWrongAccount(true)
           setFailure(wrongAccountWords(session.serverId))
           return
@@ -404,6 +569,7 @@ export function usePublish(props: PublishProps) {
       title,
       updateProfile,
       user,
+      waitUntilConfirmed,
     ]
   )
 
@@ -439,6 +605,8 @@ export function usePublish(props: PublishProps) {
    * reached, nothing saved). */
   const keepFirstProfile = useCallback(
     (fields: { name: string; handle: string }, forAccount?: string) => {
+      if (authState.current.covered || authState.current.loading)
+        return Promise.resolve(null)
       const targetAccount =
         forAccount ??
         props.forAccount ??
@@ -463,6 +631,10 @@ export function usePublish(props: PublishProps) {
 
   return {
     loading,
+    // Also when the check ended on someone else: the sheet still holds the
+    // writer's words while it slides away.
+    covered: covered || session.foreign,
+    stored,
     signedOut,
     keepFirstProfile,
     signIn: props.signIn ?? null,

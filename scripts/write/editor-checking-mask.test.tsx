@@ -1,0 +1,1501 @@
+// @vitest-environment happy-dom
+/**
+ * R75 editor cover during sign-in re-check (A's 5 rulings + D's 8 points):
+ * 1. Keeps the editor mounted (`visibility: hidden` + `inert`), preserving
+ *    caret/Undo/scroll/menus, while hiding title, body, Read it, notices,
+ *    toolbar, and top-bar status + Read it / Publish buttons (Close stays).
+ * 2. Shows a blank cover immediately and the `role="status"` notice after ~1 s
+ *    with exact stored vs unstored copy (no extra button, no `notSavedText()`).
+ * 3. Restores focus on desktop `(pointer: fine)` and never calls `.focus()` by
+ *    code on a touch phone `(pointer: coarse)`.
+ * 4. Pauses autosave, image upload, claim, and new publish while covered;
+ *    finishing keystrokes/IME go to the device only; confirming sends one save
+ *    with the newest words.
+ * 5. Unmounts the editor and closes PublishSheet with zero uncovered frame if
+ *    the check settles signed out or on another account.
+ * 6. Keeps native `<dialog>` sheets (`LinkSheet`, `PublishSheet`) mounted and
+ *    covered inside; holds unsent Publish until confirmed (or `not-saved` after
+ *    `PUBLISH_WAIT_MS`) and delivers already-dispatched Publish results +
+ *    `session.forget()` after the cover lifts.
+ * 7. Never covers a valid offline session, a normal token renewal, or the
+ *    unowned draft of someone who is signed out and stays signed out.
+ * 8. Another person's draft never comes into the page for a check, and the
+ *    Publish sheet stays covered until it has left the page.
+ * 9. A draft without an owner is covered while nobody can say who writes it,
+ *    until the editor itself works for the account that was confirmed.
+ */
+import { act, createElement, useRef, useSyncExternalStore } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { ConvexProvider } from 'convex/react'
+import type { JSONContent } from '@tiptap/core'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { isPrivateId, newLocalId, type DraftRecord } from '@/lib/drafts/record'
+import { emergencyCopies } from '@/lib/drafts/deviceStore'
+import { DraftSession } from '@/lib/drafts/session'
+import { PUBLISH_WAIT_MS } from '@/lib/drafts/publishWhenSaved'
+import {
+  CHECK_COVER_STORED,
+  CHECK_COVER_TITLE,
+  CHECK_COVER_UNSTORED,
+  CHECK_NOTICE_DELAY_MS,
+} from '@/components/write/editor/EditorCover'
+import { LinkSheet } from '@/components/write/editor/LinkSheet'
+import { sheetStack } from '@/shell/sheetStack'
+import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
+
+const SOURCES = { storageOrigin: 'https://quiet-river-123.convex.cloud' }
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+const hoisted = vi.hoisted(() => ({
+  store: null as Awaited<ReturnType<typeof freshStore>>['store'] | null,
+  storage: null as MemoryStorage | null,
+  account: null as FakeAccount | null,
+  auth: {
+    loading: false,
+    userId: 'user-b' as string | null,
+    user: { _id: 'user-b', name: 'Writer B', username: 'writerb' } as {
+      _id: string
+      name?: string
+      username?: string
+    } | null,
+  } as {
+    loading: boolean
+    userId: string | null
+    user: { _id: string; name?: string; username?: string } | null
+    confirming?: boolean
+  },
+  resumed: null as {
+    intent: { kind: 'publish'; draftId: string }
+    created: boolean
+    account: string
+  } | null,
+  onBodyChange: null as ((next: JSONContent) => void) | null,
+  onImageFile: null as ((file: File) => void) | null,
+  uploadSpy: vi.fn(),
+  surfaceMounts: 0,
+  surfaceUnmounts: 0,
+  finePointer: true,
+  publishMutation: vi.fn(),
+  updateProfileMutation: vi.fn(),
+  keepFirstMutation: vi.fn(),
+}))
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({
+    push: vi.fn(),
+    back: vi.fn(),
+    replace: vi.fn(),
+  }),
+}))
+
+vi.mock('convex/react', async (original) => ({
+  ...(await original<typeof import('convex/react')>()),
+  useConvexAuth: () => ({
+    isLoading: hoisted.auth.loading,
+    isAuthenticated: !!hoisted.auth.userId,
+  }),
+  useMutation: (fn: unknown) => {
+    const name = (fn as Record<symbol, string>)[Symbol.for('functionName')]
+    if (name === 'write:publish') return hoisted.publishMutation
+    if (name === 'users:updateProfile') return hoisted.updateProfileMutation
+    if (name === 'handles:keepFirstProfile') return hoisted.keepFirstMutation
+    return vi.fn()
+  },
+}))
+
+vi.mock('@convex-dev/auth/react', () => ({
+  useAuthActions: () => ({ signIn: vi.fn(), signOut: vi.fn() }),
+  useAuthToken: () => null,
+}))
+
+vi.mock('@/hooks/write/useWriterAuth', () => ({
+  useWriterAuth: () => hoisted.auth,
+}))
+
+vi.mock('@/hooks/auth/useBoundAccount', () => ({
+  useBoundAccount: () => hoisted.auth.userId,
+}))
+
+vi.mock('@/hooks/write/useSessionQuery', () => ({
+  useSessionQuery: (fn: unknown) => {
+    if (hoisted.auth.loading) return undefined
+    if (!hoisted.auth.userId) return null
+    const name = (fn as Record<symbol, string>)[Symbol.for('functionName')]
+    if (name === 'users:getCurrentUser') return hoisted.auth.user
+    if (name === 'walletLink:getMyWalletLink') return { state: 'verified' }
+    return null
+  },
+}))
+
+vi.mock('@/lib/convex/useSteadyQuery', () => ({
+  useSteadyQuery: () => null,
+}))
+
+vi.mock('@/lib/convex/useQueryState', () => ({
+  useQueryState: () => ({ status: 'success', data: false }),
+}))
+
+vi.mock('@/hooks/write/passkeyTips', () => ({
+  useMyPasskeyAccount: () => ({ stage: 'none' }),
+  useWriterPasskeyAvailability: () => ({ turnOnTips: false }),
+  usePasskeyTipsClosed: () => false,
+}))
+
+vi.mock('@/hooks/auth/useResumedIntent', () => ({
+  useResumedIntentWithOrigin: () => hoisted.resumed,
+}))
+
+vi.mock('@/hooks/write/useBodyImageUpload', () => ({
+  useBodyImageUpload: () => ({
+    state: { kind: 'idle' },
+    upload: hoisted.uploadSpy,
+    refuse: vi.fn(),
+    stop: vi.fn(),
+    dismiss: vi.fn(),
+  }),
+}))
+
+vi.mock('@/hooks/write/useCaretPlace', () => ({
+  useCaretPlace: () => {},
+}))
+
+vi.mock('@/lib/drafts/openStore', () => ({
+  newDraftStore: async () => hoisted.store!,
+  writeStore: async () => hoisted.store!,
+}))
+
+vi.mock('@/lib/drafts/deviceStore', async (original) => ({
+  ...(await original<typeof import('@/lib/drafts/deviceStore')>()),
+  safeLocalStorage: () => hoisted.storage!,
+}))
+
+vi.mock('@/lib/drafts/maintenance', () => ({
+  holdOpen: () => () => {},
+}))
+
+vi.mock('@/hooks/write/accountPort', async (original) => ({
+  ...(await original<typeof import('@/hooks/write/accountPort')>()),
+  makeAccountPort: () => hoisted.account!,
+}))
+
+vi.mock('@/components/write/editor/AccountRowWatch', () => ({
+  AccountRowWatch: () => null,
+}))
+
+vi.mock('@/components/write/editor/WritingSurface', () => ({
+  WritingSurface: ({
+    initial,
+    onChange,
+    onImageFile,
+  }: {
+    initial: JSONContent
+    onChange: (next: JSONContent) => void
+    onImageFile: (file: File) => void
+  }) => {
+    hoisted.onBodyChange = onChange
+    hoisted.onImageFile = onImageFile
+    const mounted = useRef(false)
+    if (!mounted.current) {
+      mounted.current = true
+      hoisted.surfaceMounts += 1
+    }
+    const text =
+      initial.content
+        ?.flatMap((node) => node.content ?? [])
+        .map((leaf) => leaf.text ?? '')
+        .join(' ') ?? ''
+    return createElement(
+      'div',
+      {
+        'data-testid': 'writing-surface',
+        tabIndex: 0,
+        contentEditable: true,
+        suppressContentEditableWarning: true,
+      },
+      text
+    )
+  },
+}))
+
+vi.mock('@/components/write/editor/WritingToolbar', () => ({
+  WritingToolbar: () =>
+    createElement('div', { 'data-testid': 'writing-toolbar' }, 'Toolbar'),
+}))
+
+vi.mock('@/components/write/editor/ReadIt', () => ({
+  ReadIt: ({ title }: { title: string }) =>
+    createElement('div', { 'data-testid': 'read-it' }, title),
+}))
+
+const fakeConvex = {
+  retired: false,
+  connectionState: () => ({ isWebSocketConnected: true }),
+} as never
+
+let root: Root | null = null
+let container: HTMLDivElement | null = null
+
+/** An article's id, in the form the account gives (a store takes no other). */
+const articleId = (n: number) => `${n}`.padStart(32, 'k')
+
+async function seedOwnedDraft(
+  localId: string,
+  ownerId: string | null,
+  title: string,
+  bodyText: string,
+  extra: Partial<DraftRecord> = {}
+) {
+  const record: DraftRecord = {
+    localId,
+    serverId: null,
+    ownerId,
+    title,
+    doc: doc(bodyText),
+    rev: 1,
+    baseUpdatedAt: null,
+    baseFingerprint: null,
+    shareLine: null,
+    savedAt: Date.now(),
+    syncedRev: null,
+    ...extra,
+  }
+  await hoisted.store!.write(record, null)
+}
+
+/** Holds the page's clock; the store's own steps (`setImmediate`) go on. */
+const pageClock = () =>
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+async function flush(ms = 20) {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, ms))
+  })
+}
+
+beforeEach(async () => {
+  hoisted.finePointer = true
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: (query: string) => ({
+      matches:
+        query === '(pointer: fine)'
+          ? hoisted.finePointer
+          : !hoisted.finePointer,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+  })
+  Object.defineProperty(document, 'fonts', {
+    configurable: true,
+    value: {
+      ready: Promise.resolve(),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+  })
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    )
+  }
+  if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function showModal() {
+      this.setAttribute('open', '')
+    }
+  }
+  if (!HTMLDialogElement.prototype.close) {
+    HTMLDialogElement.prototype.close = function close() {
+      this.removeAttribute('open')
+    }
+  }
+  const storage = new MemoryStorage()
+  const { store } = await freshStore(storage)
+  hoisted.store = store
+  hoisted.storage = storage
+  hoisted.account = new FakeAccount()
+  hoisted.auth = {
+    loading: false,
+    userId: 'user-b',
+    user: { _id: 'user-b', name: 'Writer B', username: 'writerb' },
+  }
+  hoisted.resumed = null
+  hoisted.onBodyChange = null
+  hoisted.onImageFile = null
+  hoisted.uploadSpy.mockReset()
+  hoisted.surfaceMounts = 0
+  hoisted.surfaceUnmounts = 0
+  hoisted.publishMutation.mockReset()
+  hoisted.updateProfileMutation.mockReset()
+  hoisted.keepFirstMutation.mockReset()
+  sheetStack.close('write-publish')
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+})
+
+afterEach(async () => {
+  // The page's clock first: a sheet leaves the stack by a timer.
+  vi.useRealTimers()
+  sheetStack.close('write-publish')
+  if (root) {
+    await act(async () => {
+      root!.unmount()
+    })
+  }
+  container?.remove()
+  root = null
+  container = null
+  await vi.waitFor(() => expect(sheetStack.get()).toHaveLength(0))
+})
+
+describe('R75 editor cover during sign-in re-check', () => {
+  it('keeps the editor mounted under visibility:hidden + inert, delays status notice 1 s, and restores focus on desktop but not phone', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(
+      localId,
+      'user-b',
+      'Private Title',
+      'Opening paragraph'
+    )
+    window.history.replaceState(null, '', `/write/${localId}`)
+
+    const { default: EditorApp } =
+      await import('@/components/write/editor/EditorApp')
+    const render = () =>
+      act(async () => {
+        root!.render(
+          createElement(
+            ConvexProvider,
+            { client: fakeConvex },
+            createElement(EditorApp, {
+              address: { kind: 'local', localId },
+            })
+          )
+        )
+      })
+
+    await render()
+    await flush()
+
+    const surface = container!.querySelector<HTMLElement>(
+      '[data-testid="writing-surface"]'
+    )!
+    expect(surface).not.toBeNull()
+    expect(hoisted.surfaceMounts).toBe(1)
+    surface.focus()
+    expect(document.activeElement).toBe(surface)
+
+    // Session enters checking: cover starts immediately with no flash of text.
+    hoisted.auth = { loading: true, userId: null, user: null }
+    await render()
+
+    const coveredBody = container!.querySelector<HTMLElement>(
+      '.qt-write__covered-body'
+    )!
+    expect(coveredBody.hasAttribute('data-covered')).toBe(true)
+    expect(coveredBody.hasAttribute('inert')).toBe(true)
+    expect(coveredBody.getAttribute('aria-hidden')).toBe('true')
+    // Top-bar status and actions (Read it, Publish) are hidden & inert; Close stays active.
+    const statusBar =
+      container!.querySelector<HTMLElement>('.qt-write__status')!
+    const actionsBar =
+      container!.querySelector<HTMLElement>('.qt-write__actions')!
+    expect(statusBar.hasAttribute('data-covered')).toBe(true)
+    expect(statusBar.hasAttribute('inert')).toBe(true)
+    expect(actionsBar.hasAttribute('data-covered')).toBe(true)
+    expect(actionsBar.hasAttribute('inert')).toBe(true)
+    expect(
+      container!.querySelector(
+        'button[aria-label="Close the editor"], a[aria-label="Close the editor"]'
+      )
+    ).not.toBeNull()
+    // WritingSurface stayed mounted (same DOM node, mount count unchanged).
+    expect(container!.querySelector('[data-testid="writing-surface"]')).toBe(
+      surface
+    )
+    expect(hoisted.surfaceMounts).toBe(1)
+    // No text flash at 0 ms.
+    expect(
+      container!.querySelector('[role="status"]')?.textContent ?? ''
+    ).not.toContain(CHECK_COVER_TITLE)
+
+    // Wait > 1 s: role="status" notice appears with exact stored wording and no extra button.
+    await flush(CHECK_NOTICE_DELAY_MS + 60)
+    const notice = container!.querySelector(
+      '[data-write-cover] [role="status"]'
+    )
+    expect(notice).not.toBeNull()
+    expect(notice!.textContent).toContain(CHECK_COVER_TITLE)
+    expect(notice!.textContent).toContain(CHECK_COVER_STORED)
+    expect(notice!.querySelector('button, a')).toBeNull()
+
+    // Confirm same writer on desktop (pointer: fine): cover lifts, same surface node, focus restored.
+    hoisted.auth = {
+      loading: false,
+      userId: 'user-b',
+      user: { _id: 'user-b', name: 'Writer B', username: 'writerb' },
+    }
+    await render()
+    expect(coveredBody.hasAttribute('data-covered')).toBe(false)
+    expect(coveredBody.hasAttribute('inert')).toBe(false)
+    expect(hoisted.surfaceMounts).toBe(1)
+    expect(document.activeElement).toBe(surface)
+
+    // Repeat on a touch phone (pointer: coarse): cover lifts without calling focus() by code.
+    hoisted.finePointer = false
+    const focusSpy = vi.spyOn(surface, 'focus')
+    surface.focus()
+    focusSpy.mockClear()
+    hoisted.auth = { loading: true, userId: null, user: null }
+    await render()
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    hoisted.auth = {
+      loading: false,
+      userId: 'user-b',
+      user: { _id: 'user-b', name: 'Writer B', username: 'writerb' },
+    }
+    await render()
+    expect(focusSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows the unstored notice text when the device store refuses writes while covered', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Initial')
+    window.history.replaceState(null, '', `/write/${localId}`)
+
+    const { default: EditorApp } =
+      await import('@/components/write/editor/EditorApp')
+    const render = () =>
+      act(async () => {
+        root!.render(
+          createElement(
+            ConvexProvider,
+            { client: fakeConvex },
+            createElement(EditorApp, {
+              address: { kind: 'local', localId },
+            })
+          )
+        )
+      })
+
+    await render()
+    await flush()
+
+    // Block device store writes so latest edit cannot be confirmed stored.
+    hoisted.store!.write = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'failed' as const,
+      error: new Error('no room'),
+    }))
+    hoisted.storage!.setItem = () => {
+      throw new Error('QuotaExceeded')
+    }
+    await act(async () => {
+      hoisted.onBodyChange!(doc('Unsaved on device'))
+    })
+    hoisted.auth = { loading: true, userId: null, user: null }
+    await render()
+    await flush(CHECK_NOTICE_DELAY_MS + 60)
+
+    const notice = container!.querySelector(
+      '[data-write-cover] [role="status"]'
+    )
+    expect(notice?.textContent).toContain(CHECK_COVER_TITLE)
+    expect(notice?.textContent).toContain(CHECK_COVER_UNSTORED)
+    expect(notice?.textContent).not.toContain('copy')
+  })
+
+  it('pauses autosave and uploads while covered, stores finishing IME words to device only, then sends one save on confirmation', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Autosave Title', 'Start')
+    window.history.replaceState(null, '', `/write/${localId}`)
+
+    const { default: EditorApp } =
+      await import('@/components/write/editor/EditorApp')
+    const render = () =>
+      act(async () => {
+        root!.render(
+          createElement(
+            ConvexProvider,
+            { client: fakeConvex },
+            createElement(EditorApp, {
+              address: { kind: 'local', localId },
+            })
+          )
+        )
+      })
+
+    await render()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500)
+    })
+    const callsBeforeCover = hoisted.account!.calls.length
+
+    // Type, enter checking immediately, and simulate a finishing IME update as the cover arrives.
+    await act(async () => {
+      hoisted.onBodyChange!(doc('Typed right before cover'))
+    })
+    hoisted.auth = { loading: true, userId: null, user: null }
+    await render()
+    await act(async () => {
+      hoisted.onBodyChange!(doc('Typed right before cover + IME'))
+      hoisted.onImageFile!(new File(['x'], 'pic.png', { type: 'image/png' }))
+    })
+
+    // Advance 5 full seconds (past the 2 s autosave delay) while covered:
+    // zero server saves and zero uploads start.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    expect(hoisted.account!.calls.length).toBe(callsBeforeCover)
+    expect(hoisted.uploadSpy).not.toHaveBeenCalled()
+
+    // Finishing IME words are persisted on this device under user-b, even if
+    // the page reloads immediately without waiting for confirmation.
+    const stored = await hoisted.store!.get(localId)
+    const inSlot = emergencyCopies(hoisted.storage!).find(
+      (r) => r.localId === localId
+    )
+    expect(JSON.stringify((stored ?? inSlot)?.doc)).toContain(
+      'Typed right before cover + IME'
+    )
+    // Only read: with an account it would send the words as it closes.
+    const reopened = await DraftSession.open(
+      {
+        store: hoisted.store!,
+        userId: 'user-b',
+        account: null,
+        storage: hoisted.storage!,
+        sources: SOURCES,
+        onChange: () => {},
+      },
+      { kind: 'local', localId }
+    )
+    expect(JSON.stringify(reopened.record.doc)).toContain(
+      'Typed right before cover + IME'
+    )
+    await reopened.close()
+
+    // Same writer confirmed -> one save goes out with the newest words.
+    hoisted.auth = {
+      loading: false,
+      userId: 'user-b',
+      user: { _id: 'user-b', name: 'Writer B', username: 'writerb' },
+    }
+    await render()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    const newCalls = hoisted.account!.calls.slice(callsBeforeCover)
+    expect(newCalls.length).toBe(1)
+    expect(JSON.stringify(newCalls[0])).toContain(
+      'Typed right before cover + IME'
+    )
+  })
+
+  it('unmounts the editor and closes PublishSheet with zero uncovered frame when checking settles signed out or on another account', async () => {
+    for (const nextAuth of [
+      {
+        loading: false,
+        userId: null,
+        user: null,
+        expected: 'You are signed out',
+      },
+      {
+        loading: false,
+        userId: 'user-other',
+        user: { _id: 'user-other', name: 'Other', username: 'other' },
+        expected: 'This draft is not here.',
+      },
+    ]) {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Keep hidden')
+      window.history.replaceState(null, '', `/write/${localId}`)
+      hoisted.auth = {
+        loading: false,
+        userId: 'user-b',
+        user: { _id: 'user-b', name: 'Writer B', username: 'writerb' },
+      }
+
+      const { default: EditorApp } =
+        await import('@/components/write/editor/EditorApp')
+      const render = () =>
+        act(async () => {
+          root!.render(
+            createElement(
+              ConvexProvider,
+              { client: fakeConvex },
+              createElement(EditorApp, {
+                key: localId,
+                address: { kind: 'local', localId },
+              })
+            )
+          )
+        })
+
+      await render()
+      await flush()
+      sheetStack.open('write-publish', {
+        session: {} as never,
+        shareLineLost: false,
+      })
+
+      // Enter checking: editor covered, PublishSheet stays mounted (not closed yet).
+      hoisted.auth = { loading: true, userId: null, user: null }
+      await render()
+      expect(
+        container!
+          .querySelector('.qt-write__covered-body')
+          ?.hasAttribute('data-covered')
+      ).toBe(true)
+      expect(
+        sheetStack.get().some((e) => e.id === 'write-publish' && e.open)
+      ).toBe(true)
+
+      // Settle signed out or on another account: editor unmounts and sheet closes with no uncovered frame.
+      hoisted.auth = {
+        loading: nextAuth.loading,
+        userId: nextAuth.userId,
+        user: nextAuth.user,
+      }
+      await render()
+      await flush()
+
+      expect(
+        container!.querySelector('[data-testid="writing-surface"]')
+      ).toBeNull()
+      expect(container!.textContent).not.toContain('Keep hidden')
+      expect(container!.textContent).toContain(nextAuth.expected)
+      expect(
+        sheetStack.get().some((e) => e.id === 'write-publish' && e.open)
+      ).toBe(false)
+    }
+  })
+
+  it('covers LinkSheet inside its native dialog while keeping it mounted and blocking submit', async () => {
+    const onLink = vi.fn()
+    const onUnlink = vi.fn()
+    const renderSheet = (covered: boolean) =>
+      act(async () => {
+        root!.render(
+          createElement(LinkSheet, {
+            open: true,
+            current: 'https://example.com/secret-source',
+            covered,
+            stored: true,
+            onClose: vi.fn(),
+            onLink,
+            onUnlink,
+          })
+        )
+      })
+
+    await renderSheet(false)
+    const input = container!.querySelector<HTMLInputElement>('input')!
+    expect(input.value).toBe('https://example.com/secret-source')
+
+    // Cover LinkSheet: same input node stays mounted, body is inert & hidden, submit is blocked.
+    await renderSheet(true)
+    const body = container!.querySelector<HTMLElement>(
+      '.qt-write__covered-body'
+    )!
+    expect(body.hasAttribute('data-covered')).toBe(true)
+    expect(body.hasAttribute('inert')).toBe(true)
+    expect(container!.querySelector('input')).toBe(input)
+    await act(async () => {
+      container!
+        .querySelector('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(onLink).not.toHaveBeenCalled()
+
+    // Uncover: exact URL input is still there.
+    await renderSheet(false)
+    expect(body.hasAttribute('data-covered')).toBe(false)
+    expect(container!.querySelector<HTMLInputElement>('input')?.value).toBe(
+      'https://example.com/secret-source'
+    )
+  })
+
+  it('PublishSheet holds an unsent Publish during checking and delivers an already-dispatched Publish result after the cover lifts', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Ready Draft', 'Body words', {
+      serverId: articleId(1),
+      baseUpdatedAt: 1000,
+      syncedRev: 1,
+    })
+    const session = await DraftSession.open(
+      {
+        store: hoisted.store!,
+        userId: 'user-b',
+        account: hoisted.account!,
+        storage: hoisted.storage!,
+        sources: SOURCES,
+        onChange: () => {},
+      },
+      { kind: 'local', localId }
+    )
+    sheetStack.open('write-publish', { session, shareLineLost: false })
+
+    const { default: PublishSheet } =
+      await import('@/components/write/sheets/PublishSheet')
+    const renderPublish = () =>
+      act(async () => {
+        root!.render(
+          createElement(
+            ConvexProvider,
+            { client: fakeConvex },
+            createElement(PublishSheet, {
+              open: true,
+              close: () => sheetStack.close('write-publish'),
+              props: { session, shareLineLost: false },
+            })
+          )
+        )
+      })
+
+    // Case 1: Publish already dispatched, then checking starts before server answers ->
+    // stays mounted and covered; session.forget() runs; TipsStep shown once confirmed.
+    let resolvePublish!: (v: { slug: string }) => void
+    hoisted.publishMutation.mockImplementationOnce(
+      () => new Promise((r) => (resolvePublish = r))
+    )
+    const forgetSpy = vi.spyOn(session, 'forget')
+    await renderPublish()
+    await flush()
+
+    const publishBtn = Array.from(container!.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Publish'
+    )!
+    expect(publishBtn).toBeDefined()
+    await act(async () => {
+      publishBtn.click()
+    })
+    await flush()
+    expect(hoisted.publishMutation).toHaveBeenCalledTimes(1)
+
+    // Cover goes up while publishDraft is in flight.
+    hoisted.auth = { loading: true, userId: null, user: null }
+    await renderPublish()
+    expect(
+      container!
+        .querySelector('.qt-write__covered-body')
+        ?.hasAttribute('data-covered')
+    ).toBe(true)
+
+    // Server accepts while covered: session.forget() runs; sheet stays mounted and covered.
+    await act(async () => {
+      resolvePublish({ slug: 'ready-draft' })
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(forgetSpy).toHaveBeenCalledTimes(1)
+
+    // Same writer confirms: cover lifts and published result (TipsStep) is visible.
+    hoisted.auth = {
+      loading: false,
+      userId: 'user-b',
+      user: { _id: 'user-b', name: 'Writer B', username: 'writerb' },
+    }
+    await renderPublish()
+    expect(
+      container!
+        .querySelector('.qt-write__covered-body')
+        ?.hasAttribute('data-covered')
+    ).toBe(false)
+    expect(container!.textContent).toContain('Published')
+
+    await session.close()
+
+    // Case 2: Unsent Publish held when checking exceeds PUBLISH_WAIT_MS -> never sent, shows not-saved.
+    pageClock()
+    const localId2 = newLocalId()
+    await seedOwnedDraft(localId2, 'user-b', 'Second Draft', 'Words two', {
+      serverId: articleId(2),
+      baseUpdatedAt: 2000,
+      syncedRev: 1,
+    })
+    const session2 = await DraftSession.open(
+      {
+        store: hoisted.store!,
+        userId: 'user-b',
+        account: hoisted.account!,
+        storage: hoisted.storage!,
+        sources: SOURCES,
+        onChange: () => {},
+      },
+      { kind: 'local', localId: localId2 }
+    )
+    sheetStack.open('write-publish', {
+      session: session2,
+      shareLineLost: false,
+    })
+    hoisted.publishMutation.mockClear()
+    const renderPublish2 = () =>
+      act(async () => {
+        root!.render(
+          createElement(
+            ConvexProvider,
+            { client: fakeConvex },
+            createElement(PublishSheet, {
+              key: 'second',
+              open: true,
+              close: () => sheetStack.close('write-publish'),
+              props: { session: session2, shareLineLost: false },
+            })
+          )
+        )
+      })
+
+    // Hold session2's saveNow so checking starts BEFORE publishDraft is sent.
+    let releaseSave!: () => void
+    const saveNowSpy = vi
+      .spyOn(session2, 'saveNow')
+      .mockImplementation(() => new Promise((r) => (releaseSave = r)))
+    await renderPublish2()
+    const btn2 = Array.from(container!.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Publish'
+    )!
+    await act(async () => {
+      btn2.click()
+    })
+    expect(saveNowSpy).toHaveBeenCalledTimes(1)
+
+    // Enter checking before saveNow resolves, then release saveNow: publishDraft must NOT leave.
+    hoisted.auth = { loading: true, userId: null, user: null }
+    await renderPublish2()
+    await act(async () => {
+      releaseSave()
+    })
+    expect(hoisted.publishMutation).not.toHaveBeenCalled()
+
+    // Exceed PUBLISH_WAIT_MS while still checking: still never sent, sheet records not-saved failure.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PUBLISH_WAIT_MS + 100)
+    })
+    expect(hoisted.publishMutation).not.toHaveBeenCalled()
+
+    hoisted.auth = {
+      loading: false,
+      userId: 'user-b',
+      user: { _id: 'user-b', name: 'Writer B', username: 'writerb' },
+    }
+    await renderPublish2()
+    expect(container!.textContent).toContain(
+      'Your latest words are not saved to your account yet. Nothing was published.'
+    )
+    await session2.close()
+
+    // Case 3: Unsent Publish held during checking, then same writer confirms
+    // within PUBLISH_WAIT_MS -> sends once after confirmation and publishes.
+    const localId3 = newLocalId()
+    await seedOwnedDraft(localId3, 'user-b', 'Third Draft', 'Words three', {
+      serverId: articleId(3),
+      baseUpdatedAt: 3000,
+      syncedRev: 1,
+    })
+    const session3 = await DraftSession.open(
+      {
+        store: hoisted.store!,
+        userId: 'user-b',
+        account: hoisted.account!,
+        storage: hoisted.storage!,
+        sources: SOURCES,
+        onChange: () => {},
+      },
+      { kind: 'local', localId: localId3 }
+    )
+    sheetStack.open('write-publish', {
+      session: session3,
+      shareLineLost: false,
+    })
+    hoisted.publishMutation.mockReset()
+    hoisted.publishMutation.mockResolvedValueOnce({ slug: 'third-draft' })
+    const renderPublish3 = () =>
+      act(async () => {
+        root!.render(
+          createElement(
+            ConvexProvider,
+            { client: fakeConvex },
+            createElement(PublishSheet, {
+              key: 'third',
+              open: true,
+              close: () => sheetStack.close('write-publish'),
+              props: { session: session3, shareLineLost: false },
+            })
+          )
+        )
+      })
+
+    let releaseSave3!: () => void
+    vi.spyOn(session3, 'saveNow').mockImplementationOnce(
+      () => new Promise((r) => (releaseSave3 = r))
+    )
+    await renderPublish3()
+    const btn3 = Array.from(container!.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Publish'
+    )!
+    await act(async () => {
+      btn3.click()
+    })
+    // Enter checking before saveNow finishes, pausing account sync.
+    hoisted.auth = { loading: true, userId: null, user: null }
+    session3.setAccount('user-b', null)
+    await renderPublish3()
+    await act(async () => {
+      releaseSave3()
+    })
+    expect(hoisted.publishMutation).not.toHaveBeenCalled()
+
+    // Same writer confirms within PUBLISH_WAIT_MS and session sync restores ->
+    // publish proceeds once.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500)
+    })
+    hoisted.auth = {
+      loading: false,
+      userId: 'user-b',
+      user: { _id: 'user-b', name: 'Writer B', username: 'writerb' },
+    }
+    session3.setAccount('user-b', hoisted.account!)
+    await renderPublish3()
+    // The answer, and the draft's own copy leaving the store.
+    for (let i = 0; i < 20; i++)
+      await act(async () => {
+        await new Promise((done) => setImmediate(done))
+        await vi.advanceTimersByTimeAsync(5)
+      })
+    expect(hoisted.publishMutation).toHaveBeenCalledTimes(1)
+    expect(container!.textContent).toContain('Published')
+    await session3.close()
+  })
+
+  it('hides Read it under the same cover when checking starts while previewing', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Preview Title', 'Preview body')
+    window.history.replaceState(null, '', `/write/${localId}`)
+
+    const { default: EditorApp } =
+      await import('@/components/write/editor/EditorApp')
+    const render = () =>
+      act(async () => {
+        root!.render(
+          createElement(
+            ConvexProvider,
+            { client: fakeConvex },
+            createElement(EditorApp, {
+              address: { kind: 'local', localId },
+            })
+          )
+        )
+      })
+
+    await render()
+    await flush()
+
+    const readItBtn = Array.from(container!.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('Read it')
+    )!
+    expect(readItBtn).toBeDefined()
+    await act(async () => {
+      readItBtn.click()
+    })
+    const preview = container!.querySelector('[data-testid="read-it"]')!
+    expect(preview).not.toBeNull()
+
+    hoisted.auth = { loading: true, userId: null, user: null }
+    await render()
+    const coveredBody = container!.querySelector<HTMLElement>(
+      '.qt-write__covered-body'
+    )!
+    expect(coveredBody.contains(preview)).toBe(true)
+    expect(coveredBody.hasAttribute('data-covered')).toBe(true)
+    expect(coveredBody.hasAttribute('inert')).toBe(true)
+  })
+
+  it('never covers a valid offline session, a normal token renewal, or a signed-out unowned draft', async () => {
+    // 1. Valid offline session + normal token renewal (auth.loading stays false)
+    const ownedId = newLocalId()
+    await seedOwnedDraft(ownedId, 'user-b', 'Valid Offline', 'Start')
+    window.history.replaceState(null, '', `/write/${ownedId}`)
+    hoisted.account!.mode = 'offline'
+
+    const { default: EditorApp } =
+      await import('@/components/write/editor/EditorApp')
+    const renderOwned = () =>
+      act(async () => {
+        root!.render(
+          createElement(
+            ConvexProvider,
+            { client: fakeConvex },
+            createElement(EditorApp, {
+              address: { kind: 'local', localId: ownedId },
+            })
+          )
+        )
+      })
+    await renderOwned()
+    await flush()
+
+    await act(async () => {
+      hoisted.onBodyChange!(doc('Typed offline with valid session'))
+    })
+    // Simulate a normal online token renewal (same user, loading stays false).
+    hoisted.auth = {
+      loading: false,
+      userId: 'user-b',
+      user: { _id: 'user-b', name: 'Writer B', username: 'writerb' },
+    }
+    await renderOwned()
+    await flush(50)
+
+    expect(container!.querySelector('[data-write-cover]')).toBeNull()
+    expect(
+      container!
+        .querySelector('.qt-write__covered-body')
+        ?.hasAttribute('data-covered')
+    ).toBe(false)
+
+    // 2. The unowned draft of someone who is signed out: never covered.
+    const unownedId = newLocalId()
+    await seedOwnedDraft(unownedId, null, 'Guest Draft', 'Guest words')
+    window.history.replaceState(null, '', `/write/${unownedId}`)
+    hoisted.auth = { loading: false, userId: null, user: null }
+
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: fakeConvex },
+          createElement(EditorApp, {
+            key: unownedId,
+            address: { kind: 'local', localId: unownedId },
+          })
+        )
+      )
+    })
+    await flush()
+
+    // Drawn again while they stay signed out: nobody is being confirmed.
+    hoisted.auth = { loading: false, userId: null, user: null }
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: fakeConvex },
+          createElement(EditorApp, {
+            key: unownedId,
+            address: { kind: 'local', localId: unownedId },
+          })
+        )
+      )
+    })
+    await flush()
+
+    expect(container!.querySelector('[data-write-cover]')).toBeNull()
+    expect(
+      container!
+        .querySelector('.qt-write__covered-body')
+        ?.hasAttribute('data-covered')
+    ).toBe(false)
+  })
+
+  const WRITER = { _id: 'user-b', name: 'Writer B', username: 'writerb' }
+  const OTHER = { _id: 'user-other', name: 'Other', username: 'other' }
+  const CHECKING = { loading: true, userId: null, user: null }
+  const as = (user: typeof WRITER | null) => ({
+    loading: false,
+    userId: user ? user._id : null,
+    user,
+  })
+  /** The editor's page and its sheets, drawn as the shell draws them: a
+   * sheet that closes keeps its body until it has left the stack. */
+  async function open(localId: string) {
+    window.history.replaceState(null, '', `/write/${localId}`)
+    const { default: EditorApp } =
+      await import('@/components/write/editor/EditorApp')
+    const { default: PublishSheet } =
+      await import('@/components/write/sheets/PublishSheet')
+    const Sheets = () =>
+      createElement(
+        'div',
+        { id: 'sheets' },
+        useSyncExternalStore(sheetStack.subscribe, sheetStack.get).map((e) =>
+          createElement(PublishSheet, {
+            key: e.key,
+            open: e.open,
+            close: () => sheetStack.close('write-publish'),
+            props: e.props as never,
+          })
+        )
+      )
+    const render = () =>
+      act(async () => {
+        root!.render(
+          createElement(
+            ConvexProvider,
+            { client: fakeConvex },
+            createElement(EditorApp, { address: { kind: 'local', localId } }),
+            createElement(Sheets)
+          )
+        )
+      })
+    await render()
+    await flush()
+    return render
+  }
+  const main = () => container!.querySelector<HTMLElement>('.qt-write')!
+  const sheets = () => container!.querySelector<HTMLElement>('#sheets')!
+  const covered = (part: HTMLElement) =>
+    part
+      .querySelector('.qt-write__covered-body')
+      ?.hasAttribute('data-covered') ?? null
+  const pressPublish = async () => {
+    const button = Array.from(main().querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Publish'
+    )!
+    await act(async () => button.click())
+    for (let i = 0; i < 40 && !/Publish/.test(sheets().textContent!); i++)
+      await flush(25)
+  }
+  /** Everything the page holds, drawn or not, fields too. */
+  const held = () =>
+    container!.innerHTML +
+    Array.from(container!.querySelectorAll('input, textarea'))
+      .map((field) => (field as HTMLInputElement).value)
+      .join('\n')
+
+  it.each([
+    ['another account', OTHER, 'This draft is not here.'],
+    ['no one', null, 'You are signed out'],
+  ])(
+    'a draft of someone else, open while %s is signed in: a check brings none of it into the page',
+    async (_name, viewer, sentence) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Keep hidden')
+      hoisted.auth = as(viewer)
+      const render = await open(localId)
+      expect(container!.textContent).toContain(sentence)
+
+      hoisted.auth = CHECKING
+      await render()
+      await flush(CHECK_NOTICE_DELAY_MS + 60)
+      expect(held()).not.toContain('Private Title')
+      expect(held()).not.toContain('Keep hidden')
+      expect(container!.textContent).toContain(sentence)
+      expect(container!.textContent).not.toContain(CHECK_COVER_STORED)
+
+      hoisted.auth = as(viewer)
+      await render()
+      await flush()
+      expect(held()).not.toContain('Private Title')
+      expect(container!.textContent).toContain(sentence)
+
+      // The writer comes back: their draft opens, uncovered.
+      hoisted.auth = as(WRITER)
+      await render()
+      await flush()
+      expect(held()).toContain('Private Title')
+      expect(covered(main())).toBe(false)
+    }
+  )
+
+  it.each([
+    ['another account', OTHER, false],
+    ['no one', null, false],
+    [
+      'another account, the sheet closed by the writer just before',
+      OTHER,
+      true,
+    ],
+  ])(
+    'the Publish sheet when the check ends on %s: covered until it has left the page',
+    async (_name, viewer, closing) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Keep hidden.')
+      hoisted.account = new FakeAccount('user-b')
+      const render = await open(localId)
+      await pressPublish()
+      expect(sheets().textContent).toContain('Private Title')
+      expect(covered(sheets())).toBe(false)
+
+      hoisted.auth = CHECKING
+      await render()
+      expect(covered(sheets())).toBe(true)
+      if (closing)
+        await act(async () => {
+          sheetStack.close('write-publish')
+        })
+      hoisted.auth = as(viewer)
+      await render()
+      let looks = 0
+      while (sheets().firstChild) {
+        expect(covered(sheets())).toBe(true)
+        looks += 1
+        await flush(10)
+      }
+      expect(looks).toBeGreaterThan(5)
+      expect(held()).not.toContain('Private Title')
+    }
+  )
+
+  it('leaves the focus where the writer moved it during a check', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Words')
+    const render = await open(localId)
+    const surface = main().querySelector<HTMLElement>(
+      '[data-testid="writing-surface"]'
+    )!
+    surface.focus()
+    hoisted.auth = CHECKING
+    await render()
+    const close = main().querySelector<HTMLElement>(
+      '[aria-label="Close the editor"]'
+    )!
+    close.focus()
+    hoisted.auth = as(WRITER)
+    await render()
+    expect(covered(main())).toBe(false)
+    expect(document.activeElement).toBe(close)
+  })
+
+  it.each([
+    ['a sign-in made in this browser waits for its answer', true],
+    ['the account behind the sign-in is not known yet', false],
+  ])(
+    'a draft without an owner is covered while %s, and a late letter stays on this device',
+    async (_name, confirming) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+      hoisted.auth = as(null)
+      const render = await open(localId)
+      expect(covered(main())).toBe(false)
+      const calls = hoisted.account!.calls.length
+
+      hoisted.auth = confirming ? { ...as(null), confirming: true } : CHECKING
+      await render()
+      expect(covered(main())).toBe(true)
+      await act(async () => {
+        hoisted.onBodyChange!(doc('Guest words and a late letter'))
+      })
+      // Stored in the same moment: the page may end here.
+      const slot = emergencyCopies(hoisted.storage!).find(
+        (r) => r.localId === localId
+      )
+      expect(JSON.stringify(slot?.doc)).toContain('a late letter')
+      expect(slot?.ownerId).toBeNull()
+      await flush(CHECK_NOTICE_DELAY_MS + 60)
+      expect(main().textContent).toContain(CHECK_COVER_STORED)
+      expect(hoisted.account!.calls).toHaveLength(calls)
+
+      // The editor hears the confirmed account while still covered.
+      const heard: (boolean | null)[] = []
+      const setAccount = vi
+        .spyOn(DraftSession.prototype, 'setAccount')
+        .mockImplementationOnce(function (this: DraftSession, id, account) {
+          heard.push(covered(main()))
+          return this.setAccount(id, account)
+        })
+      hoisted.auth = as(WRITER)
+      await render()
+      setAccount.mockRestore()
+      expect(heard).toEqual([true])
+      expect(covered(main())).toBe(false)
+      const stored = await hoisted.store!.get(localId)
+      expect(stored?.ownerId).toBeNull()
+      expect(JSON.stringify(stored?.doc)).toContain('a late letter')
+      expect(hoisted.account!.calls).toHaveLength(calls)
+    }
+  )
+
+  /** What this device holds of the drafts open here, by whose they are. */
+  const kept = async () =>
+    (await hoisted.store!.list()).map((r) => ({
+      private: isPrivateId(r.localId),
+      ownerId: r.ownerId,
+      words: JSON.stringify(r.doc).match(/"text":"([^"]*)"/)?.[1],
+    }))
+
+  it('the first letter after a sign-in in another tab is the confirmed writer’s, and the guest’s draft keeps its last words', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+    hoisted.auth = as(null)
+    const render = await open(localId)
+    const calls = hoisted.account!.calls.length
+    hoisted.auth = { ...as(null), confirming: true }
+    await render()
+    await act(async () => hoisted.onBodyChange!(doc('Guest words, late')))
+    hoisted.auth = CHECKING
+    await render()
+    await act(async () => hoisted.onBodyChange!(doc('Guest words, later')))
+    await flush(60)
+    expect(await kept()).toEqual([
+      { private: false, ownerId: null, words: 'Guest words, later' },
+    ])
+
+    hoisted.auth = as(WRITER)
+    await render()
+    await flush()
+    expect(covered(main())).toBe(false)
+    const mounts = hoisted.surfaceMounts
+    await act(async () => hoisted.onBodyChange!(doc('The writer’s words')))
+    await flush(600)
+    const now = await kept()
+    expect(now).toHaveLength(2)
+    expect(now).toContainEqual({
+      private: false,
+      ownerId: null,
+      words: 'Guest words, later',
+    })
+    expect(now).toContainEqual({
+      private: true,
+      ownerId: 'user-b',
+      words: 'The writer’s words',
+    })
+    // The writer goes on in the same text, and no account was told.
+    expect(hoisted.surfaceMounts).toBe(mounts)
+    expect(hoisted.account!.calls).toHaveLength(calls)
+  })
+
+  it.each([
+    ['the same writer', WRITER, true],
+    ['another account', OTHER, false],
+    ['no one', null, false],
+  ])(
+    'a letter typed into a guest’s draft as a check begins is the writer’s who typed it, when the check ends on %s',
+    async (_name, viewer, shown) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+      hoisted.auth = as(WRITER)
+      const render = await open(localId)
+      const calls = hoisted.account!.calls.length
+      hoisted.auth = CHECKING
+      await render()
+      expect(covered(main())).toBe(true)
+      await act(async () => hoisted.onBodyChange!(doc('A letter of B')))
+      expect(covered(main())).toBe(true)
+      hoisted.auth = as(viewer)
+      await render()
+      await flush(600)
+      const now = await kept()
+      expect(now).toHaveLength(2)
+      expect(now).toContainEqual({
+        private: false,
+        ownerId: null,
+        words: 'Guest words',
+      })
+      expect(now).toContainEqual({
+        private: true,
+        ownerId: 'user-b',
+        words: 'A letter of B',
+      })
+      expect(covered(main())).toBe(shown ? false : null)
+      expect(hoisted.account!.calls).toHaveLength(calls)
+    }
+  )
+
+  it('uncovers a draft without an owner when the sign-in is not taken', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+    hoisted.auth = as(null)
+    const render = await open(localId)
+    hoisted.auth = { ...as(null), confirming: true }
+    await render()
+    expect(covered(main())).toBe(true)
+    hoisted.auth = as(null)
+    await render()
+    expect(covered(main())).toBe(false)
+  })
+
+  it('a Publish that comes back from signing in waits for the cover, then opens its sheet', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words.')
+    hoisted.account = new FakeAccount('user-b')
+    hoisted.auth = as(null)
+    const render = await open(localId)
+    hoisted.auth = { ...as(null), confirming: true }
+    await render()
+    expect(covered(main())).toBe(true)
+    // The account and the kept press arrive in one pass.
+    hoisted.resumed = {
+      intent: { kind: 'publish', draftId: localId },
+      created: false,
+      account: 'user-b',
+    }
+    hoisted.auth = as(WRITER)
+    await render()
+    await flush(100)
+    expect(covered(main())).toBe(false)
+    expect(sheetStack.isOpen('write-publish')).toBe(true)
+    expect(hoisted.account!.creates).toBe(1)
+  })
+
+  it('gives the words their full time after a slow name and link', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Slow Line', 'Words.', {
+      serverId: articleId(9),
+      baseUpdatedAt: 1000,
+      syncedRev: 1,
+    })
+    const session = await DraftSession.open(
+      {
+        store: hoisted.store!,
+        userId: 'user-b',
+        account: hoisted.account!,
+        storage: hoisted.storage!,
+        sources: SOURCES,
+        onChange: () => {},
+      },
+      { kind: 'local', localId }
+    )
+    sheetStack.open('write-publish', { session, shareLineLost: false })
+    pageClock()
+    const { usePublish } = await import('@/hooks/write/usePublish')
+    let sheet!: ReturnType<typeof usePublish>
+    const Probe = () => {
+      sheet = usePublish({ session, shareLineLost: false })
+      return null
+    }
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: fakeConvex },
+          createElement(Probe)
+        )
+      )
+    })
+    const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+    hoisted.updateProfileMutation.mockResolvedValue(null)
+    hoisted.publishMutation.mockResolvedValue({ slug: 'slow-line' })
+    vi.spyOn(session, 'saveNow').mockImplementation(() => wait(6_000))
+    let done = false
+    await act(async () => {
+      void sheet
+        .publish({
+          name: 'Writer B',
+          saveHandle: async () => {
+            await wait(PUBLISH_WAIT_MS - 1_000)
+            return { username: 'writerb' }
+          },
+        })
+        .then(() => (done = true))
+      await vi.advanceTimersByTimeAsync(PUBLISH_WAIT_MS + 6_000)
+      // Published: the copy on this device goes, in the store's own turns.
+      for (let i = 0; i < 200 && !done; i++)
+        await new Promise((r) => setImmediate(r))
+    })
+    expect(done).toBe(true)
+    expect(sheet.failure).toBeNull()
+    expect(hoisted.publishMutation).toHaveBeenCalledTimes(1)
+    await session.close()
+  })
+})

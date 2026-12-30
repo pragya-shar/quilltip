@@ -19,11 +19,14 @@ import {
   fingerprint,
   forkTitle,
   hasUnsyncedWords,
+  draftIdOf,
   holdsDeviceOnly,
   holdsVersion,
+  isPrivateId,
   keptCopyId,
-  newLocalId,
+  newIdLike,
   parseRecord,
+  privateIdOf,
   revEntry,
   slotIsLater,
   takesFromOwner,
@@ -35,7 +38,13 @@ import { documentSignature } from './documentText'
 import { markDraftsHere } from './draftsHere'
 
 export type WriteResult =
-  | { ok: true; record: DraftRecord }
+  | {
+      ok: true
+      record: DraftRecord
+      /** Neither this draft was here, nor the private one that it may have
+       * been. */
+      alone?: boolean
+    }
   | { ok: false; reason: 'conflict'; stored: DraftRecord }
   | { ok: false; reason: 'failed'; error: unknown }
 
@@ -55,7 +64,8 @@ export type DeviceStore = {
    * built on, is one of them: two tabs count their own revisions, so the
    * number alone may be another tab's. A missing record is written whatever
    * was expected. Never lowers a revision, never drops a known article id,
-   * keeps the highest confirmed revision.
+   * keeps the highest confirmed revision. A draft that was private takes its
+   * private record's place in the same step, if it holds that one's words.
    */
   write(record: DraftRecord, expectedRev: number | null): Promise<WriteResult>
   /** Read, change and write one record in one transaction. What is stored
@@ -99,14 +109,23 @@ export type DeviceStore = {
 
 export type KeepHow = {
   onto?: (record: DraftRecord) => boolean
+  /** The stored records whose place the copy takes: they go in the same step.
+   * Their emergency places are the caller's to clear. */
+  instead?: (record: DraftRecord) => boolean
   wanted?: () => boolean
 }
+
+/** Both private, or neither: a private draft's words are never kept in a
+ * draft that an account is sent, nor the other way round. */
+const alikeKept = (a: DraftRecord, b: DraftRecord) =>
+  isPrivateId(a.localId) === isPrivateId(b.localId)
 
 /** Whether `record` holds the same words as `copy`, as its kept copy. A
  * copy the account has (sent from the desk) is the same copy: a published
  * one is no longer on this device. */
 function sameKept(record: DraftRecord, copy: DraftRecord): boolean {
   return (
+    alikeKept(record, copy) &&
     record.ownerId === copy.ownerId &&
     record.title === copy.title &&
     fingerprint(record.title, record.doc) === fingerprint(copy.title, copy.doc)
@@ -141,7 +160,7 @@ function keptAs(
     }
   const taken = records.some((r) => r.localId === copy.localId)
   return {
-    kept: taken ? { ...copy, localId: newLocalId() } : copy,
+    kept: taken ? { ...copy, localId: newIdLike(copy.localId) } : copy,
     put: true,
   }
 }
@@ -161,6 +180,7 @@ export function keptBase(
   const title = forkTitle(old.title)
   return (r) =>
     r.localId !== old.localId &&
+    alikeKept(r, old) &&
     r.ownerId === old.ownerId &&
     r.title === title &&
     r.awaitsOwner === undefined &&
@@ -269,6 +289,18 @@ function merged(stored: DraftRecord | null, next: DraftRecord): DraftRecord {
 function readDraft(raw: unknown): DraftRecord | null {
   const record = parseRecord(raw)
   return record && !neverWritten(record) ? record : null
+}
+
+/** Whether `draft` is what `held`, a private draft, became at its writer's
+ * press, and holds everything of this version of it: that one goes. A tab
+ * that typed on in the private draft keeps it. */
+export function tookThePlaceOf(draft: DraftRecord, held: DraftRecord): boolean {
+  return (
+    isPrivateId(held.localId) &&
+    draft.localId === draftIdOf(held.localId) &&
+    held.ownerId === draft.ownerId &&
+    holdsVersion(draft, held)
+  )
 }
 
 /** The decision for one write against the stored value. */
@@ -409,6 +441,10 @@ function indexedDbStore(db: IDBDatabase, storage: Storage | null): DeviceStore {
             })
           store.put(decision.put)
           result = { ok: true, record: decision.put }
+          const id = privateIdOf(decision.put.localId)
+          const held = readDraft(await request(store.get(id)))
+          if (held && tookThePlaceOf(decision.put, held)) store.delete(id)
+          result.alone = !held && !readDraft(stored)
         }
         await finished
         if (result.ok) draftKept()
@@ -463,6 +499,8 @@ function indexedDbStore(db: IDBDatabase, storage: Storage | null): DeviceStore {
           .filter((r): r is DraftRecord => r !== null)
         const { kept, put } = keptAs(records, copy, from, how?.onto)
         if (put) store.put(kept)
+        for (const record of records)
+          if (how?.instead?.(record)) store.delete(record.localId)
         await finished
         draftKept()
         return kept
@@ -570,7 +608,9 @@ export function readEmergency(
  * it that these words were built on, else in the first place, else, while
  * that holds another draft's words the account lacks (or anything only this
  * device has), in a place of its own. Another tab's version of the same
- * draft, or a later revision of it, is never replaced.
+ * draft, or a later revision of it, is never replaced. A private draft only
+ * ever has a place of its own: a page of an earlier version does not read it
+ * and writes over what it finds in the first one.
  */
 export function emergencyWrite(
   record: DraftRecord,
@@ -596,10 +636,11 @@ export function emergencyWrite(
   let key = older[0]?.key ?? EMERGENCY_KEY
   if (
     !older.length &&
-    first &&
-    (hasUnsyncedWords(first) || holdsDeviceOnly(first))
+    (isPrivateId(record.localId) ||
+      (first && (hasUnsyncedWords(first) || holdsDeviceOnly(first))))
   ) {
-    if (places.length > MAX_OWN_PLACES) return 'refused'
+    const own = places.filter((place) => place.key !== EMERGENCY_KEY)
+    if (own.length >= MAX_OWN_PLACES) return 'refused'
     key = `${OWN_EMERGENCY_KEY}${record.localId}`
     if (places.some((place) => place.key === key && anothers(place)))
       return 'taken'
@@ -651,6 +692,17 @@ export function clearEmergency(
     if (held.localId === localId && when(held)) clearPlace(key, storage)
 }
 
+/** Clears the places of the private draft that `draft` was, once `draft` is
+ * kept on this device and holds what is in them. */
+export function clearPrivatePlaces(
+  draft: DraftRecord,
+  storage: Storage | null | undefined = safeLocalStorage()
+): void {
+  clearEmergency(privateIdOf(draft.localId), storage, (held) =>
+    tookThePlaceOf(draft, held)
+  )
+}
+
 export function safeLocalStorage(): Storage | null {
   try {
     return typeof localStorage === 'undefined' ? null : localStorage
@@ -692,9 +744,13 @@ function emergencyStore(storage: Storage | null): DeviceStore {
       )
       if ('conflict' in decision)
         return { ok: false, reason: 'conflict', stored: decision.conflict }
+      const alone =
+        !versions(record.localId).length &&
+        !versions(privateIdOf(record.localId)).length
       const slot = emergencyWrite(decision.put, storage)
+      if (slot === 'written') clearPrivatePlaces(decision.put, storage)
       return slot === 'written'
-        ? { ok: true, record: decision.put }
+        ? { ok: true, record: decision.put, alone }
         : {
             ok: false,
             reason: 'failed',
@@ -840,6 +896,7 @@ function settleSlot(storage: Storage | null): void {
  */
 function settleVersions(storage: Storage | null): void {
   if (!storage) return
+  for (const held of emergencyCopies(storage)) clearPrivatePlaces(held, storage)
   for (const { localId } of latestCopies(storage)) {
     const versions = emergencyPlaces(storage)
       .filter(({ held }) => held.localId === localId)
@@ -909,26 +966,35 @@ export async function recoverEmergency(
 async function recoverCopy(
   held: DraftRecord,
   store: DeviceStore,
-  storage: Storage | null
-): Promise<void> {
+  storage: Storage | null,
+  wanted: () => boolean = () => slotHolds(held, storage)
+): Promise<boolean> {
+  const kept = () => {
+    clearEmergencyIf(held, storage)
+    return true
+  }
   // A write that meets a newer revision looks again (another page wrote).
   // Recovery acts on the version it read only while the slot still holds
   // it: gone or replaced, the page that put it there has stored or kept
   // these words, or words built on them, since.
   for (let round = 0; round < 3; round++) {
     const stored = await store.get(held.localId)
-    if (!slotHolds(held, storage)) return
+    if (!wanted()) return true
     if (!stored) {
+      // Its writer added it, and the page ended before this place went.
+      const added = isPrivateId(held.localId)
+        ? await store.get(draftIdOf(held.localId))
+        : null
+      if (added && tookThePlaceOf(added, held)) return kept()
       const result = await store.write(held, null)
-      if (result.ok) return clearEmergencyIf(held, storage)
-      if (result.reason === 'failed') return
+      if (result.ok) return kept()
+      if (result.reason === 'failed') return false
       continue
     }
     if (twoDrafts(stored, held)) {
       // Another account has the stored draft: its words, even the same, are
       // not these. What the slot's own account has needs no copy here.
-      if (!hasUnsyncedWords(held) && !holdsDeviceOnly(held))
-        return clearEmergencyIf(held, storage)
+      if (!hasUnsyncedWords(held) && !holdsDeviceOnly(held)) return kept()
       break
     }
     const same = sameWords(stored, held)
@@ -946,28 +1012,52 @@ async function recoverCopy(
       !owned &&
       (holdsVersion(stored, held) || (same && held.rev <= stored.rev))
     )
-      return clearEmergencyIf(held, storage)
+      return kept()
     // The slot was built on the stored version (it names it, sent or
     // stored): those words are older, and the slot's go in the draft.
     // Not over an account's draft when they are no one's or another's.
     if (slotIsLater(held, stored)) {
       const result = await store.write(held, stored.rev)
-      if (result.ok) return clearEmergencyIf(held, storage)
-      if (result.reason === 'failed') return
+      if (result.ok) return kept()
+      if (result.reason === 'failed') return false
       continue
     }
     if (owned ? !hasUnsyncedWords(held) && !holdsDeviceOnly(held) : same)
-      return clearEmergencyIf(held, storage)
+      return kept()
     break
   }
   // Another tab's version: both are kept, the slot's words as a copy,
   // once (the editor that left them, or another page, may have kept them
   // already). A copy the writer deletes later stays deleted.
-  const kept = await store.keep(keptCopy(held), undefined, {
-    wanted: () => slotHolds(held, storage),
+  const copy = await store.keep(keptCopy(held), undefined, {
+    wanted,
     onto: keptBase(held, held),
+    instead: (record) => tookThePlaceOf(held, record),
   })
-  if (kept) clearEmergencyIf(held, storage)
+  return copy ? kept() : !wanted()
+}
+
+/**
+ * Stores the last words of a draft that its page has left (`left`), as the
+ * next page would from the emergency slot: over the version they were built
+ * on, or as a copy beside another tab's. `inSlot`: the slot holds them. It
+ * could not take them otherwise, and they are only here. Returns whether this
+ * device has them now.
+ */
+export async function storeLeft(
+  left: DraftRecord,
+  store: DeviceStore,
+  storage: Storage | null,
+  inSlot: boolean
+): Promise<boolean> {
+  if (store.kind === 'indexeddb')
+    return recoverCopy(left, store, storage, inSlot ? undefined : () => true)
+  // The slot is the store here. Another tab's version was in the way.
+  if (inSlot) return true
+  const copy = await store.keep(keptCopy(left), left.localId, {
+    onto: keptBase(left, left),
+  })
+  return copy !== null
 }
 
 const sameWords = (a: DraftRecord, b: DraftRecord) =>
@@ -1019,6 +1109,7 @@ export function keptCopy(held: DraftRecord): DraftRecord {
     syncedRev: null,
   }
   if (held.askedToAdd) copy.askedToAdd = true
+  if (held.wasPrivate) copy.wasPrivate = true
   if (held.kept) copy.kept = held.kept
   if (held.original) copy.original = held.original
   return copy

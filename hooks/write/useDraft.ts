@@ -17,7 +17,7 @@ import { holdOpen } from '@/lib/drafts/maintenance'
 import { newDraftStore, writeStore } from '@/lib/drafts/openStore'
 import { OPEN_SLOW_MS } from '@/lib/drafts/openSlow'
 import { safeLocalStorage } from '@/lib/drafts/deviceStore'
-import { isLocalId, isServerId, newLocalId } from '@/lib/drafts/record'
+import { isDeviceId, isServerId, newLocalId } from '@/lib/drafts/record'
 import {
   DraftSession,
   type AccountRow,
@@ -78,12 +78,61 @@ export function draftPath(session: {
   return `/write/${session.serverId ?? session.localId}`
 }
 
-type Auth = { loading: boolean; userId: string | null }
+type Auth = {
+  loading: boolean
+  userId: string | null
+  /** A sign-in made in this browser waits for its answer. */
+  confirming?: boolean
+}
+
+/** Whether an account's draft must stay covered pending sign-in
+ * re-confirmation. Shared by `useDraft` (editor + LinkSheet) and `usePublish`
+ * (PublishSheet). A draft without an owner has its own rule for the editor
+ * (`isGuestDraftCovered`); its Publish sheet stays, because it is where a
+ * guest signs up. */
+export function isDraftCovered(
+  session: Pick<DraftSession, 'record' | 'ownerSignedOut' | 'foreign'> | null,
+  auth: Auth,
+  holding = false
+): boolean {
+  const ownerId = session?.record?.ownerId ?? null
+  return (
+    ownerId !== null &&
+    !holding &&
+    (auth.loading ||
+      (auth.userId !== ownerId &&
+        !session?.ownerSignedOut &&
+        !session?.foreign))
+  )
+}
+
+/** Whether a draft without an owner must stay covered: from a sign-in made
+ * in this browser, here or in another tab, until this draft knows the account
+ * it led to. No letter falls between the two. A guest who stays signed out is
+ * never covered. */
+function isGuestDraftCovered(
+  session: DraftSession | null,
+  auth: Auth,
+  holding: boolean
+): boolean {
+  return (
+    !!session &&
+    session.record.ownerId === null &&
+    !holding &&
+    (auth.loading || !!auth.confirming || session.signedInAs !== auth.userId)
+  )
+}
 
 export type DraftHandle = {
   session: DraftSession | null
   /** Rises whenever the session changes what the screen shows. */
   version: number
+  /** True while an open draft must be covered pending sign-in
+   * confirmation (e.g. an expired session offline, a sign-in in another tab,
+   * or across the single render before the new state settles on the session). */
+  checking: boolean
+  /** True when the latest draft words are confirmed stored on this device. */
+  stored: boolean
   /** The draft belongs to another account (or to an account, signed out). */
   hidden: boolean
   /** True only while an automatic retirement reload is deferred until active
@@ -116,22 +165,24 @@ function saveTimeoutMs(): number {
 }
 
 /**
- * The draft to open, for a page drawn as `new`: the one the address bar
- * names, if it names one. After a rename in place (shell/address.ts), Back
- * or Forward to that history entry draws the page from the router's saved
- * tree, which still says `new`; the bar has the draft's own address, and
- * opening `new` there would start an empty draft in its place.
+ * The draft to open, for a page drawn as `new` or as a draft of this device:
+ * the one the address bar names, if it names one. After a rename in place
+ * (shell/address.ts), Back or Forward to that history entry draws the page
+ * from the router's saved tree, which still has the first address. The bar
+ * has the draft's own: opening `new` would start an empty draft in its
+ * place, and a draft without an owner that a signed-in writer changed would
+ * show without their words, which are in a draft of their own.
  */
 export function addressInBar(
   address: DraftAddress,
   pathname: string
 ): DraftAddress {
-  if (address.kind !== 'new') return address
+  if (address.kind === 'account') return address
   const match = /^\/write\/([^/]+)$/.exec(pathname)
   const id = match ? decodeURIComponent(match[1]!) : null
   // Checked in the page's order: `new` would also read as an article id.
   if (!id || id === 'new') return address
-  if (isLocalId(id)) return { kind: 'local', localId: id }
+  if (isDeviceId(id)) return { kind: 'local', localId: id }
   if (isServerId(id)) return { kind: 'account', serverId: id }
   return address
 }
@@ -163,10 +214,12 @@ export function screenKey(session: DraftSession | null): string {
     session.localId,
     session.serverId,
     session.record.ownerId,
+    session.signedInAs,
     session.refusedForAnother,
     session.record.shareLine?.text ?? null,
     session.record.shareLine?.startOffset ?? null,
     session.record.shareLine?.occurrences ?? null,
+    session.needsLeaveGuard,
   ])
 }
 
@@ -274,10 +327,22 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [addressKey, auth.loading, settled])
 
-  // Sign-in and sign-out while the draft is open. Signing out stores the
-  // draft on this device at once.
+  // Sign-in, sign-out and session re-check while the draft is open. Signing
+  // out or checking an ended session stores the draft on this device at once
+  // and pauses account sync so no autosave or claim starts while covered.
   useEffect(() => {
-    if (!session || auth.loading) return
+    if (!session) return
+    if (auth.loading) {
+      // Its writer's still, with no account to send to. Not a draft that is
+      // not shown now (another person's, or its writer signed out): a check
+      // is no reason to bring its words into the page. One without an owner
+      // is only stored.
+      if (session.record.ownerId !== null && !session.foreign)
+        session.setAccount(session.record.ownerId, null)
+      session.pageHidden()
+      void session.flushDevice()
+      return
+    }
     if (!auth.userId) void session.flushDevice()
     session.setAccount(auth.userId, account)
   }, [session, auth.loading, auth.userId, account])
@@ -546,12 +611,22 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   )
 
   const holding = holdingTyping || holdingRef.current
+  const checking =
+    isDraftCovered(session, auth, holding) ||
+    isGuestDraftCovered(session, auth, holding)
+  const stalled = saveStalled && !!session?.needsLeaveGuard
+  const stored =
+    !stalled &&
+    session?.status?.kind !== 'not-saved' &&
+    !session?.needsLeaveGuard
   return {
     session,
     version,
+    checking,
+    stored,
     hidden: !!session?.foreign && !(session.ownerSignedOut && holding),
     holdingTyping: holding,
-    saveStalled: saveStalled && !!session?.needsLeaveGuard,
+    saveStalled: stalled,
     slow: slow && !session,
     close,
     accountRow,

@@ -26,6 +26,7 @@ import {
 import { canLinkLine } from '@/lib/drafts/shareLine'
 import { writerLinkHost } from '@/lib/drafts/writerLink'
 import { LineCard } from '../LineCard'
+import { EditorCover } from '../editor/EditorCover'
 import { CoverThumb } from './CoverThumb'
 import {
   deploymentSources,
@@ -103,7 +104,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     setCarried('filled')
   }, [kept, newAccount, carried, handle])
   useEffect(() => {
-    if (!kept || carried !== 'filled') return
+    if (!kept || carried !== 'filled' || publish.covered) return
     if (handle.handle !== kept.handle) return
     const taken = () =>
       void nearestFree(convex, kept.handle).then((free) => {
@@ -179,11 +180,19 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
       passkey.note ?? '',
     ].join('|')
   )
-  // Every step sits in one element, so the guard follows the sheet.
+  // Keep the mounted sheet body under the cover once it has loaded at least
+  // once, so a sign-in re-check never replaces the form or TipsStep with a
+  // loading skeleton.
+  const everLoaded = useRef(false)
+  if (!publish.loading) everLoaded.current = true
+
+  // Every step sits in one element, so the guard and cover follow the sheet.
   const held = (step: ReactNode) => (
-    <div ref={settle} className="qt-write-settle">
-      {step}
-    </div>
+    <EditorCover covered={publish.covered} stored={publish.stored} inSheet>
+      <div ref={settle} className="qt-write-settle">
+        {step}
+      </div>
+    </EditorCover>
   )
 
   if (publish.published)
@@ -207,7 +216,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
       />
     )
 
-  if (publish.loading)
+  if (publish.loading && !everLoaded.current)
     return held(
       <div className="qt-write-publish" aria-busy="true" aria-label="Checking">
         <Skeleton shape="block" height="10rem" />
@@ -243,6 +252,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   // publishes.
   const noSubmit = (event: FormEvent) => event.preventDefault()
   const publishNow = () => {
+    if (publish.covered) return
     setTried(true)
     if (blocked || !formReady) return
     // Signed out: sign up first; the name and link go with the press.
@@ -257,6 +267,7 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
   }
   // From the tap itself: the system sheet opens with nothing awaited.
   const createWithPasskey = () => {
+    if (publish.covered) return
     setTried(true)
     if (blocked || !formReady) return
     passkey.press({ name: cleanProfileText(name), handle: handle.handle })

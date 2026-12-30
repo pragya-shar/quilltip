@@ -40,6 +40,7 @@ import {
 import {
   EMERGENCY_KEY,
   OWN_EMERGENCY_KEY,
+  isPrivateId,
   newLocalId,
   revEntry,
   unownedAccountCopy,
@@ -101,7 +102,7 @@ describe('addToAccount({ forAccount }) — a kept press', () => {
     const claimed = await session.addToAccount({ forAccount: 'uA' })
     expect(claimed).toBe(false)
     expect(session.record).toMatchObject(waitsForA)
-    expect(session.status).toEqual({ kind: 'device' })
+    expect(session.status).toEqual({ kind: 'device', own: true })
     expect(session.wrongAccount).toBe(true)
     expect(accountB.rows.size).toBe(0)
     expect(accountB.calls).toHaveLength(1)
@@ -130,7 +131,7 @@ describe('addToAccount({ forAccount }) — a kept press', () => {
 
     // Timed out: the draft still waits for A's account.
     expect(session.record).toMatchObject(waitsForA)
-    expect(session.status).toEqual({ kind: 'device' })
+    expect(session.status).toEqual({ kind: 'device', own: true })
 
     // Now the first create actually succeeds late on the server!
     accountA.mode = 'ok'
@@ -318,13 +319,17 @@ describe('addToAccount({ forAccount }) — a kept press', () => {
       expect(documentWords(claimed!.doc)).toBe('from tab one')
       const own = all.filter((r) => r.localId !== localId)
       expect(own).toHaveLength(1)
-      expect(own[0]).toMatchObject({ ownerId: null, serverId: null })
+      // Typed signed in, it is that writer's, from the first letter.
+      expect(own[0]).toMatchObject({ ownerId: who, serverId: null })
+      expect(isPrivateId(own[0]!.localId)).toBe(who !== null)
       expect(documentWords(own[0]!.doc)).toBe(
         'from tab one typed later and more'
       )
       expect(tab2.record.localId).toBe(own[0]!.localId)
-      expect(tab2.notice?.kind).toBe('kept-both')
-      expect(tab2.status).toEqual({ kind: 'device' })
+      expect(tab2.notice?.kind).toBe(who ? undefined : 'kept-both')
+      expect(tab2.status).toEqual(
+        who ? { kind: 'device', own: true } : { kind: 'device' }
+      )
       // Nothing of tab 2 reached an account.
       expect(accounts.uA.creates).toBe(1)
       expect(accounts.uB.rows.size).toBe(0)
@@ -675,7 +680,7 @@ describe('addToAccount({ forAccount }) — a kept press', () => {
     session.setAccount('uB', accounts.uB)
     expect(session.foreign).toBe(false)
     await tick(60_000)
-    expect(session.status).toEqual({ kind: 'device' })
+    expect(session.status).toEqual({ kind: 'device', own: true })
     expect(accounts.uB.calls).toHaveLength(1)
     expect(await session.addToAccount({ forAccount: 'uB' })).toBe(true)
     expect(accounts.uB.rows.size).toBe(1)
@@ -764,7 +769,7 @@ describe('addToAccount({ forAccount }) — a kept press', () => {
     const stored = await store.get(localId)
     expect(stored).toMatchObject(waitsForB)
     expect(documentWords(stored!.doc)).toBe('pressed by B typed since')
-    expect(session.status).toEqual({ kind: 'device' })
+    expect(session.status).toEqual({ kind: 'device', own: true })
   })
 
   it('4n. a page of A’s that has not heard of the sign-out: its answer does not take what B typed in another tab', async () => {
@@ -1125,7 +1130,7 @@ describe('addToAccount({ forAccount }) — a kept press', () => {
       accountA.save = () => Promise.reject(refusal())
       session.setAccount('uA', accountA)
       expect(await session.addToAccount({ forAccount: 'uA' })).toBe(false)
-      expect(session.status).toEqual({ kind: 'device' })
+      expect(session.status).toEqual({ kind: 'device', own: true })
 
       accountA.save = save
       await session.addToAccount()
@@ -1300,7 +1305,7 @@ describe('addToAccount({ forAccount }) — a kept press', () => {
     expect(r71Calls.map((c) => c.id)).toEqual([existing.id, null])
     expect(session.status).toEqual({ kind: 'device-only', reason: 'fault' })
     expect(statusWords(session.status)).toBe('On this device')
-    expect(statusSentence(session.status, { signedIn: true })).toBe(
+    expect(statusSentence(session.status)).toBe(
       'Saved on this device. It could not be saved to your account.'
     )
 

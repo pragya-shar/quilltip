@@ -107,9 +107,16 @@ vi.mock('convex/react', async () => {
 vi.mock('@/lib/convex/useQueryState', () => ({
   useQueryState: () => ({ status: 'success', data: false }),
 }))
-vi.mock('@/lib/convex/useSteadyQuery', () => ({
-  useSteadyQuery: () => null,
-}))
+vi.mock('@/lib/convex/useSteadyQuery', async () => {
+  const { getFunctionName } = await import('convex/server')
+  return {
+    useSteadyQuery: (ref: unknown, args: unknown) =>
+      args !== 'skip' &&
+      getFunctionName(ref as never) === 'users:getCurrentUser'
+        ? convexMock.user
+        : null,
+  }
+})
 vi.mock('@/hooks/write/useSessionQuery', async () => {
   const { getFunctionName } = await import('convex/server')
   return {
@@ -488,6 +495,11 @@ describe('Deliberate break 2: server WRONG_ACCOUNT produces quiet stop with true
 })
 
 describe('Deliberate break 3: refusal in the middle while PublishSheet is open', () => {
+  // The page is signed in to account A: a draft of A's waits for that.
+  beforeEach(() => {
+    convexMock.auth = { isLoading: false, isAuthenticated: true }
+  })
+
   function fakeSession(serverId: string | null): DraftSession {
     return {
       version: 1,
@@ -496,6 +508,7 @@ describe('Deliberate break 3: refusal in the middle while PublishSheet is open',
       held: false,
       locked: false,
       wrongAccount: false,
+      syncs: serverId !== null,
       status: { kind: 'saved' },
       editorDoc: {
         type: 'doc',

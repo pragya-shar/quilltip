@@ -1,7 +1,6 @@
 'use client'
 
 import {
-  createContext,
   useContext,
   useEffect,
   useMemo,
@@ -21,7 +20,12 @@ import {
 } from '@/lib/auth/sessionConfirmation'
 import { sessions, subscribe, TokenConfirmed } from '@/lib/auth/tokenConfirmed'
 import { tokenAccount, tokenSubject } from '@/lib/auth/tokenSubject'
-import { VisiblePair, PrivateView } from '@/lib/auth/privateView'
+import {
+  AuthSessionContext,
+  PrivateView,
+  VisiblePair,
+  type AuthSessionContextValue,
+} from '@/lib/auth/privateView'
 import { heardSocket } from './heardSocket'
 import { hasAuthToken, readableStorage } from '@/shell/prePaint'
 
@@ -159,20 +163,6 @@ export class GatedConvexClient extends ConvexReactClient {
     )
   }
 }
-
-type AuthSessionContextValue = {
-  /**
-   * The path a sign-out started on, until the URL leaves it (#608). Its
-   * guard must not send the reader to /login with that path to return to.
-   */
-  signOutFrom: string | null
-  /** A held token waits for the backend's first answer, within the bound. */
-  awaitingConfirmation: boolean
-  beginSignOut: (from: string, notice: ReactNode) => void
-  failSignOut: (notice: ReactNode) => void
-}
-
-const AuthSessionContext = createContext<AuthSessionContextValue | null>(null)
 
 /**
  * True while Convex Auth holds a token that the backend has not answered in
