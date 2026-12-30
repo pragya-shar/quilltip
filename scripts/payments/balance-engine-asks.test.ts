@@ -725,6 +725,8 @@ describe('the engine’s own wiring', () => {
       'pressed-w' as `${string}-${string}-${string}-${string}-${string}`
     )
     await act(async () => paymentsStore.get().tips.control!.tip())
+    // The lock of the page load, then the tip's own.
+    await tick(100)
     await tick(100)
     expect(
       window.localStorage.getItem(`quilltip-tip-ids:${fake.user}:pressed-w`)

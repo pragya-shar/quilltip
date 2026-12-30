@@ -109,7 +109,12 @@ export default function FirstTipHandoff({
   useEffect(() => {
     if (offId) firstTip.endedOff(offId)
   }, [offId])
-  const sent = useRef<{ id: string; note: string | null } | null>(null)
+  const sent = useRef<{
+    id: string
+    note: string | null
+    /** The bar's button has left its idle state for it. */
+    begun?: true
+  } | null>(null)
   useEffect(() => {
     if (newcomer.phase !== 'ready' || !ready) return
     if (sent.current?.id === newcomer.id) return
@@ -165,7 +170,12 @@ export default function FirstTipHandoff({
     // Settled on Sent or a confirmed refusal. An outcome still being
     // checked keeps the hold; the store ends it at HANDED_LIMIT_MS.
     const refused = phase === 'failed' && !checking
-    if (phase !== 'sent' && !refused) return
+    // Or once the button is free again: the press was let go (`dropped`,
+    // lib/payments/tip-machine.ts), or its session is over. Idle before it
+    // began is only the moment between the hand-over and the send.
+    const over = phase === 'idle' && !!handed.begun
+    if (phase !== 'idle') handed.begun = true
+    if (phase !== 'sent' && !refused && !over) return
     // Refused at its press's price: not sent, not charged, said so; the
     // account stays ready, and the next press is an ordinary one.
     if (refused && priceStopped) firstTip.notSigned(handed.id)

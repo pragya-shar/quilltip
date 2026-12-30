@@ -12,8 +12,9 @@
  *   mark then, and once more when it comes back. A send that was under way
  *   finds a mark that is no longer the page's, and stops;
  * - while a load has a tip with no end it holds a lock across tabs under its
- *   mark. The browser frees it when the page goes. Another tab that gets the
- *   lock knows that nobody sends that tip any more.
+ *   mark, and the tip's entry is written only once the browser has given it.
+ *   The browser frees it when the page goes. Another tab that gets the lock
+ *   knows that nobody sends that tip any more.
  */
 import {
   crossTabLockName,
@@ -24,9 +25,16 @@ import {
 export type PageLoad = {
   /** This load's mark: a new value for each load, never reused. */
   mark(): string
-  /** From the press on, until `letGo`: this load has a tip with no end. */
-  hold(): void
-  /** No tip of this load is without an end. */
+  /**
+   * This load has a tip with no end from now on, until `letGo`. `answer` is
+   * told once whether the load holds its lock: at once where it holds it
+   * already, or where this browser has no locks (the mark and the entry still
+   * stop a second sender). No: the browser refuses, `letGo` came first, or it
+   * did not come within `waitMs`.
+   */
+  hold(answer: (held: boolean) => void, waitMs: number): void
+  /** No tip of this load is without an end. Whoever still waits for the lock
+   * is told no before this returns. */
   letGo(): void
   /** The page was put away or came back: a new load from now. */
   renew(away?: boolean): void
@@ -46,34 +54,70 @@ const newMark = () => {
   }
 }
 
+/** One request for the lock: who waits for it, and its end. */
+type Lock = {
+  held: boolean
+  waits: Set<(held: boolean) => void>
+  end: () => void
+}
+
 export function createPageLoad(
   locks: () => LockManagerLike | null = crossTabLocks
 ): PageLoad {
   let mark = newMark()
-  let free: (() => void) | null = null
+  let lock: Lock | null = null
   let isAway = false
   const listeners = new Set<() => void>()
-  const letGo = () => {
-    free?.()
-    free = null
+  /** Asks the browser for this load's lock, once somebody waits for it. The
+   * browser answers in its own time: a tab that asks later may have it first. */
+  const ask = (manager: LockManagerLike, mine: Lock) => {
+    let free = () => {}
+    const over = new Promise<void>((resolve) => {
+      free = resolve
+    })
+    mine.end = () => {
+      if (lock === mine) lock = null
+      free()
+      for (const wait of [...mine.waits]) wait(false)
+    }
+    try {
+      manager
+        .request(loadLockName(mark), { mode: 'exclusive' }, () => {
+          mine.held = true
+          for (const wait of [...mine.waits]) wait(true)
+          // Over already where nobody waits for it any more: it goes back at
+          // once.
+          return over
+        })
+        // Refused or taken away: it is not held any more.
+        .then(mine.end, mine.end)
+    } catch {
+      mine.end()
+    }
   }
+  const letGo = () => lock?.end()
   return {
     mark: () => mark,
-    hold() {
-      if (free) return
-      const over = new Promise<void>((resolve) => {
-        free = resolve
-      })
-      // Asked for in the press itself, before the entry is written: a tab
-      // that reads the entry asks for the lock after this one. It waits only
-      // for a tab that is looking at it.
-      try {
-        void locks()
-          ?.request(loadLockName(mark), { mode: 'exclusive' }, () => over)
-          .catch(() => {})
-      } catch {
-        // No lock: the mark and the entry still stop a second sender.
+    hold(answer, waitMs) {
+      const manager = locks()
+      if (!manager || lock?.held) return answer(true)
+      const asked = lock ?? { held: false, waits: new Set(), end: () => {} }
+      const since = Date.now()
+      const wait = (held: boolean) => {
+        clearTimeout(timer)
+        asked.waits.delete(wait)
+        // By the clock too: a page that slept runs no timer.
+        const waited = Date.now() - since
+        answer(held && waited >= 0 && waited <= waitMs)
       }
+      const timer = setTimeout(() => {
+        wait(false)
+        if (!asked.held && asked.waits.size === 0) asked.end()
+      }, waitMs)
+      asked.waits.add(wait)
+      if (lock) return
+      lock = asked
+      ask(manager, asked)
     },
     letGo,
     away: () => isAway,

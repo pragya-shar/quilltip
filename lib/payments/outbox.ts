@@ -3,10 +3,11 @@
  * in `localStorage` so a reload, a closed tab or a crash in the middle of a
  * send neither loses nor repeats a tip:
  *
- * - An entry is written at the tap, before anything reaches the server, with
- *   the tip's `requestId` and the mark of the page load it was pressed on
- *   (lib/payments/pageLoad.ts). Only that load sends it. Prepare is
- *   idempotent on the id, so sending the entry again prepares the same tip.
+ * - An entry is written at the tap, as soon as its page load holds its lock
+ *   (lib/payments/publishTip.ts) and before anything reaches the server, with
+ *   the tip's `requestId` and the mark of that load (lib/payments/pageLoad.ts).
+ *   Only that load sends it. Prepare is idempotent on the id, so sending the
+ *   entry again prepares the same tip.
  * - Once signed, the entry keeps the signed `submitTip` argument; the same
  *   load resubmits exactly that, and the server replays the same acceptance.
  * - After a reload the entry is only asked about, by its ids, and closed on

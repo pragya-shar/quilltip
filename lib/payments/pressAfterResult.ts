@@ -10,9 +10,11 @@
  *
  * - Kept by reader, not by session: a new session of the same reader, or the
  *   page loaded again, does not make the earlier tip another person's.
- * - What is on its way is read from the outbox, which holds each tip from its
- *   press on, for every tab and every load of the page. Only the times of the
- *   ends are kept here, for this page.
+ * - What is on its way is read from the outbox, which holds each tip for every
+ *   tab and every load of the page, from the moment its load holds its lock. A
+ *   press that still waits for that lock is on its way too, on its own page
+ *   (./reservedTips.ts). Only the times of the ends are kept here, for this
+ *   page.
  * - A press made before this code was here brings the outbox as it stood then.
  *   A tip of another tab can end and leave the outbox before this page could
  *   learn of it.
@@ -25,6 +27,7 @@ import {
   type OutboxEntry,
 } from './outbox'
 import { pageLoad } from './pageLoad'
+import { reservedTips } from './reservedTips'
 import { paymentsStore, readerOf } from './store'
 
 /**
@@ -110,7 +113,7 @@ export function mayBecomeTip(
   return (
     stood !== null &&
     at > (ends.get(reader)?.at ?? -Infinity) &&
-    !onItsWay(reader, pageOutbox().list(reader)) &&
+    !onItsWay(reader, [...pageOutbox().list(reader), ...reservedTips()]) &&
     !onItsWay(reader, entriesIn(stood))
   )
 }

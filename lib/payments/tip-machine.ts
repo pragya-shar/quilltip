@@ -18,6 +18,8 @@ import type { Cents, FoundTip, Money, TipPhase } from './types'
  * - `found`: a receipt exists for the request, and it is not this tip.
  * - `failed`: its code's outcome decides (`tipOutcome`): a refusal is
  *   final; any other code is still not known.
+ * - `dropped`: the press was let go before anything of it was written
+ *   (lib/payments/publishTip.ts): the control is free for the next one.
  */
 export type JobStatus =
   | { status: 'sending' }
@@ -27,6 +29,7 @@ export type JobStatus =
   /** Not known, and it can no longer be found out here: not a refusal. */
   | { status: 'unconfirmed' }
   | { status: 'failed'; code: string }
+  | { status: 'dropped' }
 
 export type TapCheck = {
   online: boolean
@@ -146,6 +149,8 @@ export function onJob(
       return { phase: 'found', receipt: job.receipt }
     case 'unconfirmed':
       return { phase: 'unconfirmed', amount, requestId }
+    case 'dropped':
+      return { phase: 'idle' }
     case 'checking':
       return phase.phase === 'checking'
         ? phase
