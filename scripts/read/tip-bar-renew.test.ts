@@ -736,6 +736,92 @@ describe('a press that waited sends only what its button stated', () => {
     })
   })
 
+  // The limit of the reader's money falls while a press for $2 waits: the
+  // button would say $1 now. That press is for no amount it stated.
+  const TWO = {
+    ...FIRST,
+    offer: {
+      amount: { cents: 200, display: '$2.00' },
+      short: { cents: 200, display: '$2' },
+    },
+  }
+  const ONLY_ONE = { amount: money(100), amounts: [money(100)] }
+  /** After a press that was not sent: the next press on the button, a
+   * second later, is one tip of what the button states, by the key step. */
+  const freshPress = async (tip: TipController) => {
+    const words = button(/^Nothing sent/)?.textContent
+    await act(
+      async () => void (await vi.advanceTimersByTimeAsync(SELF_CLOSE_HOLD_MS))
+    )
+    await flush()
+    await press(/^Nothing sent/)
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    return {
+      words,
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls,
+      amount: tip.amount?.cents,
+    }
+  }
+  const ONE_TIP_OF_ONE = {
+    words: 'Nothing sent. Tap to tip $1',
+    asks: 1,
+    tips: [[{ pressPriceUsd: PRESS_USD }]],
+    amount: 100,
+  }
+
+  it('pressed at $2 before the money layer loaded, whose limit then leaves $1: no key request, no tip, the bar says nothing was sent, and the next press is one tip of the $1 it shows', async () => {
+    render({ live: null, firstPaint: TWO as never })
+    await flush()
+    expect(
+      host.querySelector('[data-when="held"] button.qt-tip__button')
+        ?.textContent
+    ).toBe('Tip this line $2')
+    await firstPaintPress()
+    const tip = controller(ONLY_ONE)
+    render({ live: live(tip) })
+    await flush()
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      sheets: opened.map((o) => o.id),
+      said: said(),
+    }).toEqual({
+      asks: 0,
+      tips: 0,
+      sheets: [],
+      said: 'Nothing was sent. Tap to tip again.',
+    })
+    expect(await freshPress(tip)).toEqual(ONE_TIP_OF_ONE)
+  })
+
+  it('pressed at $2 while the key check runs, with a limit that leaves $1 by its answer: no key request, no tip, the bar says nothing was sent, and the next press is one tip of the $1 it shows', async () => {
+    const two = controller({ amount: money(200) })
+    render({ live: live(two, RENEWING, 'checking') })
+    await flush()
+    await press(/^(Tip this line|Renew to tip) \$2$/)
+    const tip = controller(ONLY_ONE)
+    render({ live: live(tip, RENEWING, 'checking') })
+    await flush()
+    render({ live: live(tip, RENEWING, 'unknown') })
+    await flush()
+    expect({
+      asks: keys.asks,
+      tips:
+        vi.mocked(two.tip).mock.calls.length +
+        vi.mocked(tip.tip).mock.calls.length,
+      sheets: opened.map((o) => o.id),
+      said: said(),
+    }).toEqual({
+      asks: 0,
+      tips: 0,
+      sheets: [],
+      said: 'Nothing was sent. Tap to tip again.',
+    })
+    expect(await freshPress(tip)).toEqual(ONE_TIP_OF_ONE)
+  })
+
   it('pressed on one line while the key check runs, with another line chosen by its answer: no key request, no tip on either line', async () => {
     const tip = controller()
     render({ live: live(tip, RENEWING, 'checking') })
