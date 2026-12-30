@@ -1040,7 +1040,6 @@ export function TipBar({
     if (!sentRequest && !accepted) return
     const over = setTimeout(letGo, SENT_HOLD_MS)
     return () => clearTimeout(over)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sentRequest, accepted])
   const covering = useRef<ReturnType<typeof setTimeout>>(undefined)
   /** The receipt has covered the bar, or was put away, or did not come: the
@@ -1951,7 +1950,8 @@ export function TipBar({
           // It went down before the bar's code was here: the shell's script
           // kept what stood then (shell/earlyTip.ts). Its time is not known.
           const stood = takeEarlyDown(
-            (event.target as Element).closest('button')
+            (event.target as Element).closest('button'),
+            !!event.detail
           )
           if (stood !== undefined)
             start = { at: made, on: event.target, stood, pair: pairNow() }
@@ -2208,6 +2208,9 @@ export function TipBar({
     setPauseMet(true)
     if (pauseWords) setSaid(pauseWords.atPress)
     latestTip.current.reset()
+    // Once for a refusal: whether a first tip holds the bar is read as it is
+    // then, and its end alone is no reason to say the pause.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [priceRefused, pausedAtPress, pauseWords])
   // The pause is said once when it begins here; nothing when it ends: the
   // button simply comes back, and words met at a press go with it.

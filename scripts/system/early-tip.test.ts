@@ -248,14 +248,14 @@ describe('a tip pressed before the page scripts run', () => {
   })
 
   it('is served byte for byte as the script the browser cases of a press before the page scripts ran with', () => {
-    // SHA-256 of the 1576-character script. A change to the script sets this
+    // SHA-256 of the 1602-character script. A change to the script sets this
     // anew in the same commit, after those cases have run on the new bytes
     // in Chromium and WebKit (e2e/read.spec.ts, the cases that open the
     // page before its scripts). Nothing else may change one byte of what
     // the page serves.
-    expect(EARLY_TIP_SCRIPT).toHaveLength(1576)
+    expect(EARLY_TIP_SCRIPT).toHaveLength(1602)
     expect(createHash('sha256').update(EARLY_TIP_SCRIPT).digest('hex')).toBe(
-      '0b7cdc8ce52d2e18df7a9d371ee8783d7eaec95c305b3206b3883f339fd1b1ba'
+      'aab76abad89342a7735885d680ea9f6a33785c20dcbcc89384b0e251f6b62e2d'
     )
   })
 
@@ -409,28 +409,39 @@ describe('what stood as the finger or the key of a press went down', () => {
   const BEFORE = '[{"requestId":"tip-1"}]'
   const pointer = (type: string, on: Element = button) =>
     on.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true }))
-  const keyDown = (key: string, more: KeyboardEventInit = {}) =>
+  const key =
+    (type: 'keydown' | 'keyup', on?: Element) =>
+    (name: string, more: KeyboardEventInit = {}) =>
+      (on ?? button).dispatchEvent(
+        new KeyboardEvent(type, { bubbles: true, key: name, ...more })
+      )
+  const keyDown = key('keydown')
+  /** The click of a finger or a mouse: it says that it is one (`detail`), as
+   * in a browser. `button.click()` is a click with no pointer: a key's, or
+   * a screen reader's. */
+  const pointerClick = () =>
     button.dispatchEvent(
-      new KeyboardEvent('keydown', { bubbles: true, key, ...more })
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
     )
   beforeEach(() => {
     win[EARLY_TIP_DOWN_PROPERTY] = null
     localStorage.setItem(EARLY_TIP_STORE, BEFORE)
   })
 
-  for (const [how, down] of [
-    ['a finger', () => pointer('pointerdown')],
-    ['Space', () => keyDown(' ')],
-    ['Enter', () => keyDown('Enter')],
+  for (const [how, down, click] of [
+    ['a finger', () => pointer('pointerdown'), pointerClick],
+    ['Space', () => keyDown(' '), () => button.click()],
+    ['Enter', () => keyDown('Enter'), () => button.click()],
     [
       'a finger on something inside the button (its icon)',
       () => pointer('pointerdown', button.querySelector('.icon')!),
+      pointerClick,
     ],
   ] as const)
     it(`${how}: the record has the list of the beginning and the list of the click, each as it was`, () => {
       down()
       localStorage.removeItem(EARLY_TIP_STORE)
-      button.click()
+      click()
       expect(takeEarlyTip()).toMatchObject({ down: BEFORE, stood: '' })
       // Used once: a later click with no beginning of its own has its own.
       expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
@@ -447,7 +458,7 @@ describe('what stood as the finger or the key of a press went down', () => {
     button.after(other)
     pointer('pointerdown', other)
     localStorage.removeItem(EARLY_TIP_STORE)
-    button.click()
+    pointerClick()
     expect(takeEarlyTip()).toMatchObject({ down: '', stood: '' })
   })
 
@@ -455,7 +466,7 @@ describe('what stood as the finger or the key of a press went down', () => {
     pointer('pointerdown')
     pointer('pointercancel')
     localStorage.removeItem(EARLY_TIP_STORE)
-    button.click()
+    pointerClick()
     expect(takeEarlyTip()).toMatchObject({ down: '', stood: '' })
   })
 
@@ -484,24 +495,66 @@ describe('what stood as the finger or the key of a press went down', () => {
     })
     pointer('pointerdown')
     refuses = false
-    button.click()
+    pointerClick()
     const taken = takeEarlyTip()
     expect(taken?.down).toBeNull()
     expect(taken?.stood).toBe(BEFORE)
+  })
+
+  // A click is not judged by the beginning of another kind of press that
+  // came to nothing. A tip can end after such a press, and the later click
+  // would be dropped although the reader has long seen that end.
+  describe('a beginning whose press came to nothing', () => {
+    it('a finger goes down on the button and comes up somewhere else: a later click with no pointer has the list of its own moment', () => {
+      pointer('pointerdown')
+      pointer('pointerup', document.getElementById('root')!)
+      localStorage.removeItem(EARLY_TIP_STORE)
+      button.click()
+      expect(takeEarlyTip()).toMatchObject({ down: '', stood: '' })
+      expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+    })
+
+    it('Space goes down on the button and no click follows: a later click of a pointer with no beginning that the script saw has the list of its own moment', () => {
+      keyDown(' ')
+      localStorage.removeItem(EARLY_TIP_STORE)
+      pointerClick()
+      expect(takeEarlyTip()).toMatchObject({ down: '', stood: '' })
+      expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+    })
+
+    // Nothing ends a beginning by time: a click that the page handles late
+    // still finds it.
+    it('a finger’s click that comes long after the finger came up still has the beginning', () => {
+      vi.useFakeTimers({ now: T })
+      pointer('pointerdown')
+      pointer('pointerup')
+      localStorage.removeItem(EARLY_TIP_STORE)
+      vi.advanceTimersByTime(2_500)
+      pointerClick()
+      expect(takeEarlyTip()).toMatchObject({ down: BEFORE, stood: '' })
+    })
+
+    it('Space comes up on the button and its click follows: the click has the beginning', () => {
+      keyDown(' ')
+      localStorage.removeItem(EARLY_TIP_STORE)
+      key('keyup')(' ')
+      button.click()
+      expect(takeEarlyTip()).toMatchObject({ down: BEFORE, stood: '' })
+    })
   })
 
   describe('for a click that the bar handles itself', () => {
     it('the bar takes the list of the beginning once, for the button it began on', () => {
       keyDown(' ')
       localStorage.removeItem(EARLY_TIP_STORE)
-      expect(takeEarlyDown(button)).toBe(BEFORE)
-      expect(takeEarlyDown(button)).toBeUndefined()
+      expect(takeEarlyDown(button, false)).toBe(BEFORE)
+      expect(takeEarlyDown(button, false)).toBeUndefined()
     })
 
     it('nothing stored at the beginning is an empty list, not an unknown one', () => {
       localStorage.removeItem(EARLY_TIP_STORE)
       pointer('pointerdown')
-      expect(takeEarlyDown(button)).toBe('')
+      expect(takeEarlyDown(button, true)).toBe('')
     })
 
     it('a refused read at the beginning is unknown: null', () => {
@@ -511,22 +564,36 @@ describe('what stood as the finger or the key of a press went down', () => {
         },
       })
       pointer('pointerdown')
-      expect(takeEarlyDown(button)).toBeNull()
+      expect(takeEarlyDown(button, true)).toBeNull()
+    })
+
+    it('a finger’s beginning is not taken for a click with no pointer, nor a key’s for a pointer’s click: undefined, and it is cleared', () => {
+      pointer('pointerdown')
+      expect(takeEarlyDown(button, false)).toBeUndefined()
+      expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+      keyDown(' ')
+      expect(takeEarlyDown(button, true)).toBeUndefined()
+      expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
     })
 
     it('no beginning, one on another button, or anything the script did not make: undefined, and it is cleared', () => {
-      expect(takeEarlyDown(button)).toBeUndefined()
+      expect(takeEarlyDown(button, true)).toBeUndefined()
       pointer('pointerdown')
-      expect(takeEarlyDown(document.createElement('button'))).toBeUndefined()
+      expect(
+        takeEarlyDown(document.createElement('button'), true)
+      ).toBeUndefined()
       expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
       pointer('pointerdown')
-      expect(takeEarlyDown(null)).toBeUndefined()
-      for (const bad of [7, 'x', {}, [], [button]]) {
+      expect(takeEarlyDown(null, true)).toBeUndefined()
+      for (const bad of [7, 'x', {}, [], [button], [button, 'x']]) {
         win[EARLY_TIP_DOWN_PROPERTY] = bad
-        const taken = takeEarlyDown(button)
-        expect(taken === undefined || taken === null, JSON.stringify(bad)).toBe(
-          true
-        )
+        for (const kind of [true, false]) {
+          const taken = takeEarlyDown(button, kind)
+          expect(
+            taken === undefined || taken === null,
+            JSON.stringify(bad)
+          ).toBe(true)
+        }
         expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
       }
     })
