@@ -258,8 +258,12 @@ test.describe('xBull in its own window', () => {
 
   test('signs one payment, for testnet', async ({ page }) => {
     await open(page, 'approve')
+    let windows = 0
+    page.on('popup', () => (windows += 1))
     await pay(page)
     await paidOnce(page)
+    // Each request of this wallet opens a window: it was asked once.
+    expect(windows).toBe(1)
   })
 
   test('a payment signed for another network is not sent', async ({ page }) => {
