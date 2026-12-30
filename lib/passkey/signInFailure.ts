@@ -1,4 +1,8 @@
 import { AUTH_MESSAGES, type AuthFailure } from '@/lib/auth/authErrors'
+import {
+  supersededMessage,
+  type SupersededSurface,
+} from '@/lib/auth/supersededCopy'
 import type { PasskeyFailure } from './ceremony'
 
 /**
@@ -7,7 +11,8 @@ import type { PasskeyFailure } from './ceremony'
  * closed the system sheet: they know).
  */
 export function passkeySignInFailure(
-  failure: PasskeyFailure
+  failure: PasskeyFailure,
+  surface: SupersededSurface = 'plain'
 ): AuthFailure | null {
   const fail = (code: string, message: string): AuthFailure => ({
     field: null,
@@ -19,6 +24,11 @@ export function passkeySignInFailure(
     // Only a creating run that its caller stopped ends so: never here.
     case 'stopped':
       return null
+    case 'superseded':
+      return fail(
+        'SUPERSEDED_SIGN_IN',
+        supersededMessage(surface, failure.reason, failure.created)
+      )
     case 'unsupported':
       return fail(
         'PASSKEY_UNSUPPORTED',

@@ -1,3 +1,4 @@
+import type { SupersededReason } from '@/lib/auth/moved'
 import { hasWebAuthn } from '@/lib/passkey/support'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import type { RefillAnswer } from '@/lib/pocket/practiceRefill'
@@ -223,18 +224,30 @@ export type NewcomerFailure =
   | 'stopped'
   /** Site storage could not save a session before sending the sign-in. */
   | 'storage'
+  /** Another tab settled a newer sign-in or sign-out before this press finished. */
+  | 'superseded'
   | 'failed' // anything else
 
 /** Which limit made `busy`: this network's accounts, this network's
  * requests, or everyone's. */
 export type BusyCause = 'network' | 'requests' | 'shared'
 
+export type SupersededDetail = {
+  readonly reason: SupersededReason
+  readonly created: boolean
+}
+
 export class NewcomerError extends Error {
   constructor(
     readonly kind: NewcomerFailure,
     cause?: unknown,
-    /** `busy`: which limit; `not-yet`: when to try again (ms). */
-    readonly detail: { busy?: BusyCause; retryAt?: number } = {}
+    /** `busy`: which limit; `not-yet`: when to try again (ms); `superseded`:
+     * why the press was dropped and whether a new account was created. */
+    readonly detail: {
+      busy?: BusyCause
+      retryAt?: number
+      superseded?: SupersededDetail
+    } = {}
   ) {
     super(kind, cause === undefined ? undefined : { cause })
     this.name = 'NewcomerError'

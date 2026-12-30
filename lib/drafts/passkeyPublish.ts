@@ -10,6 +10,7 @@
 import type { PasskeyFailure } from '@/lib/passkey/ceremony'
 import type { LoaderState } from '@/lib/passkey/loader'
 import { SIGN_IN_STORAGE_UNAVAILABLE } from '@/lib/auth/storageProbe'
+import { supersededMessage } from '@/lib/auth/supersededCopy'
 import { PAGE_RETIRED, PAGE_RETIRED_WORDS } from '@/lib/passkey/pageRetired'
 import { ALREADY_SIGNED_IN } from '@/lib/passkey/alreadySignedIn'
 
@@ -84,6 +85,8 @@ export function passkeyPublishFailure(failure: PasskeyFailure): string {
       return w.offline
     case 'unknown':
       return w.lost
+    case 'superseded':
+      return supersededMessage('publish', failure.reason, failure.created)
     case 'refused':
       switch (failure.code) {
         case 'PASSKEY_EXISTS':

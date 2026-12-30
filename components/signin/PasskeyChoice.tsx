@@ -9,6 +9,10 @@ import {
   SIGN_IN_STORAGE_UNAVAILABLE,
   canSaveSignInStorage,
 } from '@/lib/auth/storageProbe'
+import {
+  supersededMessage,
+  type SupersededSurface,
+} from '@/lib/auth/supersededCopy'
 import { PASSKEY_HINT_MS, PASSKEY_LOOK } from '@/lib/passkey/promptWait'
 
 /**
@@ -28,6 +32,7 @@ export function PasskeyChoice({
   blocked,
   clearNote,
   onPending,
+  supersededSurface = 'plain',
 }: {
   /** Above the email form as the primary button; else quiet, under it. */
   lead: boolean
@@ -42,6 +47,8 @@ export function PasskeyChoice({
   clearNote?: number
   /** Told when this passkey sign-in starts and ends waiting. */
   onPending?: (pending: boolean) => void
+  /** Surface context for superseded sign-in wording. */
+  supersededSurface?: SupersededSurface
 }) {
   const supported = usePasskeySupported()
   const { run, cancel, pending, state, failureOf } = usePasskeyAuth('signIn')
@@ -90,6 +97,16 @@ export function PasskeyChoice({
     void started.then((result) => {
       if (result.ok) onSignedIn(result.signedInAccount ?? null)
       else if (result.instant) setUnused(true)
+      else if (result.failure.kind === 'superseded')
+        onFailure({
+          field: null,
+          code: 'SUPERSEDED_SIGN_IN',
+          message: supersededMessage(
+            supersededSurface,
+            result.failure.reason,
+            result.failure.created
+          ),
+        })
       else
         onFailure(
           failureOf

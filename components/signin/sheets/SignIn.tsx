@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { clearIntent, parseIntent, saveIntent } from '@/lib/auth/intent'
 import { withFragment } from '@/lib/auth/returnPath'
+import { surfaceForIntentKind } from '@/lib/auth/supersededCopy'
 import { lead, publishesOnCreate } from './signInLead'
 import { SignInForm } from '../SignInForm'
 
@@ -78,6 +79,7 @@ export default function SignInBody({
         createLabel={
           publishesOnCreate(intent) ? 'Create account and publish' : undefined
         }
+        supersededSurface={surfaceForIntentKind(intent?.kind)}
         onSignedIn={close}
         returnTo={withFragment(
           `${window.location.pathname}${window.location.search}`,

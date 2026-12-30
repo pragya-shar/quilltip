@@ -784,15 +784,18 @@ describe('second guard in accountMove.enter when storage fails before account cr
       }
     }
 
-    // Passkey sign-in when writes throw QuotaExceededError still reaches signIn (existing behaviour).
+    // Passkey sign-in when writes throw QuotaExceededError (full storage) refuses
+    // before sending with SignInStorageUnavailable because the press turn cannot
+    // be persisted (reads-fail blocked storage above still uses loadAfresh).
     {
+      const { SignInStorageUnavailable } = await import('@/lib/auth/moved')
       const restore = installStorageFailure('write-quota')
       const signIn = vi.fn(async () => ({ signingIn: true }))
       try {
         await expect(
           move.enter(makeGate(), signIn, 'passkey', { flow: 'signIn' })
-        ).resolves.toEqual({ signingIn: true })
-        expect(signIn).toHaveBeenCalledTimes(1)
+        ).rejects.toBeInstanceOf(SignInStorageUnavailable)
+        expect(signIn).not.toHaveBeenCalled()
       } finally {
         restore()
       }

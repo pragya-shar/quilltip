@@ -27,6 +27,7 @@
  */
 import { retirementPending } from './retirement'
 import { signedOut } from '@/lib/auth/accountMove'
+import { recordSignOutTurn } from '@/lib/auth/pressTurn'
 import { clearIntent } from '@/lib/auth/intent'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { signInSession } from '@/lib/auth/session'
@@ -68,7 +69,11 @@ import {
 } from './state'
 
 export { SIGNED_IN_MARKER, isSigningOut, markSignedIn } from './state'
-export { SIGN_OUT_SERVER_LIMIT_MS, eraseStoredSession } from './thisDevice'
+export {
+  SIGN_OUT_SERVER_LIMIT_MS,
+  eraseStoredSession,
+  eraseUnderRefreshLock,
+} from './thisDevice'
 // The account check of every page's Convex client loads with this module,
 // which every page already loads on its own when needed, so the check adds
 // no loader of its own to a page (components/providers/AuthSessionProvider.tsx).
@@ -76,8 +81,11 @@ export {
   checked,
   enter,
   reloadFreshSignIn,
+  settleRedirectSignIn,
   signedOut,
+  takeResetSession,
 } from '@/lib/auth/accountMove'
+export { endDroppedSession, recordSignOutTurn } from '@/lib/auth/pressTurn'
 
 /**
  * How a sign-out ended: 'confirmed' when Convex Auth's `signOut` resolved
@@ -244,6 +252,7 @@ export async function signOutEverywhere(
   end: () => void = signedOut
 ): Promise<SignOutOutcome> {
   if (!inFlight) {
+    recordSignOutTurn(storage)
     signInSession.settle()
     clearIntent()
     forgetLostPasskey()
