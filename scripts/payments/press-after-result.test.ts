@@ -398,6 +398,26 @@ describe('a press that waits for the code, by what stood in the outbox as it was
     m.outbox.pageOutbox().remove('tip-1')
     expect(mayWith(text, at)).toBe(false)
   })
+
+  for (const stands of ['at the down', 'at the click'] as const)
+    it(`a tip that stood ${stands} alone, and is gone by now: the text of that end stops the press, the other does not`, () => {
+      const other = m.outbox.createOutbox()
+      const goesOut = () =>
+        other.put(tip('tip-1', { load: 'x' }) as never, true)
+      if (stands === 'at the down') goesOut()
+      later(100)
+      const at = Date.now()
+      const down = stood()
+      later(100)
+      if (stands === 'at the down') other.remove('tip-1')
+      else goesOut()
+      const up = stood()
+      later(100)
+      other.remove('tip-1')
+      // Neither text alone answers for both ends: the press is asked for each.
+      expect(mayWith(down, at)).toBe(stands === 'at the click')
+      expect(mayWith(up, at)).toBe(stands === 'at the down')
+    })
 })
 
 describe('a press on a ready button, held while a tip of its reader ends', () => {
@@ -405,7 +425,7 @@ describe('a press on a ready button, held while a tip of its reader ends', () =>
   const ended = (
     { at, text }: { at: number; text: string | null },
     reader = READER
-  ) => m.results.endedUnderPress(reader, at, text)
+  ) => m.results.endedUnderPress(reader, at, text, stood())
   /** The finger goes down, and what stood in the outbox then. */
   const goesDown = () => ({ at: Date.now(), text: stood() })
   /** The outbox is written by another tab: this page is told nothing. */
@@ -539,8 +559,40 @@ describe('a press on a ready button, held while a tip of its reader ends', () =>
     expect(ended(press)).toBe(false)
   })
 
-  it('no list, a text that is none, or a read the browser refused names no tip', () => {
-    for (const text of [null, '', '[]', '{', 'null', '7', '[null]'])
-      expect(ended({ at: Date.now(), text }), `${text}`).toBe(false)
+  it('no list, or a text that is none, names no tip', () => {
+    for (const text of ['', '[]', '{', 'null', '7', '[null]'])
+      expect(ended({ at: Date.now(), text }), text).toBe(false)
+  })
+
+  for (const { refused, down, up, stops } of [
+    { refused: 'at the down and at the click', down: 1, up: 1, stops: false },
+    { refused: 'at the down alone', down: 1, up: 0, stops: true },
+    { refused: 'at the click alone', down: 0, up: 1, stops: true },
+    { refused: 'at neither', down: 0, up: 0, stops: false },
+  ])
+    for (const others of [false, true])
+      it(`the browser refuses the read ${refused}, ${others ? "another tab's tip stands" : 'no tip stands'}: ${stops ? 'no tip' : 'a tip'}`, () => {
+        if (others) elsewhere('tip-1')
+        later(100)
+        const press = goesDown()
+        later(100)
+        expect(
+          m.results.endedUnderPress(
+            READER,
+            press.at,
+            down ? null : press.text,
+            up ? null : stood()
+          )
+        ).toBe(stops)
+      })
+
+  it('the browser refuses both reads: an end that this page knows of still stops the press', () => {
+    put('tip-1')
+    later(100)
+    const { at } = goesDown()
+    later(100)
+    expect(m.results.endedUnderPress(READER, at, null, null)).toBe(false)
+    m.results.noteResult(READER, ['tip-1'], standing())
+    expect(m.results.endedUnderPress(READER, at, null, null)).toBe(true)
   })
 })
