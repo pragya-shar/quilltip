@@ -586,6 +586,7 @@ describe('a handed first tip, through the engine and the real signer', () => {
 
   describe('the time of its press goes with it', () => {
     const pressedAgo = (ms: number) => ({ at: Date.now() - ms })
+    const pair = () => `${world.user}|session-${world.user}`
 
     it('a press that turned four minutes old on the way to the signature: nothing signed, its request closed; the next press is one new tip', async () => {
       const tip = await handFirstTip(
@@ -625,6 +626,39 @@ describe('a handed first tip, through the engine and the real signer', () => {
       })
       expect(new Set(world.vouchers).size).toBe(1)
     })
+
+    it.each([
+      ['two seconds before the engine was there', 2_000, 'failed', 0],
+      ['as it was there (control)', 0, 'sent', 1],
+    ])(
+      'a press kept for the engine, made %s, and a prepare that takes a second less than four minutes: counted from the press',
+      async (_, ago, phase, signed) => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        try {
+          const prepare = world.server.prepare.bind(world.server)
+          world.server.prepare = ((args: never) => {
+            vi.setSystemTime(Date.now() + FIRST_TIP_FOR_MS - 1_000)
+            return prepare(args)
+          }) as typeof prepare
+          await handFirstTip(PRESSED, undefined, () =>
+            paymentsActions.queueTap('control', {
+              pair: pair(),
+              target: line,
+              meta,
+              requestId: 'the-press',
+              cents: 100,
+              at: Date.now() - ago,
+            })
+          )
+          await vi.waitFor(() => expect(phaseOf()?.phase).toBe(phase), {
+            timeout: 5000,
+          })
+          expect(new Set(world.vouchers).size).toBe(signed)
+        } finally {
+          vi.useRealTimers()
+        }
+      }
+    )
   })
 
   it('the same tip with no prepare from the ask: its request id, and the bar prepares it', async () => {

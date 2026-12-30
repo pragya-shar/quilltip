@@ -654,11 +654,17 @@
     ) {
       display: none;
     }
-    /* Its button keeps room for two rows of words from the press to the
-       receipt ("Approve in your wallet"), so the bar keeps its height. */
+    /* Its button keeps room for two rows of words, from "$1 from wallet"
+       under the name to the receipt ("Approve in your wallet"), and so does
+       the row kept for it while its code loads: the bar keeps its height. */
+    .qt-read__wallet {
+      min-height: max(
+        var(--qt-control-h),
+        2.4 * min(var(--qt-text-ui), var(--qt-bar-words)) + 2px
+      );
+    }
     .qt-read__wallet-tip
       .qt-tip__button[data-wallet-tip-action]:not(
-        [data-wallet-tip-action='idle'],
         [data-wallet-tip-action='failed'],
         [data-quiet]
       ) {

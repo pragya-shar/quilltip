@@ -8,11 +8,13 @@
 import { act, createElement, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FRESH_MS } from '@/hooks/addMoney/useFreshAction'
 import {
   AFTER_PRESS_MS,
   SETTLE_MS,
   useSettlingPresses,
 } from '@/hooks/addMoney/useSettlingPresses'
+import { AskButton } from '@/components/pocket/money/AskButton'
 import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -423,4 +425,51 @@ describe('content that keeps its place as such a wait ends', () => {
     click(at + 5_010)
     expect(pressed).toBe(1)
   })
+
+  // The cases above press a stand-in. This one is the button the sheets draw,
+  // which holds a new press for a shorter time by itself.
+  it.each([
+    ['by the end of a wait that could be left', true, 0],
+    ['not by the end of one that could not (control)', false, 1],
+  ] as const)(
+    'holds the button of a money step past its own hold: %s',
+    async (_, leaving, asked) => {
+      function Review({ busy }: { busy: boolean }) {
+        const ref = useSettlingPresses<HTMLDivElement>(
+          busy ? 'preparing' : 'review',
+          undefined,
+          busy && leaving,
+          false,
+          true
+        )
+        return createElement(
+          'div',
+          { ref },
+          createElement(AskButton, {
+            asks: 'review|1',
+            loading: busy,
+            onClick: () => (pressed += 1),
+            children: 'Withdraw 1 XLM',
+          })
+        )
+      }
+      const draw = async (busy: boolean, when: number) => {
+        clock = when
+        await act(async () => {
+          root.render(createElement(Review, { busy }))
+        })
+        // Its own hold starts with the frame that draws it.
+        await act(
+          () =>
+            new Promise<void>((drawn) => requestAnimationFrame(() => drawn()))
+        )
+      }
+      await draw(true, at - 10_000)
+      await draw(false, at)
+      click(at + FRESH_MS + 300)
+      expect(pressed).toBe(asked)
+      click(at + SELF_CLOSE_HOLD_MS)
+      expect(pressed).toBe(asked + 1)
+    }
+  )
 })

@@ -207,6 +207,28 @@ describe('the hand-off', () => {
     await settle()
     expect(firstTip.get().phase).toBe('idle')
   })
+
+  it.each(['sending', 'offline'])(
+    'its button free again after "%s", with nothing sent: over at once',
+    async (phase) => {
+      const m = mount()
+      await m.render()
+      await act(async () => firstTipWriter.set(ready))
+      await settle()
+      // Not yet begun: the moment between the hand-over and the send.
+      await m.render({ checking: true })
+      await m.render({ checking: false })
+      expect(firstTip.get().phase).toBe('handed')
+      await m.render({ phase })
+      await settle()
+      expect(firstTip.get().phase).toBe('handed')
+      await m.render({ phase: 'idle' })
+      await settle()
+      expect(firstTip.get().phase).toBe('idle')
+      expect(m.props.send).toHaveBeenCalledTimes(1)
+      expect(m.props.onSaid).not.toHaveBeenCalled()
+    }
+  )
 })
 
 describe('an earlier first tip that was not sent', () => {

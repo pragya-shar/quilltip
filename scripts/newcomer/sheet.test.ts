@@ -1907,6 +1907,50 @@ describe('recovery: the system passkey sheet closed while the account is known',
     })
   })
 
+  it.each(['Try again', 'Sign in with a passkey'])(
+    '%s, tapped before its challenge arrived: the same tap opens the prompt as it comes, and the tip goes on',
+    async (name) => {
+      answer.nearby = name !== 'Try again'
+      const { el } = await closedInRecovery()
+      let come!: () => void
+      const ready = new Promise<void>((ok) => (come = ok))
+      let here = false
+      const signs = vi.fn(async () => {
+        if (!here) throw new NewcomerError('not-ready', undefined, { ready })
+        return { account: 'a', user: 'reader-1' } as { account: string }
+      })
+      const grants = vi.fn(async (): Promise<GiftResult> => ({ ok: true }))
+      answer.signIn = signs
+      services.signInAnyPasskey = signs
+      answer.grantGift = grants
+      try {
+        const button = [...el.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === name
+        )!
+        await act(async () => button.click())
+        await settle()
+        const early = {
+          view: el.querySelector('[data-view]')?.getAttribute('data-view'),
+          prompts: signs.mock.calls.length,
+        }
+        here = true
+        await act(async () => come())
+        await settle()
+        expect({
+          early,
+          prompts: signs.mock.calls.length,
+          grants: grants.mock.calls.length,
+        }).toEqual({
+          early: { view: 'account-elsewhere', prompts: 1 },
+          prompts: 2,
+          grants: 1,
+        })
+      } finally {
+        delete services.signInAnyPasskey
+      }
+    }
+  )
+
   it('Sign in with a passkey opens sign-in, never the create-account form', async () => {
     answer.nearby = true
     const { el } = await closedInRecovery()

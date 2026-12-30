@@ -11,11 +11,13 @@ import {
 } from 'vitest'
 import {
   EARLY_TIP_ATTRIBUTE,
+  EARLY_TIP_DOWN_PROPERTY,
   EARLY_TIP_LIMIT_MS,
   EARLY_TIP_MAX_CENTS,
   EARLY_TIP_PROPERTY,
   EARLY_TIP_STORE,
   EARLY_TIP_TAKEN_ATTRIBUTE,
+  takeEarlyDown,
   takeEarlyTip,
 } from '@/shell/earlyTip'
 import { OUTBOX_KEY } from '@/lib/payments/storedTips'
@@ -42,13 +44,24 @@ beforeEach(() => {
   button = document.querySelector('button')!
   document.getElementById('root')!.addEventListener('click', () => reached++)
   win[EARLY_TIP_PROPERTY] = null
+  win[EARLY_TIP_DOWN_PROPERTY] = null
 })
 afterEach(() => {
+  Reflect.deleteProperty(document, 'visibilityState')
   vi.useRealTimers()
   vi.unstubAllGlobals()
   localStorage.clear()
   document.body.replaceChildren()
 })
+
+/** The page becomes hidden (another tab, another app), or visible again. */
+const becomes = (state: 'hidden' | 'visible') => {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state,
+  })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
 
 const restoredFromCache = () => {
   const restored = new Event('pageshow') as Event & { persisted: boolean }
@@ -66,6 +79,7 @@ describe('a tip pressed before the page scripts run', () => {
       cents: 100,
       path: location.pathname,
       stood: '',
+      down: '',
     })
     expect(reached).toBe(0)
     // Pressed from that moment, for the eye and for assistive technology.
@@ -234,14 +248,14 @@ describe('a tip pressed before the page scripts run', () => {
   })
 
   it('is served byte for byte as the script the browser cases of a press before the page scripts ran with', () => {
-    // SHA-256 of the 1087-character script. A change to the script sets this
+    // SHA-256 of the 1602-character script. A change to the script sets this
     // anew in the same commit, after those cases have run on the new bytes
     // in Chromium and WebKit (e2e/read.spec.ts, the cases that open the
     // page before its scripts). Nothing else may change one byte of what
     // the page serves.
-    expect(EARLY_TIP_SCRIPT).toHaveLength(1087)
+    expect(EARLY_TIP_SCRIPT).toHaveLength(1602)
     expect(createHash('sha256').update(EARLY_TIP_SCRIPT).digest('hex')).toBe(
-      '0cf0c1e6c8d41529e638e03ad6b5037165017f878c0c23c1519f38a32ad3a708'
+      'aab76abad89342a7735885d680ea9f6a33785c20dcbcc89384b0e251f6b62e2d'
     )
   })
 
@@ -273,6 +287,29 @@ describe('a tip pressed before the page scripts run', () => {
     expect(win[EARLY_TIP_PROPERTY]).toBeNull()
     expect(button.getAttribute('aria-busy')).toBeNull()
   })
+
+  it('is forgotten when the reader goes to another tab or another app: the page becomes hidden and is not left', () => {
+    button.click()
+    expect(win[EARLY_TIP_PROPERTY]).toMatchObject({ cents: 100 })
+    becomes('hidden')
+    expect(win[EARLY_TIP_PROPERTY]).toBeNull()
+    expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(false)
+    expect(button.getAttribute('aria-busy')).toBeNull()
+    // Back on the page nothing of it is left, and a new press is held.
+    becomes('visible')
+    expect(win[EARLY_TIP_PROPERTY]).toBeNull()
+    expect(takeEarlyTip()).toBeNull()
+    button.setAttribute(EARLY_TIP_ATTRIBUTE, '100')
+    button.click()
+    expect(win[EARLY_TIP_PROPERTY]).toMatchObject({ cents: 100 })
+  })
+
+  it('stays when the page only becomes visible', () => {
+    button.click()
+    becomes('visible')
+    expect(win[EARLY_TIP_PROPERTY]).toMatchObject({ cents: 100 })
+    expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(true)
+  })
 })
 
 describe('the bar taking it', () => {
@@ -285,6 +322,7 @@ describe('the bar taking it', () => {
       cents: 100,
       path: location.pathname,
       stood: '',
+      down: '',
     })
     expect(takeEarlyTip()).toBeNull()
     expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(false)
@@ -298,7 +336,13 @@ describe('the bar taking it', () => {
 
   it('gets the press’s time on the page’s clock only when this page’s clock could have given it', () => {
     const now = Date.now()
-    const record = { at: now, cents: 100, path: location.pathname, stood: '' }
+    const record = {
+      at: now,
+      cents: 100,
+      path: location.pathname,
+      stood: '',
+      down: '',
+    }
     const taken = (made: unknown) => {
       win[EARLY_TIP_PROPERTY] =
         made === undefined ? record : { ...record, made }
@@ -355,5 +399,203 @@ describe('the bar taking it', () => {
       expect(takeEarlyTip(), JSON.stringify(bad)).toBeNull()
       expect(win[EARLY_TIP_PROPERTY]).toBeNull()
     }
+  })
+})
+
+// A press has a beginning before its click: the finger or the key goes
+// down. A tip of another tab can end in between, and the reader has not
+// seen that end. The script keeps the list as it stood at the beginning too.
+describe('what stood as the finger or the key of a press went down', () => {
+  const BEFORE = '[{"requestId":"tip-1"}]'
+  const pointer = (type: string, on: Element = button) =>
+    on.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true }))
+  const key =
+    (type: 'keydown' | 'keyup', on?: Element) =>
+    (name: string, more: KeyboardEventInit = {}) =>
+      (on ?? button).dispatchEvent(
+        new KeyboardEvent(type, { bubbles: true, key: name, ...more })
+      )
+  const keyDown = key('keydown')
+  /** The click of a finger or a mouse: it says that it is one (`detail`), as
+   * in a browser. `button.click()` is a click with no pointer: a key's, or
+   * a screen reader's. */
+  const pointerClick = () =>
+    button.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+    )
+  beforeEach(() => {
+    win[EARLY_TIP_DOWN_PROPERTY] = null
+    localStorage.setItem(EARLY_TIP_STORE, BEFORE)
+  })
+
+  for (const [how, down, click] of [
+    ['a finger', () => pointer('pointerdown'), pointerClick],
+    ['Space', () => keyDown(' '), () => button.click()],
+    ['Enter', () => keyDown('Enter'), () => button.click()],
+    [
+      'a finger on something inside the button (its icon)',
+      () => pointer('pointerdown', button.querySelector('.icon')!),
+      pointerClick,
+    ],
+  ] as const)
+    it(`${how}: the record has the list of the beginning and the list of the click, each as it was`, () => {
+      down()
+      localStorage.removeItem(EARLY_TIP_STORE)
+      click()
+      expect(takeEarlyTip()).toMatchObject({ down: BEFORE, stood: '' })
+      // Used once: a later click with no beginning of its own has its own.
+      expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+    })
+
+  it('a click with no beginning that the script saw has the list of the click for both', () => {
+    button.click()
+    expect(takeEarlyTip()).toMatchObject({ down: BEFORE, stood: BEFORE })
+  })
+
+  it('a beginning on another button is not this click’s', () => {
+    const other = document.createElement('button')
+    other.setAttribute(EARLY_TIP_ATTRIBUTE, '200')
+    button.after(other)
+    pointer('pointerdown', other)
+    localStorage.removeItem(EARLY_TIP_STORE)
+    pointerClick()
+    expect(takeEarlyTip()).toMatchObject({ down: '', stood: '' })
+  })
+
+  it('a press the browser takes back is no beginning', () => {
+    pointer('pointerdown')
+    pointer('pointercancel')
+    localStorage.removeItem(EARLY_TIP_STORE)
+    pointerClick()
+    expect(takeEarlyTip()).toMatchObject({ down: '', stood: '' })
+  })
+
+  it('a key that repeats, and a key that presses nothing, are no beginning', () => {
+    keyDown(' ', { repeat: true })
+    keyDown('a')
+    keyDown('Tab')
+    expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+  })
+
+  it('a beginning anywhere but on a button the script holds is none', () => {
+    pointer('pointerdown', document.getElementById('root')!)
+    button.removeAttribute(EARLY_TIP_ATTRIBUTE)
+    pointer('pointerdown')
+    expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+  })
+
+  it('the browser refuses the read at the beginning alone: the record says that nobody knows what stood then', () => {
+    const read = localStorage.getItem.bind(localStorage)
+    let refuses = true
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => {
+        if (refuses) throw new DOMException('refused', 'SecurityError')
+        return read(key)
+      },
+    })
+    pointer('pointerdown')
+    refuses = false
+    pointerClick()
+    const taken = takeEarlyTip()
+    expect(taken?.down).toBeNull()
+    expect(taken?.stood).toBe(BEFORE)
+  })
+
+  // A click is not judged by the beginning of another kind of press that
+  // came to nothing. A tip can end after such a press, and the later click
+  // would be dropped although the reader has long seen that end.
+  describe('a beginning whose press came to nothing', () => {
+    it('a finger goes down on the button and comes up somewhere else: a later click with no pointer has the list of its own moment', () => {
+      pointer('pointerdown')
+      pointer('pointerup', document.getElementById('root')!)
+      localStorage.removeItem(EARLY_TIP_STORE)
+      button.click()
+      expect(takeEarlyTip()).toMatchObject({ down: '', stood: '' })
+      expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+    })
+
+    it('Space goes down on the button and no click follows: a later click of a pointer with no beginning that the script saw has the list of its own moment', () => {
+      keyDown(' ')
+      localStorage.removeItem(EARLY_TIP_STORE)
+      pointerClick()
+      expect(takeEarlyTip()).toMatchObject({ down: '', stood: '' })
+      expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+    })
+
+    // Nothing ends a beginning by time: a click that the page handles late
+    // still finds it.
+    it('a finger’s click that comes long after the finger came up still has the beginning', () => {
+      vi.useFakeTimers({ now: T })
+      pointer('pointerdown')
+      pointer('pointerup')
+      localStorage.removeItem(EARLY_TIP_STORE)
+      vi.advanceTimersByTime(2_500)
+      pointerClick()
+      expect(takeEarlyTip()).toMatchObject({ down: BEFORE, stood: '' })
+    })
+
+    it('Space comes up on the button and its click follows: the click has the beginning', () => {
+      keyDown(' ')
+      localStorage.removeItem(EARLY_TIP_STORE)
+      key('keyup')(' ')
+      button.click()
+      expect(takeEarlyTip()).toMatchObject({ down: BEFORE, stood: '' })
+    })
+  })
+
+  describe('for a click that the bar handles itself', () => {
+    it('the bar takes the list of the beginning once, for the button it began on', () => {
+      keyDown(' ')
+      localStorage.removeItem(EARLY_TIP_STORE)
+      expect(takeEarlyDown(button, false)).toBe(BEFORE)
+      expect(takeEarlyDown(button, false)).toBeUndefined()
+    })
+
+    it('nothing stored at the beginning is an empty list, not an unknown one', () => {
+      localStorage.removeItem(EARLY_TIP_STORE)
+      pointer('pointerdown')
+      expect(takeEarlyDown(button, true)).toBe('')
+    })
+
+    it('a refused read at the beginning is unknown: null', () => {
+      vi.stubGlobal('localStorage', {
+        getItem: () => {
+          throw new DOMException('refused', 'SecurityError')
+        },
+      })
+      pointer('pointerdown')
+      expect(takeEarlyDown(button, true)).toBeNull()
+    })
+
+    it('a finger’s beginning is not taken for a click with no pointer, nor a key’s for a pointer’s click: undefined, and it is cleared', () => {
+      pointer('pointerdown')
+      expect(takeEarlyDown(button, false)).toBeUndefined()
+      expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+      keyDown(' ')
+      expect(takeEarlyDown(button, true)).toBeUndefined()
+      expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+    })
+
+    it('no beginning, one on another button, or anything the script did not make: undefined, and it is cleared', () => {
+      expect(takeEarlyDown(button, true)).toBeUndefined()
+      pointer('pointerdown')
+      expect(
+        takeEarlyDown(document.createElement('button'), true)
+      ).toBeUndefined()
+      expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+      pointer('pointerdown')
+      expect(takeEarlyDown(null, true)).toBeUndefined()
+      for (const bad of [7, 'x', {}, [], [button], [button, 'x']]) {
+        win[EARLY_TIP_DOWN_PROPERTY] = bad
+        for (const kind of [true, false]) {
+          const taken = takeEarlyDown(button, kind)
+          expect(
+            taken === undefined || taken === null,
+            JSON.stringify(bad)
+          ).toBe(true)
+        }
+        expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
+      }
+    })
   })
 })

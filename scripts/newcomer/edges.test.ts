@@ -135,7 +135,11 @@ let unsubscribe: () => void = () => {}
 
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.stubGlobal('window', { localStorage: memory() })
+  vi.stubGlobal('window', {
+    localStorage: memory(),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  })
   // The stamp the tests read: a browser without Web Locks (the Web Lock is
   // tested on its own, with its own lock manager).
   vi.stubGlobal('navigator', {})

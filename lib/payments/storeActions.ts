@@ -193,6 +193,14 @@ export const paymentsActions = {
       missedTaps: { ...current.missedTaps, [id]: missedFor(tap) },
     })
   },
+  /** A press on this control was let go before anything of it was written: the
+   * control says so, while the reader who made it in `pair` is here. */
+  missSend(id: string, pair: string, why: true | 'earlier') {
+    const current = paymentsStore.get()
+    if (!(id in current.registrations)) return
+    if (readerOf(current.session) !== readerOf(pair)) return
+    paymentsStore.set({ missedTaps: { ...current.missedTaps, [id]: why } })
+  },
   /** The reader pressed Send on a tip kept waiting through an account
    * switch: the engine sends it once, if the session still names them. */
   sendWaiting(requestId: string) {

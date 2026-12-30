@@ -242,6 +242,24 @@ describe('a passkey nobody answers', () => {
     s.runTimer(PASSKEY_HINT_MS)
     expect(s.ui.open).not.toHaveBeenCalled()
   })
+
+  it('and pressed again meanwhile: the sheet says so, and the passkey is asked for once', async () => {
+    const s = await unanswered()
+    s.answered()
+    // Within the first seconds it is the same press, and nothing opens.
+    expect(s.flow.pressNow(ONE)).toBe(true)
+    expect(s.ui.open).not.toHaveBeenCalled()
+    s.runTimer(PASSKEY_HINT_MS)
+    expect(s.flow.pressNow(ONE)).toBe(true)
+    expect(s.ui.open).toHaveBeenCalledExactlyOnceWith(ONE)
+    s.flow.open(ONE)
+    expect(s.flow.get()).toEqual({ name: 'prompting', slow: 'server' })
+    expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
+    s.passkey().made({ passkey: 'made' })
+    await tick()
+    expect(s.done).toHaveBeenCalledExactlyOnceWith('made')
+    expect(firstTip.get()).toMatchObject({ phase: 'opening' })
+  })
 })
 
 describe('a passkey that stops', () => {

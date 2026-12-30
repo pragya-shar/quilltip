@@ -10,9 +10,11 @@
  *
  * - Kept by reader, not by session: a new session of the same reader, or the
  *   page loaded again, does not make the earlier tip another person's.
- * - What is on its way is read from the outbox, which holds each tip from its
- *   press on, for every tab and every load of the page. Only the times of the
- *   ends are kept here, for this page.
+ * - What is on its way is read from the outbox, which holds each tip for every
+ *   tab and every load of the page, from the moment its load holds its lock. A
+ *   press that still waits for that lock is on its way too, on its own page
+ *   (./reservedTips.ts). Only the times of the ends are kept here, for this
+ *   page.
  * - A press made before this code was here brings the outbox as it stood then.
  *   A tip of another tab can end and leave the outbox before this page could
  *   learn of it.
@@ -25,6 +27,7 @@ import {
   type OutboxEntry,
 } from './outbox'
 import { pageLoad } from './pageLoad'
+import { reservedTips } from './reservedTips'
 import { paymentsStore, readerOf } from './store'
 
 /**
@@ -110,9 +113,44 @@ export function mayBecomeTip(
   return (
     stood !== null &&
     at > (ends.get(reader)?.at ?? -Infinity) &&
-    !onItsWay(reader, pageOutbox().list(reader)) &&
+    !onItsWay(reader, [...pageOutbox().list(reader), ...reservedTips()]) &&
     !onItsWay(reader, entriesIn(stood))
   )
+}
+
+/**
+ * Whether a tip of this reader got its end while a press was held, or nobody
+ * can say: the finger or the key went down at `at` with `down` in the outbox
+ * (its text, read as it went down) and comes up now with `up` in it. For a
+ * button that is ready, whose press is a tip of its own beside one that still
+ * stands: one that ended under the finger is not known to the reader yet, so
+ * the press is dropped.
+ *
+ * Another tab's end is seen by what has left the outbox: this page hears of
+ * it late, or never. Null: the browser refused the read, at one end or at
+ * both. What stood there is then not known, and another tab may still read and
+ * write it. The press is dropped, which takes no tip from anyone: a send reads
+ * the session in that same storage and saves its entry there first, so while
+ * the refusal lasts nothing is sent.
+ */
+export function endedUnderPress(
+  reader: string,
+  at: number,
+  down: string | null,
+  up: string | null
+): boolean {
+  if (down === null || up === null) return true
+  const now = entriesIn(up)
+  const left = entriesIn(down).filter(
+    (then) =>
+      !now.some(
+        (entry) =>
+          entry.userId === then.userId &&
+          sendingOf(entry) === sendingOf(then) &&
+          idsOf(entry).some((id) => idsOf(then).includes(id))
+      )
+  )
+  return at <= (ends.get(reader)?.at ?? -Infinity) || onItsWay(reader, left)
 }
 
 /** Tests start each case as a new page. */

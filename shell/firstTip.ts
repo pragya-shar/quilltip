@@ -368,7 +368,8 @@ function noteStarted(next: FirstTipState) {
     noteAgain(next.id)
     return
   }
-  if (next.phase === 'refused' && next.unanswered) return
+  // Nor does a press that was let go say anything of an older record.
+  if (next.phase === 'refused' && (next.unanswered || next.earlier)) return
   if (next.phase !== 'opening') {
     forgetStarted()
     return

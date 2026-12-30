@@ -124,7 +124,12 @@ beforeAll(() => {
     setItem: (key: string, value: string) => void kept.set(key, value),
     removeItem: (key: string) => void kept.delete(key),
   }
-  vi.stubGlobal('window', { localStorage, dispatchEvent: () => true })
+  vi.stubGlobal('window', {
+    localStorage,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => true,
+  })
   vi.stubGlobal('location', here)
   vi.stubGlobal('requestAnimationFrame', () => 0)
   vi.stubGlobal('document', {

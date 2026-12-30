@@ -98,6 +98,7 @@ function setup(over: Partial<NewcomerServices> = {}, offer: Offer = SAVE) {
       as('reader-1')
       return { account: 'cred-1', user: 'reader-1' }
     }),
+    readySignIn: vi.fn(async () => 'here' as const),
     saveFirstTip: vi.fn(async (input: Asked) => {
       calls.push('save')
       asks.push(input)
@@ -437,6 +438,8 @@ describe('an answer to the ask to save', () => {
       { ok: true, endsAt: ENDS }
     )
     expect(s.flow.get()).toEqual({ name: 'refused', reason: 'sign-in-again' })
+    // The challenge of its prompt, asked for before the tap.
+    expect(vi.mocked(s.services.readySignIn!).mock.calls).toEqual([['cred-1']])
     expect(s.flow.canSignInAgain()).toBe(true)
     s.flow.retry()
     await settle()

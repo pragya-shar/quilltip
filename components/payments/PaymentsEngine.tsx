@@ -64,6 +64,8 @@ import {
   freshForMs,
 } from '@/lib/payments/firstTipRequest'
 import { leftChoiceOf, leftTips } from '@/lib/payments/leftTips'
+import { letGoUnused, publishTip } from '@/lib/payments/publishTip'
+import { reservedTips } from '@/lib/payments/reservedTips'
 import type { ActivityView, FirstTipRequest } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
 import {
@@ -176,8 +178,17 @@ const kept: {
     /** When each tip's neutral end was first due, for the activity wait. */
     dueSince: Map<string, number>
   }
+  /** The queue that sends now. It stops when another one takes its place, and
+   * goes on through a second look at the session of the same reader. */
+  sends: SendQueue | null
   live: {
     context: QueueContext
+    /** The reader's balance takes no tips now: a withdrawal was asked for. */
+    closed: boolean
+    /** How often this page saw that begin. */
+    closings: number
+    /** The jobs that wait to know who is here (`onAway`). */
+    looks: Set<() => void>
     mutations: {
       prepareTip: ReactMutation<typeof api.tabs.prepareTip>
       releasePrepare: ReactMutation<typeof api.tabs.releasePrepare>
@@ -199,8 +210,12 @@ const kept: {
     firstAsked: new Map(),
     dueSince: new Map(),
   },
+  sends: null,
   live: {
     context: { binding: null, signer: null, keyId: null },
+    closed: false,
+    closings: 0,
+    looks: new Set(),
     mutations: null,
     onJobs: null,
   },
@@ -219,6 +234,10 @@ function tipsFor(
       : NO_TIP_STATES
 }
 
+/** The queue of a press is still the one of the reader here: an engine that is
+ * taken away and mounted again keeps it, another account or session does not. */
+const isQueueNow = (queue: SendQueue) => kept.queue?.queue === queue
+
 /** What outlives a remount, for tests that set up a page's earlier state. */
 export function engineMemoryForTest(): typeof kept {
   return kept
@@ -228,6 +247,8 @@ export function engineMemoryForTest(): typeof kept {
 export function forgetEngineMemory(): void {
   kept.queue?.queue.dispose()
   kept.queue = null
+  kept.sends?.dispose()
+  kept.sends = null
   kept.jobs = { key: '', jobs: {} }
   kept.tips = { pair: null, all: {} }
   kept.seen = {
@@ -583,7 +604,24 @@ export function PaymentsEngine() {
       if (kept.live.onJobs === setJobStateHere) kept.live.onJobs = null
     }
   }, [])
-  const jobs = jobState.key === bindingKey ? jobState.jobs : NO_JOBS
+  // Those of a balance that has just stopped taking tips end too, and say so.
+  const jobsKey =
+    userId && session?.accountAddress
+      ? `${userId}|${session.accountAddress}`
+      : ''
+  const jobs = jobState.key === jobsKey ? jobState.jobs : NO_JOBS
+  // What the reader is shown counts a tip from its press on, also while it
+  // waits for this load's lock and has no entry yet. For the screen alone:
+  // nothing of this list is sent, stored or asked about. Such a press, and its
+  // end without an entry, are reports in `jobs`.
+  const underWay = useMemo(() => {
+    const waits = reservedTips().filter(
+      (tip) =>
+        tip.pressedFor === pair &&
+        !entries.some(({ requestId }) => requestId === tip.requestId)
+    )
+    return waits.length > 0 ? [...entries, ...waits] : entries
+  }, [entries, jobs, pair]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A tip this device's key could not sign (`stopClassOf` 'device'): the
   // device is read again, so the control offers set-up, not a retry.
@@ -603,6 +641,9 @@ export function PaymentsEngine() {
     signer,
     keyId: reading?.state === 'ready' ? reading.keyId : null,
   }
+  const isClosed = !!session && session.status !== 'open'
+  if (isClosed && !kept.live.closed) kept.live.closings += 1
+  kept.live.closed = isClosed
   kept.live.mutations = { prepareTip, releasePrepare, submitTip }
   const releaseMutation = useRef(releasePrepare)
   releaseMutation.current = releasePrepare
@@ -638,6 +679,23 @@ export function PaymentsEngine() {
       // Read when each job starts: the token is read again, so a send
       // queued behind one in flight never starts under another pair.
       mayStart: () => paymentsActions.bound(pair),
+      // The page looks at its session again after a sleep, with the same
+      // token: whoever it names then is the answer, not the wait for it.
+      away: () => {
+        const here = paymentsActions.bound(pair)
+        const { auth, session } = paymentsStore.get()
+        if (auth === 'signed-out' || session !== pair) return 'gone'
+        return here && kept.live.closed ? 'closed' : 'asking'
+      },
+      onAway: (look) => {
+        kept.live.looks.add(look)
+        const stop = paymentsStore.subscribe(look)
+        return () => {
+          kept.live.looks.delete(look)
+          stop()
+        }
+      },
+      closings: () => kept.live.closings,
       mine: (entry) => pressedOn(entry, pageLoad.mark()),
       outbox,
       convex: {
@@ -657,10 +715,12 @@ export function PaymentsEngine() {
             })
           ).then((p) => ({ ...p, prepareId: p.prepareId as string }))
         },
-        releasePrepare: (args) =>
+        releasePrepare: ({ requestId, prepareId }) =>
           kept.live.mutations!.releasePrepare({
-            ...args,
-            prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
+            requestId,
+            ...(prepareId
+              ? { prepareId: prepareId as Id<'tips'> | Id<'highlightTips'> }
+              : {}),
           }),
         submitTip: (args) =>
           sentOnce('tabs:submitTip', args.prepareId, () =>
@@ -677,16 +737,20 @@ export function PaymentsEngine() {
     kept.queue = { key: queueKey, queue: made }
     return made
   }, [bindingKey, pair]) // eslint-disable-line react-hooks/exhaustive-deps
-  // A new reader gets a new queue; the old one stops. (Not on effect
-  // cleanup: a development remount must keep the queue it made.)
-  const lastQueue = useRef<SendQueue | null>(null)
+  // Who is here, or this browser's key, was read again: the jobs that wait
+  // for it look.
   useEffect(() => {
-    if (lastQueue.current && lastQueue.current !== queue)
-      lastQueue.current.dispose()
-    lastQueue.current = queue
-    // A render with no reader yet (the first after a remount) keeps what
-    // is kept: only another reader starts empty.
-    if (!bindingKey) return
+    for (const look of [...kept.live.looks]) look()
+  }, [binding, signer, session?.status])
+  // A new reader or session gets a new queue; the old one stops. (Not on
+  // effect cleanup: a development remount must keep the queue it made.) A
+  // render with no reader stops nothing and keeps what is kept: the page may
+  // only look at the session again (`away` says who is here), and the same
+  // reader then goes on with the same queue.
+  useEffect(() => {
+    if (!queue) return
+    if (kept.sends !== queue) kept.sends?.dispose()
+    kept.sends = queue
     setJobState((state) =>
       state.key === bindingKey ? state : { key: bindingKey, jobs: {} }
     )
@@ -943,10 +1007,7 @@ export function PaymentsEngine() {
   }, [shown])
   // The lock of this load stands for a tip with no end: gone with the last.
   useEffect(() => {
-    if (!userId) return
-    const now = pageLoad.mark()
-    if (!outbox.list(userId).some((entry) => pressedOn(entry, now)))
-      pageLoad.letGo()
+    if (userId) letGoUnused(outbox, userId)
   }, [userId, entries, outbox])
   // Nothing of another reader or session is told here.
   useEffect(() => earlierEnds.keepOnly(pair), [pair])
@@ -968,9 +1029,12 @@ export function PaymentsEngine() {
 
   // An account switch away: the last pair's unsigned tips are kept, but
   // never sent by themselves again. They wait for their reader, who sees
-  // them in Balance and sends one with a press (sendWaiting).
+  // them in Balance and sends one with a press (sendWaiting). Not before
+  // somebody is named: the page may only look at its session again, and the
+  // same one goes on with its tips. Nothing goes out meanwhile (`away`).
   const lastPairForOutbox = useRef(pair)
   useEffect(() => {
+    if (!pair) return
     const last = lastPairForOutbox.current
     lastPairForOutbox.current = pair
     if (!last || last === pair) return
@@ -983,35 +1047,62 @@ export function PaymentsEngine() {
   // A press on Send for a waiting tip: sent once, now, for its reader.
   const waitingSends = useStoreValue((s) => s.waitingSends)
   useEffect(() => {
-    if (waitingSends.length === 0 || !queue || !userId || !pair) return
+    if (waitingSends.length === 0) return
+    // Not kept for a balance that opens again: the tip stays in Balance.
+    if (isClosed) return paymentsStore.set({ waitingSends: [] })
+    if (!queue || !userId || !pair) return
     paymentsStore.set({ waitingSends: [] })
     if (!paymentsActions.bound(pair)) return
+    // This press sends it, so its age counts from now.
+    const pressedAt = Date.now()
+    const { closings } = kept.live
     for (const { requestId, pair: pressedUnder } of waitingSends) {
       // A press made under another pair (or before a sign-out) sends nothing.
       if (pressedUnder !== pair) continue
-      const entry = outbox.list(userId).find((e) => e.requestId === requestId)
-      if (!entry || !waitsForReader(entry, pair)) continue
-      if (!pressedOn(entry, pageLoad.mark())) continue
-      pageLoad.hold()
-      const { waiting: _sent, ...rest } = entry
-      // This press sends it, so its age counts from now.
-      const confirmed = { ...rest, pressedFor: pair, pressedAt: Date.now() }
-      if (outbox.put(confirmed, true)) queue.enqueue(confirmed)
+      const now = (): OutboxEntry | null => {
+        if (!isQueueNow(queue)) return null
+        const entry = outbox.list(userId).find((e) => e.requestId === requestId)
+        if (!entry || !waitsForReader(entry, pair)) return null
+        if (!pressedOn(entry, pageLoad.mark())) return null
+        const { waiting: _sent, ...rest } = entry
+        return { ...rest, pressedFor: pair, pressedAt }
+      }
+      const entry = now()
+      if (entry)
+        publishTip({
+          entry,
+          pair,
+          outbox,
+          now,
+          written: (confirmed) => queue.enqueue(confirmed, closings),
+          // It stays in Balance as it was, with its button.
+          letGo: () => {},
+        })
     }
-  }, [waitingSends, queue, userId, pair, outbox])
+  }, [waitingSends, queue, userId, pair, outbox, isClosed])
 
-  const send = useCallback<
-    (
-      target: TipTarget,
-      cents: Cents,
-      meta: TipMeta,
-      requestId: string,
-      pressPriceUsd?: number,
-      freshUntil?: number,
+  /** Sends the tip of a press on control `id`: `sending` from here on, also
+   * while it waits for the lock of this load. */
+  const send = useCallback(
+    ({
+      id,
+      target,
+      cents,
+      meta,
+      requestId,
+      pressPriceUsd,
+      freshUntil,
+      pressedAt,
+    }: {
+      id: string
+      target: TipTarget
+      cents: Cents
+      meta: TipMeta
+      requestId: string
+      pressPriceUsd?: number
+      freshUntil?: number
       pressedAt?: number
-    ) => void
-  >(
-    (target, cents, meta, requestId, pressPriceUsd, freshUntil, pressedAt) => {
+    }) => {
       // Never for a pair the session token does not name now. Its callers
       // (a controller's tip() and a taken tap) check this first; this is
       // the net under them, so the outbox never holds an entry made under
@@ -1032,9 +1123,6 @@ export function PaymentsEngine() {
       // the checked price above.
       const price = session.prices[0]?.usd ?? 0
       const { shareCode, payTo, ...shown } = meta
-      // Before the entry is there to read: another tab that reads it finds
-      // the lock of this load taken.
-      pageLoad.hold()
       const entry: OutboxEntry = {
         requestId,
         load: pageLoad.mark(),
@@ -1061,17 +1149,39 @@ export function PaymentsEngine() {
         // Saved before anything is sent, so every send of it carries it.
         ...(shareCode ? { shareCode } : {}),
       }
-      if (!outbox.put(entry, true)) {
-        setJob(requestId, { status: 'failed', code: 'NOT_SENT' })
-        return
-      }
-      // Kept in the outbox from here, under this request.
-      leftTips.take(requestId)
-      noteSent(binding.userId, requestId)
+      const { closings } = kept.live
       setJob(requestId, { status: 'sending' })
-      queue.enqueue(entry)
+      // Written once this load holds its lock, so another tab that reads the
+      // entry finds that lock taken (lib/payments/publishTip.ts).
+      publishTip({
+        entry,
+        pair,
+        outbox,
+        now: () => (isQueueNow(queue) ? entry : null),
+        written: () => {
+          // Kept in the outbox from here, under this request.
+          leftTips.take(requestId)
+          noteSent(binding.userId, requestId)
+          queue.enqueue(entry, closings)
+        },
+        letGo: (why) => {
+          if (why === 'not-sent')
+            return setJob(requestId, { status: 'failed', code: 'NOT_SENT' })
+          // By its id alone: the jobs here may be another account's by now,
+          // and its control is free all the same.
+          setJobState((state) => ({
+            ...state,
+            jobs: { ...state.jobs, [requestId]: { status: 'dropped' } },
+          }))
+          paymentsActions.missSend(
+            id,
+            pair,
+            why === 'crossed' ? 'earlier' : true
+          )
+        },
+      })
     },
-    [session, binding, queue, outbox, setJob, pair]
+    [session, binding, queue, outbox, setJob, setJobState, pair]
   )
 
   // The price memory (lib/payments/signBounds.ts): a price this browser
@@ -1206,7 +1316,7 @@ export function PaymentsEngine() {
         authLoading: isLoading,
         signedIn: isAuthenticated,
         session,
-        outbox: entries,
+        outbox: underWay,
         device,
         deviceKind: reading?.view ?? null,
         locks: crossTabLocksSupported(),
@@ -1224,7 +1334,7 @@ export function PaymentsEngine() {
       isLoading,
       isAuthenticated,
       session,
-      entries,
+      underWay,
       device,
       reading,
       practiceKeyHere,
@@ -1256,7 +1366,7 @@ export function PaymentsEngine() {
     (): ActivityView => {
       const input = {
         entries: reader.results as ActivityEntry[],
-        outbox: entries,
+        outbox: underWay,
         session,
         now,
       }
@@ -1277,7 +1387,7 @@ export function PaymentsEngine() {
       const items = readerItemsOf({ ...input, notSent })
       return { ...view, withNotSent: { ...view, items } }
     },
-    [reader, entries, session, now, hasBalance, pair, toldEnds] // eslint-disable-line react-hooks/exhaustive-deps
+    [reader, underWay, session, now, hasBalance, pair, toldEnds] // eslint-disable-line react-hooks/exhaustive-deps
   )
 
   // Publish the reader's views, only while the binding holds, and again
@@ -1305,13 +1415,13 @@ export function PaymentsEngine() {
   const pending = useMemo(
     () =>
       pendingByArticle(
-        entries,
+        underWay,
         recentAccepted ?? [],
         (id) => ENDED.has(jobs[id]?.status ?? ''),
         remoteTips?.filter(({ requestId }) => !leftTips.has(pair, requestId))
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [entries, recentAccepted, jobs, remoteTips, pair, left]
+    [underWay, recentAccepted, jobs, remoteTips, pair, left]
   )
   const pendingKey = JSON.stringify(pending)
   useEffect(() => {
@@ -1406,7 +1516,8 @@ export function PaymentsEngine() {
   // was charged. A prepare still on its way in another tab cannot change
   // that: its voucher could be sent only after a save into the entry, and
   // the entry is gone.
-  const known = new Set(entries.flatMap(idsOf))
+  // A press that waits for this load's lock is no such tip.
+  const known = new Set(underWay.flatMap(idsOf))
   const orphans = Object.entries(tipState).flatMap(([id, t]) =>
     awaitsJob(t.phase) &&
     !known.has(t.phase.requestId) &&
@@ -1574,7 +1685,7 @@ export function PaymentsEngine() {
   useEffect(() => {
     if (!pair) return
     const pending = new Map<string, OutboxEntry>()
-    for (const entry of unansweredEntries(entries, session))
+    for (const entry of unansweredEntries(underWay, session))
       if (!entry.waiting)
         pending.set(
           targetKey(
@@ -1611,7 +1722,7 @@ export function PaymentsEngine() {
       }
       return changed ? next : all
     })
-  }, [registrations, entries, recent, pair, setTipState]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [registrations, underWay, recent, pair, setTipState]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Job reports move a control from sending or checking to its end. A
   // press refused because the price rose before its prepare ends as the
@@ -1620,12 +1731,19 @@ export function PaymentsEngine() {
   // prepare's answer, so the pause is current when the refusal comes.
   const pricePaused = pausedUntil !== null
   useEffect(() => {
+    // A tip put aside for its reader's own press never left: its control
+    // says that it was not sent, and takes the next press.
+    const aside = new Set(entries.filter((e) => e.waiting).flatMap(idsOf))
     setTipState((all) => {
       let changed = false
       const next = { ...all }
       for (const [id, t] of Object.entries(all)) {
         if (!awaitsJob(t.phase)) continue
-        const moved = onJob(t.phase, jobs[t.phase.requestId], pricePaused)
+        const { requestId } = t.phase
+        const job = aside.has(requestId)
+          ? ({ status: 'failed', code: 'NOT_SENT' } as const)
+          : jobs[requestId]
+        const moved = onJob(t.phase, job, pricePaused)
         if (moved !== t.phase) {
           next[id] = { ...t, phase: moved }
           changed = true
@@ -1633,7 +1751,7 @@ export function PaymentsEngine() {
       }
       return changed ? next : all
     })
-  }, [jobs, pair, pricePaused, setTipState])
+  }, [jobs, entries, pair, pricePaused, setTipState])
 
   const sendRef = useRef(send)
   sendRef.current = send
@@ -1758,15 +1876,18 @@ export function PaymentsEngine() {
         if (decision.send && first)
           kept.firstPrepared.offer(requestId, first.prepared)
         if (decision.send)
-          sendRef.current(
-            reg.target,
+          sendRef.current({
+            id,
+            target: reg.target,
             cents,
-            reg.meta,
+            meta: reg.meta,
             requestId,
-            options?.pressPriceUsd,
-            first ? clocks.wall + freshForMs(first, clocks) : undefined,
-            options?.at
-          )
+            pressPriceUsd: options?.pressPriceUsd,
+            freshUntil: first
+              ? clocks.wall + freshForMs(first, clocks)
+              : undefined,
+            pressedAt: options?.at,
+          })
       }
       out[id] = {
         // What this controller sends for: a control can tell a controller
@@ -1881,14 +2002,15 @@ export function PaymentsEngine() {
         [id]: { phase: decision.phase, chosen: all[id]?.chosen ?? null },
       }))
       if (decision.send)
-        sendRef.current(
-          tap.target,
+        sendRef.current({
+          id,
+          target: tap.target,
           cents,
-          tap.meta,
+          meta: tap.meta,
           requestId,
-          undefined,
-          left ? clocks.wall + freshForMs(left, clocks) : undefined
-        )
+          freshUntil: left ? clocks.wall + freshForMs(left, clocks) : undefined,
+          pressedAt: tap.at,
+        })
     }
   }, [controllers, live]) // eslint-disable-line react-hooks/exhaustive-deps
 

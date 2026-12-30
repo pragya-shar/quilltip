@@ -23,6 +23,7 @@
 // takeEarlyTip below share, from one module.
 import {
   EARLY_TIP_ATTRIBUTE,
+  EARLY_TIP_DOWN_PROPERTY,
   EARLY_TIP_MAX_CENTS,
   EARLY_TIP_PROPERTY,
   EARLY_TIP_TAKEN_ATTRIBUTE,
@@ -31,6 +32,7 @@ import {
 
 export {
   EARLY_TIP_ATTRIBUTE,
+  EARLY_TIP_DOWN_PROPERTY,
   EARLY_TIP_LIMIT_MS,
   EARLY_TIP_MAX_CENTS,
   EARLY_TIP_PROPERTY,
@@ -62,8 +64,10 @@ function madeOf(value: unknown): number | null {
 
 /** Whether a value is a record the script made, in this document, now.
  * Its time on the page's clock is read apart (`madeOf`), and so is what
- * stood in the list of tips. */
-function isEarlyTip(value: unknown): value is Omit<EarlyTip, 'made' | 'stood'> {
+ * stood in the list of tips at its two ends. */
+function isEarlyTip(
+  value: unknown
+): value is Omit<EarlyTip, 'made' | 'stood' | 'down'> {
   if (!value || typeof value !== 'object') return false
   const { at, cents, path } = value as Record<string, unknown>
   const pageStart =
@@ -113,12 +117,46 @@ export function takeEarlyTip(
     .forEach((button) => button.removeAttribute(EARLY_TIP_ATTRIBUTE))
   if (!isEarlyTip(recorded)) return null
   const { at, cents, path } = recorded
-  const { made, stood } = recorded as { made?: unknown; stood?: unknown }
+  const { made, stood, down } = recorded as {
+    made?: unknown
+    stood?: unknown
+    down?: unknown
+  }
   return {
     at,
     made: madeOf(made),
     cents,
     path,
     stood: typeof stood === 'string' ? stood : null,
+    down: typeof down === 'string' ? down : null,
   }
+}
+
+/**
+ * For a click on `button` that the bar handles but whose finger or key went
+ * down before the bar's code was there: the text of the tips with no answer
+ * as it went down, which the script kept (`EARLY_TIP_DOWN_PROPERTY`), once.
+ * `pointer`: whether the click is a pointer's (`detail` above 0); it takes a
+ * finger's beginning, and a click with no pointer takes a key's. Null where
+ * the browser refused that read; undefined when the script saw no such
+ * beginning on this button.
+ */
+export function takeEarlyDown(
+  button: Element | null,
+  pointer: boolean,
+  target: Record<string, unknown> = globalThis as unknown as Record<
+    string,
+    unknown
+  >
+): string | null | undefined {
+  const began = target[EARLY_TIP_DOWN_PROPERTY]
+  target[EARLY_TIP_DOWN_PROPERTY] = null
+  if (
+    !Array.isArray(began) ||
+    !button ||
+    began[0] !== button ||
+    began[2] !== pointer
+  )
+    return undefined
+  return typeof began[1] === 'string' ? began[1] : null
 }

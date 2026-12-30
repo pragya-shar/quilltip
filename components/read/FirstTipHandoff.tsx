@@ -27,7 +27,7 @@ type Props = {
   /** The line a first tip was pressed on, by the store's copy of it. */
   lineOf: (state: FirstTipState) => ChosenLine | undefined
   /** The bar's controller: its target, its amount and how to set it. */
-  tip: Pick<TipController, 'target' | 'amount' | 'setAmount'>
+  tip: Pick<TipController, 'target' | 'amount' | 'setAmount' | 'held'>
   /** The controller can send now. */
   sendable: boolean
   /** Tipping is off on this bar (a final refusal, or the price pause). */
@@ -90,11 +90,15 @@ export default function FirstTipHandoff({
       : shown
   const amountCents = tip.amount?.cents ?? null
   const setAmount = tip.setAmount
-  // The controller's target is the line held, and it can send.
+  // The controller's target is the line held, and it can send. One held for a
+  // session that is over cannot: the tip waits for the new session's, and ends
+  // by itself as not sent when none comes (READY_WAIT_MS, shell/firstTip.ts).
   const sendable =
+    !tip.held &&
     (tip.target
       ? targetsShown(tip.target, article.id, passage)
-      : passage === null) && canSend
+      : passage === null) &&
+    canSend
   useEffect(() => onState(newcomer), [newcomer, onState])
   // Tipping off here before the tip was taken: it ends now, unsent, and
   // never waits under "Sending". A tip already taken is not touched.
@@ -105,7 +109,12 @@ export default function FirstTipHandoff({
   useEffect(() => {
     if (offId) firstTip.endedOff(offId)
   }, [offId])
-  const sent = useRef<{ id: string; note: string | null } | null>(null)
+  const sent = useRef<{
+    id: string
+    note: string | null
+    /** The bar's button has left its idle state for it. */
+    begun?: true
+  } | null>(null)
   useEffect(() => {
     if (newcomer.phase !== 'ready' || !ready) return
     if (sent.current?.id === newcomer.id) return
@@ -161,7 +170,12 @@ export default function FirstTipHandoff({
     // Settled on Sent or a confirmed refusal. An outcome still being
     // checked keeps the hold; the store ends it at HANDED_LIMIT_MS.
     const refused = phase === 'failed' && !checking
-    if (phase !== 'sent' && !refused) return
+    // Or once the button is free again: the press was let go (`dropped`,
+    // lib/payments/tip-machine.ts), or its session is over. Idle before it
+    // began is only the moment between the hand-over and the send.
+    const over = phase === 'idle' && !!handed.begun
+    if (phase !== 'idle') handed.begun = true
+    if (phase !== 'sent' && !refused && !over) return
     // Refused at its press's price: not sent, not charged, said so; the
     // account stays ready, and the next press is an ordinary one.
     if (refused && priceStopped) firstTip.notSigned(handed.id)

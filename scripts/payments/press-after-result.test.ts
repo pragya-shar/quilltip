@@ -398,4 +398,216 @@ describe('a press that waits for the code, by what stood in the outbox as it was
     m.outbox.pageOutbox().remove('tip-1')
     expect(mayWith(text, at)).toBe(false)
   })
+
+  for (const stands of ['at the down', 'at the click'] as const)
+    it(`a tip that stood ${stands} alone, and is gone by now: the text of that end stops the press, the other does not`, () => {
+      const other = m.outbox.createOutbox()
+      const goesOut = () =>
+        other.put(tip('tip-1', { load: 'x' }) as never, true)
+      if (stands === 'at the down') goesOut()
+      later(100)
+      const at = Date.now()
+      const down = stood()
+      later(100)
+      if (stands === 'at the down') other.remove('tip-1')
+      else goesOut()
+      const up = stood()
+      later(100)
+      other.remove('tip-1')
+      // Neither text alone answers for both ends: the press is asked for each.
+      expect(mayWith(down, at)).toBe(stands === 'at the click')
+      expect(mayWith(up, at)).toBe(stands === 'at the down')
+    })
+})
+
+describe('a press on a ready button, held while a tip of its reader ends', () => {
+  const stood = () => localStorage.getItem(m.outboxKey) ?? ''
+  const ended = (
+    { at, text }: { at: number; text: string | null },
+    reader = READER
+  ) => m.results.endedUnderPress(reader, at, text, stood())
+  /** The finger goes down, and what stood in the outbox then. */
+  const goesDown = () => ({ at: Date.now(), text: stood() })
+  /** The outbox is written by another tab: this page is told nothing. */
+  const otherTab = () => m.outbox.createOutbox()
+  const elsewhere = (requestId: string, more?: object) =>
+    otherTab().put(
+      tip(requestId, { load: 'another tab', ...more }) as never,
+      true
+    )
+
+  for (const held of [15, 50, 150, 900])
+    it(`another tab's tip ends ${held} ms after the finger went down: no tip, and the next press is one`, () => {
+      elsewhere('tip-1')
+      later(100)
+      const press = goesDown()
+      later(held)
+      otherTab().remove('tip-1')
+      // What the press is asked now would let it through.
+      expect(may(press.at)).toBe(true)
+      expect(ended(press)).toBe(true)
+      later(15)
+      expect(ended(press)).toBe(true)
+      expect(ended(goesDown())).toBe(false)
+    })
+
+  it('a tip that still stands holds nothing back here, in another tab or in this one', () => {
+    elsewhere('tip-1')
+    put('tip-2')
+    later(100)
+    const press = goesDown()
+    later(900)
+    expect(may(press.at)).toBe(false)
+    expect(ended(press)).toBe(false)
+  })
+
+  it('a tip that still stands under a new id, or taken over by another tab, has not ended', () => {
+    elsewhere('tip-1')
+    later(100)
+    const press = goesDown()
+    later(100)
+    const { createdAt, ...rest } = tip('tip-1b')
+    localStorage.setItem(
+      m.outboxKey,
+      JSON.stringify([
+        {
+          ...rest,
+          createdAt: createdAt - 200,
+          load: 'another tab',
+          originId: 'tip-1',
+          taken: true,
+        },
+      ])
+    )
+    expect(ended(press)).toBe(false)
+    otherTab().remove('tip-1b')
+    expect(ended(press)).toBe(true)
+  })
+
+  for (const apart of [0, 1])
+    it(`one of two tips, made ${apart} ms apart, ends: no tip`, () => {
+      elsewhere('tip-1')
+      later(apart)
+      elsewhere('tip-2')
+      later(100)
+      const press = goesDown()
+      later(100)
+      otherTab().remove('tip-2')
+      expect(ended(press)).toBe(true)
+    })
+
+  it('an id that ended and went out again under the finger is another sending: the first one ended', () => {
+    elsewhere('tip-1')
+    later(100)
+    const press = goesDown()
+    later(100)
+    otherTab().remove('tip-1')
+    elsewhere('tip-1')
+    expect(ended(press)).toBe(true)
+  })
+
+  it('a tip of this page ends under the finger: no tip, also while it still stands in the outbox', () => {
+    put('tip-1')
+    later(100)
+    const press = goesDown()
+    later(100)
+    m.results.noteResult(READER, ['tip-1'], standing())
+    expect(ended(press)).toBe(true)
+    m.outbox.pageOutbox().remove('tip-1')
+    expect(ended(press)).toBe(true)
+    // In the millisecond of the end nobody can say which came first.
+    expect(ended(goesDown())).toBe(true)
+    later(1)
+    expect(ended(goesDown())).toBe(false)
+  })
+
+  it('a tip whose end this page knew before the press leaves the outbox under the finger: a tip', () => {
+    put('tip-1')
+    later(100)
+    m.results.noteResult(READER, ['tip-1'], standing())
+    later(100)
+    const press = goesDown()
+    expect(press.text).toContain('tip-1')
+    later(100)
+    m.outbox.pageOutbox().remove('tip-1')
+    expect(ended(press)).toBe(false)
+  })
+
+  it('a tip that waited for its reader to press Send, and is given up under the finger, was not on its way', () => {
+    put('tip-1', { waiting: true })
+    later(100)
+    const press = goesDown()
+    later(100)
+    m.outbox.pageOutbox().remove('tip-1')
+    expect(ended(press)).toBe(false)
+  })
+
+  it("another reader's tip that ends holds nothing back", () => {
+    elsewhere('tip-1', { userId: 'reader-b' })
+    later(100)
+    const press = goesDown()
+    later(100)
+    otherTab().remove('tip-1')
+    expect(ended(press)).toBe(false)
+    expect(ended(press, 'reader-b')).toBe(true)
+  })
+
+  it("another reader's entry under the same id, made in the same moment, does not stand for it", () => {
+    elsewhere('tip-1')
+    later(100)
+    const press = goesDown()
+    later(100)
+    const others = [{ ...JSON.parse(press.text)[0], userId: 'reader-b' }]
+    localStorage.setItem(m.outboxKey, JSON.stringify(others))
+    expect(ended(press)).toBe(true)
+    localStorage.setItem(m.outboxKey, press.text)
+    expect(ended(press)).toBe(false)
+  })
+
+  it('a tip that goes out in another tab under the finger, and still stands, holds nothing back', () => {
+    const press = goesDown()
+    later(100)
+    elsewhere('tip-1')
+    expect(ended(press)).toBe(false)
+  })
+
+  it('no list, or a text that is none, names no tip', () => {
+    for (const text of ['', '[]', '{', 'null', '7', '[null]'])
+      expect(ended({ at: Date.now(), text }), text).toBe(false)
+  })
+
+  it("the browser refuses both reads, another tab's tip ends in between, and storage works again just after the click: no tip", () => {
+    elsewhere('tip-1')
+    later(100)
+    const { at } = goesDown()
+    later(100)
+    otherTab().remove('tip-1')
+    expect(m.results.endedUnderPress(READER, at, null, null)).toBe(true)
+    // What would have let it out: nothing else knows of the other tip, and
+    // the entry of this one is saved.
+    expect(may(at)).toBe(true)
+    expect(put('tip-2')).toBe(true)
+  })
+
+  for (const { refused, down, up, stops } of [
+    { refused: 'at the down and at the click', down: 1, up: 1, stops: true },
+    { refused: 'at the down alone', down: 1, up: 0, stops: true },
+    { refused: 'at the click alone', down: 0, up: 1, stops: true },
+    { refused: 'at neither', down: 0, up: 0, stops: false },
+  ])
+    for (const others of [false, true])
+      it(`the browser refuses the read ${refused}, ${others ? "another tab's tip stands" : 'no tip stands'}: ${stops ? 'no tip' : 'a tip'}`, () => {
+        if (others) elsewhere('tip-1')
+        later(100)
+        const press = goesDown()
+        later(100)
+        expect(
+          m.results.endedUnderPress(
+            READER,
+            press.at,
+            down ? null : press.text,
+            up ? null : stood()
+          )
+        ).toBe(stops)
+      })
 })

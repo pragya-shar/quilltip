@@ -3,10 +3,11 @@
  * in `localStorage` so a reload, a closed tab or a crash in the middle of a
  * send neither loses nor repeats a tip:
  *
- * - An entry is written at the tap, before anything reaches the server, with
- *   the tip's `requestId` and the mark of the page load it was pressed on
- *   (lib/payments/pageLoad.ts). Only that load sends it. Prepare is
- *   idempotent on the id, so sending the entry again prepares the same tip.
+ * - An entry is written at the tap, as soon as its page load holds its lock
+ *   (lib/payments/publishTip.ts) and before anything reaches the server, with
+ *   the tip's `requestId` and the mark of that load (lib/payments/pageLoad.ts).
+ *   Only that load sends it. Prepare is idempotent on the id, so sending the
+ *   entry again prepares the same tip.
  * - Once signed, the entry keeps the signed `submitTip` argument; the same
  *   load resubmits exactly that, and the server replays the same acceptance.
  * - After a reload the entry is only asked about, by its ids, and closed on
@@ -67,9 +68,10 @@ export type OutboxEntry = {
    * the press's bound. */
   signBase?: SignBase
   createdAt: number
-  /** When its reader pressed, by the wall clock, if that is not
-   * `createdAt`: a first tip's press, before its account was there, or a
-   * later press on Send. An old press signs nothing (`pressTooOld`). */
+  /** When its reader pressed, by the wall clock, where the control told it:
+   * a press on the bar, one kept for the engine, a first tip's press before
+   * its account was there, or a later press on Send. None: `createdAt`. An
+   * old press signs nothing (`pressTooOld`). */
   pressedAt?: number
   meta: TipMeta
   /** The share link the reader came from, saved at the press and sent

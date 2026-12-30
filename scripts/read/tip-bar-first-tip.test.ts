@@ -429,6 +429,219 @@ describe('the tip bar with the first tip on', () => {
     }
   )
 
+  // The reader gave the first tip in another tab while this one was asleep.
+  // Its first answer after that is an account with money on it: the usual
+  // button comes in one draw where the first tip offered again stood, with
+  // nothing in between. That button opened a sheet. This one sends.
+  describe('the usual button comes by itself where the first tip offered again stood', () => {
+    type Stands =
+      | 'the first tip offered again'
+      | 'money on its way'
+      | 'Add money'
+      | 'the usual button'
+      | 'the usual button, not ready yet'
+    const slot = () => host.querySelector('[data-when="held"]')!
+    const button = () => slot().querySelector<HTMLElement>('button')!
+    const offered = (on: boolean) =>
+      act(() => {
+        document.documentElement.toggleAttribute('data-gift-unasked', on)
+        window.dispatchEvent(new Event('qt:gift-on-way'))
+      })
+    let sends: ReturnType<typeof vi.fn<TipController['tip']>>
+    beforeEach(() => {
+      reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+      sends = vi.fn(async () => {})
+      offered(true)
+    })
+    afterEach(() => offered(false))
+    /** What the server says of the reader's money, and so what stands. */
+    const stands = async (what: Stands) => {
+      const short =
+        what === 'the first tip offered again' ||
+        what === 'money on its way' ||
+        what === 'Add money'
+      render({
+        live: {
+          ...live(
+            controller({
+              signedOut: null,
+              tip: sends,
+              // For the line the bar holds: a press is its tip at once.
+              target: {
+                kind: 'passage',
+                articleId: ARTICLE_ID,
+                passage: LINE,
+              } as never,
+              ...(short
+                ? { unavailable: 'no-balance' }
+                : { ready: what === 'the usual button' }),
+            })
+          ),
+          balance: (short
+            ? {
+                status: 'none',
+                limits: null,
+                practice: {
+                  started: false,
+                  grantWaiting: what === 'money on its way',
+                },
+              }
+            : { status: 'ready', limits: null }) as never,
+        },
+      })
+      await flush()
+    }
+    const passes = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+    const goesDown = (how: 'finger' | 'key') =>
+      act(() => {
+        button().dispatchEvent(
+          how === 'finger'
+            ? new PointerEvent('pointerdown', {
+                bubbles: true,
+                isPrimary: true,
+              })
+            : new KeyboardEvent('keydown', { bubbles: true, key: ' ' })
+        )
+      })
+    const comesUp = async (how: 'finger' | 'key') => {
+      act(() => {
+        const on = button()
+        on.dispatchEvent(
+          how === 'finger'
+            ? new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
+            : new KeyboardEvent('keyup', { bubbles: true, key: ' ' })
+        )
+        on.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            cancelable: true,
+            detail: how === 'finger' ? 1 : 0,
+          })
+        )
+      })
+      await flush()
+    }
+    const presses = async (how: 'finger' | 'key') => {
+      goesDown(how)
+      await comesUp(how)
+    }
+    /** To the end of every wait of a press: the button is ready half a
+     * second on, inside the time a kept press waits, so one that was kept
+     * goes. */
+    const toTheEnd = async () => {
+      await passes(500)
+      await stands('the usual button')
+      await passes(3_500)
+      await flush()
+      return sends.mock.calls.length
+    }
+
+    for (const comes of [
+      'the usual button, not ready yet',
+      'the usual button',
+    ] as const)
+      for (const how of ['finger', 'key'] as const) {
+        it(`${comes}: a press by ${how} within a second of it is no tip, and none is kept`, async () => {
+          await stands('the first tip offered again')
+          expect(slot().textContent?.trim()).toBe('Tip $1')
+          await passes(5_000)
+          await stands(comes)
+          expect(button().textContent).toContain('Tip')
+          let at = 0
+          for (const ms of [0, 120, 300, 600, 999]) {
+            await passes(ms - at)
+            at = ms
+            await presses(how)
+            expect({ ms, tips: sends.mock.calls.length }).toEqual({
+              ms,
+              tips: 0,
+            })
+          }
+          expect(await toTheEnd()).toBe(0)
+          expect(opened.calls).toBe(0)
+        })
+
+        it(`${comes}: the first press by ${how} a full second after it is one tip`, async () => {
+          await stands('the first tip offered again')
+          await passes(5_000)
+          await stands(comes)
+          await passes(1_000)
+          await presses(how)
+          expect(await toTheEnd()).toBe(1)
+          expect(opened.calls).toBe(0)
+        })
+      }
+
+    for (const comes of [
+      'the usual button, not ready yet',
+      'the usual button',
+    ] as const) {
+      it(`${comes}: a finger goes down on the first tip offered again and its click comes 1,200 ms after the change: no tip, and the next press is one`, async () => {
+        await stands('the first tip offered again')
+        await passes(5_000)
+        goesDown('finger')
+        await passes(80)
+        await stands(comes)
+        await passes(1_200)
+        await comesUp('finger')
+        expect(await toTheEnd()).toBe(0)
+        expect(opened.calls).toBe(0)
+        await presses('finger')
+        await passes(3_500)
+        await flush()
+        expect(sends).toHaveBeenCalledTimes(1)
+      })
+
+      // No browser makes a click from a key that went down on a button
+      // which is gone (the browser cases). A click with no pointer that
+      // comes all the same has no beginning on this button: it is judged
+      // as made then, past the second.
+      it(`${comes}: a control, Space goes down on the first tip offered again and a click with no pointer comes 1,200 ms after the change: a press of its own, one tip`, async () => {
+        await stands('the first tip offered again')
+        await passes(5_000)
+        goesDown('key')
+        await passes(80)
+        await stands(comes)
+        await passes(1_200)
+        await comesUp('key')
+        expect(await toTheEnd()).toBe(1)
+        expect(opened.calls).toBe(0)
+      })
+    }
+
+    it('with "Your practice money is on its way." in between: one hold, from the usual button', async () => {
+      await stands('the first tip offered again')
+      await passes(5_000)
+      await stands('money on its way')
+      expect(slot().textContent?.trim()).toBe(
+        'Your practice money is on its way.'
+      )
+      await passes(2_000)
+      await stands('the usual button')
+      await passes(999)
+      await presses('finger')
+      expect(sends).not.toHaveBeenCalled()
+      // Past the double-press guard that a held tap starts.
+      await passes(401)
+      await presses('finger')
+      await flush()
+      expect(sends).toHaveBeenCalledTimes(1)
+    })
+
+    it('after "Add money": the reader waits a full second, presses once, and that is one tip', async () => {
+      offered(false)
+      await stands('Add money')
+      expect(slot().textContent?.trim()).toBe('Add money to tip $1')
+      await passes(5_000)
+      await stands('the usual button')
+      await passes(1_000)
+      await presses('finger')
+      await flush()
+      expect(sends).toHaveBeenCalledTimes(1)
+      expect(await toTheEnd()).toBe(1)
+    })
+  })
+
   it('practice money on its way after a reload: no "Add money" until the wait ends', async () => {
     reading.value = { auth: 'signed-in', available: null, status: 'ready' }
     const { GIFT_ON_WAY_ATTR, GIFT_ON_WAY_EVENT } =
@@ -2235,6 +2448,24 @@ describe('the unsent note says only what is known', () => {
     expect([here, elsewhere]).toEqual([
       { text: note, said: [note] },
       { text: named, said: [named] },
+    ])
+  })
+
+  it('a press let go for an earlier tip: no new one, here; on another article, nothing', async () => {
+    const here = await drawNote({ articleId: 'a1', earlier: true })
+    act(() => root.unmount())
+    root = createRoot(host)
+    status.said = []
+    const elsewhere = await drawNote({
+      id: 'y',
+      articleId: 'a2',
+      earlier: true,
+    })
+    const note =
+      'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
+    expect([here, elsewhere]).toEqual([
+      { text: note, said: [note] },
+      { text: undefined, said: [] },
     ])
   })
 

@@ -85,7 +85,11 @@ function memoryStorage() {
 }
 
 beforeEach(() => {
-  vi.stubGlobal('window', { localStorage: memoryStorage() })
+  vi.stubGlobal('window', {
+    localStorage: memoryStorage(),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  })
   firstTipWriter.set({ phase: 'idle' })
 })
 afterEach(() => {

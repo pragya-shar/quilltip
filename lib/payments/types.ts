@@ -495,6 +495,11 @@ export type TipController = {
    * what it shows before it sends. Absent on controllers that never send.
    */
   target?: TipTarget
+  /** Drawn as it was for a session that is over, while its reader's new one
+   * has no answer yet (`heldController`, runtime.ts). A press on it waits in
+   * the store for 3 s. A first tip is not handed to it: that queue would drop
+   * its older press, and keeps neither its price nor its request. */
+  held?: true
   state: TipPhase
   /** The amount the tip button states and sends; null when none fits. */
   amount: Money | null

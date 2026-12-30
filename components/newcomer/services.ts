@@ -242,11 +242,14 @@ export class NewcomerError extends Error {
     readonly kind: NewcomerFailure,
     cause?: unknown,
     /** `busy`: which limit; `not-yet`: when to try again (ms); `superseded`:
-     * why the press was dropped and whether a new account was created. */
+     * why the press was dropped and whether a new account was created;
+     * `not-ready`: settles once the prompt's challenge is here, or none
+     * came. */
     readonly detail: {
       busy?: BusyCause
       retryAt?: number
       superseded?: SupersededDetail
+      ready?: Promise<unknown>
     } = {}
   ) {
     super(kind, cause === undefined ? undefined : { cause })
