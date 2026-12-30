@@ -65,7 +65,9 @@ const waiting = () =>
     data: { code: 'PRACTICE_PENDING', message: 'Waiting' },
   })
 
-function convexWith(grantFirst: () => Promise<unknown>) {
+function convexWith(
+  grantFirst: (args: { devicePublicKey: string }) => Promise<unknown>
+) {
   let stage = 'setting-up'
   const watchers = new Set<() => void>()
   const myPasskey = () => ({
@@ -79,7 +81,9 @@ function convexWith(grantFirst: () => Promise<unknown>) {
       if (name === 'balance:session') return held.session
       return myPasskey()
     }),
-    action: vi.fn(async () => grantFirst()),
+    action: vi.fn(async (_path: string, args: { devicePublicKey: string }) =>
+      grantFirst(args)
+    ),
     mutation: vi.fn(async () => ({})),
     watchQuery: vi.fn(() => ({
       onUpdate(cb: () => void) {
@@ -414,6 +418,195 @@ describe('the grant, refused once its setup had no time left', () => {
       requests: page.requests() - before,
       held: await page.held(),
     }).toEqual({ other: { ok: 'pending' }, requests: 0, held: 'this-page' })
+  })
+})
+
+describe('a grant whose answer was lost, asked for again after its time', () => {
+  const refused = () =>
+    Object.assign(new Error('SIGN_IN_AGAIN'), {
+      data: { code: 'SIGN_IN_AGAIN', message: 'Sign in again.' },
+    })
+
+  /** The reader's asks for one key on one page: the first at once, the
+   * others from `wait` ms later. */
+  async function asks(
+    wait: number,
+    answers: ('lost' | 'refused' | 'granted')[],
+    presses: number,
+    /** What the server does with an ask, before its answer leaves. */
+    lands: (key: string, answer: string) => unknown = () => 't'
+  ) {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const { live: m, keys } = await load()
+      const left = [...answers]
+      const c = convexWith(async (args) => {
+        const next = left.shift()!
+        const gift = lands(args.devicePublicKey, next)
+        if (next === 'granted') return { txHash: gift }
+        throw next === 'refused' ? refused() : new Error('fetch failed')
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      const said: unknown[] = []
+      for (let press = 0; press < presses; press++) {
+        if (press === 1) await vi.advanceTimersByTimeAsync(wait)
+        said.push(
+          await live
+            .grantGift({ extractable: false, devicePublicKey: KEY })
+            .catch(() => 'no answer')
+        )
+      }
+      const sent = c.convex.action.mock.calls as unknown as [
+        string,
+        { devicePublicKey: string },
+      ][]
+      return {
+        said,
+        requests: sent.length,
+        keys: sent.map(([, args]) => args.devicePublicKey),
+        open: keys.openScopes(pages.current!.locks).length,
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  it('refused because the sign-in is too old: the ask after the new sign-in reaches the server', async () => {
+    expect(
+      await asks(11 * 60_000, ['lost', 'refused', 'granted'], 4)
+    ).toMatchObject({
+      said: [
+        'no answer',
+        // The first ask's own time is over: its setup is let go.
+        { ok: 'pending' },
+        { ok: false, reason: 'sign-in-again' },
+        { ok: true },
+      ],
+      requests: 3,
+    })
+  })
+
+  it('the first ask did land: every ask names the same key, so the last one gets that gift and no second', async () => {
+    // One gift for a key, whatever became of the answer.
+    const gifts = new Map<string, string>()
+    const { said, keys } = await asks(
+      11 * 60_000,
+      ['lost', 'refused', 'granted'],
+      4,
+      (key, answer) => {
+        if (answer !== 'refused' && !gifts.has(key))
+          gifts.set(key, `gift ${gifts.size + 1}`)
+        return gifts.get(key)
+      }
+    )
+    expect(said.at(-1)).toEqual({ ok: true })
+    expect(keys).toEqual([KEY, KEY, KEY])
+    expect([...gifts]).toEqual([[KEY, 'gift 1']])
+  })
+
+  it('refused while another tab sets up a key of its own: that setup stays', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const both = browser()
+      const here = both.open()
+      const there = both.open()
+      const OTHER = 'ef'.repeat(32)
+      // The other tab's own copy of the page's code: its setups are its own.
+      vi.resetModules()
+      const other = await import('@/lib/addMoney/keyReservation')
+      pages.current = here
+      const { live: m } = await load()
+      const left = ['lost', 'refused']
+      const c = convexWith(async () => {
+        throw left.shift() === 'refused' ? refused() : new Error('fetch failed')
+      })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      const ask = () =>
+        live
+          .grantGift({ extractable: false, devicePublicKey: KEY })
+          .catch(() => 'no answer')
+      expect(await ask()).toBe('no answer')
+      // The first ask can no longer land: its setup has ended by itself.
+      await vi.advanceTimersByTimeAsync(21 * 60_000)
+      there.sync()
+      const setup = await other.openKeySetup(
+        {
+          locks: () => there.locks,
+          storage: () => there.storage,
+          lockWait: () => new AbortController().signal,
+          now: () => Date.now(),
+        },
+        {
+          tab: 'CTAB',
+          reader: 'CREADER',
+          maxTime: Math.floor(Date.now() / 1000) + 300,
+          ledgerOffset: 0,
+          bound: async () => new Set<string>(),
+        }
+      )
+      if (typeof setup === 'string') throw new Error(setup)
+      const request = {
+        publicKey: OTHER,
+        hash: 'another ask',
+        maxTime: Math.floor(Date.now() / 1000) + 300,
+      }
+      expect(await setup.sent(request)).toBe('sent')
+      here.sync()
+      const holds = there.holding()
+      const record = there.storage.getItem(
+        `${other.SETUP_RECORD_PREFIX}CTAB|CREADER`
+      )
+
+      expect(await ask()).toEqual({ ok: false, reason: 'sign-in-again' })
+
+      there.sync()
+      expect(setup.signal.aborted).toBe(false)
+      expect(there.holding()).toEqual(holds)
+      expect(holds).toContain(other.setupLock('CTAB', 'CREADER'))
+      expect(record).not.toBeNull()
+      expect(
+        there.storage.getItem(`${other.SETUP_RECORD_PREFIX}CTAB|CREADER`)
+      ).toBe(record)
+      expect(
+        other.keysNotToReuse(
+          { storage: () => there.storage },
+          'CTAB',
+          'CREADER'
+        )
+      ).toEqual(new Set([OTHER]))
+      setup.end()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refused: this page holds no key setup any more', async () => {
+    expect(await asks(11 * 60_000, ['lost', 'refused'], 3)).toMatchObject({
+      requests: 2,
+      open: 0,
+    })
+  })
+
+  it('still not answered: this page keeps its key setup, for the same key', async () => {
+    expect(await asks(11 * 60_000, ['lost', 'lost'], 3)).toMatchObject({
+      requests: 2,
+      open: 1,
+    })
+  })
+
+  it('within its time: refused, then granted', async () => {
+    expect(await asks(60_000, ['lost', 'refused', 'granted'], 3)).toMatchObject(
+      {
+        said: [
+          'no answer',
+          { ok: false, reason: 'sign-in-again' },
+          { ok: true },
+        ],
+        requests: 3,
+      }
+    )
   })
 })
 
