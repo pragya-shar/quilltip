@@ -104,6 +104,8 @@ const hoisted = vi.hoisted(() => ({
   surfaceMounts: 0,
   surfaceUnmounts: 0,
   finePointer: true,
+  /** The page reaches the account (its connection stands). */
+  connected: true,
   publishMutation: vi.fn(),
   updateProfileMutation: vi.fn(),
   keepFirstMutation: vi.fn(),
@@ -258,7 +260,7 @@ vi.mock('@/components/write/editor/ReadIt', () => ({
 
 const fakeConvex = {
   retired: false,
-  connectionState: () => ({ isWebSocketConnected: true }),
+  connectionState: () => ({ isWebSocketConnected: hoisted.connected }),
 } as never
 
 const CLOCK_STEP_MS = 100
@@ -321,6 +323,7 @@ async function flush(ms = 20) {
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   hoisted.finePointer = true
+  hoisted.connected = true
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: (query: string) => ({
@@ -2062,6 +2065,47 @@ describe('R75 editor cover during sign-in re-check', () => {
     await flush(1_000)
     expect(hoisted.publishMutation).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ['gone', false, 0],
+    ['there', true, 1],
+  ])(
+    'a check that starts while Publish waits for the words: with the connection %s when the same writer is confirmed, it says so or goes out once',
+    async (_name, connected, times) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Words.', {
+        serverId: articleId(6),
+        baseUpdatedAt: 1000,
+        syncedRev: 1,
+      })
+      hoisted.publishMutation.mockResolvedValue({ slug: 'private-title' })
+      const render = await open(localId)
+      await pressPublish()
+      const { session } = sheetStack.get()[0]!.props as unknown as {
+        session: DraftSession
+      }
+      let saved!: () => void
+      vi.spyOn(session, 'saveNow').mockImplementationOnce(
+        () => new Promise((done) => (saved = done))
+      )
+      const press = Array.from(sheets().querySelectorAll('button')).find((b) =>
+        /^Publish/.test(b.textContent!.trim())
+      )!
+      await act(async () => press.click())
+      hoisted.auth = { ...CHECKING, holds: 'user-b' }
+      await render()
+      await act(async () => saved())
+      await flush(1_000)
+      expect(hoisted.publishMutation).not.toHaveBeenCalled()
+
+      hoisted.connected = connected
+      hoisted.auth = { ...as(WRITER), holds: 'user-b' }
+      await render()
+      await flush(1_000)
+      expect(hoisted.publishMutation).toHaveBeenCalledTimes(times)
+      expect(sheets().textContent!.includes(OFFLINE_WORDS)).toBe(!connected)
+    }
+  )
 
   it('the Publish sheet stays open to its writer offline, and its Publish sends nothing before the answer', async () => {
     const localId = newLocalId()
