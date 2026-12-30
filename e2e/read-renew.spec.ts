@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import type { NewKeyLog } from './fixtures/newKey'
 import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import { VIDEO_HOST } from './helpers/articleBar'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 // The article's own tip bar, built with the first-tip path on
@@ -13,8 +14,9 @@ import { FONTS, setInAWideFont } from './helpers/wideFont'
 // its own press. Real taps only, on what is visible.
 
 let run = ''
-test.beforeEach(({}, info) => {
+test.beforeEach(async ({ context }, info) => {
   run = `${info.project.name}-${info.testId}-${Date.now()}`
+  await context.route(VIDEO_HOST, (route) => route.abort())
 })
 
 /** A passkey reader with $5 of practice money; this phone's key ended. */

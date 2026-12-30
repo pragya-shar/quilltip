@@ -5,11 +5,13 @@ import {
   tap,
   tapLine,
   tapWallet,
+  VIDEO_HOST,
   wideFromTheStart,
 } from './helpers/articleBar'
 import { passkeysOffered } from './helpers/webAuthn'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
+import { WITH_PAGE_MS } from '../components/read/pageShown'
 
 // Tip from wallet on the article's tip bar, built with it on
 // (e2e/fixtures/read, READ_FIXTURE_WALLET_TIP=1 and READ_FIXTURE_FIRST_TIP=1). An emulated wallet and
@@ -21,16 +23,22 @@ import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 // Real taps only, on what is visible, at phone widths.
 
 let run = ''
-test.beforeEach(({}, info) => {
+test.beforeEach(async ({ context }, info) => {
   run = `${info.project.name}-${info.testId}-${Date.now()}`
+  await context.route(VIDEO_HOST, (route) => route.abort())
 })
 
-async function open(page: Page, query = '') {
-  await page.goto(`${ARTICLE_PATH}?run=${run}${query}`)
+async function open(
+  page: Page,
+  query = '',
+  waitUntil: 'load' | 'domcontentloaded' = 'load'
+) {
+  await page.goto(`${ARTICLE_PATH}?run=${run}${query}`, { waitUntil })
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
-  await page.evaluate(() => document.fonts.ready)
+  // WebKit answers this only after the load event.
+  if (waitUntil === 'load') await page.evaluate(() => document.fonts.ready)
 }
 
 const action = (page: Page) =>
@@ -1512,9 +1520,10 @@ async function openHelp(
   page: Page,
   query: string,
   line: string = LINES.pesos,
-  first?: () => Promise<void>
+  first?: () => Promise<void>,
+  waitUntil?: 'load' | 'domcontentloaded'
 ) {
-  await open(page, query)
+  await open(page, query, waitUntil)
   await skipUnlessPhone(page)
   await first?.()
   await tapLine(page, line)
@@ -2187,4 +2196,73 @@ test('with a wallet connected, the button names the writer before the wallet is 
   await tap(page, action(page))
   await stands(page, 'sending')
   expect((await wallet(page)).approvals).toBe(1)
+})
+
+/** A video that starts with the page and never gets an answer, as behind a
+ * network that drops its host: the load event does not come. The app's page
+ * has the video in its first HTML. This page draws the article by script, so
+ * a frame with the same kind of address stands in for it. */
+async function videoNeverAnswers(page: Page) {
+  let asked = 0
+  await page.route(VIDEO_HOST, () => {
+    asked += 1
+  })
+  await page.addInitScript(() =>
+    addEventListener('DOMContentLoaded', () => {
+      const frame = document.createElement('iframe')
+      frame.src = 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ'
+      frame.hidden = true
+      document.body.append(frame)
+    })
+  )
+  return async () => {
+    expect(asked).toBeGreaterThan(0)
+    expect(await page.evaluate(() => document.readyState)).toBe('interactive')
+  }
+}
+
+test('a video that never answers holds up no tip from the balance', async ({
+  page,
+}) => {
+  const stillWaits = await videoNeverAnswers(page)
+  await open(page, '', 'domcontentloaded')
+  const tip = dock(page).locator('.qt-read__dock-row button.qt-tip__button')
+  await tapLine(page, LINES.pesos)
+  await expect(tip).toContainText('$1')
+  // Past the time in which a button that came with the page takes no press.
+  await page.waitForTimeout(WITH_PAGE_MS)
+  await tap(page, tip)
+  await expect(dock(page)).toContainText('Sent', { timeout: 10_000 })
+  const response = await page.request.get(`/api/tips?run=${run}`)
+  expect((await response.json()).accepted).toHaveLength(1)
+  await stillWaits()
+})
+
+test('a video that never answers holds up no tip from a wallet', async ({
+  page,
+}) => {
+  const stillWaits = await videoNeverAnswers(page)
+  await open(page, '&wallet=connected', 'domcontentloaded')
+  await tapLine(page, LINES.pesos)
+  await expect(action(page)).toHaveText('Tip Tomás $1 from wallet')
+  await tap(page, action(page))
+  await stands(page, 'sending')
+  await verify(page)
+  await expect(receipt(page)).toContainText('Sent $1 to Tomás Reyes')
+  await expect(mine(page)).toHaveCount(1)
+  await stillWaits()
+})
+
+test('a video that never answers holds up no first tip with a passkey', async ({
+  page,
+}) => {
+  const stillWaits = await videoNeverAnswers(page)
+  await systemSheet(page, 'make')
+  await openHelp(page, NO_WALLET, LINES.pesos, undefined, 'domcontentloaded')
+  await expect(passkeyButton(page)).toBeEnabled()
+  await tap(page, passkeyButton(page))
+  await expect.poll(async () => (await asks(page)).asked).toEqual([true])
+  await expect(sheet(page)).toHaveCount(0)
+  await expect(page.locator('.qt-read__dock')).toContainText('Sending $1')
+  await stillWaits()
 })
