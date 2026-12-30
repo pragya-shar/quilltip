@@ -116,7 +116,7 @@ afterEach(async () => {
 })
 
 describe('editor retirement reload deferral while typing', () => {
-  it('closes the connection and retires immediately, waits while the writer types with no cutoff, writes all words to the device, and only then reloads', async () => {
+  it('closes the connection and retires at once, waits with no cutoff while the draft still changes, writes all words to the device, and only then reloads', async () => {
     vi.resetModules()
     const storage = new MemoryStorage()
     const { store } = await freshStore(storage)
@@ -192,8 +192,9 @@ describe('editor retirement reload deferral while typing', () => {
     expect(swaps[0]!.retired).toBe(true)
 
     // Re-render as signed-out (the swapped client): EditorApp keeps the
-    // surface mounted while holdingTyping is true so typing is not cut off,
-    // even though session.ownerSignedOut is already true and sync is stopped.
+    // editor mounted, under its cover, while holdingTyping is true, so that
+    // no word it holds is lost. session.ownerSignedOut is already true and
+    // sync is stopped.
     await act(async () => {
       root!.render(
         createElement(
@@ -208,11 +209,13 @@ describe('editor retirement reload deferral while typing', () => {
     expect(latestHolding).toBe(true)
     expect(latestHidden).toBe(false)
 
-    // Reload MUST NOT have fired yet while the writer is actively typing.
+    // Reload MUST NOT have fired yet: the last change is too new.
     expect(reloads).toHaveBeenCalledTimes(0)
 
-    // Writer types slowly for 3.6 seconds (well past any short fixed cap):
-    // every keystroke keeps the reload waiting so no words are dropped.
+    // The draft changes slowly for 3.6 seconds (well past any short fixed
+    // cap): every change keeps the reload waiting so no words are dropped.
+    // In the page the cover is there by now and takes the keys. A change that
+    // still comes is one that the editor took before, a composed letter's.
     const rest = ' Every last letter kept.'
     let text = 'First words.'
     for (let i = 0; i < rest.length; i += 2) {
@@ -225,7 +228,7 @@ describe('editor retirement reload deferral while typing', () => {
       expect(latestHidden).toBe(false)
     }
 
-    // Writer stops typing: after the quiet period, all words are stored on the
+    // The changes stop: after the quiet period, all words are stored on the
     // device (emergency slot), holdingTyping clears before reload so the
     // signed-out notice replaces the surface, and reload fires once.
     let holdingAtReload = true
@@ -884,7 +887,7 @@ describe('editor retirement reload deferral while typing', () => {
     expect(dump).toContain('"ownerId":"x"')
   })
 
-  it('holds and keeps the whole sentence when an idle saved draft gets one letter before retirement lands', async () => {
+  it('holds and keeps every change when an idle saved draft gets one letter before retirement lands', async () => {
     vi.resetModules()
     const storage = new MemoryStorage()
     const { store } = await freshStore(storage)
@@ -969,8 +972,8 @@ describe('editor retirement reload deferral while typing', () => {
     expect(latestHolding).toBe(true)
     expect(latestHidden).toBe(false)
 
-    // Writer finishes the rest of the sentence, then pauses: every letter is
-    // kept on the device before reload fires once.
+    // One more change comes, then none: every letter is kept on the device
+    // before reload fires once.
     liveSession!.change({
       title: 'Draft',
       doc: doc('First words. Every last letter kept.'),
