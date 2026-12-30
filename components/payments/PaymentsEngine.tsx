@@ -1887,7 +1887,8 @@ export function PaymentsEngine() {
           tap.meta,
           requestId,
           undefined,
-          left ? clocks.wall + freshForMs(left, clocks) : undefined
+          left ? clocks.wall + freshForMs(left, clocks) : undefined,
+          tap.at
         )
     }
   }, [controllers, live]) // eslint-disable-line react-hooks/exhaustive-deps
