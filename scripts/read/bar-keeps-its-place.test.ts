@@ -1541,6 +1541,69 @@ describe('a press soon after an ordinary load is one tip or has words, never sil
       }
 })
 
+describe('a double tap whose first tap the hold took', () => {
+  /** A tip at 0 ms, accepted at 300: its button offers a tip again at
+   * 2,050 ms and takes no press until 3,050. A tap at `first`, which the
+   * hold takes; then the later taps, each so long after the first. The
+   * tips that left, with their lines. */
+  async function taps(first: number, later: number[], line?: typeof LINE) {
+    await settled()
+    await press()
+    await tick(300)
+    await answers()
+    await tick(first - 300)
+    expect(button().textContent).toBe('Tip this line $1')
+    await press()
+    let since = 0
+    if (line) {
+      // The line the reader chose comes between the two taps.
+      await tick((since = 60))
+      await draw({ line })
+    }
+    for (const at of later) {
+      await tick(at - since)
+      since = at
+      await press()
+    }
+    for (let left = 0; left < 4; left++) {
+      await tick(300)
+      await answers()
+    }
+    await tick(PAST_EVERY_WAIT)
+    return [
+      ...new Map(
+        server.sends.map(({ requestId, passage }) => [
+          requestId,
+          (passage as typeof LINE).text,
+        ])
+      ).values(),
+    ]
+  }
+
+  for (const gap of [120, 300])
+    it(`another line comes between the taps, the second ${gap} ms after the first: no tip for the new line`, async () => {
+      expect(await taps(2_250, [gap], OTHER_LINE)).toEqual(['Line A'])
+    })
+
+  it('another line comes between the taps, the second 600 ms after the first: one tip for the new line', async () => {
+    expect(await taps(2_250, [600], OTHER_LINE)).toEqual(['Line A', 'Line B'])
+  })
+
+  // The first tap 50 ms before the hold ends: the second is after it.
+  for (const gap of [120, 300])
+    it(`the same line, the second tap ${gap} ms after the first and after the hold: no tip`, async () => {
+      expect(await taps(3_000, [gap])).toEqual(['Line A'])
+    })
+
+  it('the same line, the second tap 600 ms after the first: one more tip', async () => {
+    expect(await taps(3_000, [600])).toEqual(['Line A', 'Line A'])
+  })
+
+  it('a tap that the guard dropped starts no guard of its own: taps 300 and 600 ms after the first are one more tip', async () => {
+    expect(await taps(3_000, [300, 600])).toEqual(['Line A', 'Line A'])
+  })
+})
+
 describe('a press that is not sent, and the tip the bar shows since', () => {
   const NOT_SENT = 'Nothing sent. Tap to tip $1'
   /** What happens, and when, in ms from the first press. */

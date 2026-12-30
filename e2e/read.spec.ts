@@ -5765,7 +5765,8 @@ for (const { what, query, before, land } of SWAPS)
       await page.clock.runFor(SELF_CLOSE_HOLD_MS - 100)
       await again()
       await expect(tipButton(page)).not.toHaveAttribute('aria-busy', 'true')
-      await page.clock.runFor(100)
+      // The tap that the hold took and the next are one gesture for 400 ms.
+      await page.clock.runFor(100 + 400)
       expect((await server(page)).requests).toBe(0)
       // The hold is over: one press, one tip.
       await page.clock.resume()

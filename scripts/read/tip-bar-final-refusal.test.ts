@@ -61,6 +61,9 @@ import { tipOutcome } from '@/components/read/tipOutcome'
 import { sentWords } from '@/components/read/sentWords'
 import { heldWays } from '@/components/read/heldWays'
 
+/** A tap that a hold took and the next one are one gesture for this long:
+ * the second is no tip either (the bar's double-press guard). */
+const DOUBLE_TAP_MS = 400
 // A chosen line's Keep and Share load after the page: here before any
 // test draws a line.
 lineActsFirst()
@@ -336,7 +339,7 @@ describe('the price pause', () => {
     act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
     act(() => tipButton().click())
     expect(back.tip).not.toHaveBeenCalled()
-    act(() => vi.advanceTimersByTime(1))
+    act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
     act(() => tipButton().click())
     expect(back.tip).toHaveBeenCalledTimes(1)
   })
@@ -423,7 +426,7 @@ describe('a tip button that turns on', () => {
       act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
       act(() => tipButton().click())
       expect(back.tip).not.toHaveBeenCalled()
-      act(() => vi.advanceTimersByTime(1))
+      act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
       act(() => tipButton().click())
       expect(back.tip).toHaveBeenCalledTimes(1)
     })
@@ -443,7 +446,7 @@ describe('a tip button that turns on', () => {
       act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
       act(() => tipButton().click())
       expect(back.tip).not.toHaveBeenCalled()
-      act(() => vi.advanceTimersByTime(1))
+      act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
       act(() => tipButton().click())
       expect(back.tip).toHaveBeenCalledTimes(1)
     })
@@ -458,7 +461,7 @@ describe('a tip button that turns on', () => {
     act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
     act(() => tipButton().click())
     expect(back.tip).not.toHaveBeenCalled()
-    act(() => vi.advanceTimersByTime(1))
+    act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
     act(() => tipButton().click())
     expect(back.tip).toHaveBeenCalledTimes(1)
   })
@@ -488,7 +491,7 @@ describe('a tip button that turns on', () => {
       act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
       act(() => tipButton().click())
       expect(back.tip).not.toHaveBeenCalled()
-      act(() => vi.advanceTimersByTime(1))
+      act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
       act(() => tipButton().click())
       expect(back.tip).toHaveBeenCalledTimes(1)
     })
@@ -515,7 +518,7 @@ describe('a tip button that turns on', () => {
     act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
     act(() => tipButton().click())
     expect(tip.tip).not.toHaveBeenCalled()
-    act(() => vi.advanceTimersByTime(1))
+    act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
     act(() => tipButton().click())
     expect(tip.tip).toHaveBeenCalledTimes(1)
   }

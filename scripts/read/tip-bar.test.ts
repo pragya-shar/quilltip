@@ -54,6 +54,9 @@ import {
 import { EARLIER_CHECKING } from '@/components/read/refusalWords'
 import { lineActsFirst, noKeep } from './lineActsFirst'
 
+/** A tap that a hold took and the next one are one gesture for this long:
+ * the second is no tip either (the bar's double-press guard). */
+const DOUBLE_TAP_MS = 400
 // A chosen line's Keep and Share load after the page: here before any
 // test draws a line.
 lineActsFirst()
@@ -550,7 +553,7 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
       act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
       press()
       expect(failed.tip).not.toHaveBeenCalled()
-      act(() => vi.advanceTimersByTime(1))
+      act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
       press()
       expect(failed.tip).toHaveBeenCalledTimes(1)
       expect(sent).toHaveLength(0)
@@ -751,7 +754,7 @@ describe('an earlier tip for the same choice ends', () => {
     act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
     press()
     expect(tip.tip).not.toHaveBeenCalled()
-    act(() => vi.advanceTimersByTime(1))
+    act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
     press()
     expect(tip.tip).toHaveBeenCalledTimes(1)
   }
@@ -811,7 +814,7 @@ describe('an earlier tip for the same choice ends', () => {
     expect(barSaid()).toBe('')
     press()
     expect(idle.tip).not.toHaveBeenCalled()
-    act(() => vi.advanceTimersByTime(1))
+    act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
     expect(button().textContent).toBe('Tip this line $1')
     expect(button().getAttribute('aria-disabled')).toBeNull()
     expect(barSaid()).toBe('Your earlier tip did not complete.')

@@ -540,7 +540,8 @@ for (const by of ['a tap', 'a key'] as const)
     await page.clock.runFor(SELF_CLOSE_HOLD_MS - 100)
     await press()
     await nothing()
-    await page.clock.runFor(100)
+    // The tap that the hold took and the next are one gesture for 400 ms.
+    await page.clock.runFor(100 + 400)
     await nothing()
     // The moment is over: one press, one key, one tip.
     await page.clock.resume()
