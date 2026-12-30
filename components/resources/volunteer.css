@@ -39,4 +39,8 @@
   .qt-volunteer button {
     justify-self: start;
   }
+  /* The address in a sentence: a full tap target, with the line as it is. */
+  .qt-volunteer__outcome a {
+    padding-block: calc((var(--qt-hit) - 1lh) / 2);
+  }
 }

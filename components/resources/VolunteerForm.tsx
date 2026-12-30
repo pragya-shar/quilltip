@@ -14,6 +14,22 @@ import { api } from '@/lib/convex/api'
 
 const subscribe = () => () => {}
 
+const MAIL = 'support@quilltip.me'
+
+/** A sentence of the form, ours or the server's: the address in it opens the
+ * mail app. */
+function withMail(sentence: string): ReactNode {
+  const [before, after] = sentence.split(MAIL)
+  if (after === undefined) return sentence
+  return (
+    <>
+      {before}
+      <a href={`mailto:${MAIL}`}>{MAIL}</a>
+      {after}
+    </>
+  )
+}
+
 // Render the controls in the initial page to reserve their space. Until
 // hydration the fieldset is inert and the email alternative is visible.
 export function VolunteerForm({ children }: { children: ReactNode }) {
@@ -27,6 +43,7 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
   const [slow, setSlow] = useState(false)
   const [error, setError] = useState<{ message: string } | null>(null)
   const [done, setDone] = useState(false)
+  const form = useRef<HTMLFormElement>(null)
   const outcome = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
     if (!pending) return
@@ -35,11 +52,19 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer)
   }, [pending])
   useEffect(() => {
+    if (!done && !error && !slow) return
     // Disabling the fieldset while saving takes focus from its controls. WebKit
-    // still names the disabled control for a moment before the body.
+    // still names the disabled control for a moment before the body. Someone
+    // who went on to another link meanwhile keeps their place there: the words
+    // are in a region that a screen reader says by itself.
     const at = document.activeElement
-    const lost = at === document.body || at?.matches(':disabled')
-    if (done || error || (slow && lost)) outcome.current?.focus()
+    const here =
+      !at ||
+      at === document.body ||
+      at.matches(':disabled') ||
+      form.current?.contains(at) ||
+      outcome.current?.contains(at)
+    if (here) outcome.current?.focus()
   }, [done, error, slow])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -81,34 +106,50 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
     }
   }
 
-  if (done)
-    return (
-      <p ref={outcome} tabIndex={-1} role="status">
-        Thanks for volunteering. If there’s a match, we’ll email you. Signing up
-        twice won’t change your first choices.
-      </p>
-    )
+  // One region from the press to the thanks: new words in it are said, also to
+  // someone whose focus is elsewhere.
   return (
-    <form method="post" aria-label="Volunteer signup" onSubmit={submit}>
-      <fieldset
-        disabled={!ready || pending}
-        aria-busy={pending}
-        className="qt-volunteer"
-      >
-        {children}
-      </fieldset>
-      {pending && (
-        <p ref={outcome} tabIndex={-1} role="status">
-          {slow
-            ? 'Still saving. If this doesn’t finish, email support@quilltip.me.'
-            : 'Saving your interest…'}
+    <>
+      {done ? null : (
+        <form
+          ref={form}
+          method="post"
+          aria-label="Volunteer signup"
+          onSubmit={submit}
+        >
+          <fieldset
+            disabled={!ready || pending}
+            aria-busy={pending}
+            className="qt-volunteer"
+          >
+            {children}
+          </fieldset>
+          {error && (
+            <p
+              ref={outcome}
+              tabIndex={-1}
+              role="alert"
+              className="qt-volunteer__outcome"
+            >
+              {withMail(error.message)}
+            </p>
+          )}
+        </form>
+      )}
+      {(pending || done) && (
+        <p
+          ref={outcome}
+          tabIndex={-1}
+          role="status"
+          className="qt-volunteer__outcome"
+        >
+          {done
+            ? 'Thanks for volunteering. If there’s a match, we’ll email you. Signing up twice won’t change your first choices.'
+            : slow
+              ? withMail(`Still saving. If this doesn’t finish, email ${MAIL}.`)
+              : 'Saving your interest…'}
         </p>
       )}
-      {error && (
-        <p ref={outcome} tabIndex={-1} role="alert">
-          {error.message}
-        </p>
-      )}
-    </form>
+    </>
   )
 }
