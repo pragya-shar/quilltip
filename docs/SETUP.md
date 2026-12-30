@@ -378,6 +378,9 @@ and mirrors Tab events through the indexer. Its Convex variables, all testnet:
 - `SETTLEMENT_ENABLED`: `true` lets Convex countersign tab vouchers and runs
   the settler. Without it, `submitTip` refuses with `TAB_ACCEPTOR_UNAVAILABLE`
   and the settler does nothing.
+- `TAB_NEW_TIPS_PAUSED`: holds back new tips and nothing else. Any value but
+  `false` pauses. What a reader hears, what goes on and how to check it:
+  [hold back new tips](DEPLOYMENT.md#hold-back-new-tips).
 - `TAB_ACCEPTOR_SECRET`: the acceptor ed25519 seed (a Stellar `S…` secret or 64
   hex characters). Read only after `assertBackendTestnet()`. Never put it in
   `.env.example` or a committed file.

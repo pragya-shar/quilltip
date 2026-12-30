@@ -58,6 +58,7 @@ import { requestSettlement } from './lib/chain/settleSchedule'
 import {
   centsToStroops,
   checkTipArticle,
+  newTipsPaused,
   prepareTabTip,
   requireTabChain,
   submitTabTip,
@@ -331,6 +332,10 @@ export const save = mutation({
       }
       return tipToSave(same, true, now)
     }
+    // No new one is begun while an operator holds back new tips. One that was
+    // saved before goes on: it is answered above, and signed and sent as ever.
+    if (newTipsPaused())
+      savedError('SAVED_TIP_CLOSED', 'A first tip cannot be saved right now.')
     if (await tipRowByRequest(ctx, args.requestId))
       savedError('SAVED_TIP_INVALID', 'requestId belongs to another request.')
     if (
