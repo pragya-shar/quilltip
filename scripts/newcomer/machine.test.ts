@@ -32,6 +32,7 @@ import {
   type OpenedAccount,
   type Prepared,
 } from '@/components/newcomer/services'
+import { HELD_PRESS_MS } from '@/components/newcomer/flowLimit'
 import { LOCK_KEY, LOCK_STALE_MS, tabLock } from '@/components/newcomer/tabLock'
 import { giftMark } from '@/components/newcomer/giftMark'
 import { renewQuietly } from '@/components/newcomer/practiceHere'
@@ -108,6 +109,10 @@ function rig(
     locks?: Parameters<typeof tabLock>[3]
     /** Whether a sign-out is under way in this browser (none: never). */
     signingOut?: () => boolean
+    /** Whether the browser still counts the tap (none: it does). */
+    activation?: () => boolean
+    /** The sheet that shows. */
+    shown?: () => unknown
   } = {}
 ) {
   const services = {
@@ -166,11 +171,12 @@ function rig(
   }
   services.openAccount = withUser(real.open) as never
   if (real.signIn) services.signInWithPasskey = withUser(real.signIn) as never
-  const ui = { open: vi.fn(), close: vi.fn() }
+  const ui = { open: vi.fn(), close: vi.fn(), shown: opts.shown }
   const storage = opts.storage ?? memory()
   const flow = createFlow({
     services: services as unknown as NewcomerServices,
     ui,
+    activation: opts.activation,
     lock: tabLock(
       storage,
       opts.tab ?? 'tab-a',
@@ -778,6 +784,136 @@ describe('"sign in again" of a passkey made on this page', () => {
     }).toEqual({
       view: { name: 'refused', reason: 'sign-in-again' },
       readied: 0,
+    })
+  })
+
+  describe('tapped before its challenge is here', () => {
+    /** On the sheet, with the challenge of the next prompt on its way. */
+    async function early(opts: Parameters<typeof rig>[1] = {}) {
+      let come!: () => void
+      let fail!: (error: Error) => void
+      const ready = new Promise<void>((ok, no) => {
+        come = ok
+        fail = no
+      })
+      let here = false
+      const signInWithPasskey = vi.fn(async () => {
+        if (!here) throw new NewcomerError('not-ready', undefined, { ready })
+        return { account: 'acct' }
+      })
+      const r = rig(
+        {
+          grantGift: answers(wantsSignIn, { ok: true }),
+          signInWithPasskey,
+        },
+        opts
+      )
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      for (let i = 0; i < 6; i++) await flush()
+      r.flow.retry()
+      await flush()
+      return {
+        ...r,
+        fail: () => fail(new Error('no answer')),
+        come: async () => {
+          here = true
+          come()
+          for (let i = 0; i < 6; i++) await flush()
+        },
+        prompts: () => signInWithPasskey.mock.calls.length,
+      }
+    }
+    const asked = { name: 'refused', reason: 'sign-in-again' }
+
+    it('the same tap opens the prompt as it comes, once', async () => {
+      const r = await early()
+      const waits = r.flow.get()
+      // A second tap meanwhile is the same press.
+      r.flow.retry()
+      await flush()
+      const before = r.prompts()
+      await vi.advanceTimersByTimeAsync(400)
+      await r.come()
+      expect({
+        waits,
+        prompts: r.prompts() - before,
+        tip: firstTip.get().phase,
+        gifts: vi.mocked(r.services.grantGift).mock.calls.length,
+      }).toEqual({ waits: asked, prompts: 1, tip: 'ready', gifts: 2 })
+    })
+
+    it.each([
+      [
+        'it came too late',
+        {},
+        () => vi.advanceTimersByTimeAsync(HELD_PRESS_MS + 1),
+      ],
+      ['the browser counts the tap no more', { activation: () => false }, null],
+      [
+        'the sheet was closed',
+        {},
+        async (r: Awaited<ReturnType<typeof early>>) => r.flow.dismiss(),
+      ],
+    ] as const)(
+      '%s: no prompt by itself, and the next tap opens it',
+      async (_, opts, first) => {
+        const r = await early(opts)
+        await first?.(r)
+        await r.come()
+        const alone = { prompts: r.prompts(), view: r.flow.get() }
+        r.flow.retry()
+        for (let i = 0; i < 6; i++) await flush()
+        expect({ alone, prompts: r.prompts() }).toEqual({
+          alone: { prompts: 1, view: asked },
+          prompts: 2,
+        })
+      }
+    )
+
+    it('another sheet shows by then: no prompt over it', async () => {
+      let sheet: unknown = 'first tip'
+      const r = await early({ shown: () => sheet })
+      sheet = 'how it works'
+      await r.come()
+      expect({ prompts: r.prompts(), view: r.flow.get() }).toEqual({
+        prompts: 1,
+        view: asked,
+      })
+    })
+
+    it('the challenge is gone again as it is used: one tap asks for no third prompt', async () => {
+      const comes: (() => void)[] = []
+      const signInWithPasskey = vi.fn(async () => {
+        const ready = new Promise<void>((ok) => comes.push(ok))
+        throw new NewcomerError('not-ready', undefined, { ready })
+      })
+      const r = rig({ grantGift: answers(wantsSignIn), signInWithPasskey })
+      r.flow.open(one)
+      await flush()
+      r.flow.create()
+      for (let i = 0; i < 6; i++) await flush()
+      r.flow.retry()
+      for (let i = 0; i < 4; i++) {
+        for (let k = 0; k < 6; k++) await flush()
+        comes[i]?.()
+      }
+      expect({
+        prompts: signInWithPasskey.mock.calls.length,
+        view: r.flow.get(),
+      }).toEqual({ prompts: 2, view: asked })
+    })
+
+    it('no challenge comes: the sheet stays as it was, and nothing is asked', async () => {
+      const r = await early()
+      r.fail()
+      for (let i = 0; i < 6; i++) await flush()
+      expect({
+        prompts: r.prompts(),
+        view: r.flow.get(),
+        gifts: vi.mocked(r.services.grantGift).mock.calls.length,
+      }).toEqual({ prompts: 1, view: asked, gifts: 1 })
     })
   })
 })
@@ -2957,6 +3093,41 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       mark: true,
     })
     giftMark.clear()
+  })
+
+  it('a renewal tapped before its challenge is here: the same tap opens the prompt as it comes', async () => {
+    let come!: () => void
+    const ready = new Promise<void>((ok) => (come = ok))
+    let here = false
+    const signInWithPasskey = vi.fn(async () => {
+      if (!here) throw new NewcomerError('not-ready', undefined, { ready })
+      return { account: 'acct' }
+    })
+    const r = rig({
+      accountPasskey: async () => 'cred-own',
+      readySignIn: vi.fn(),
+      signInWithPasskey,
+    })
+    r.flow.refusedHere(one, 'sign-in-again', 'acct')
+    for (let i = 0; i < 3; i++) await flush()
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    const early = {
+      view: r.flow.get(),
+      busy: r.flow.renewal()?.busy,
+      prompts: signInWithPasskey.mock.calls.length,
+    }
+    here = true
+    come()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({ early, prompts: signInWithPasskey.mock.calls.length }).toEqual({
+      early: {
+        view: { name: 'refused', reason: 'sign-in-again', why: 'renewal' },
+        busy: false,
+        prompts: 1,
+      },
+      prompts: 2,
+    })
   })
 
   it("another reader signed in before the renewal's passkey was named: the sheet says the reader changed", async () => {

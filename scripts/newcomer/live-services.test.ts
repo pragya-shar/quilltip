@@ -2914,6 +2914,103 @@ describe('the passkey, when its answer is late', () => {
     expect(bound.prepare).toHaveBeenCalled()
   })
 
+  it("'not-ready' tells as the challenge is here, and nothing when none comes", async () => {
+    const m = await load()
+    const c = convexWith({ grantFirst: async () => ({}) })
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const tell = async (sign: () => Promise<unknown>) => {
+      const early = (await sign().catch((e: unknown) => e)) as {
+        detail: { ready?: Promise<unknown> }
+      }
+      return early.detail.ready?.then(
+        () => 'here',
+        () => 'none'
+      )
+    }
+    const named = () => live.signInWithPasskey!({ passkey: { lost: 'cred-1' } })
+    const told = [await tell(named), await tell(() => live.signInAnyPasskey!())]
+    // The ask fails, or ends with no challenge.
+    const [bound, any] = flows.filter((f) => f.kind === 'signIn')
+    bound!.prepare.mockRejectedValue(new Error('no answer'))
+    any!.hasFresh.mockReturnValue(false)
+    told.push(await tell(named), await tell(() => live.signInAnyPasskey!()))
+    expect(told).toEqual(['here', 'here', 'none', 'none'])
+  })
+
+  describe('the page was hidden for longer than a challenge lives', () => {
+    // A hidden page renews none (lib/passkey/ceremony.ts).
+    const shown = { visibilityState: 'visible', on: new Set<() => void>() }
+    const show = (state: string) => {
+      shown.visibilityState = state
+      for (const heard of shown.on) heard()
+    }
+    beforeEach(() => {
+      shown.on.clear()
+      shown.visibilityState = 'visible'
+      vi.stubGlobal('document', {
+        get visibilityState() {
+          return shown.visibilityState
+        },
+        addEventListener: (type: string, heard: () => void) =>
+          void (type === 'visibilitychange' && shown.on.add(heard)),
+        removeEventListener: (_: string, heard: () => void) =>
+          void shown.on.delete(heard),
+      })
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('the sign-ins a tap may open next ask for theirs as it is shown', async () => {
+      const m = await load()
+      const c = convexWith({ grantFirst: async () => ({}) })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      await live.readySignIn!('cred-1')
+      await live.signInAnyPasskey!().catch(() => {})
+      const signIns = flows.filter((f) => f.kind === 'signIn')
+      const asks = () => signIns.map((f) => f.prepare.mock.calls.length)
+      const start = asks()
+      show('hidden')
+      const hidden = asks()
+      show('visible')
+      expect({
+        hidden: hidden.map((n, i) => n - start[i]!),
+        shown: asks().map((n, i) => n - start[i]!),
+      }).toEqual({ hidden: [0, 0], shown: [1, 1] })
+    })
+
+    it('so does the sign-in with any passkey alone', async () => {
+      const m = await load()
+      const c = convexWith({ grantFirst: async () => ({}) })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      await m.liveServices().signInAnyPasskey!().catch(() => {})
+      const any = flows.find((f) => f.kind === 'signIn')!
+      const start = any.prepare.mock.calls.length
+      show('visible')
+      expect(any.prepare.mock.calls.length - start).toBe(1)
+    })
+
+    it('a sign-in that was used asks for none', async () => {
+      const m = await load()
+      const c = convexWith({ grantFirst: async () => ({}) })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const live = m.liveServices()
+      await live.readySignIn!('cred-1')
+      const bound = flows.find((f) => f.kind === 'signIn')!
+      bound.run.mockResolvedValueOnce({ ok: true, credentialId: 'cred-1' })
+      await live.signInWithPasskey!({ passkey: { lost: 'cred-1' } })
+      const used = bound.prepare.mock.calls.length
+      show('hidden')
+      show('visible')
+      expect(bound.prepare.mock.calls.length - used).toBe(0)
+      // Wanted once more: as before its use.
+      await live.readySignIn!('cred-1')
+      const wanted = bound.prepare.mock.calls.length
+      show('visible')
+      expect(bound.prepare.mock.calls.length - wanted).toBe(1)
+    })
+  })
+
   it('the bound sign-in: not yet, no account, and a passkey on another device', async () => {
     const m = await load()
     const c = convexWith({ grantFirst: async () => ({}) })

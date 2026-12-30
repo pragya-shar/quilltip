@@ -335,6 +335,8 @@ describe('the grant, refused once its setup had no time left', () => {
       ask,
       answers: (next: () => Promise<unknown>) => (answer = next),
       requests: () => c.convex.action.mock.calls.length,
+      /** The account is open: an ask waits no longer for that. */
+      ready: () => c.ready(),
       /** Whether this page still holds the reader's setup. */
       held: async () => {
         const opened = await keys.openKeySetup(keys.browserReservationDeps(), {
@@ -398,7 +400,12 @@ describe('the grant, refused once its setup had no time left', () => {
     page.answers(async () => {
       throw waiting()
     })
+    // The setup has no time left for a send; then the server is asked.
+    page.ready()
+    const asked = page.requests()
     expect(await page.ask()).toEqual({ ok: 'pending' })
+    expect(await page.ask()).toEqual({ ok: 'pending' })
+    expect(page.requests() - asked).toBe(1)
     expect(await page.held()).toBe('this-page')
     const before = page.requests()
     // Another key while the first may still land: nothing is sent.

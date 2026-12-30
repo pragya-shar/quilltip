@@ -442,6 +442,32 @@ export function createFlow(deps: Deps) {
   const offered = (): Offer | null => prepared ?? early
   /** The flow's own create(), for a held press that comes due. */
   let createNow: () => void = () => {}
+  /** A tap being done once more by `onceReady`. */
+  let repeatedTap = false
+  /**
+   * A tap on a passkey's sign-in came before the prompt's challenge: the
+   * view is as it was, and the same tap opens the prompt once the challenge
+   * is here. Only while the browser still counts it, in HELD_PRESS_MS, with
+   * the same view on the same sheet, and once a tap: else the next tap does.
+   */
+  const onceReady = (error: unknown, repeated: boolean, tap: () => void) => {
+    const ready = error instanceof NewcomerError && error.detail.ready
+    if (!ready || repeated) return
+    const [at, here, sheet] = [now(), view, ui.shown?.()]
+    ready.then(
+      () => {
+        if (view !== here || closed || ui.shown?.() !== sheet) return
+        if (now() - at > HELD_PRESS_MS || !activation()) return
+        repeatedTap = true
+        try {
+          tap()
+        } finally {
+          repeatedTap = false
+        }
+      },
+      () => {}
+    )
+  }
   /** The bar's press is ready no more: this browser's one place goes back,
    * and the challenge stays for the next press. Nothing under way is
    * touched. */
@@ -1182,6 +1208,7 @@ export function createFlow(deps: Deps) {
   const confirmRenewal = () => {
     const mine = renewal
     if (!mine?.credential || mine.busy || !services.signInWithPasskey) return
+    const repeated = repeatedTap
     const busy = (on: boolean) => {
       mine.busy = on
       if (renewal === mine) set({ ...view })
@@ -1222,10 +1249,11 @@ export function createFlow(deps: Deps) {
           mine.done = true
           ui.close()
         },
-        () => {
+        (error) => {
           // No prompt, or it was closed: the same view; the next tap asks
           // again.
           busy(false)
+          if (renewal === mine) onceReady(error, repeated, confirmRenewal)
         }
       )
       .catch(() => busy(false))
@@ -2799,6 +2827,7 @@ export function createFlow(deps: Deps) {
           return
         }
         const before = view
+        const repeated = repeatedTap
         promptUp()
         const ownStart = !passkey
         const startUser = accountUser
@@ -2849,7 +2878,10 @@ export function createFlow(deps: Deps) {
             }
             lock.release()
             // No prompt opened yet: the view the reader was on, unchanged.
-            if (failureOf(error) === 'not-ready') set(before)
+            if (failureOf(error) === 'not-ready') {
+              set(before)
+              onceReady(error, repeated, () => api.retry())
+            }
             // The cause the sheet said before the prompt still holds.
             else
               set({
@@ -2951,6 +2983,7 @@ export function createFlow(deps: Deps) {
         const expired = accountExpired
         const signing = services.signInWithPasskey(passkey)
         const before = view
+        const repeated = repeatedTap
         promptUp()
         forThisPress(
           signing,
@@ -2973,10 +3006,10 @@ export function createFlow(deps: Deps) {
             lock.release()
             const kind = failureOf(error)
             // No prompt opened yet (its challenge was on its way): the view
-            // the reader was on, with its words, unchanged; the next tap
-            // opens the prompt.
+            // the reader was on, with its words, unchanged.
             if (kind === 'not-ready') {
               set(before)
+              onceReady(error, repeated, () => api.retry())
               return
             }
             if (kind === 'not-recognized') {
@@ -3028,6 +3061,7 @@ export function createFlow(deps: Deps) {
       // A press of its own, as Try again is.
       notePress()
       const before = view
+      const repeated = repeatedTap
       promptUp()
       forThisPress(
         signing,
@@ -3054,6 +3088,7 @@ export function createFlow(deps: Deps) {
           }
           lock.release()
           set(before)
+          onceReady(error, repeated, () => api.signInHere())
         }
       )
     },

@@ -326,9 +326,23 @@ export function liveServices(): NewcomerServices {
     }))
   /** One bound flow per lost passkey (its wait counts from its first
    * answer), prepared before the tap that runs it. */
-  let bound: { id: string; flow: PasskeyFlow } | null = null
+  let bound: { id: string; flow: PasskeyFlow; used?: boolean } | null = null
+  /** A hidden page renews no challenge (lib/passkey/ceremony.ts). As it is
+   * shown again, the sign-ins a tap may open next ask for theirs. */
+  const onShown = () => {
+    if (document.visibilityState === 'hidden') return
+    for (const flow of [bound?.used ? null : bound?.flow, anyPasskey])
+      void flow?.prepare().catch(() => {})
+  }
+  const renewAsShown = () => {
+    if (typeof document !== 'undefined')
+      document.addEventListener('visibilitychange', onShown)
+  }
   const boundFlow = (credentialId: string) => {
-    if (bound?.id === credentialId) return bound.flow
+    if (bound?.id === credentialId) {
+      bound.used = false
+      return bound.flow
+    }
     bound?.flow.dispose()
     const flow = createPasskeyFlow('signIn', {
       convex: passkeyConvex as never,
@@ -338,6 +352,7 @@ export function liveServices(): NewcomerServices {
     })
     void flow.prepare().catch(() => {})
     bound = { id: credentialId, flow }
+    renewAsShown()
     return flow
   }
 
@@ -358,7 +373,18 @@ export function liveServices(): NewcomerServices {
       signIn,
     })
     void anyPasskey.prepare().catch(() => {})
+    renewAsShown()
     return anyPasskey
+  }
+  /** No prompt opened: its challenge is not here yet, and is asked for. A
+   * wait inside this call could outlast the tap's permission to open the
+   * prompt, so the caller decides whether that tap still counts. */
+  const notReady = (flow: PasskeyFlow) => {
+    const ready = flow.prepare().then(() => {
+      if (!flow.hasFresh()) throw new NewcomerError('failed')
+    })
+    ready.catch(() => {})
+    return new NewcomerError('not-ready', undefined, { ready })
   }
 
   /** The flows whose system prompt may be up: one at a time is. */
@@ -807,15 +833,12 @@ export function liveServices(): NewcomerServices {
       const flow = boundFlow(credentialId)
       // The system prompt: the first thing this call does.
       const started = flow.run()
-      if (!started) {
-        // Its challenge is not here yet: no prompt opened, nothing
-        // changed. Waiting for it inside this tap could outlast the tap's
-        // permission to open the prompt, so the next tap opens it.
-        void flow.prepare().catch(() => {})
-        return Promise.reject(new NewcomerError('not-ready'))
-      }
+      if (!started) return Promise.reject(notReady(flow))
       return started.then(async (result): Promise<OpenedAccount> => {
-        if (result.ok) return { account: credentialId, ...answeredFor(result) }
+        if (result.ok) {
+          if (bound?.flow === flow) bound.used = true
+          return { account: credentialId, ...answeredFor(result) }
+        }
         if (result.notYet)
           throw new NewcomerError('not-yet', result, {
             retryAt: result.retryAt,
@@ -964,10 +987,7 @@ export function liveServices(): NewcomerServices {
       const flow = anyFlow()
       // The system prompt: the first thing this call does.
       const started = flow.run()
-      if (!started) {
-        void flow.prepare().catch(() => {})
-        return Promise.reject(new NewcomerError('not-ready'))
-      }
+      if (!started) return Promise.reject(notReady(flow))
       return started.then((result): OpenedAccount => {
         // Its challenge is used: the next sign-in asks for a new one.
         anyPasskey = null
