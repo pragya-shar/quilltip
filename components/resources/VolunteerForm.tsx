@@ -65,8 +65,7 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
       !at ||
       at.matches(':disabled') ||
       at.contains(words) ||
-      form.current?.contains(at) ||
-      words?.contains(at)
+      form.current?.contains(at)
     if (!here) return
     words?.focus()
     // Words that have the focus already are not brought into view by it, and
