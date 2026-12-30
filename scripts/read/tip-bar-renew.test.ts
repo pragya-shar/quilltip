@@ -1171,7 +1171,8 @@ describe('the reader who pressed, and the words at the end', () => {
     render({ live: live(tip, RENEWING) })
     await flush()
     const before = said()
-    // The button says it too.
+    // The button says it too, and takes no press for a second.
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)))
     await press(/^Nothing sent\. Tap to tip \$1$/)
     const sending = said()
     await answerKey({ ok: true })
@@ -1274,6 +1275,7 @@ describe('a press on it that was not meant for this page', () => {
     expect(came(tip)).toEqual(ONE_TIP)
   }
   const nextPressSends = async (tip: TipController) => {
+    await wait(1_000)
     await press(NOT_SENT)
     await sends(tip)
   }
