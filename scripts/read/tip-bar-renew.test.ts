@@ -23,6 +23,20 @@ vi.mock('@/components/read/pageShown', async (importOriginal) => {
       pageClock.real && own.cameWithPage(madeAt),
   }
 })
+/** What the key step is handed for a signed-in press, as the bar gives it.
+ * The step itself runs as it is. */
+const keyStepPress = vi.hoisted(() => ({ given: [] as unknown[] }))
+vi.mock('@/components/read/signInPress', async (importOriginal) => {
+  const own =
+    await importOriginal<typeof import('@/components/read/signInPress')>()
+  return {
+    ...own,
+    answerPress: (...given: Parameters<typeof own.answerPress>) => {
+      keyStepPress.given.push(given[4])
+      return own.answerPress(...given)
+    },
+  }
+})
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
   useRouter: () => ({
@@ -125,6 +139,10 @@ const LINE: ChosenLine = {
 } as ChosenLine
 const READER = 'reader-1'
 const PRESS_USD = 0.1234
+/** What the bar's send gets after the key step: the price of the press,
+ * with no time on the page's clock and no number of the reader's tips
+ * (the step's press has neither; its `at` is asked in each case). */
+const KEY_STEP = { pressPriceUsd: PRESS_USD, steady: null, seenRevision: null }
 
 function controller(over: Partial<TipController> = {}): TipController {
   return {
@@ -398,7 +416,7 @@ describe('the set-up button of a passkey account whose practice money covers the
       asks: 1,
       // With the time of the press, not of the key's answer: the signature
       // asks how old it is.
-      tips: [[{ pressPriceUsd: PRESS_USD, at: pressedAt }]],
+      tips: [[{ ...KEY_STEP, at: pressedAt }]],
     })
   })
 
@@ -425,7 +443,7 @@ describe('the set-up button of a passkey account whose practice money covers the
       await flush()
       expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
         asks: 1,
-        tips: [[{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }]],
+        tips: [[{ ...KEY_STEP, at: expect.any(Number) }]],
       })
     }
   )
@@ -442,7 +460,7 @@ describe('the set-up button of a passkey account whose practice money covers the
     await answerKey({ ok: true })
     await deviceReady(tip)
     expect(vi.mocked(tip.tip).mock.calls).toEqual([
-      [{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }],
+      [{ ...KEY_STEP, at: expect.any(Number) }],
     ])
   })
 
@@ -803,7 +821,7 @@ describe('a press that waited sends only what its button stated', () => {
   const ONE_TIP_OF_ONE = {
     words: 'Nothing sent. Tap to tip $1',
     asks: 1,
-    tips: [{ pressPriceUsd: PRESS_USD, at: true }],
+    tips: [{ ...KEY_STEP, at: true }],
     amount: 100,
   }
 
@@ -1854,7 +1872,7 @@ describe('a press held on it while a tip of its reader gets its result in anothe
     await deviceReady(tip)
     expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
       asks: 1,
-      tips: [[{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }]],
+      tips: [[{ ...KEY_STEP, at: expect.any(Number) }]],
     })
   }
   beforeEach(() => {
@@ -1887,7 +1905,7 @@ describe('a press held on it while a tip of its reader gets its result in anothe
       expect(Date.now()).toBe(wentDown + 300)
       expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
         asks: 1,
-        tips: [[{ pressPriceUsd: PRESS_USD, at: wentDown }]],
+        tips: [[{ ...KEY_STEP, at: wentDown }]],
       })
     })
 
@@ -2015,5 +2033,126 @@ describe('a press held on it while a tip of its reader gets its result in anothe
       sheets: ['quick-tips'],
       button: 'Renew to tip $1',
     })
+  })
+})
+
+describe('the key step is handed the press as it began: its two clocks, the reader’s tip number, and whether it waited', () => {
+  /** The reader's tip number as the page knows it, and since when on the
+   * page's clock; the live part answers as the payments code will. */
+  const number = { value: 'a' as string | null, since: -Infinity }
+  const learns = (value: string) => {
+    number.value = value
+    number.since = performance.now()
+  }
+  const knows = (...of: Parameters<typeof live>): LiveTipValue => ({
+    ...live(...of),
+    revision: (at) => (number.since < at ? number.value : null),
+  })
+  const passes = (ms: number) =>
+    act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+  /** Both clocks now, as the record names them. The page's clock runs on
+   * the test's clock here, so each case asks for the exact moment. */
+  const clocks = () => ({ at: Date.now(), steady: performance.now() })
+  /** The button is held for 300 ms, and `between` happens before it is let
+   * go. A finger's click says that it is one (`detail`), as in a browser. */
+  const holds = async (how: 'finger' | 'Space', between: () => void) => {
+    const on = host.querySelector<HTMLButtonElement>(
+      '[data-when="held"] button'
+    )!
+    act(
+      () =>
+        void on.dispatchEvent(
+          how === 'finger'
+            ? new PointerEvent('pointerdown', {
+                bubbles: true,
+                isPrimary: true,
+              })
+            : new KeyboardEvent('keydown', { bubbles: true, key: ' ' })
+        )
+    )
+    await passes(150)
+    between()
+    await passes(150)
+    act(() => {
+      if (how === 'finger') {
+        on.dispatchEvent(
+          new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
+        )
+        on.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            cancelable: true,
+            detail: 1,
+          })
+        )
+      } else {
+        on.dispatchEvent(
+          new KeyboardEvent('keyup', { bubbles: true, key: ' ' })
+        )
+        on.click()
+      }
+    })
+    await flush()
+  }
+  beforeEach(() => {
+    keyStepPress.given.length = 0
+    number.value = 'a'
+    number.since = -Infinity
+  })
+
+  for (const how of ['finger', 'Space'] as const)
+    it(`${how} on the button, and a new number comes before it is let go: both clocks as it went down, not as it was let go 300 ms later, and the number the page knew then`, async () => {
+      const tip = controller()
+      render({ live: knows(tip) })
+      await flush()
+      const wentDown = clocks()
+      await holds(how, () => learns('b'))
+      expect(clocks()).toEqual({
+        at: wentDown.at + 300,
+        steady: wentDown.steady + 300,
+      })
+      expect(keyStepPress.given).toEqual([
+        expect.objectContaining({ ...wentDown, seenRevision: 'a' }),
+      ])
+      expect(keyStepPress.given[0]).not.toHaveProperty('waited')
+    })
+
+  it('pressed before the money layer loaded: both clocks of that press, not of the hand-over 400 ms later, no number, and marked as one that waited', async () => {
+    render({ live: null })
+    await flush()
+    const pressed = clocks()
+    await firstPaintPress()
+    await passes(400)
+    render({ live: knows(controller()) })
+    await flush()
+    expect(clocks().steady).toBe(pressed.steady + 400)
+    expect(keyStepPress.given).toEqual([
+      expect.objectContaining({
+        ...pressed,
+        seenRevision: null,
+        waited: true,
+      }),
+    ])
+  })
+
+  it('the press waits for the key check, and a new number comes meanwhile: both clocks and the number of the press, not of the check’s answer 300 ms later, marked as one that waited', async () => {
+    const tip = controller()
+    render({ live: knows(tip, RENEWING, 'checking') })
+    await flush()
+    const pressed = clocks()
+    await press(/^Tip this line \$1$/)
+    learns('b')
+    await passes(300)
+    expect(keyStepPress.given).toEqual([])
+    render({ live: knows(tip, RENEWING, 'unknown') })
+    await flush()
+    expect(clocks().steady).toBe(pressed.steady + 300)
+    expect(keyStepPress.given).toEqual([
+      expect.objectContaining({
+        ...pressed,
+        seenRevision: 'a',
+        waited: true,
+      }),
+    ])
   })
 })

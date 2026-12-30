@@ -106,6 +106,16 @@ export type LiveTipValue = {
    * which is otherwise a tip of its own beside one that still stands.
    */
   endedUnder?: (at: number, down: string | null, up: string | null) => boolean
+  /**
+   * The tip number of the reader here as this page knew it at `at`, a
+   * moment on the page's clock (`performance.now()`): the present number
+   * where the page took it in before `at`; null where it was not read, or
+   * came at `at` or later. The bar asks as a finger or a key goes down,
+   * with the event's own time (a busy page can get to a finger after a new
+   * number came), and sends the press with that answer
+   * (`TipController.tip`).
+   */
+  revision?: (at: number) => string | null
   /** A button's amount in the layer's short form: "$1", "$0.50". */
   short: (amount: Money) => Money
   /**

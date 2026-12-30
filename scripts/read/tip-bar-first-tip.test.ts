@@ -2290,7 +2290,14 @@ describe("a first tip is judged at its press's price", () => {
       store: firstTip.get().phase,
       notSent: /not sent/.test(dockText()),
     }).toEqual({
-      price: { pressPriceUsd: PRESS_USD, at: expect.any(Number) },
+      // The press of the sheet: its time, and no number of the reader's
+      // tips with it.
+      price: {
+        pressPriceUsd: PRESS_USD,
+        at: expect.any(Number),
+        steady: null,
+        seenRevision: null,
+      },
       store: 'idle',
       notSent: false,
     })

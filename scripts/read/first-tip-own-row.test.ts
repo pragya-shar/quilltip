@@ -186,11 +186,14 @@ const READY = {
   } as never,
 }
 /** What the bar's send gets: the price and the time of the press, and the
- * gift ask's request. */
+ * gift ask's request. The sheet's press has no time on the page's clock
+ * and no number of the reader's tips. */
 const SENT = {
   pressPriceUsd: 0.12,
   first: READY.first,
   at: expect.any(Number),
+  steady: null,
+  seenRevision: null,
 }
 /** A tip for the same line and amount, with no outcome yet. */
 const open = (requestId: string, blocksForMs = 360_000) => ({

@@ -62,21 +62,29 @@ function madeOf(value: unknown): number | null {
   return value >= 0 && value <= performance.now() ? value : null
 }
 
-/** Whether a value is a record the script made, in this document, now.
- * Its time on the page's clock is read apart (`madeOf`), and so is what
- * stood in the list of tips at its two ends. */
-function isEarlyTip(
-  value: unknown
-): value is Omit<EarlyTip, 'made' | 'stood' | 'down'> {
-  if (!value || typeof value !== 'object') return false
-  const { at, cents, path } = value as Record<string, unknown>
+/** Whether a time on the wall clock is one of this document: a number, not
+ * ahead of now and not before the page began. */
+function isOfThisPage(at: unknown): at is number {
   const pageStart =
     typeof performance === 'undefined' ? 0 : performance.timeOrigin
   return (
     typeof at === 'number' &&
     Number.isFinite(at) &&
     at <= Date.now() &&
-    at >= Math.floor(pageStart) &&
+    at >= Math.floor(pageStart)
+  )
+}
+
+/** Whether a value is a record the script made, in this document, now.
+ * Its time on the page's clock is read apart (`madeOf`), and so is what
+ * stood in the list of tips at its two ends. */
+function isEarlyTip(
+  value: unknown
+): value is Omit<EarlyTip, 'made' | 'steady' | 'stood' | 'down'> {
+  if (!value || typeof value !== 'object') return false
+  const { at, cents, path } = value as Record<string, unknown>
+  return (
+    isOfThisPage(at) &&
     typeof cents === 'number' &&
     Number.isSafeInteger(cents) &&
     cents > 0 &&
@@ -117,14 +125,16 @@ export function takeEarlyTip(
     .forEach((button) => button.removeAttribute(EARLY_TIP_ATTRIBUTE))
   if (!isEarlyTip(recorded)) return null
   const { at, cents, path } = recorded
-  const { made, stood, down } = recorded as {
+  const { made, steady, stood, down } = recorded as {
     made?: unknown
+    steady?: unknown
     stood?: unknown
     down?: unknown
   }
   return {
     at,
     made: madeOf(made),
+    steady: madeOf(steady),
     cents,
     path,
     stood: typeof stood === 'string' ? stood : null,
@@ -134,12 +144,17 @@ export function takeEarlyTip(
 
 /**
  * For a click on `button` that the bar handles but whose finger or key went
- * down before the bar's code was there: the text of the tips with no answer
- * as it went down, which the script kept (`EARLY_TIP_DOWN_PROPERTY`), once.
- * `pointer`: whether the click is a pointer's (`detail` above 0); it takes a
- * finger's beginning, and a click with no pointer takes a key's. Null where
- * the browser refused that read; undefined when the script saw no such
+ * down before the bar's code was there: what the script kept of that
+ * beginning (`EARLY_TIP_DOWN_PROPERTY`), once. `pointer`: whether the click
+ * is a pointer's (`detail` above 0); it takes a finger's beginning, and a
+ * click with no pointer takes a key's. Undefined when the script saw no such
  * beginning on this button.
+ * - `stood`: the text of the tips with no answer as it went down; null where
+ *   the browser refused that read.
+ * - `at`: when it went down, on the wall clock; null where what the script
+ *   kept is no time of this page.
+ * - `steady`: the same moment on the page's own clock; null likewise. Where
+ *   both are null, the click's own time stands for the beginning.
  */
 export function takeEarlyDown(
   button: Element | null,
@@ -148,7 +163,9 @@ export function takeEarlyDown(
     string,
     unknown
   >
-): string | null | undefined {
+):
+  | { stood: string | null; at: number | null; steady: number | null }
+  | undefined {
   const began = target[EARLY_TIP_DOWN_PROPERTY]
   target[EARLY_TIP_DOWN_PROPERTY] = null
   if (
@@ -158,5 +175,9 @@ export function takeEarlyDown(
     began[2] !== pointer
   )
     return undefined
-  return typeof began[1] === 'string' ? began[1] : null
+  return {
+    stood: typeof began[1] === 'string' ? began[1] : null,
+    at: isOfThisPage(began[3]) ? began[3] : null,
+    steady: madeOf(began[4]),
+  }
 }
