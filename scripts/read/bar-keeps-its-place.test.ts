@@ -43,8 +43,10 @@ import {
 } from '../../lib/auth/privateView'
 import { earlierEnds } from '../../lib/payments/earlierEnds'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
+import { pageLoad } from '../../lib/payments/pageLoad'
 import { forgetResults } from '../../lib/payments/pressAfterResult'
 import { OUTBOX_KEY } from '../../lib/payments/storedTips'
+import { EARLY_TIP_DOWN_PROPERTY } from '../../shell/earlyTip'
 import { EARLY_TIP_SCRIPT } from '../../shell/earlyTipScript'
 import { paymentsStore } from '../../lib/payments/store'
 import { BalanceSourceContext } from '../../shell/balance'
@@ -1902,7 +1904,7 @@ describe('a press is judged by its own beginning', () => {
 })
 
 // Another page shares storage but has its own outbox and engine memory.
-function inOtherTab(userId: string) {
+function inOtherTab(userId: string, more: Partial<OutboxEntry> = {}) {
   const other = createOutbox()
   other.put(
     {
@@ -1916,6 +1918,7 @@ function inOtherTab(userId: string) {
       createdAt: Date.now(),
       load: 'other-tab',
       meta: { articleTitle: ARTICLE.title, writerName: 'Tomás', href: null },
+      ...more,
     },
     true
   )
@@ -2198,4 +2201,607 @@ describe('a second press that spans the end of the double-press guard', () => {
         await tick(PAST_EVERY_WAIT)
         expect(tips()).toEqual([100])
       })
+})
+
+// A finger or a key that goes down while a tip of the same reader stands in
+// another tab, and comes up after that tip has ended there: the reader has
+// not seen that end, so the press is no tip, and the next press is one.
+// Another reader's tip, or none, leaves the press its one tip. On a bar that
+// is ready, on one whose payments code still loads, and on the server's own
+// HTML before any script of the page has run.
+describe('when another tab finishes between down and up', () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: false }))
+  for (const mode of ['ready', 'still loading'] as const)
+    for (const who of ['same', 'other', 'none'] as const)
+      for (const how of ['finger', 'Space'] as const)
+        for (const held of [50, 150, 900])
+          it(`${mode}, ${how} for ${held}ms, ${who} reader, allows only fresh tips`, async () => {
+            if (mode === 'ready') await settled()
+            else {
+              await loads()
+              await tick(300)
+            }
+            const end =
+              who === 'none'
+                ? () => {}
+                : inOtherTab(who === 'same' ? server.user : 'elsewhere')
+            await goesDown(how)
+            await tick(held - 15)
+            end()
+            await tick(15)
+            await comesUp(how)
+            if (mode === 'still loading') {
+              await tick(200)
+              await liveCodeComes()
+              await answersSame()
+            }
+            await tick(400)
+            await answers()
+            await tick(PAST_EVERY_WAIT)
+            const expected = who === 'same' ? [] : [100]
+            expect(tips()).toEqual(expected)
+            expect(server.accepted).toHaveLength(expected.length)
+            if (who === 'same') {
+              await press()
+              await tick(400)
+              await answers()
+              await tick(PAST_EVERY_WAIT)
+              expect(tips()).toEqual([100])
+              expect(server.accepted).toHaveLength(1)
+            }
+          })
+})
+
+describe('when another tab finishes between down and up, and the release comes later', () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: false }))
+  for (const mode of ['ready', 'still loading'] as const)
+    for (const who of ['same', 'other', 'none'] as const)
+      for (const how of ['finger', 'Space'] as const)
+        for (const held of [65, 650, 1150])
+          it(`${mode}, ${how} for ${held}ms, ${who} reader, allows only fresh tips`, async () => {
+            if (mode === 'ready') await settled()
+            else {
+              await loads()
+              await tick(300)
+            }
+            const end =
+              who === 'none'
+                ? () => {}
+                : inOtherTab(who === 'same' ? server.user : 'elsewhere')
+            await goesDown(how)
+            await tick(50)
+            end()
+            await tick(held - 50)
+            await comesUp(how)
+            if (mode === 'still loading') {
+              await tick(200)
+              await liveCodeComes()
+              await answersSame()
+            }
+            await tick(400)
+            await answers()
+            await tick(PAST_EVERY_WAIT)
+            const expected = who === 'same' ? [] : [100]
+            expect(tips()).toEqual(expected)
+            expect(server.accepted).toHaveLength(expected.length)
+            if (who === 'same') {
+              await press()
+              await tick(400)
+              await answers()
+              await tick(PAST_EVERY_WAIT)
+              expect(tips()).toEqual([100])
+              expect(server.accepted).toHaveLength(1)
+            }
+          })
+})
+
+describe('when another tab finishes between down and up on the original html', () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: false }))
+  beforeAll(() => {
+    new Function(EARLY_TIP_SCRIPT)()
+  })
+  for (const who of ['same', 'other', 'none'] as const)
+    for (const delay of [15, 600, 1100])
+      for (const how of ['finger', 'Space'] as const)
+        it(`original ${how} release ${delay}ms after other tab finishes for ${who} reader`, async () => {
+          page.line = null
+          window.history.replaceState(null, '', ARTICLE.href)
+          Object.defineProperty(performance, 'timeOrigin', {
+            configurable: true,
+            value: Date.now() - 60_000,
+          })
+          host.innerHTML = '<button data-early-tip="100">Tip Tomás $1</button>'
+          await tick(300)
+          const b = host.querySelector('button')!
+          const end =
+            who === 'none'
+              ? () => {}
+              : inOtherTab(who === 'same' ? server.user : 'elsewhere')
+          const input = (down: boolean) =>
+            b.dispatchEvent(
+              how === 'finger'
+                ? new PointerEvent(down ? 'pointerdown' : 'pointerup', {
+                    bubbles: true,
+                    isPrimary: true,
+                  })
+                : new KeyboardEvent(down ? 'keydown' : 'keyup', {
+                    bubbles: true,
+                    key: ' ',
+                  })
+            )
+          input(true)
+          await tick(50)
+          end()
+          await tick(delay)
+          input(false)
+          b.dispatchEvent(
+            new MouseEvent('click', {
+              bubbles: true,
+              cancelable: true,
+              detail: how === 'finger' ? 1 : 0,
+            })
+          )
+          expect(b.getAttribute('aria-busy')).toBe('true')
+          host.replaceChildren()
+          await tick(200)
+          await draw({ liveCode: false })
+          await liveCodeComes()
+          await answersSame()
+          await tick(PAST_EVERY_WAIT)
+          expect(tips()).toEqual(who === 'same' ? [] : [100])
+          await answers()
+          await tick(PAST_EVERY_WAIT)
+          expect(server.accepted).toHaveLength(who === 'same' ? 0 : 1)
+        })
+})
+
+/** The browser refuses to give the tips with no answer, until the call this
+ * returns: a read that throws, not one that finds nothing. */
+function refusesTheRead() {
+  const read = localStorage.getItem.bind(localStorage)
+  const refused = vi
+    .spyOn(window.localStorage, 'getItem')
+    .mockImplementation((key) => {
+      if (key === OUTBOX_KEY)
+        throw new DOMException('Unavailable', 'SecurityError')
+      return read(key)
+    })
+  expect(() => localStorage.getItem(OUTBOX_KEY)).toThrow('Unavailable')
+  return () => refused.mockRestore()
+}
+/** Another reader's session comes to this browser's storage, as a sign-in
+ * in another tab writes it: the page has not asked about it yet. */
+function otherReaderComes() {
+  const other = `${server.user}-other`
+  tokenNames(`${other}|session-${other}`)
+}
+const MISSED_WORDS = 'Nothing sent. Tap to tip $1'
+const EARLIER_WORDS = 'No new tip. Tap to tip $1'
+
+// A press has two ends: the finger or the key goes down, and the click comes.
+// What stood in this browser's stored tips is read at each of them, and each
+// read is given on as it was.
+describe('a press on a ready button, by what stood at its two ends', () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: false }))
+  /** To the end of every wait: the tips that left, each accepted. */
+  async function toTheEnd() {
+    await tick(400)
+    await answers()
+    await tick(PAST_EVERY_WAIT)
+    return tips()
+  }
+  /** The next press, made afresh, is exactly one tip. */
+  async function nextPressIsOneTip() {
+    await press()
+    expect(await toTheEnd()).toEqual([100])
+    expect(server.accepted).toHaveLength(1)
+  }
+
+  // Nothing stored is not a refused read: the first tip of a reader.
+  for (const how of ['finger', 'Enter', 'Space'] as const)
+    it(`a reader who never tipped, with no stored tips at all, presses by ${how}: exactly one tip`, async () => {
+      await settled()
+      expect(localStorage.getItem(OUTBOX_KEY)).toBeNull()
+      await goesDown(how)
+      await tick(100)
+      await comesUp(how)
+      expect(await toTheEnd()).toEqual([100])
+      expect(server.accepted).toHaveLength(1)
+    })
+
+  for (const refused of [
+    'as the finger goes down',
+    'at the click',
+    'at both ends, and gives it again right after the click',
+  ] as const)
+    it(`the browser refuses the read ${refused}: no tip, the button says that nothing was sent, and the next press is one tip`, async () => {
+      await settled()
+      let gives = refused === 'at the click' ? () => {} : refusesTheRead()
+      await goesDown('finger')
+      if (refused === 'as the finger goes down') gives()
+      await tick(100)
+      if (refused === 'at the click') gives = refusesTheRead()
+      await comesUp('finger')
+      if (refused !== 'as the finger goes down') gives()
+      await tick(400)
+      expect(tips()).toEqual([])
+      expect(button().textContent).toBe(MISSED_WORDS)
+      expect(await toTheEnd()).toEqual([])
+      expect(server.accepted).toHaveLength(0)
+      await nextPressIsOneTip()
+    })
+
+  // A tip that waits for its reader's own press on Send is not on its way.
+  // Only the page it was pressed on can tell: to another page it is a tip
+  // that is being checked.
+  it('a tip of this reader that waits for its reader in another tab stands there at both ends: the press is its own tip', async () => {
+    await settled()
+    inOtherTab(server.user, { waiting: true })
+    await goesDown('finger')
+    await tick(100)
+    await comesUp('finger')
+    expect(await toTheEnd()).toEqual([100])
+    expect(server.accepted).toHaveLength(1)
+  })
+
+  it('a tip of this reader that waits for its reader on this page is given up while the button is held: it was not on its way, the press is its own tip', async () => {
+    await settled()
+    const givenUp = inOtherTab(server.user, {
+      waiting: true,
+      load: pageLoad.mark(),
+    })
+    await goesDown('finger')
+    await tick(50)
+    givenUp()
+    await tick(50)
+    await comesUp('finger')
+    expect(await toTheEnd()).toEqual([100])
+    expect(server.accepted).toHaveLength(1)
+  })
+
+  it('a tip of this reader that waits for its reader in another tab leaves there while the button is held: this page cannot tell it from one on its way, no tip, and the next press is one', async () => {
+    await settled()
+    const givenUp = inOtherTab(server.user, { waiting: true })
+    await goesDown('finger')
+    await tick(50)
+    givenUp()
+    await tick(50)
+    await comesUp('finger')
+    expect(await toTheEnd()).toEqual([])
+    expect(server.accepted).toHaveLength(0)
+    await nextPressIsOneTip()
+  })
+
+  it('a finger goes down while a tip of this reader stands in another tab, and the browser takes that press back; the tip ends, and a later click is judged by its own beginning: one tip', async () => {
+    await settled()
+    const end = inOtherTab(server.user)
+    await act(async () => {
+      button().dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
+      )
+    })
+    await tick(50)
+    await act(async () => {
+      button().dispatchEvent(
+        new PointerEvent('pointercancel', { bubbles: true, isPrimary: true })
+      )
+    })
+    end()
+    await tick(200)
+    await act(async () => {
+      button().dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+      )
+    })
+    expect(await toTheEnd()).toEqual([100])
+    expect(server.accepted).toHaveLength(1)
+  })
+
+  it('Space goes down on the button while a tip of this reader stands in another tab and never comes up there; the tip ends, and a finger then presses: its own beginning, one tip', async () => {
+    await settled()
+    const end = inOtherTab(server.user)
+    await goesDown('Space')
+    await tick(50)
+    end()
+    await tick(200)
+    await goesDown('finger')
+    await tick(50)
+    await comesUp('finger')
+    expect(await toTheEnd()).toEqual([100])
+    expect(server.accepted).toHaveLength(1)
+  })
+
+  it('a finger goes down on the button while a tip of this reader stands in another tab and leaves it with no click; the tip ends, and Enter then presses: its own beginning, one tip', async () => {
+    await settled()
+    const end = inOtherTab(server.user)
+    await act(async () => {
+      button().dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
+      )
+    })
+    await tick(50)
+    end()
+    await tick(200)
+    await goesDown('Enter')
+    expect(await toTheEnd()).toEqual([100])
+    expect(server.accepted).toHaveLength(1)
+  })
+
+  // A button that waits (the page asks again who is here) keeps a press for
+  // later. Not this one: its answer is known at the click.
+  it('the page asks again who is here, and a tip of this reader ends in another tab while the button is held: the press is not kept, the button says at once that no new tip was sent, and the next press is one tip', async () => {
+    await settled()
+    const end = inOtherTab(server.user)
+    await asksAgain()
+    await goesDown('finger')
+    await tick(50)
+    end()
+    await tick(50)
+    await comesUp('finger')
+    await tick(100)
+    expect(button().textContent).toBe(EARLIER_WORDS)
+    await answersSame()
+    expect(await toTheEnd()).toEqual([])
+    expect(server.accepted).toHaveLength(0)
+    await nextPressIsOneTip()
+  })
+
+  for (const how of ['finger', 'Space'] as const)
+    it(`another reader's session comes to this browser while the button is held by ${how}: the press was made for the first reader, no tip`, async () => {
+      await settled()
+      await goesDown(how)
+      await tick(100)
+      otherReaderComes()
+      await comesUp(how)
+      await tick(400)
+      expect(tips()).toEqual([])
+      expect(await toTheEnd()).toEqual([])
+      expect(server.accepted).toHaveLength(0)
+    })
+})
+
+// A key or a finger can go down on the server's own HTML, before the bar's
+// code is here, and come up on the bar: the shell's script kept what stood
+// as it went down.
+describe('a press that goes down before the bar is here and comes up on the bar', () => {
+  beforeAll(() => {
+    new Function(EARLY_TIP_SCRIPT)()
+  })
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: false }))
+  const kept = () =>
+    (window as unknown as Record<string, unknown>)[EARLY_TIP_DOWN_PROPERTY] as
+      | [Element, string | undefined]
+      | null
+      | undefined
+  /** It goes down on the server's button, and the bar comes. React keeps
+   * that button when it takes the page over; this file draws a new one, so
+   * the script's record is pointed at it. What the script read stays. */
+  async function downThenTheBar(how: 'finger' | 'Space' | 'Enter') {
+    host.innerHTML = '<button data-early-tip="100">Tip Tomás $1</button>'
+    const first = host.querySelector('button')!
+    first.dispatchEvent(
+      how === 'finger'
+        ? new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
+        : new KeyboardEvent('keydown', {
+            bubbles: true,
+            key: how === 'Enter' ? 'Enter' : ' ',
+          })
+    )
+    const began = kept()
+    expect(began?.[0]).toBe(first)
+    host.replaceChildren()
+    await settled()
+    if (began) began[0] = button()
+    return began?.[1]
+  }
+  /** The click that ends it, on the bar, with no beginning the bar saw. */
+  const clickComes = (how: 'finger' | 'Space' | 'Enter') =>
+    act(async () => {
+      button().dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+          detail: how === 'finger' ? 1 : 0,
+        })
+      )
+    })
+  async function toTheEnd() {
+    await tick(400)
+    await answers()
+    await tick(PAST_EVERY_WAIT)
+    return tips()
+  }
+
+  for (const how of ['finger', 'Space', 'Enter'] as const) {
+    it(`${how} goes down while a tip of this reader stands in another tab, the tip ends, the bar comes, and the click comes on the bar: no tip, and the next press is one`, async () => {
+      const end = inOtherTab(server.user)
+      expect(await downThenTheBar(how)).toContain(`"userId":"${server.user}"`)
+      end()
+      await tick(100)
+      await clickComes(how)
+      await tick(400)
+      expect(tips()).toEqual([])
+      expect(button().textContent).toBe(EARLIER_WORDS)
+      expect(kept()).toBeNull()
+      expect(await toTheEnd()).toEqual([])
+      await press()
+      expect(await toTheEnd()).toEqual([100])
+      expect(server.accepted).toHaveLength(1)
+    })
+
+    it(`${how} goes down with no tip standing, the bar comes, and the click comes on the bar: one tip`, async () => {
+      expect(await downThenTheBar(how)).toBe('')
+      await tick(100)
+      await clickComes(how)
+      expect(await toTheEnd()).toEqual([100])
+      expect(server.accepted).toHaveLength(1)
+    })
+  }
+
+  it('the browser refuses the read as the key goes down, the bar comes, and the click comes on the bar: no tip, and the next press is one', async () => {
+    const gives = refusesTheRead()
+    const stood = await downThenTheBar('Space').finally(gives)
+    expect(stood).toBeUndefined()
+    await tick(100)
+    await clickComes('Space')
+    await tick(400)
+    expect(tips()).toEqual([])
+    expect(button().textContent).toBe(MISSED_WORDS)
+    expect(await toTheEnd()).toEqual([])
+    await press()
+    expect(await toTheEnd()).toEqual([100])
+  })
+
+  it('a beginning on another button is not this click’s: one tip', async () => {
+    const end = inOtherTab(server.user)
+    host.innerHTML = '<button data-early-tip="100">Tip Tomás $1</button>'
+    host
+      .querySelector('button')!
+      .dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ' ' }))
+    expect(kept()?.[1]).toContain(`"userId":"${server.user}"`)
+    host.replaceChildren()
+    await settled()
+    end()
+    await tick(100)
+    await clickComes('Space')
+    expect(await toTheEnd()).toEqual([100])
+    expect(kept()).toBeNull()
+  })
+
+  for (const [what, key, repeat] of [
+    ['a key that repeats', ' ', true],
+    ['a key that presses nothing', 'a', false],
+  ] as const)
+    it(`${what} is no beginning for the script`, () => {
+      host.innerHTML = '<button data-early-tip="100">Tip Tomás $1</button>'
+      const before = kept()
+      host
+        .querySelector('button')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { bubbles: true, key, repeat })
+        )
+      expect(kept()).toBe(before)
+    })
+
+  it('a press the browser takes back is no beginning for the script', () => {
+    host.innerHTML = '<button data-early-tip="100">Tip Tomás $1</button>'
+    const first = host.querySelector('button')!
+    first.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
+    )
+    expect(kept()?.[0]).toBe(first)
+    first.dispatchEvent(
+      new PointerEvent('pointercancel', { bubbles: true, isPrimary: true })
+    )
+    expect(kept()).toBeNull()
+  })
+})
+
+// Before the payments code is here nobody decodes the stored tips. The words
+// of a dropped press then go by whether either text names the reader of
+// either end of the press. No send depends on these words.
+describe('the words of a dropped press before the payments code is here, by both ends of the press', () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: false }))
+  const EARLIER_SAID =
+    'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
+  const MISSED_SAID = 'Nothing was sent. Tap to tip again.'
+  const says = () => host.querySelector('.qt-read__said')?.textContent ?? ''
+  /** The first paint, 300 ms after the load, with no payments code. */
+  async function waits() {
+    await loads()
+    await tick(300)
+  }
+  /** The press is dropped with no send: the button's words, and what the
+   * bar said. */
+  async function droppedWith() {
+    await tick(EARLY_PRESS_LIMIT_MS + 500)
+    expect(tips()).toEqual([])
+    return { button: button().textContent, said: says() }
+  }
+  /** Then one press, the code and the session's answer: one tip. */
+  async function nextPressIsOneTip() {
+    await tick(1_100)
+    await press()
+    await tick(500)
+    await liveCodeComes()
+    await tick(600)
+    await answersSame()
+    await tick(PAST_EVERY_WAIT)
+    expect(tips()).toEqual([100])
+  }
+  const CAREFUL = { button: EARLIER_WORDS, said: EARLIER_SAID }
+  const PLAIN = { button: MISSED_WORDS, said: MISSED_SAID }
+
+  it('a tip of this reader stood as the finger went down and is gone at the click: "No new tip", and the next press is one tip', async () => {
+    await waits()
+    const end = inOtherTab(server.user)
+    await goesDown('finger')
+    await tick(100)
+    end()
+    await comesUp('finger')
+    expect(await droppedWith()).toEqual(CAREFUL)
+    await nextPressIsOneTip()
+  })
+
+  it('no tip stood as the finger went down, and a tip of this reader stands at the click: "No new tip", and the next press is one tip', async () => {
+    await waits()
+    await goesDown('finger')
+    await tick(100)
+    const end = inOtherTab(server.user)
+    await comesUp('finger')
+    expect(await droppedWith()).toEqual(CAREFUL)
+    end()
+    await nextPressIsOneTip()
+  })
+
+  it('another reader\'s tip stood as the finger went down and is gone at the click: "Nothing sent", and the next press is one tip', async () => {
+    await waits()
+    const end = inOtherTab('another-reader')
+    await goesDown('finger')
+    await tick(100)
+    end()
+    await comesUp('finger')
+    expect(await droppedWith()).toEqual(PLAIN)
+    await nextPressIsOneTip()
+  })
+
+  it('nothing is stored at either end: "Nothing sent", and the next press is one tip', async () => {
+    await waits()
+    expect(localStorage.getItem(OUTBOX_KEY)).toBeNull()
+    await goesDown('finger')
+    await tick(100)
+    await comesUp('finger')
+    expect(localStorage.getItem(OUTBOX_KEY)).toBeNull()
+    expect(await droppedWith()).toEqual(PLAIN)
+    await nextPressIsOneTip()
+  })
+
+  for (const [whose, words] of [
+    ['of the first reader', CAREFUL],
+    ['of a third reader', PLAIN],
+  ] as const)
+    it(`another reader's session comes while the button is held, and a tip ${whose} stood as it went down: no send, "${words === CAREFUL ? 'No new tip' : 'Nothing sent'}"`, async () => {
+      await waits()
+      inOtherTab(whose === 'of the first reader' ? server.user : 'a-third')
+      await goesDown('finger')
+      await tick(100)
+      otherReaderComes()
+      await comesUp('finger')
+      await tick(400)
+      expect(tips()).toEqual([])
+      expect({ button: button().textContent, said: says() }).toEqual(words)
+      await tick(PAST_EVERY_WAIT)
+      expect(tips()).toEqual([])
+    })
+
+  it('the browser refuses the read as the finger goes down: no send, "Nothing sent", and the next press is one tip', async () => {
+    await waits()
+    const gives = refusesTheRead()
+    await goesDown('finger')
+    gives()
+    await tick(100)
+    await comesUp('finger')
+    expect(await droppedWith()).toEqual(PLAIN)
+    await nextPressIsOneTip()
+  })
 })

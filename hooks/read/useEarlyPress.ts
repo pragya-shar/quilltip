@@ -17,13 +17,17 @@ export const EARLY_PRESS_LIMIT_MS = TAP_WAIT_MS
 /** A tip press made before the controller was ready, as it was then: when,
  * for which line, the amount the button stated (cents), the user and
  * session it was made in (the money layer's pair, or null), and the tips
- * that had no answer yet (`tipsStood`). */
+ * that had no answer yet (`tipsStood`) at its two ends: as the finger or
+ * the key went down (`down`), and at its click (`stood`). `was` is the pair
+ * as it went down, where that is known to differ from the click's. */
 export type EarlyPress<Line> = {
   at: number
   line: Line
   cents: number
   pair: string | null
   stood: string | null
+  down: string | null
+  was?: string | null
 }
 
 /** The text of this browser's tips with no answer yet, for a press made now:
@@ -81,15 +85,17 @@ export function useEarlyPress<Line>() {
   /** Records a press; false when one is already recorded. `at` is when
    * it was made: a press the shell held before the page scripts ran
    * (shell/earlyTip.ts) counts its limit from then, and one already past
-   * it is a miss at once. `stood` is what `tipsStood` gave for it; without
-   * it nobody knows, and the press is not sent. */
+   * it is a miss at once. `stood` is what `tipsStood` gave at its click and
+   * `down` as it went down (left out: the same read); without one of them
+   * nobody knows, and the press is not sent. */
   const record = useCallback(
     (
       line: Line,
       cents: number,
       pair: string | null,
       at = Date.now(),
-      stood: string | null = null
+      stood: string | null = null,
+      down: string | null = stood
     ) => {
       if (recorded.current) return false
       const left = EARLY_PRESS_LIMIT_MS - (Date.now() - at)
@@ -97,7 +103,7 @@ export function useEarlyPress<Line>() {
         setMissed(true)
         return false
       }
-      recorded.current = { at, line, cents, pair, stood }
+      recorded.current = { at, line, cents, pair, stood, down }
       setPending(true)
       setMissed(false)
       clearTimeout(timer.current)

@@ -25,7 +25,7 @@ import { pageLoad } from '@/lib/payments/pageLoad'
 import { leftTips } from '@/lib/payments/leftTips'
 import { earlierEnds } from '@/lib/payments/earlierEnds'
 import { targetKey } from '@/lib/payments/target'
-import { mayBecomeTip } from '@/lib/payments/pressAfterResult'
+import { endedUnderPress, mayBecomeTip } from '@/lib/payments/pressAfterResult'
 import { paymentsStore, readerOf, requestEngine } from '@/lib/payments/store'
 import { useFirstTip } from '@/shell/firstTipState'
 import { labelAmount } from '@/system/money/tip'
@@ -98,6 +98,14 @@ export type LiveTipValue = {
    * it was made (`stood`, hooks/read/useEarlyPress.ts `tipsStood`).
    */
   mayTip?: (at: number, stood: string | null) => boolean
+  /**
+   * Whether a tip of the reader here got its end while a press was held, or
+   * nobody can say (lib/payments/pressAfterResult.ts `endedUnderPress`): the
+   * press began at `at` with `down` as the tips that had no answer, and is
+   * released with `up`. The bar asks for a press on a button that is ready,
+   * which is otherwise a tip of its own beside one that still stands.
+   */
+  endedUnder?: (at: number, down: string | null, up: string | null) => boolean
   /** A button's amount in the layer's short form: "$1", "$0.50". */
   short: (amount: Money) => Money
   /**
@@ -236,6 +244,12 @@ const short = (amount: Money): Money => ({
 const mayTip = (at: number, stood: string | null) => {
   const reader = readerOf(paymentsStore.get().session)
   return reader === null || mayBecomeTip(reader, at, stood)
+}
+
+/** `LiveTipValue.endedUnder`, for the reader this browser holds now. */
+const endedUnder = (at: number, down: string | null, up: string | null) => {
+  const reader = readerOf(paymentsStore.get().session)
+  return reader !== null && endedUnderPress(reader, at, down, up)
 }
 
 /**
@@ -491,6 +505,7 @@ export function LiveTip({
       balance,
       short,
       mayTip,
+      endedUnder,
       outcome,
       refusal:
         tip.state.phase === 'failed' && outcome === 'refused'
