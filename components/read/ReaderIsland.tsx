@@ -13,7 +13,6 @@ import {
 import { Button } from '@/system/components/Button'
 import { useBalanceReading } from '@/shell/balance'
 import type { KeptLine } from '@/hooks/read/useKeptLines'
-import { EmptyState } from '@/system/components/EmptyState'
 import { showToast } from '@/system/toast'
 import { lazyPart, preloadWhenIdle } from '@/system/lazyPart'
 import { useTippedLines } from '@/hooks/read/tippedLines'
@@ -249,17 +248,22 @@ export function ReaderIsland({
   // Gone from the writer page's dock: no bar, and no message about an
   // article the reader is not on.
   if (gone && !lines) return null
+  // What `EmptyState` (system/components/EmptyState.tsx) draws for this
+  // title, body and action, written out: this is the only place of the
+  // article page that would load that component, and the page's first load
+  // has no room for it (scripts/read/island-gone-notice.test.ts holds the
+  // two to one HTML).
   if (gone)
     return (
-      <EmptyState
-        title="This article is not here"
-        body="It may have been unpublished or moved."
-        action={
+      <div className="qt-empty">
+        <p className="qt-empty__title">This article is not here</p>
+        <p className="qt-empty__body">It may have been unpublished or moved.</p>
+        <div className="qt-empty__action">
           <Button variant="primary" href="/">
             Go to Today
           </Button>
-        }
-      />
+        </div>
+      </div>
     )
 
   const liveReads = (
