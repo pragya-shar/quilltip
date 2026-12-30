@@ -1597,6 +1597,9 @@ describe('a press in a second tab before its payments code loads', () => {
       await finish()
       expect(tips()).toEqual([])
       expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
+      await press()
+      await tick(PAST_EVERY_WAIT)
+      await expectOneTip()
     })
 
     it(`${time}: a different reader’s tip does not block this press`, async () => {
