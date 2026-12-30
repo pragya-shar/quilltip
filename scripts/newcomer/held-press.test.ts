@@ -724,22 +724,26 @@ describe('a sign-in before the gift is asked for again', () => {
 })
 
 describe('after the sheet closed by itself, on the button in its place', () => {
-  /** One press there, `ms` after the sheet closed: whether it is taken. */
+  /** One press there, `ms` after the sheet closed: whether it is taken. The
+   * hold begins somewhere between the press on the sheet and its close, so
+   * its last moments are counted from the one, and its end from the other. */
   async function taken(how: 'finger' | 'Enter' | 'Space', ms: number) {
     await opens()
     elsewhere.gift()
     const closes = closing()
     let closed = 0
     closes.mockImplementation(() => void (closed = performance.now()))
+    const pressed = performance.now()
     await presses(START, () => {}, how === 'finger' ? how : 'Space')
     dropped(closes)
+    const at = (ms < SELF_CLOSE_HOLD_MS ? pressed : closed) + ms
     const bar = document.createElement('button')
     const tip = vi.fn()
     bar.addEventListener('click', tip)
     document.body.append(bar)
-    vi.spyOn(performance, 'now').mockReturnValue(closed + ms)
+    vi.spyOn(performance, 'now').mockReturnValue(at)
     const now = <T extends Event>(event: T) =>
-      Object.defineProperty(event, 'timeStamp', { value: closed + ms })
+      Object.defineProperty(event, 'timeStamp', { value: at })
     const key = (type: string) =>
       new KeyboardEvent(type, {
         bubbles: true,
