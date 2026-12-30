@@ -75,8 +75,12 @@ const page = vi.hoisted(() => ({
   /** How long a call is on its way to the server, and how long this browser
    * takes to sign. */
   late: {} as Record<string, number>,
-  /** Calls that never arrive, and calls whose answer is lost. */
-  lost: { call: new Set<string>(), answer: new Set<string>() },
+  /** Calls that never arrive, and calls whose answer is lost: the page waits
+   * for it, or is told that the connection failed. */
+  lost: {
+    call: new Set<string>(),
+    answer: new Map<string, 'waits' | 'fails'>(),
+  },
   /** The article under the id the page has, and under the server's. */
   ids: ['', ''] as [string, string],
 }))
@@ -113,7 +117,9 @@ vi.mock('convex/react', async () => {
           fn as never,
           swapped(args, here, there) as never
         )
-        if (page.lost.answer.has(name)) return new Promise(() => {})
+        const lost = page.lost.answer.get(name)
+        if (lost === 'waits') return new Promise(() => {})
+        if (lost === 'fails') throw new Error('Connection lost')
         return swapped(answer, there, here)
       }
     },
@@ -485,17 +491,30 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
     await nextIsOneTip()
   })
 
-  it.each(['the same page', 'the page loaded again'])(
-    'accepted before the withdrawal, and its answer never came: told as sent on %s, never as not sent',
-    async (where) => {
+  it.each([
+    ['the same page', 'waits'],
+    ['the page loaded again', 'waits'],
+    ['the same page', 'fails'],
+    ['the page loaded again', 'fails'],
+  ] as const)(
+    'accepted before the withdrawal, and its answer never came: told as sent on %s, never as not sent (the call %s)',
+    async (where, how) => {
       await opens()
       asleep = true
-      page.lost.answer.add('tabs:submitTip')
+      page.lost.answer.set('tabs:submitTip', how)
       page.lost.call.add('tabs:checkTipRequests')
       await tap()
       await runs(1_000)
       expect(await accepted()).toBe(1)
       expect(words()).toMatch(/Sending/)
+      // A call that fails is made again, until the page says it is checking.
+      for (let n = 0; how === 'fails' && n < 20; n++) {
+        await runs(500)
+        expect(words()).not.toMatch(NOT_CHARGED)
+      }
+      if (how === 'fails')
+        expect(count('tabs:submitTip')).toBeGreaterThanOrEqual(4)
+      expect(await accepted()).toBe(1)
       await withdrawalUnseen()
       page.lost.answer.clear()
       page.lost.call.clear()
