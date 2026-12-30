@@ -1215,7 +1215,7 @@ describe('presses on the button in the wait', () => {
 // A tip is on its way. No press made before its result is known ever
 // becomes a tip, whatever the page does meanwhile; after the result the
 // reader presses anew, and that press is one more tip.
-type How = 'tap' | 'finger' | 'Enter' | 'Space'
+type How = 'tap' | 'finger' | 'mouse' | 'Enter' | 'Space'
 type Plan = {
   amount?: '$2'
   /** The page asks again who is here, from then to then. */
@@ -1242,12 +1242,24 @@ const tips = () => [
 const answers = (answer?: unknown) =>
   act(async () => server.waiting.splice(0).forEach((take) => take(answer)))
 const key = (how: How) => (how === 'Enter' ? 'Enter' : ' ')
+/** A mouse's events name their pointer, and its button. */
+const MOUSE = {
+  bubbles: true,
+  cancelable: true,
+  pointerType: 'mouse',
+  button: 0,
+} as const
 /** A press begins: the finger or the key goes down. Enter presses as it
  * goes down. */
 const goesDown = (how: How) =>
   act(async () => {
     const on = button()
-    if (how === 'tap' || how === 'finger')
+    if (how === 'mouse') {
+      on.dispatchEvent(
+        new PointerEvent('pointerdown', { ...MOUSE, isPrimary: true })
+      )
+      on.dispatchEvent(new MouseEvent('mousedown', MOUSE))
+    } else if (how === 'tap' || how === 'finger')
       on.dispatchEvent(
         new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
       )
@@ -1263,6 +1275,14 @@ const goesDown = (how: How) =>
 const comesUp = (how: How) =>
   act(async () => {
     const on = button()
+    if (how === 'mouse') {
+      on.dispatchEvent(
+        new PointerEvent('pointerup', { ...MOUSE, isPrimary: true })
+      )
+      on.dispatchEvent(new MouseEvent('mouseup', MOUSE))
+      on.dispatchEvent(new PointerEvent('click', { ...MOUSE, detail: 1 }))
+      return
+    }
     if (how === 'tap' || how === 'finger') {
       on.dispatchEvent(
         new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
@@ -3093,15 +3113,17 @@ describe('a refusal with a button that only leaves it, and the tip button that c
       ['TAB_TIP_PENDING', KEEP],
       ['TAB_GIFT_TOPPING_UP', KEEP],
     ] as const
-    for (const [code, words] of BACK)
+    // Today's limit is the control: tipping stays closed after the leave.
+    for (const [code, words] of [...BACK, LEAVES[2]])
       for (const leave of [500, 600, 950, 1_100])
-        for (const how of ['finger', 'Enter', 'Space'] as const)
+        for (const how of ['finger', 'mouse', 'Enter', 'Space'] as const)
           for (const after of [120, 200, 300, 600, 900, 999])
             it(`${code}, left ${leave} ms after the result by ${how}, pressed again ${after} ms later: no tip`, async () => {
               await refusedWith(code, words)
               await tick(leave)
               await presses(how)
-              expect(says()).toBe(TIP)
+              expect(says()).not.toBe(words)
+              if (code !== 'TAB_DAILY_LIMIT') expect(says()).toBe(TIP)
               await tick(after)
               await presses(how)
               expect(await sendsInAll()).toBe(1)
@@ -3140,7 +3162,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
       }
 
     for (const [code, words] of BACK)
-      for (const how of ['finger', 'Enter', 'Space'] as const) {
+      for (const how of ['finger', 'mouse', 'Enter', 'Space'] as const) {
         it(`${code}, left 1,100 ms after the result by ${how}, pressed again 1,000 ms later: exactly one tip`, async () => {
           await refusedWith(code, words)
           await tick(1_100)
