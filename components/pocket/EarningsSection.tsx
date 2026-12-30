@@ -232,9 +232,7 @@ export function EarningsSection({
     >
       {heading}
       {status === 'unavailable' ? (
-        <Notice tone="failure">
-          Your earnings cannot be shown right now. Nothing you earned is lost.
-        </Notice>
+        <Notice tone="failure">Your earnings cannot be shown right now.</Notice>
       ) : null}
       {updating ? (
         <MoneyFigure

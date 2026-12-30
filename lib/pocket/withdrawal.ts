@@ -63,7 +63,7 @@ export const walletCollectFee =
 /** As above, with nothing arrived yet (`nothing`). */
 export const walletCollectLater =
   'Once tips arrive, you can withdraw them with your own wallet.'
-const stillChecking = 'Still checking. Your earnings are safe either way.'
+const stillChecking = 'Still checking.'
 
 const takesOnlyThisWallet =
   'Withdraw takes only what your wallet now can collect, and shows that amount before you sign.'

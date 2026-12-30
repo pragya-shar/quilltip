@@ -25,8 +25,7 @@ export default function YourWalletSheet({
       <div className="qt-add" data-sheet="pocket-wallet">
         {loaded.status === 'failed' ? (
           <p className="qt-add__body">
-            This did not load. Check your connection, then try again. Your
-            earnings are safe.
+            This did not load. Check your connection, then try again.
           </p>
         ) : (
           <p className="qt-add__body qt-add__status" role="status">

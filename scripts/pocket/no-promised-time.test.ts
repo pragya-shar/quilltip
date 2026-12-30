@@ -14,7 +14,7 @@ const NAMES_A_TIME =
 
 const ALLOWED: Record<string, string[]> = {
   'when a press may be tried again': [
-    'Your money is safe and nothing you sent is lost. Reading works as usual; try again in a moment.',
+    'Reading works as usual; try again in a moment.',
     'Quilltip is catching up with Stellar testnet. Try again in a minute.',
     'Quilltip does not list this approval yet. Try again in a minute.',
     'Dollar amounts are not available right now. Try again in a few minutes.',
