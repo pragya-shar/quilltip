@@ -34,6 +34,10 @@ function memoryStore(initial?: string) {
   }
 }
 
+/** When each tip here was pressed: one press has one time, however often a
+ * case makes its entry. */
+const PRESSED = Date.now()
+
 const entry = (o: Partial<OutboxEntry> = {}): OutboxEntry => ({
   requestId: 'req-1',
   userId: 'u',
@@ -41,7 +45,7 @@ const entry = (o: Partial<OutboxEntry> = {}): OutboxEntry => ({
   passage: null,
   amountCents: 100,
   estimate: '1',
-  createdAt: Date.now(),
+  createdAt: PRESSED,
   meta: { articleTitle: 'T', writerName: 'W', href: null },
   ...o,
 })
