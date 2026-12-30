@@ -418,6 +418,11 @@ function closeMenus(toolbar: HTMLElement) {
     )
 }
 
+/** A press on a tool leaves the focus in the text: what is typed next goes
+ * there, and its first space presses nothing. */
+const keepFocus = (event: { preventDefault: () => void }) =>
+  event.preventDefault()
+
 /** The writing tools, above the keyboard, with the word and minute count. */
 export function WritingToolbar({
   editor,
@@ -467,6 +472,7 @@ export function WritingToolbar({
           label="Add an image"
           className="qt-write__tool"
           unavailable={imageBlocked ?? !editable}
+          onMouseDown={keepFocus}
           onClick={onImage}
         />
         <IconButton
@@ -480,6 +486,7 @@ export function WritingToolbar({
           type="button"
           className="qt-write__chip"
           aria-pressed={focus}
+          onMouseDown={keepFocus}
           onClick={() => onFocus(!focus)}
         >
           Focus

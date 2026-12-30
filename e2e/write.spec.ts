@@ -3655,6 +3655,141 @@ test.describe('the editor', () => {
   })
 })
 
+test.describe('a press on the writing tools', () => {
+  const add = (page: Page) => page.getByRole('button', { name: 'Add an image' })
+  /** The writer's own way to a picture: the button, then a file. */
+  const choose = async (
+    page: Page,
+    press: () => Promise<void>,
+    file: { name: string; mimeType: string; buffer: Buffer }
+  ) => {
+    const chooser = page.waitForEvent('filechooser')
+    await press()
+    await (await chooser).setFiles(file)
+  }
+  const torn = {
+    name: 'torn.gif',
+    mimeType: 'image/gif',
+    buffer: Buffer.from('GIF89a, and no more'),
+  }
+  const shelf = {
+    name: 'shelf.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+      'base64'
+    ),
+  }
+  /** An upload that stays on its way until the function given back is called;
+   * then it arrives, or is lost. */
+  const holdUpload = async (page: Page, lost = false) => {
+    let arrive = () => {}
+    const held = new Promise<void>((resolve) => (arrive = resolve))
+    await page.route('**/__upload', async (route) => {
+      await held
+      await (lost ? route.abort() : route.continue())
+    })
+    return () => arrive()
+  }
+  const notice = (page: Page, says: RegExp) =>
+    page.locator('.qt-notice').filter({ hasText: says })
+  const another = /another/
+  /** What the writer typed, without what stands with a picture. */
+  const typed = (page: Page) =>
+    body(page).evaluate((el) =>
+      [...el.querySelectorAll('p')].map((p) => p.textContent).join('')
+    )
+
+  for (const [what, file, says] of [
+    ['a picture that goes in', shelf, null],
+    ['a picture that is refused', torn, another],
+    ['a picture that does not upload', shelf, /did not upload/],
+  ] as const)
+    test(`Add an image, and ${what}: the words typed meanwhile and after are in the text`, async ({
+      context,
+      page,
+    }, info) => {
+      await signIn(context, 'u1')
+      await startDraft(page)
+      await typeInBody(page, 'A short one.')
+      const arrive = await holdUpload(page, file === shelf && says !== null)
+      await choose(
+        page,
+        () => (info.project.use.hasTouch ? add(page).tap() : add(page).click()),
+        file
+      )
+      await expect(
+        page.getByRole('progressbar', { name: 'Adding the picture' })
+      ).toBeVisible()
+      await drawn(page)
+      await page.keyboard.type(' And two more.')
+      expect(await typed(page)).toBe('A short one. And two more.')
+      arrive()
+      if (says) await expect(notice(page, says)).toBeVisible()
+      await expect(body(page).locator('figure img')).toHaveCount(says ? 0 : 1)
+      await page.keyboard.type(' And on.')
+      expect(await typed(page)).toBe('A short one. And two more. And on.')
+      await expect(body(page)).toBeFocused()
+    })
+
+  test('with Tab and Enter, Add an image keeps the focus', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await typeInBody(page, 'A short one.')
+    await add(page).focus()
+    await choose(page, () => page.keyboard.press('Enter'), torn)
+    await expect(notice(page, another)).toBeVisible()
+    await expect(add(page)).toBeFocused()
+  })
+
+  test('inside a sentence, Add an image and then Focus: the words stay where they are typed', async ({
+    context,
+    page,
+  }, info) => {
+    const press = (button: Locator) =>
+      info.project.use.hasTouch ? button.tap() : button.click()
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await typeInBody(page, 'A short one.')
+    for (let i = 0; i < ' one.'.length; i++)
+      await page.keyboard.press('ArrowLeft')
+    await drawn(page)
+    const arrive = await holdUpload(page)
+    await choose(page, () => press(add(page)), shelf)
+    await expect(
+      page.getByRole('progressbar', { name: 'Adding the picture' })
+    ).toBeVisible()
+    await drawn(page)
+    await page.keyboard.type(' and plain')
+    expect(await typed(page)).toBe('A short and plain one.')
+    const focus = page.getByRole('button', { name: 'Focus', exact: true })
+    await press(focus)
+    await expect(focus).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.type(' and true')
+    expect(await typed(page)).toBe('A short and plain and true one.')
+    arrive()
+    await expect(body(page).locator('figure img')).toHaveCount(1)
+    await page.keyboard.type(' and new')
+    expect(await typed(page)).toBe('A short and plain and true and new one.')
+    await expect(focus).toHaveAttribute('aria-pressed', 'true')
+    await expect(body(page)).toBeFocused()
+  })
+
+  test('Focus leaves the writer in the text', async ({ page }, info) => {
+    await startDraft(page)
+    await typeInBody(page, 'A short one.')
+    const focus = page.getByRole('button', { name: 'Focus', exact: true })
+    await (info.project.use.hasTouch ? focus.tap() : focus.click())
+    await expect(focus).toHaveAttribute('aria-pressed', 'true')
+    await page.keyboard.type(' And on.')
+    await expect(body(page)).toHaveText('A short one. And on.')
+    await expect(focus).toHaveAttribute('aria-pressed', 'true')
+  })
+})
+
 test.describe('publishing', () => {
   async function readyDraft(
     page: Page,
