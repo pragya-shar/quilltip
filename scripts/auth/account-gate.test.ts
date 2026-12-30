@@ -1157,6 +1157,42 @@ describe('legacy tip storage across sign-in, ended session, and device sign-out'
     }
   })
 
+  it('clears all accounts’ old tip entries when another tab signs in as someone else', async () => {
+    const { gate } = await client()
+    try {
+      await signedIn(gate, 'u1|s1')
+      seedLegacyAndPresent()
+      storedElsewhere(token('u2|s2'))
+      await vi.waitFor(() => expect(gate.retired).toBe(true))
+      expectLegacyGone()
+      expectPresentKept()
+    } finally {
+      await gate.close()
+    }
+  })
+
+  it('clears all accounts’ old tip entries when a new password signs in', async () => {
+    window.history.replaceState(null, '', '/signin/reset')
+    const { gate } = await client()
+    try {
+      seedLegacyAndPresent()
+      await move.enter(
+        gate,
+        async () => {
+          localStorage.setItem(KEY, token('u1|s1'))
+          localStorage.setItem(REFRESH, 'ref-1')
+          return { signingIn: true }
+        },
+        'password',
+        { flow: 'reset-verification' }
+      )
+      expectLegacyGone()
+      expectPresentKept()
+    } finally {
+      await gate.close()
+    }
+  })
+
   it('clears all accounts’ old tip entries on fallback device sign-out before leaving', async () => {
     const { gate } = await client()
     try {

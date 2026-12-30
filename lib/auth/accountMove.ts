@@ -200,17 +200,18 @@ export const isSignInPath = (pathname: string) =>
 
 const onSignInPage = () => isSignInPath(window.location.pathname)
 
-/**
- * Retires the page (see above) and answers once the earlier client is
- * closed. `move` names the accounts, for the once-only reload; `load`
- * false asks for none (the caller loads the page itself).
- */
+/** Clears retired v1/v2 tip entries for every account in this browser. */
 function clearLegacyTips(
   storage: LegacyTipStorage | null = readableStorage()
 ): void {
   clearLegacyTipStorage(storage, browserSessionStorage())
 }
 
+/**
+ * Retires the page (see above) and answers once the earlier client is
+ * closed. `move` names the accounts, for the once-only reload; `load`
+ * false asks for none (the caller loads the page itself).
+ */
 function retire(
   gate: Gate,
   move: string,
