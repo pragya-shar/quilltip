@@ -1227,10 +1227,11 @@ describe('copy', () => {
     ).toBe('Stellar testnet refused the transaction. Nothing was sent.')
   })
 
-  test('no copy promises a fixed wait that a slow network can break', () => {
+  test('no copy states a wait, not even a usual one', () => {
     // A prepared request expires only after the indexer passes its maxTime,
-    // the recheck runs every 2 minutes, and the settler can fall behind, so a
-    // wait stated in seconds, minutes or hours must say "usually" (#537).
+    // the recheck runs every 2 minutes, and the settler can fall behind or be
+    // stopped (#537). How long a tip usually takes is not known either, so no
+    // sentence states a wait in seconds, minutes or hours.
     // Deadlines the code enforces ("expires after 15 minutes") are not waits.
     const strings: string[] = []
     const add = (value: unknown, depth = 0): void => {
@@ -1253,16 +1254,14 @@ describe('copy', () => {
       .flatMap((text) => text.split(/(?<=\.)\s+/))
       .filter((sentence) => wait.test(sentence))
     // The detector finds a stated wait: a number of units, or "within a
-    // minute". The tab tip copy states one, and says "usually" with it.
+    // minute", with "usually" or without it.
     // "Try again in a minute" is advice, not a wait the copy promises.
     expect(wait.test('It usually settles within about 6 hours.')).toBe(true)
     expect(wait.test('Settles on Stellar testnet, within a minute.')).toBe(true)
     expect(
-      promises.some((sentence) => /usually within a minute/.test(sentence))
+      wait.test('Settles on Stellar testnet, usually within a minute')
     ).toBe(true)
-    expect(
-      promises.filter((sentence) => !/\busually\b/i.test(sentence))
-    ).toEqual([])
+    expect(promises).toEqual([])
     expect(RESUMING_COPY).not.toMatch(/\d+\s*minutes?/)
   })
 

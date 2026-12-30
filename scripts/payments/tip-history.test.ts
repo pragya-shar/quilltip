@@ -92,8 +92,14 @@ describe('every status the backend writes has a label (#547)', () => {
 
   it('explains tab receipts on the receipt, for the reader and the writer', () => {
     expect(receiptStatusNote({ status: 'SETTLED' })).toBeNull()
-    expect(receiptStatusNote({ status: 'ACCEPTED' })).toMatch(
-      /not settled yet\. Settles on Stellar testnet, usually within a minute\./
+    // Recorded, what it waits for, and where the writer's share goes. No time.
+    expect(receiptStatusNote({ status: 'ACCEPTED', direction: 'sent' })).toBe(
+      'Sent from a tab and recorded by Quilltip. It is paid out only after it settles on Stellar testnet.'
+    )
+    expect(
+      receiptStatusNote({ status: 'ACCEPTED', direction: 'received' })
+    ).toBe(
+      'Sent from a tab and recorded by Quilltip. Your share reaches your earnings only after it settles on Stellar testnet.'
     )
     expect(receiptStatusNote({ status: 'SHORTFALL' })).toMatch(/next top-up/)
     // Part of an unpaid or rejected tip may have been paid, so the notes
@@ -232,7 +238,7 @@ describe('accepted tab tips on a short tab', () => {
     const status = shownTipStatus(sent, false)
     expect(tipStatusLabel(status)).toBe('Settling')
     expect(receiptStatusNote({ ...sent, status })).toBe(
-      'Sent from a tab and not settled yet. Settles on Stellar testnet, usually within a minute.'
+      'Sent from a tab and recorded by Quilltip. It is paid out only after it settles on Stellar testnet.'
     )
   })
 

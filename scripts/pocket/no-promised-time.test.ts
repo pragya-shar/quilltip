@@ -53,11 +53,6 @@ const ALLOWED_IN_SHARED_COPY: Record<string, string[]> = {
     'This takes a moment.',
     'Checking whether this payment went through. This can take several minutes. If it did not go through, you can try again when the check ends.',
   ],
-  'how long a tip usually takes, not the balance': [
-    'Settles on Stellar testnet, usually within a minute',
-    'No wallet prompt. Quilltip settles it on Stellar testnet, usually within a minute.',
-    'Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.',
-  ],
   'a withdrawal’s wait, once its estimated day has passed': ['Unlocks soon'],
   // The upload starts when the picture is chosen, not when the article is
   // published. Nothing here is about money.
