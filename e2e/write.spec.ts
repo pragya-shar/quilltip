@@ -1520,6 +1520,73 @@ test.describe('a writer’s own draft, in no account', () => {
     await expect(page.getByText(PLACE)).toHaveCount(0)
   })
 
+  /** Two of Kim's drafts, written on another device. */
+  async function twoFromElsewhere() {
+    for (const [i, name] of ['The harbour', 'The bridge'].entries())
+      await fetch(`${BASE}/__seed?run=${encodeURIComponent(run)}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          authorId: 'u1',
+          authorUsername: 'kim',
+          title: name,
+          updatedAt: Date.now() - (i + 1) * 3_600_000,
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'Words.' }],
+              },
+            ],
+          },
+        }),
+      })
+  }
+  const ADDING = 'Adding to your account'
+
+  test('the desk with drafts from another device alone: none says where it is, or that it is being added', async ({
+    context,
+    page,
+  }) => {
+    await twoFromElsewhere()
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    const current = page.locator('.qt-write-desk__current')
+    const other = page
+      .getByRole('list', { name: 'Other drafts' })
+      .getByRole('link')
+    await expect(current).toContainText('The harbour')
+    await expect(other).toContainText('The bridge')
+    for (const row of [current, other]) {
+      await expect(row).not.toContainText(ADDING)
+      await expect(row).not.toContainText(/this device|your account/)
+    }
+  })
+
+  test('the desk with drafts from another device: only the one that is being added says so', async ({
+    context,
+    page,
+  }) => {
+    await kimsOwn(page)
+    await twoFromElsewhere()
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await expect(page.getByText(PLACE)).toBeVisible()
+    await expect(page.getByText('The harbour')).toBeVisible()
+    await expect(page.getByText('The bridge')).toBeVisible()
+    await expect(page.getByText(ADDING)).toHaveCount(0)
+    await control('/__delay?name=write:saveDraft&ms=3000')
+    await page.getByRole('button', { name: 'More for The ferry' }).click()
+    await page.getByRole('menuitem', { name: 'Add to your account' }).click()
+    await expect(
+      page.getByRole('link').filter({ hasText: ADDING })
+    ).toContainText('The ferry')
+    await expect(page.getByText(ADDING)).toHaveCount(1)
+    await expect(page.getByText('Added to your account')).toBeVisible()
+    await expect(page.getByText(ADDING)).toHaveCount(0)
+    await expect(page.getByText('The ferry')).toHaveCount(1)
+  })
+
   test('the desk: the account does not take it, the row and the words stay, and another press adds it', async ({
     context,
     page,

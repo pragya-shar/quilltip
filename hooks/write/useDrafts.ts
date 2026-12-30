@@ -361,7 +361,9 @@ export function useDrafts(auth: Auth, device: DeskDevice | null) {
     deleting,
     failedDelete: failed,
     addToAccount,
-    adding,
+    /** This draft is being added now. A draft with no copy on this device
+     * has no id here: it is in the account already. */
+    isAdding: (draft: DeskDraft) => adding !== null && draft.localId === adding,
     failedAdd,
     addOwn,
     remove,

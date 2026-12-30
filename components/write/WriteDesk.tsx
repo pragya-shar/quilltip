@@ -157,7 +157,7 @@ export function WriteDesk({
           {current ? (
             <DeskCurrent
               draft={current}
-              adding={desk.adding === current.localId}
+              adding={desk.isAdding(current)}
               onAdd={desk.addOwn}
               onDelete={desk.remove}
             />
@@ -173,7 +173,7 @@ export function WriteDesk({
                 <li key={draft.key}>
                   <DeskDraftRow
                     draft={draft}
-                    adding={desk.adding === draft.localId}
+                    adding={desk.isAdding(draft)}
                     onAdd={desk.addOwn}
                     onDelete={desk.remove}
                   />
