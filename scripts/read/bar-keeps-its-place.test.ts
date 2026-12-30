@@ -3271,6 +3271,52 @@ describe('a refusal with a button that only leaves it, and the tip button that c
         expect(await sendsInAll()).toBe(2)
       })
 
+      // A tip can wait before it is known that it was not sent (the page
+      // waits up to 3 s for its turn to send). The bar says "Sending" from
+      // the press on and takes no press. Then it says that nothing reached
+      // Quilltip, and the button that sends again keeps the full second.
+      it(`a tip that waits 3 s and then was not sent, pressed again by ${how} in the wait and in the second after it: one request, and the words say that it was not sent`, async () => {
+        await settled()
+        await press()
+        for (const at of [500, 1_500]) {
+          await tick(at === 500 ? 500 : 1_000)
+          expect(says()).toBe('Sending $1')
+          await presses(how)
+          expect({ at, sends: server.sends.length }).toEqual({ at, sends: 1 })
+        }
+        await tick(1_500)
+        expect(says()).toBe('Sending $1')
+        await answers({ kind: 'refused', code: 'NOT_SENT' })
+        await tick(0)
+        expect(says()).toBe(AGAIN)
+        expect(host.textContent).toContain(
+          'Your tip did not reach Quilltip. You were not charged.'
+        )
+        let at = 0
+        for (const ms of [0, 300, 999]) {
+          await tick(ms - at)
+          at = ms
+          await presses(how)
+          expect(says()).toBe(AGAIN)
+          expect({ ms, sends: server.sends.length }).toEqual({ ms, sends: 1 })
+        }
+        expect(await sendsInAll()).toBe(1)
+        expect(server.accepted).toEqual([])
+      })
+
+      it(`a tip that waits 3 s and then was not sent: ${how} goes down a full second after the words, and the tip is sent again, once`, async () => {
+        await settled()
+        await press()
+        await tick(3_000)
+        await answers({ kind: 'refused', code: 'NOT_SENT' })
+        await tick(0)
+        expect(says()).toBe(AGAIN)
+        await tick(1_105)
+        await presses(how, 60)
+        expect(await sendsInAll()).toBe(2)
+        expect(server.accepted).toHaveLength(1)
+      })
+
       // It sends through the tip button's own press, so it asks the same
       // question about a tip that ends while it is held.
       it(`"Try again", held by ${how} while a tip of this reader gets its result in another tab: not sent again, and a fresh press sends it once`, async () => {
