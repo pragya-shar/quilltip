@@ -1,4 +1,5 @@
 import { tokenKey } from '@/lib/payments/store'
+import { removeSessionKeyRaw } from './rawSessionRemove'
 
 /** Convex Auth's key for this deployment's refresh token, or null with no
  * deployment URL (lib/payments/store.ts `tokenKey` has the session's). */
@@ -55,7 +56,7 @@ export function dropRejectedToken(seen: string, storage?: Storage): boolean {
     const store = storage ?? window.localStorage
     if (!key || store.getItem(key) !== seen || refreshStored(store))
       return false
-    store.removeItem(key)
+    removeSessionKeyRaw(store, key)
     return true
   } catch {
     // No storage: nothing stored.

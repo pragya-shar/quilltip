@@ -8,6 +8,7 @@
 
 import { clearIntent } from '@/lib/auth/intent'
 import { recordSignOutTurn } from '@/lib/auth/pressTurn'
+import { removeSessionKeyRaw } from '@/lib/auth/rawSessionRemove'
 import { tokenSubject } from '@/lib/auth/tokenSubject'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { signInSession } from '@/lib/auth/session'
@@ -84,7 +85,8 @@ export function eraseStoredSession(
     const now = storedSession(storage)
     if (startedWith !== undefined && now !== null && now !== startedWith)
       return true
-    for (const key of storedSessionKeys(storage)) storage.removeItem(key)
+    for (const key of storedSessionKeys(storage))
+      removeSessionKeyRaw(storage, key)
     return storedSessionKeys(storage).length === 0
   } catch {
     return false

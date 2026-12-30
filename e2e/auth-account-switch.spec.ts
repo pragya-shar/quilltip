@@ -1299,6 +1299,85 @@ test('a refresh under way when another tab signs out, answered once the page has
   await other.close()
 })
 
+test('a refresh under way when another tab signs X out and signs B in, answered "no session" once the page has retired: B stays stored and alive in both tabs', async ({
+  page,
+  context,
+}) => {
+  const B = await newAccount()
+  let reached!: () => void
+  let release!: () => void
+  const held = new Promise<void>((done) => (reached = done))
+  const free = new Promise<void>((done) => (release = done))
+  let refreshes = 0
+  const action = new URL('/api/action', CONVEX_URL).href
+  await page.route(
+    (url) => url.href === action,
+    async (route) => {
+      const body = route.request().postData() ?? ''
+      if (
+        body.includes('"path":"auth:signIn"') &&
+        body.includes('"refreshToken"')
+      ) {
+        refreshes += 1
+        if (refreshes === 1) {
+          reached()
+          await free
+        }
+      }
+      await route.continue()
+    }
+  )
+  let asked = 0
+  page.on('dialog', (dialog) => {
+    if (dialog.type() === 'beforeunload') asked += 1
+    void dialog.dismiss()
+  })
+  await page.goto('/signin?returnTo=%2Fpocket')
+  await signInWithForm(page, X)
+  await page.waitForURL((url) => url.pathname === '/pocket')
+  const x = named(await storedAccount(page), 'X')
+  await page.reload()
+  await held
+
+  // Another tab signs X out (ending X's session on the server) and signs B in.
+  await signOutFromAnotherPage(context)
+  await expect.poll(() => asked, { timeout: 15_000 }).toBe(1)
+  const other = await context.newPage()
+  await other.goto('/signin?returnTo=%2Fpocket')
+  await signInWithForm(other, B)
+  await other.waitForURL((url) => url.pathname === '/pocket', {
+    timeout: 20_000,
+  })
+  const pairBefore = await other.evaluate(
+    ([jwtKey, refKey]) => [
+      localStorage.getItem(jwtKey),
+      localStorage.getItem(refKey),
+    ],
+    [tokenKey(), refreshKey()]
+  )
+  const idB = accountOf(pairBefore[0])
+  expect(idB).toBeTruthy()
+  expect(idB).not.toBe(x)
+
+  // Release X's held refresh: the server answers "no session" ({ tokens: null }),
+  // and Convex Auth calls removeItem on both keys inside its refresh lock.
+  release()
+  const pairAfter = await page.evaluate(
+    ([jwtKey, refKey]) =>
+      navigator.locks.request('__convexAuthRefreshToken', () => [
+        localStorage.getItem(jwtKey),
+        localStorage.getItem(refKey),
+      ]),
+    [tokenKey(), refreshKey()]
+  )
+  expect(pairAfter).toEqual(pairBefore)
+
+  await page.reload()
+  expect(await storedAccount(page)).toBe(idB)
+  expect(await storedAccount(other)).toBe(idB)
+  await other.close()
+})
+
 test('an editor with nothing unsaved: a sign-out in another tab loads it once, signed out, showing nothing of the draft; X signs in there and the draft opens with X’s words', async ({
   page,
   context,

@@ -1,8 +1,8 @@
 /**
- * Synchronous browser-storage guard on `Storage.prototype.setItem` for
- * Convex Auth's two session keys only (`__convexAuthJWT_<ns>` and
- * `__convexAuthRefreshToken_<ns>`). Every other key passes through after a
- * single prefix check with zero extra reads.
+ * Synchronous browser-storage guard on `Storage.prototype.setItem` and
+ * `Storage.prototype.removeItem` for Convex Auth's two session keys only
+ * (`__convexAuthJWT_<ns>` and `__convexAuthRefreshToken_<ns>`). Every other
+ * key passes through after a single prefix check with zero extra reads.
  *
  * Enforces:
  * 1. While `enter()` holds an active write permit for a winning sign-in turn,
@@ -22,6 +22,10 @@
  *    closing the `await` gap between `@convex-dev/auth`'s two `setItem` calls
  *    (`client.js:46-47`) so a torn `(JWT_B, refreshToken_A)` pair can never
  *    land in storage.
+ * 4. Every unverified `removeItem` on either session key (for example a stale
+ *    renewal answered `{ tokens: null }` by the server) is refused whenever
+ *    the stored session is not the exact `<sessionId>` this unretired page is
+ *    removing. Our own checked erasers go through `removeSessionKeyRaw`.
  */
 import {
   compareTurns,
@@ -30,6 +34,7 @@ import {
   type PressTurn,
   type SettledTurn,
 } from './pressTurn'
+import { isRawSessionRemove } from './rawSessionRemove'
 import { tokenAccount, tokenSubject } from './tokenSubject'
 
 const JWT_PREFIX = '__convexAuthJWT_'
@@ -45,6 +50,7 @@ export type WritePermit = {
 export type SessionObserver = {
   readonly boundAccount: () => string | undefined
   readonly boundTurn: () => SettledTurn | null
+  readonly ownsSession: (sessionId: string) => boolean
   readonly isRetired: () => boolean
   readonly onDisplaced: () => void
   readonly onNewerSameAccountSession: () => void
@@ -58,6 +64,7 @@ export type SessionObserver = {
 type StorageProto = {
   setItem(key: string, value: string): void
   getItem(key: string): string | null
+  removeItem?(key: string): void
 }
 
 /** Extracts `<sessionId>` from a Convex Auth JWT's `sub` (`<userId>|<sessionId>`). */
@@ -146,6 +153,16 @@ function activeObserversFor(
   return active
 }
 
+function boundOrRetiredObserversFor(jwtKey: string): SessionObserver[] {
+  const set = observers.get(jwtKey)
+  if (!set || set.size === 0) return []
+  const matched: SessionObserver[] = []
+  for (const obs of set) {
+    if (obs.boundAccount() !== undefined || obs.isRetired()) matched.push(obs)
+  }
+  return matched
+}
+
 function blockedBySignOut(
   active: SessionObserver[],
   settled: SettledTurn | null
@@ -173,6 +190,7 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
 
   const rawSetItem = target.setItem
   const rawGetItem = target.getItem
+  const rawRemoveItem = target.removeItem
   if (
     proto === undefined ||
     (typeof Storage === 'function' &&
@@ -280,5 +298,57 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
     }
 
     return rawSetItem.call(this, key, value)
+  }
+
+  if (typeof rawRemoveItem === 'function') {
+    target.removeItem = function (this: unknown, key: string) {
+      if (isRawSessionRemove()) return rawRemoveItem.call(this, key)
+      const k = String(key)
+      const isJwt = k.startsWith(JWT_PREFIX)
+      const isRefresh = !isJwt && k.startsWith(REFRESH_PREFIX)
+      if (!isJwt && !isRefresh) return rawRemoveItem.call(this, key)
+
+      const jwtKey = isJwt
+        ? k
+        : `${JWT_PREFIX}${k.slice(REFRESH_PREFIX.length)}`
+      const tracked = boundOrRetiredObserversFor(jwtKey)
+      if (tracked.length === 0) return rawRemoveItem.call(this, key)
+
+      let liveValue: string | null = null
+      try {
+        liveValue = rawGetItem.call(this, k)
+      } catch {
+        return
+      }
+      if (liveValue === null) return
+
+      const liveSession = isJwt
+        ? sessionIdOfJwt(liveValue)
+        : sessionIdOfRefresh(liveValue)
+      if (
+        liveSession !== null &&
+        tracked.some((obs) => !obs.isRetired() && obs.ownsSession(liveSession))
+      ) {
+        return rawRemoveItem.call(this, key)
+      }
+
+      if (isJwt) {
+        const liveAccount = tokenAccount(liveValue)
+        for (const obs of tracked) {
+          if (obs.isRetired()) continue
+          const bound = obs.boundAccount()
+          if (bound && liveAccount !== bound) {
+            queueMicrotask(() => obs.onDisplaced())
+          } else if (
+            bound &&
+            liveAccount === bound &&
+            liveSession !== null &&
+            !obs.ownsSession(liveSession)
+          ) {
+            queueMicrotask(() => obs.onNewerSameAccountSession())
+          }
+        }
+      }
+    }
   }
 }

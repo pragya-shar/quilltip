@@ -13,6 +13,7 @@ const SETTLED_KEY = 'quilltip:auth-settled-seq'
 
 const rawSetItem = Storage.prototype.setItem
 const rawGetItem = Storage.prototype.getItem
+const rawRemoveItem = Storage.prototype.removeItem
 
 const jwt = (sub: string, extra?: Record<string, unknown>) =>
   `h.${Buffer.from(JSON.stringify({ sub, ...extra })).toString('base64url')}.s`
@@ -20,6 +21,10 @@ const jwt = (sub: string, extra?: Record<string, unknown>) =>
 /** Simulates a browser Storage.prototype.setItem call (as real localStorage.setItem does). */
 const writeAsBrowser = (key: string, value: string) =>
   Storage.prototype.setItem.call(localStorage, key, value)
+
+/** Simulates a browser Storage.prototype.removeItem call (as real localStorage.removeItem does). */
+const removeAsBrowser = (key: string) =>
+  Storage.prototype.removeItem.call(localStorage, key)
 
 class FakeSocket {
   static CONNECTING = 0
@@ -63,6 +68,7 @@ beforeEach(async () => {
   vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', ADDRESS)
   Storage.prototype.setItem = rawSetItem
   Storage.prototype.getItem = rawGetItem
+  Storage.prototype.removeItem = rawRemoveItem
   localStorage.clear()
   sessionStorage.clear()
   signOutBearers = []
@@ -110,6 +116,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   Storage.prototype.setItem = rawSetItem
   Storage.prototype.getItem = rawGetItem
+  Storage.prototype.removeItem = rawRemoveItem
   for (const [type, listener, options] of added)
     window.removeEventListener(type, listener, options)
   added = []
@@ -404,5 +411,147 @@ describe('page-lifetime renewal guard and cross-process restore-once', () => {
     expect(swaps).toHaveLength(1)
     expect(localStorage.getItem(JWT_KEY)).toBe(jwtC)
     expect(signOutBearers).toEqual([])
+  })
+
+  it('removeItem guard: refused renewal removes own session (R1) but never erases B before storage event (R2), after retire (R3), or newer same-account session (R4)', async () => {
+    // R1 control: own session is still stored -> both keys go (refresh judged by its own session id).
+    {
+      await makeBoundTab('userA|sA1', 'r1|sA1')
+      removeAsBrowser(JWT_KEY)
+      removeAsBrowser(REFRESH_KEY)
+      expect(localStorage.getItem(JWT_KEY)).toBeNull()
+      expect(localStorage.getItem(REFRESH_KEY)).toBeNull()
+    }
+
+    // R2: B stored before storage event -> refused renewal of A cannot remove B's keys.
+    {
+      vi.resetModules()
+      Storage.prototype.setItem = rawSetItem
+      Storage.prototype.getItem = rawGetItem
+      Storage.prototype.removeItem = rawRemoveItem
+      localStorage.clear()
+      const { gate } = await makeBoundTab('userA|sA1', 'r1|sA1')
+      rawSetItem.call(localStorage, JWT_KEY, jwt('userB|sB1'))
+      rawSetItem.call(localStorage, REFRESH_KEY, 'r1|sB1')
+      removeAsBrowser(JWT_KEY)
+      removeAsBrowser(REFRESH_KEY)
+      expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userB|sB1'))
+      expect(localStorage.getItem(REFRESH_KEY)).toBe('r1|sB1')
+      await vi.waitFor(() => expect(gate.retired).toBe(true))
+    }
+
+    // R3: after retirement -> refused renewal cannot remove B's keys, while real sign-out STILL erases.
+    {
+      vi.resetModules()
+      Storage.prototype.setItem = rawSetItem
+      Storage.prototype.getItem = rawGetItem
+      Storage.prototype.removeItem = rawRemoveItem
+      localStorage.clear()
+      const { gate } = await makeBoundTab('userA|sA1', 'r1|sA1')
+      rawSetItem.call(localStorage, JWT_KEY, jwt('userB|sB1'))
+      rawSetItem.call(localStorage, REFRESH_KEY, 'r1|sB1')
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: JWT_KEY,
+          oldValue: jwt('userA|sA1'),
+          newValue: jwt('userB|sB1'),
+          storageArea: localStorage,
+        })
+      )
+      await vi.waitFor(() => expect(gate.retired).toBe(true))
+      removeAsBrowser(JWT_KEY)
+      removeAsBrowser(REFRESH_KEY)
+      expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userB|sB1'))
+      expect(localStorage.getItem(REFRESH_KEY)).toBe('r1|sB1')
+
+      // Real sign-out (eraseStoredSession via removeSessionKeyRaw) still erases in a retired page.
+      const { eraseStoredSession } = await import('@/shell/signOut/thisDevice')
+      expect(eraseStoredSession(localStorage, 'userB|sB1')).toBe(true)
+      expect(localStorage.getItem(JWT_KEY)).toBeNull()
+      expect(localStorage.getItem(REFRESH_KEY)).toBeNull()
+    }
+
+    // R4: same account, newer session sA2 stored while sA1 refresh is in flight -> sA2 stays intact.
+    {
+      vi.resetModules()
+      Storage.prototype.setItem = rawSetItem
+      Storage.prototype.getItem = rawGetItem
+      Storage.prototype.removeItem = rawRemoveItem
+      localStorage.clear()
+      const { GatedConvexClient } =
+        await import('@/components/providers/AuthSessionProvider')
+      const gate = new GatedConvexClient(ADDRESS, {
+        webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+        unsavedChangesWarning: false,
+      })
+      gate.swap = () => {}
+      rawSetItem.call(localStorage, JWT_KEY, jwt('userA|sA1'))
+      rawSetItem.call(localStorage, REFRESH_KEY, 'r1|sA1')
+      let releaseRefresh!: () => void
+      const refreshWait = new Promise<void>((r) => (releaseRefresh = r))
+      gate.setAuth(async ({ forceRefreshToken }) => {
+        if (!forceRefreshToken) return localStorage.getItem(JWT_KEY)
+        await refreshWait
+        removeAsBrowser(JWT_KEY)
+        removeAsBrowser(REFRESH_KEY)
+        return null
+      })
+      await vi.waitFor(() => expect(gate.handed).toBe(jwt('userA|sA1')))
+      const refreshing = gate.config![0]({ forceRefreshToken: true })
+      rawSetItem.call(localStorage, JWT_KEY, jwt('userA|sA2'))
+      rawSetItem.call(localStorage, REFRESH_KEY, 'r1|sA2')
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: JWT_KEY,
+          oldValue: jwt('userA|sA1'),
+          newValue: jwt('userA|sA2'),
+          storageArea: localStorage,
+        })
+      )
+      await vi.waitFor(() => expect(gate.handed).toBe(jwt('userA|sA2')))
+      releaseRefresh()
+      await refreshing
+      expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userA|sA2'))
+      expect(localStorage.getItem(REFRESH_KEY)).toBe('r1|sA2')
+      await gate.close()
+    }
+  })
+
+  it('removeItem guard allows erasing a session stored by this page (passkey confirm / reset) and dropRejectedToken', async () => {
+    const { gate, move } = await makeBoundTab('userA|sA1', 'r1|sA1')
+    // Passkey confirmation stores newer session sA2 on this page.
+    nextAction.push(async () => ({
+      tokens: { token: jwt('userA|sA2'), refreshToken: 'r1|sA2' },
+    }))
+    const sdkSignIn = async (
+      provider: string,
+      params?: Record<string, unknown>
+    ) => {
+      const res = (await gate.action(
+        'auth:signIn' as never,
+        { provider, params: params ?? {} } as never
+      )) as { tokens?: { token: string; refreshToken: string } }
+      if (res?.tokens) {
+        await Promise.resolve(writeAsBrowser(JWT_KEY, res.tokens.token))
+        await Promise.resolve(
+          writeAsBrowser(REFRESH_KEY, res.tokens.refreshToken)
+        )
+        return { signingIn: true }
+      }
+      return { signingIn: false }
+    }
+    await move.enter(gate, sdkSignIn, 'passkey', { flow: 'signIn' })
+    // Even before gate.handed catches up to sA2, a sign-out straight after passkey confirmation erases sA2.
+    removeAsBrowser(JWT_KEY)
+    removeAsBrowser(REFRESH_KEY)
+    expect(localStorage.getItem(JWT_KEY)).toBeNull()
+    expect(localStorage.getItem(REFRESH_KEY)).toBeNull()
+
+    // dropRejectedToken (verified eraser) still removes a lone rejected token.
+    const { dropRejectedToken } = await import('@/lib/auth/rejectedToken')
+    const lone = jwt('userB|sBad')
+    rawSetItem.call(localStorage, JWT_KEY, lone)
+    expect(dropRejectedToken(lone, localStorage)).toBe(true)
+    expect(localStorage.getItem(JWT_KEY)).toBeNull()
   })
 })
