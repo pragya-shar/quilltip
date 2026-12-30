@@ -385,31 +385,31 @@ function wrapTokenFetcher(
 /** The client of this page that took a session, once one did. */
 let page: Gate | undefined
 
-const MAX_LAGGED_RESTORES = 3
+/** Cross-process restore works at most this long after this tab's own write. */
+export const LAGGED_RESTORE_WINDOW_MS = 2_000
 
 type TabSettled =
   | {
       readonly kind: 'in'
       readonly turn: SettledTurn
+      readonly settledAt: number
       readonly jwtKey: string
       readonly refreshKey: string
       jwt: string
       refreshToken: string
       readonly sessionId: string
-      readonly restoredOffenders: Set<string>
-      totalRestores: number
     }
   | {
       readonly kind: 'out'
       readonly turn: SettledTurn
+      readonly settledAt: number
       readonly jwtKey: string
       readonly refreshKey: string
-      readonly restoredOffenders: Set<string>
-      totalRestores: number
     }
 
-/** The winning turn this tab itself settled (used solely for bounded one-shot
- * cross-process restore-under-lock when an older lagged tab overwrites it). */
+/** The winning turn this tab itself settled (used solely for a single bounded
+ * cross-process restore-under-lock within LAGGED_RESTORE_WINDOW_MS when an
+ * older lagged 76 tab overwrites it with a strictly lower settled turn). */
 let tabSettled: TabSettled | null = null
 
 setLocalSignOutListener((turn) => {
@@ -417,10 +417,9 @@ setLocalSignOutListener((turn) => {
   tabSettled = {
     kind: 'out',
     turn,
+    settledAt: Date.now(),
     jwtKey: tokenKey(page),
     refreshKey: refreshKey(page),
-    restoredOffenders: new Set(),
-    totalRestores: 0,
   }
 })
 
@@ -433,14 +432,13 @@ async function restoreSettledUnderLock(
   const release = await acquireAuthStorageLock()
   let restored = false
   try {
-    if (tabSettled !== snapshot) return
+    if (tabSettled !== null) return
+    if (Date.now() - snapshot.settledAt > LAGGED_RESTORE_WINDOW_MS) return
     const liveStore = readableStorage()
     if (!liveStore) return
     const liveSettled = readSettledTurn(liveStore)
-    if (liveSettled !== null && compareTurns(liveSettled, snapshot.turn) > 0) {
-      tabSettled = null
+    if (liveSettled === null || compareTurns(liveSettled, snapshot.turn) >= 0)
       return
-    }
     const liveJwt = liveStore.getItem(snapshot.jwtKey)
     if (!liveJwt || sessionIdOfJwt(liveJwt) !== offendingSession) return
     try {
@@ -468,15 +466,21 @@ async function restoreSettledUnderLock(
 }
 
 /**
- * Defends a winning settled turn of THIS tab against an older tab in another
- * renderer process whose localStorage view lagged past the Web Lock. Runs
- * before `@convex-dev/auth`'s storage listener; restores at most once per
- * offending session (max 3 total), never fights `localStorage.clear()` or a
- * strictly newer turn `T3 > T2`.
+ * Defends a winning settled turn of THIS tab against an older 76 tab in
+ * another renderer process whose localStorage view lagged past the Web Lock.
+ * Runs before `@convex-dev/auth`'s storage listener; restores at most once,
+ * only within LAGGED_RESTORE_WINDOW_MS of this tab's own write, and ONLY when
+ * storage holds a strictly older settled turn (`liveSettled < snapshot.turn`).
+ * Any sign-in from a page of 75 (which leaves `SETTLED_TURN_KEY` unchanged or
+ * absent), any newer turn, or any event past the window drops the snapshot.
  */
 function maybeRestoreLaggedOverwrite(gate: Gate, event: StorageEvent): boolean {
   const snapshot = tabSettled
   if (!snapshot) return false
+  if (Date.now() - snapshot.settledAt > LAGGED_RESTORE_WINDOW_MS) {
+    tabSettled = null
+    return false
+  }
   if (snapshot.kind === 'in' && gate.retired) {
     tabSettled = null
     return false
@@ -491,11 +495,7 @@ function maybeRestoreLaggedOverwrite(gate: Gate, event: StorageEvent): boolean {
   if (!liveStore) return false
   const liveJwt = liveStore.getItem(snapshot.jwtKey)
   const liveSettled = readSettledTurn(liveStore)
-  if (liveJwt === null && liveSettled === null) {
-    tabSettled = null
-    return false
-  }
-  if (liveSettled !== null && compareTurns(liveSettled, snapshot.turn) > 0) {
+  if (liveSettled === null || compareTurns(liveSettled, snapshot.turn) >= 0) {
     tabSettled = null
     return false
   }
@@ -506,16 +506,8 @@ function maybeRestoreLaggedOverwrite(gate: Gate, event: StorageEvent): boolean {
   if (snapshot.kind === 'in' && offendingSession === snapshot.sessionId)
     return false
 
-  if (
-    snapshot.restoredOffenders.has(offendingSession) ||
-    snapshot.totalRestores >= MAX_LAGGED_RESTORES
-  ) {
-    tabSettled = null
-    return false
-  }
-
-  snapshot.restoredOffenders.add(offendingSession)
-  snapshot.totalRestores += 1
+  // Once only: drop the snapshot immediately so no second restore can run.
+  tabSettled = null
   event.stopImmediatePropagation()
   void restoreSettledUnderLock(gate, snapshot, liveJwt, offendingSession)
   return true
@@ -848,13 +840,12 @@ export async function settleRedirectSignIn(
     tabSettled = {
       kind: 'in',
       turn: { seq: turn.seq, id: turn.id, kind: 'in', sessionId },
+      settledAt: Date.now(),
       jwtKey: tokenKey(gate),
       refreshKey: refreshKey(gate),
       jwt,
       refreshToken,
       sessionId,
-      restoredOffenders: new Set(),
-      totalRestores: 0,
     }
     gateBoundTurn.set(gate, tabSettled.turn)
     gateStoredSession.set(gate, sessionId)
@@ -1106,13 +1097,12 @@ export async function enter<T>(
         tabSettled = {
           kind: 'in',
           turn: settled,
+          settledAt: Date.now(),
           jwtKey,
           refreshKey: refKey,
           jwt: outcome.jwt,
           refreshToken: outcome.refreshToken,
           sessionId: outcome.sessionId,
-          restoredOffenders: new Set(),
-          totalRestores: 0,
         }
         gateBoundTurn.set(gate, settled)
         gateStoredSession.set(gate, outcome.sessionId)

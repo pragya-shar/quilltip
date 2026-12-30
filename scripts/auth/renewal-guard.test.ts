@@ -554,4 +554,163 @@ describe('page-lifetime renewal guard and cross-process restore-once', () => {
     expect(dropRejectedToken(lone, localStorage)).toBe(true)
     expect(localStorage.getItem(JWT_KEY)).toBeNull()
   })
+
+  it('S1/S2 and 2-second wall-clock bound: restore never fights a 75 sign-in (unchanged settled key) and drops its snapshot after 2 seconds', async () => {
+    const { GatedConvexClient } =
+      await import('@/components/providers/AuthSessionProvider')
+    const move = await import('@/lib/auth/accountMove')
+
+    const makeSdkSignIn =
+      (gate: GatedConvexClient) =>
+      async (provider: string, params?: Record<string, unknown>) => {
+        const res = (await gate.action(
+          'auth:signIn' as never,
+          { provider, params: params ?? {} } as never
+        )) as { tokens?: { token: string; refreshToken: string } }
+        if (res?.tokens) {
+          await Promise.resolve(writeAsBrowser(JWT_KEY, res.tokens.token))
+          await Promise.resolve(
+            writeAsBrowser(REFRESH_KEY, res.tokens.refreshToken)
+          )
+          return { signingIn: true }
+        }
+        return { signingIn: false }
+      }
+
+    // S1: 76 signed in A, then a 75 tab signs out A and signs in B (no SETTLED_KEY change).
+    {
+      const gate = new GatedConvexClient(ADDRESS, {
+        webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+        unsavedChangesWarning: false,
+      })
+      gate.swap = () => {}
+      nextAction.push(async () => ({
+        tokens: { token: jwt('userA|sA1'), refreshToken: 'r1|sA1' },
+      }))
+      await move.enter(gate, makeSdkSignIn(gate), 'password', {
+        flow: 'signIn',
+      })
+      gate.setAuth(async () => localStorage.getItem(JWT_KEY))
+      await vi.waitFor(() => expect(gate.handed).toBe(jwt('userA|sA1')))
+
+      rawRemoveItem.call(localStorage, JWT_KEY)
+      rawRemoveItem.call(localStorage, REFRESH_KEY)
+      rawSetItem.call(localStorage, JWT_KEY, jwt('userB|sB1'))
+      rawSetItem.call(localStorage, REFRESH_KEY, 'r1|sB1')
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: JWT_KEY,
+          oldValue: jwt('userA|sA1'),
+          newValue: null,
+          storageArea: localStorage,
+        })
+      )
+      await new Promise((r) => setTimeout(r, 15))
+      expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userB|sB1'))
+      expect(localStorage.getItem(REFRESH_KEY)).toBe('r1|sB1')
+      expect(signOutBearers).toEqual([])
+      await gate.close()
+    }
+
+    // S2: 76 tab signed out and stayed, then a 75 tab signs in B -> B stays kept.
+    {
+      vi.resetModules()
+      Storage.prototype.setItem = rawSetItem
+      Storage.prototype.getItem = rawGetItem
+      Storage.prototype.removeItem = rawRemoveItem
+      localStorage.clear()
+      signOutBearers = []
+      const { GatedConvexClient: Client2 } =
+        await import('@/components/providers/AuthSessionProvider')
+      const move2 = await import('@/lib/auth/accountMove')
+      const { signOutEverywhere } = await import('@/shell/signOut/session')
+      const gate = new Client2(ADDRESS, {
+        webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+        unsavedChangesWarning: false,
+      })
+      gate.swap = () => {}
+      nextAction.push(async () => ({
+        tokens: { token: jwt('userA|sA1'), refreshToken: 'r1|sA1' },
+      }))
+      await move2.enter(gate, makeSdkSignIn(gate), 'password', {
+        flow: 'signIn',
+      })
+      gate.setAuth(async () => localStorage.getItem(JWT_KEY))
+      await vi.waitFor(() => expect(gate.handed).toBe(jwt('userA|sA1')))
+      await signOutEverywhere(
+        async () => {
+          rawRemoveItem.call(localStorage, JWT_KEY)
+          rawRemoveItem.call(localStorage, REFRESH_KEY)
+        },
+        'userA',
+        localStorage,
+        async () => {}
+      )
+      rawSetItem.call(localStorage, JWT_KEY, jwt('userB|sB2'))
+      rawSetItem.call(localStorage, REFRESH_KEY, 'r1|sB2')
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: JWT_KEY,
+          oldValue: null,
+          newValue: jwt('userB|sB2'),
+          storageArea: localStorage,
+        })
+      )
+      await new Promise((r) => setTimeout(r, 20))
+      expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userB|sB2'))
+      expect(signOutBearers).toEqual([])
+      await gate.close()
+    }
+
+    // Wall-clock expiry: past LAGGED_RESTORE_WINDOW_MS (2s), even a strictly lower settled turn is not restored.
+    {
+      vi.resetModules()
+      Storage.prototype.setItem = rawSetItem
+      Storage.prototype.getItem = rawGetItem
+      Storage.prototype.removeItem = rawRemoveItem
+      localStorage.clear()
+      signOutBearers = []
+      let fakeNow = 1_700_000_000_000
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow)
+      try {
+        const { GatedConvexClient: Client3 } =
+          await import('@/components/providers/AuthSessionProvider')
+        const move3 = await import('@/lib/auth/accountMove')
+        const gate = new Client3(ADDRESS, {
+          webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+          unsavedChangesWarning: false,
+        })
+        gate.swap = () => {}
+        rawSetItem.call(localStorage, 'quilltip:auth-press-seq', '1')
+        nextAction.push(async () => ({
+          tokens: { token: jwt('userB|sB1'), refreshToken: 'r1|sB1' },
+        }))
+        await move3.enter(gate, makeSdkSignIn(gate), 'password', {
+          flow: 'signIn',
+        })
+        gate.setAuth(async () => localStorage.getItem(JWT_KEY))
+        await vi.waitFor(() => expect(gate.handed).toBe(jwt('userB|sB1')))
+
+        // Advance wall clock past the 2-second restore window.
+        fakeNow += move3.LAGGED_RESTORE_WINDOW_MS + 1
+        rawSetItem.call(localStorage, JWT_KEY, jwt('userA|sA1'))
+        rawSetItem.call(localStorage, REFRESH_KEY, 'r1|sA1')
+        rawSetItem.call(localStorage, SETTLED_KEY, '1:0000000000000001:in:sA1')
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: JWT_KEY,
+            oldValue: jwt('userB|sB1'),
+            newValue: jwt('userA|sA1'),
+            storageArea: localStorage,
+          })
+        )
+        await vi.waitFor(() => expect(gate.retired).toBe(true))
+        expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userA|sA1'))
+        expect(signOutBearers).toEqual([])
+        await gate.close()
+      } finally {
+        nowSpy.mockRestore()
+      }
+    }
+  })
 })
