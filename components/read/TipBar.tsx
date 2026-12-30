@@ -723,11 +723,13 @@ export function TipBar({
   // may carry none; the last id the bar saw then stands for it. A new
   // press starts a new tip: until it has an id, no earlier one stands in.
   const lastRequest = useRef<string | null>(null)
-  /** Sends through the controller, for the line captured at the press. */
+  /** Sends through the controller, for the line captured at the press.
+   * `at`: when that press began (`TipController.tip`). */
   const send = (
     line: ChosenLine | null,
     pressPriceUsd?: number,
-    first?: FirstTipRequest
+    first?: FirstTipRequest,
+    at?: number
   ) => {
     if (newTipsOff) return
     pressed.current = { passage: line, at: Date.now() }
@@ -738,12 +740,14 @@ export function TipBar({
     setAccepted(null)
     Receipt.preload()
     void tip.tip(
-      pressPriceUsd === undefined && first === undefined
-        ? undefined
-        : {
-            ...(pressPriceUsd !== undefined ? { pressPriceUsd } : {}),
-            ...(first ? { first } : {}),
-          }
+      at !== undefined
+        ? { at }
+        : pressPriceUsd === undefined && first === undefined
+          ? undefined
+          : {
+              ...(pressPriceUsd !== undefined ? { pressPriceUsd } : {}),
+              ...(first ? { first } : {}),
+            }
     )
   }
   // When the click now being handled was made, on the page's clock (the
@@ -802,7 +806,7 @@ export function TipBar({
       return
     }
     early.clearMissed()
-    send(passage)
+    send(passage, undefined, undefined, down)
   }
 
   // The line each request was sent for, kept from its first "sending": a

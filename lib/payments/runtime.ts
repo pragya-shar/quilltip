@@ -132,9 +132,10 @@ export const viewsOf = (s: PaymentsState) => {
 /**
  * A press the engine sends once, when it is ready: for what was pressed (the
  * control's target now, and `cents`), under this request id, and only in the
- * session the token names now. No session, and it is refused.
+ * session the token names now. No session, and it is refused. `at`: when the
+ * press began (`TipController.tip`).
  */
-function pressEarly(id: string, cents: number) {
+function pressEarly(id: string, cents: number, at = Date.now()) {
   const reg = paymentsStore.get().registrations[id]
   if (!reg) return
   paymentsStore.readSession()
@@ -144,7 +145,7 @@ function pressEarly(id: string, cents: number) {
     ...reg,
     cents,
     requestId: crypto.randomUUID(),
-    at: Date.now(),
+    at,
     pair,
   })
 }
@@ -171,8 +172,9 @@ export function shellController(
     setAmount: () => {},
     // Nothing to tip again before the engine runs.
     tipAgain: async () => {},
-    tip: async () => {
-      if (!absent && !signedOut && !failed) pressEarly(id, ONE.cents)
+    tip: async (options) => {
+      if (!absent && !signedOut && !failed)
+        pressEarly(id, ONE.cents, options?.at)
     },
     reset: () => {},
     // Signed out, the engine has said nothing of the price yet, or cannot:
@@ -222,10 +224,10 @@ function heldController(id: string, seen: TipController): TipController {
     ...seen,
     // What this press came to is said, not how the one before it ended.
     state: queued || missed ? IDLE : seen.state,
-    tip: async () => {
+    tip: async (options) => {
       paymentsStore.readSession()
       if (takes && readerIn(paymentsStore.get()) === reader)
-        pressEarly(id, takes.cents)
+        pressEarly(id, takes.cents, options?.at)
     },
     queued,
     missed,
