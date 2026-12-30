@@ -582,12 +582,19 @@ describe('a grant whose answer was lost, asked for again after its time', () => 
     }
   })
 
-  it('refused: this page holds no key setup any more', async () => {
-    expect(await asks(11 * 60_000, ['lost', 'refused'], 3)).toMatchObject({
-      requests: 2,
-      open: 0,
-    })
-  })
+  it.each([
+    // The second ask still goes through the first one's setup.
+    ['a minute', 60_000, 2],
+    ['eleven minutes', 11 * 60_000, 3],
+  ])(
+    'refused after %s: this page holds no key setup any more',
+    async (_, wait, presses) => {
+      expect(await asks(wait, ['lost', 'refused'], presses)).toMatchObject({
+        requests: 2,
+        open: 0,
+      })
+    }
+  )
 
   it('still not answered: this page keeps its key setup, for the same key', async () => {
     expect(await asks(11 * 60_000, ['lost', 'lost'], 3)).toMatchObject({
