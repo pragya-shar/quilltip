@@ -927,7 +927,7 @@ describe('lost answers, several tabs and desks, other devices', () => {
     ])
   })
 
-  it('one create answer lost and the draft changed on another device: its copy is shown and nothing is written over it', async () => {
+  it('one create answer lost and the draft changed on another device: both are kept, and this page stays on its words', async () => {
     const s = await setup()
     s.account.mode = 'drop'
     const a = await newDraft(s)
@@ -948,14 +948,15 @@ describe('lost answers, several tabs and desks, other devices', () => {
     b.setAccount('u1', s.account)
     await tick(0)
     await tick(0)
-    expect(shown).toBe('first words and the phone wrote a page')
-    expect(b.notice).toBeNull()
-    // Typing now goes on top of the phone's page.
-    b.change({ doc: doc('first words and the phone wrote a page!') })
+    expect(shown).toBeNull()
+    expect(b.notice).toMatchObject({ kind: 'kept-both' })
+    // Typing now goes on in this device's own draft.
+    b.change({ doc: doc('first words!') })
     await b.saveNow()
     await tick(0)
     expect(accountTexts(s.account)).toEqual([
-      'Trip|first words and the phone wrote a page!',
+      'Trip|first words and the phone wrote a page',
+      'Trip (this device)|first words!',
     ])
   })
 

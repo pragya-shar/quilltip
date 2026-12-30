@@ -1047,13 +1047,19 @@ describe('addToAccount({ forAccount }) — a kept press', () => {
     await removeDeleted(store, storage, {
       localId,
       serverId: null,
+      ownerId: null,
       ownerless: true,
     })
-    await removeDeleted(store, storage, { localId, serverId: 'b00001' })
+    await removeDeleted(store, storage, {
+      localId,
+      serverId: 'b00001',
+      ownerId: 'uB',
+    })
     expect(await store.get(localId)).toEqual(before)
     await removeDeleted(store, storage, {
       localId,
       serverId: [...accounts.uA.rows.keys()][0]!,
+      ownerId: 'uA',
     })
     expect(await store.get(localId)).toBeNull()
   })

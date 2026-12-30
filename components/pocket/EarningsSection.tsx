@@ -11,7 +11,7 @@ import { sheetStack } from '@/shell/sheetStack'
 import { warmSheet } from '@/shell/sheets/preload'
 import { paidTo } from '@/lib/pocket/paidTo'
 import { usePocketSource } from '@/lib/pocket/source'
-import type { EarningsView } from '@/lib/pocket/types'
+import type { ActivityView, EarningsView } from '@/lib/pocket/types'
 import { usePocketWithdrawal } from '@/lib/pocket/withdrawalSource'
 import {
   earlierWallet,
@@ -27,10 +27,12 @@ import {
 } from '@/lib/pocket/withdrawal'
 import { EarningsWallet } from './EarningsWallet'
 import { figureWidthStyle, tokenWidth } from './figureWidth'
+import { FirstTipWords } from './FirstTipWords'
 import { LargeMoney } from './LargeMoney'
 import { WithdrawFigure } from './WithdrawFigure'
 import { EARNINGS_WITHDRAW_LABEL, tipsCount } from './copy'
 import { WITHDRAW_SHEET } from './sheetIds'
+import { WORDS_SHEET, WORDS_TITLE } from './wordsSheet'
 
 /** A source that does not say: a wallet account. */
 const walletAccount = () => false
@@ -45,16 +47,20 @@ const positive = (money: { cents: number } | null | undefined) =>
  * of the shares its rows show, net of the 2.5%, said once. Slow, held and
  * incomplete tips are told by their own rows. The first figure is called
  * "Ready to withdraw" when the backend says it is ready. The paid figure
- * appears once something was paid. The screen's one testnet line sits right
- * under the share, so the 97.5% is never said without it (Pocket leaves its
- * foot without one).
+ * appears once something was paid. Before the first tip arrives, what is on
+ * its way is the one figure, with the words it was given for. The screen's
+ * one testnet line sits right under the share, so the 97.5% is never said
+ * without it (Pocket leaves its foot without one).
  */
 export function EarningsSection({
   earnings,
+  received,
   headingLevel,
   lead = false,
 }: {
   earnings: EarningsView
+  /** The tips to this writer, newest first. */
+  received: ActivityView
   headingLevel: 2 | 3
   /** First in the balance: no rule above it. */
   lead?: boolean
@@ -194,6 +200,29 @@ export function EarningsSection({
       </section>
     )
   const available = ready && !updating ? earnings.available : null
+  // Nothing has arrived yet: no large zero above the money on its way.
+  const onlyComing =
+    available?.cents === 0 &&
+    !readyToWithdraw &&
+    !canViewWithdrawal &&
+    !positive(earnings.collected) &&
+    positive(earnings.pending)
+  const coming = (
+    <LargeMoney
+      value={ready ? earnings.pending : null}
+      status={status}
+      size={onlyComing ? 'xl' : 'pending'}
+      label={
+        <span className="qt-pocket__with-icon">
+          <Icon icon={PendingIcon} size={16} />
+          {pendingCount > 0
+            ? `On its way, ${tipsCount(pendingCount)}`
+            : 'On its way'}
+        </span>
+      }
+      unavailableText="Not available"
+    />
+  )
   return (
     <section
       className="qt-pocket__earn"
@@ -221,6 +250,8 @@ export function EarningsSection({
           size="xl"
           label="Ready to withdraw"
         />
+      ) : onlyComing ? (
+        coming
       ) : (
         <LargeMoney
           value={available}
@@ -232,37 +263,46 @@ export function EarningsSection({
           unavailableText="Not available right now"
         />
       )}
-      <div className="qt-pocket__pair">
-        <LargeMoney
-          value={ready ? earnings.pending : null}
-          status={status}
-          size="pending"
-          label={
-            <span className="qt-pocket__with-icon">
-              <Icon icon={PendingIcon} size={16} />
-              {pendingCount > 0
-                ? `On its way, ${tipsCount(pendingCount)}`
-                : 'On its way'}
-            </span>
-          }
-          unavailableText="Not available"
-        />
-        {positive(earnings.collected) ? (
-          <LargeMoney
-            value={ready ? earnings.collected : null}
-            status={status}
-            size="pending"
-            label={`Paid ${paidTo(paidPasskey)}`}
-            unavailableText="Not available"
-          />
-        ) : null}
-      </div>
+      {onlyComing ? (
+        pendingCount === 1 ? (
+          <FirstTipWords received={received} />
+        ) : null
+      ) : (
+        <div className="qt-pocket__pair">
+          {coming}
+          {positive(earnings.collected) ? (
+            <LargeMoney
+              value={ready ? earnings.collected : null}
+              status={status}
+              size="pending"
+              label={`Paid ${paidTo(paidPasskey)}`}
+              unavailableText="Not available"
+            />
+          ) : null}
+        </div>
+      )}
       {ready ? (
         <p className="qt-pocket__plain">
           {earnings.lagging
             ? 'Some tips are taking longer than usual and are not paid out yet.'
             : 'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'}
         </p>
+      ) : null}
+      {/* Tips that earned nothing have no line there. */}
+      {ready &&
+      [
+        earnings.available,
+        earnings.pending,
+        earnings.onHold,
+        earnings.collected,
+      ].some(positive) ? (
+        <Button
+          variant="secondary"
+          {...warmSheet(WORDS_SHEET)}
+          onClick={() => sheetStack.open(WORDS_SHEET)}
+        >
+          {WORDS_TITLE}
+        </Button>
       ) : null}
       {withdrawalHelp}
       {ready &&

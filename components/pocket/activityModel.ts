@@ -18,7 +18,8 @@ const TITLES = { reader: 'Your tips', writer: 'Tips to you' }
 
 /**
  * The tips a person sent and the tips they received, as two labelled lists,
- * each newest first and paged by the server on its own. They are never
+ * each newest first and paged by the server on its own. What a writer
+ * received stands above what they sent. They are never
  * merged on the client: a merge across two paged lists can show a row ahead
  * of an older page that is not loaded yet. One server-ordered list replaces
  * this when the money layer has it.
@@ -31,7 +32,8 @@ export function activityLists(
   if (both.some((view) => view.status === 'loading')) return LOADING_ACTIVITY
   if (both.every((view) => view.status === 'unavailable'))
     return { status: 'unavailable', lists: [] }
-  const order: ActivityList['role'][] = ['reader', 'writer']
+  const order: ActivityList['role'][] =
+    writer.items.length > 0 ? ['writer', 'reader'] : ['reader', 'writer']
   const lists: ActivityList[] = []
   for (const role of order) {
     const view = role === 'reader' ? reader : writer

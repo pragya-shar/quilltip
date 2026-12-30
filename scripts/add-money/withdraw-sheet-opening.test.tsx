@@ -90,9 +90,8 @@ async function open(props: BalanceWithdrawProps, at: number) {
     await import('@/components/pocket/money/services')
   const { default: BalanceWithdrawSheet } =
     await import('@/components/pocket/sheets/BalanceWithdraw')
-  const { watchPointer } = await import('@/hooks/addMoney/useSettlingPresses')
-  // As the page before it does, whose press opened this sheet.
-  watchPointer()
+  // The shell is on the page before the press that opens this sheet.
+  await import('@/system/pressGuard')
   clock = at - 20
   document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
   document.body.dispatchEvent(new Event('pointerup', { bubbles: true }))

@@ -20,7 +20,7 @@ export const LINE_BLOCK_SELECTOR = 'p, li'
  * heading or code block inside a list item is its own block, as it is in
  * the document, and never part of the item's line.
  */
-const TEXT_BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, pre'
+export const TEXT_BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, pre'
 
 export type Passage = {
   text: string

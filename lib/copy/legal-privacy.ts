@@ -2,7 +2,7 @@ import { LEGAL_CONTACT_EMAIL, type LegalSection } from '@/lib/copy/legal-shared'
 import { TESTNET_PRACTICE_NOTE } from '@/lib/copy/network-status'
 
 /** The day the text below last changed on the site. */
-export const privacyLastUpdated = 'December 29, 2026'
+export const privacyLastUpdated = 'December 30, 2026'
 
 export const privacySections: LegalSection[] = [
   {
@@ -18,8 +18,9 @@ export const privacySections: LegalSection[] = [
     title: '2. Information we collect',
     paragraphs: [
       'Account information: When you register, we collect information such as your email address, username, password (stored in hashed form through our authentication provider), and optional display name.',
-      'Profile information: You may provide a bio, avatar, and Stellar wallet address associated with your profile for receiving tips or connecting a wallet.',
+      'Profile information: You can add a bio, a profile photo and up to four links to your public profile. You can also connect a Stellar wallet to receive tips.',
       'Content and activity: We store articles, drafts, highlights, tips, and related metadata you create or interact with on the Service.',
+      'When you’re signed in, we upload pictures you choose for an article right away. Anyone with the picture’s link can open it, even while the article is a draft. The file can stay available after you remove the picture or delete the draft.',
       'Wallet and blockchain data: When you connect a wallet or send tips, we process public blockchain addresses and transaction-related data needed to display balances, history, and withdrawals. On-chain transactions are public by nature.',
       'We store your passkey’s public key, identifier and technical details about how it works and whether it’s backed up. The public key and identifier are visible on Stellar testnet when you create a passkey account. We never receive your private key, face or fingerprint.',
       TESTNET_PRACTICE_NOTE,

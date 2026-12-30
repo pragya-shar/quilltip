@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { PRESS_HOLD_MS } from '../system/pressGuard'
+import { PRESS_HOLD_MS, SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { horizontalOverflow, pastTheEdge } from './helpers/systemAudit'
 import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
@@ -13,6 +13,7 @@ type Backend = {
     username: string
     bio: string
     avatar: string | null
+    links?: string[]
   } | null
   calls: { name: string; args: Record<string, unknown> }[]
 }
@@ -38,7 +39,7 @@ const profileSheet = (page: Page) =>
   page.getByRole('dialog', { name: 'Profile' })
 
 async function openProfile(page: Page) {
-  await tap(page, page.getByRole('button', { name: /^Name, handle and line/ }))
+  await tap(page, page.getByRole('button', { name: /^Name, handle and links/ }))
   await expect(profileSheet(page)).toBeVisible()
   await expect(profileSheet(page).getByLabel('Name')).toBeVisible()
 }
@@ -50,7 +51,7 @@ test('You lists what works and nothing else', async ({ page }) => {
     head(page).getByRole('link', { name: 'quilltip.me/kim' })
   ).toHaveAttribute('href', '/kim')
   await expect(
-    page.getByRole('button', { name: /^Name, handle and line/ })
+    page.getByRole('button', { name: /^Name, handle and links/ })
   ).toContainText('Kim Moreau · @kim')
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
   await expect(
@@ -166,6 +167,192 @@ test('a name the rule refuses is said in the form, and nothing is sent', async (
   expect(await writes(page, 'users:updateProfile')).toEqual([])
 })
 
+test('links are added by touch, saved as whole addresses, and removed by clearing the field', async ({
+  page,
+}) => {
+  await open(page)
+  await openProfile(page)
+  const sheet = profileSheet(page)
+  const link = (n: number) => sheet.getByLabel(`Link ${n}`)
+  const save = sheet.getByRole('button', { name: 'Save' })
+  const add = sheet.getByRole('button', { name: 'Add another link' })
+  await expect(
+    sheet.getByRole('group', { name: 'Your links' })
+  ).toHaveAccessibleDescription(
+    'Your website or social pages. They show on your page once you have a published article. Quilltip does not check them.'
+  )
+  await expect(link(2)).toHaveCount(0)
+  await link(1).fill('kim.example')
+  for (const n of [2, 3, 4]) {
+    await tap(page, add)
+    await expect(link(n)).toBeFocused()
+  }
+  // Four fields at most.
+  await expect(add).toHaveCount(0)
+  await link(2).fill('https://social.example/@kim')
+  await link(4).fill('https://kim.example/')
+  await tap(page, save)
+  await expect(sheet).toBeHidden()
+  const calls = () => writes(page, 'users:updateProfile')
+  await expect
+    .poll(async () => (await calls()).map((c) => c.args))
+    .toEqual([
+      { links: ['https://kim.example/', 'https://social.example/@kim'] },
+    ])
+
+  // Open again: the saved ones, and no empty field.
+  await expect
+    .poll(async () => (await backend(page)).user?.links)
+    .toEqual(['https://kim.example/', 'https://social.example/@kim'])
+  await page.reload()
+  await openProfile(page)
+  await expect(link(1)).toHaveValue('https://kim.example/')
+  await expect(link(2)).toHaveValue('https://social.example/@kim')
+  await expect(link(3)).toHaveCount(0)
+  await link(1).fill('')
+  await tap(page, save)
+  await expect
+    .poll(async () => (await backend(page)).user?.links)
+    .toEqual(['https://social.example/@kim'])
+})
+
+test('with the keyboard alone, a link the rule refuses is said and gets the focus, and nothing is sent', async ({
+  page,
+  browserName,
+}) => {
+  // Safari moves to a button with Tab only with Option.
+  const tab = browserName === 'webkit' ? 'Alt+Tab' : 'Tab'
+  await open(page)
+  await openProfile(page)
+  const sheet = profileSheet(page)
+  const link = (n: number) => sheet.getByLabel(`Link ${n}`)
+  await sheet.getByLabel('One line about you').focus()
+  await page.keyboard.press(tab)
+  await expect(link(1)).toBeFocused()
+  await page.keyboard.type('https://kim.example')
+  await page.keyboard.press(tab)
+  await expect(
+    sheet.getByRole('button', { name: 'Add another link' })
+  ).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(link(2)).toBeFocused()
+  for (const typed of [
+    'http://kim.example',
+    'javascript:alert(1)',
+    'kim@social.example',
+    'https://kim@social.example',
+    'https://192.168.0.1/',
+  ]) {
+    await link(2).fill(typed)
+    await sheet.getByLabel('Name').focus()
+    await page.keyboard.press('Enter')
+    await expect(link(2), typed).toBeFocused()
+    await expect(link(2), typed).toHaveAccessibleDescription(
+      'Enter a full link starting with https://'
+    )
+    await expect(link(1), typed).not.toHaveAttribute('aria-invalid')
+  }
+  expect(await writes(page, 'users:updateProfile')).toEqual([])
+  await link(2).fill('')
+  await page.keyboard.type('social.example/@kim')
+  await expect(sheet.locator('[aria-invalid]')).toHaveCount(0)
+  await page.keyboard.press('Enter')
+  await expect(sheet).toBeHidden()
+  await expect
+    .poll(async () => (await backend(page)).user?.links)
+    .toEqual(['https://kim.example/', 'https://social.example/@kim'])
+})
+
+test('links that were not saved go back, and a notice says so', async ({
+  page,
+}) => {
+  await open(page)
+  await page.evaluate(() => window.__you.failNext('users:updateProfile'))
+  await openProfile(page)
+  await profileSheet(page).getByLabel('Link 1').fill('kim.example')
+  await tap(page, profileSheet(page).getByRole('button', { name: 'Save' }))
+  await expect(
+    page.getByText(
+      'Your links were not saved. They are back to what they were.'
+    )
+  ).toBeVisible({ timeout: 5000 })
+  // A press just after a sheet closes is held back.
+  await page.waitForTimeout(PRESS_HOLD_MS + 50)
+  await openProfile(page)
+  await expect(profileSheet(page).getByLabel('Link 1')).toHaveValue('')
+})
+
+/** A photo of one point, for the cases that send one. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64'
+)
+
+for (const [font, wideFont] of FONTS)
+  test(`the link fields fit a narrow phone in large text and ${font}`, async ({
+    page,
+  }, info) => {
+    test.skip(!/-390$/.test(info.project.name), 'view set here')
+    await open(page)
+    if (wideFont) await setInAWideFont(page)
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    await openProfile(page)
+    const sheet = profileSheet(page)
+    for (let n = 1; n < 4; n++)
+      await tap(page, sheet.getByRole('button', { name: 'Add another link' }))
+    await sheet.getByLabel('Link 4').fill('http://kim.example')
+    await tap(page, sheet.getByRole('button', { name: 'Save' }))
+    await expect(sheet.getByLabel('Link 4')).toBeFocused()
+    await expect(
+      sheet.getByText('Enter a full link starting with https://')
+    ).toBeVisible()
+    expect(await pastTheEdge(page)).toEqual([])
+    expect(await unreadableWords(sheet.locator('.qt-you__links'))).toEqual([])
+  })
+
+for (const [font, wideFont] of FONTS)
+  test(`in large text and ${font} the photo's buttons stay on the page; at the usual size they are beside the picture`, async ({
+    page,
+  }, info) => {
+    test.skip(!/-390$/.test(info.project.name), 'view set here')
+    await open(page)
+    if (wideFont) await setInAWideFont(page)
+    await openProfile(page)
+    const row = profileSheet(page).locator('.qt-you__photo')
+    for (const photo of ['no photo', 'a photo']) {
+      if (photo === 'a photo') {
+        await row.locator('input[type="file"]').setInputFiles({
+          name: 'photo.png',
+          mimeType: 'image/png',
+          buffer: PNG,
+        })
+        await expect(
+          row.getByRole('button', { name: 'Remove photo' })
+        ).toBeVisible()
+      }
+      for (const width of [320, 390]) {
+        const at = `${photo} at ${width}`
+        await page.setViewportSize({ width, height: 844 })
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = '100%'
+        })
+        const picture = (await row.locator('.qt-avatar').boundingBox())!
+        const button = (await row.getByRole('button').first().boundingBox())!
+        expect(button.x, at).toBeGreaterThan(picture.x + picture.width)
+        expect(button.y, at).toBeLessThan(picture.y + picture.height)
+        expect(await pastTheEdge(page), at).toEqual([])
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = '200%'
+        })
+        expect(await pastTheEdge(page), `${at}, large`).toEqual([])
+        expect(await unreadableWords(row), `${at}, large`).toEqual([])
+      }
+    }
+  })
+
 test('a handle is checked as it is typed; reserved and taken ones cannot be saved', async ({
   page,
 }) => {
@@ -229,10 +416,6 @@ test('a new photo shows once it is stored; a failed upload says so and keeps the
   await open(page)
   await page.evaluate(() => window.__you.latency(800))
   await openProfile(page)
-  const png = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-    'base64'
-  )
   const choose = async () => {
     const chooser = page.waitForEvent('filechooser')
     await tap(
@@ -243,7 +426,7 @@ test('a new photo shows once it is stored; a failed upload says so and keeps the
     )
     await (
       await chooser
-    ).setFiles({ name: 'me.png', mimeType: 'image/png', buffer: png })
+    ).setFiles({ name: 'me.png', mimeType: 'image/png', buffer: PNG })
   }
   await choose()
   // While it uploads: the button is busy and nothing from this device shows.
@@ -335,6 +518,74 @@ test.describe('signing out with a saved first tip', () => {
     )
     expect(JSON.parse(note!)).toEqual({ ends: expect.any(Number) })
   })
+
+  // On a small phone, with the page scrolled a little, "Sign out anyway"
+  // comes where "Sign out" was pressed: the second tap of a double tap lands
+  // on it. It takes no pointer's press for a second after the question comes.
+  for (const gap of [120, 300])
+    test(`a second tap ${gap} ms after the tap on Sign out, where "Sign out anyway" comes under the finger, signs nobody out`, async ({
+      page,
+    }, info) => {
+      test.skip(!/-390$/.test(info.project.name), 'view set here')
+      await page.setViewportSize({ width: 320, height: 568 })
+      const anyway = () =>
+        question(page).getByRole('button', { name: 'Sign out anyway' })
+      const signOut = page.getByRole('button', {
+        name: 'Sign out',
+        exact: true,
+      })
+      // Where each finger goes down, heard from the page's start: a click
+      // that is held may not reach a listener added later.
+      await page.addInitScript(() => {
+        const taps: string[] = []
+        Object.assign(window, { __taps: taps })
+        window.addEventListener(
+          'pointerdown',
+          (event) =>
+            taps.push(
+              (event.target as Element).closest('button')?.textContent ?? ''
+            ),
+          true
+        )
+      })
+      // Where the button comes: read on a page load of its own.
+      await open(page)
+      await page.evaluate((id) => window.__you.saveTip(id), TIP)
+      await ask(page)
+      const there = (await anyway().boundingBox())!
+      const y = there.y + there.height / 2
+      // A new page load, its first question, and "Sign out" at that place.
+      await open(page)
+      await page.evaluate((id) => window.__you.saveTip(id), TIP)
+      const before = (await signOut.boundingBox())!
+      await page.evaluate(
+        (by) => window.scrollBy(0, by),
+        before.y + before.height / 2 - y
+      )
+      const box = (await signOut.boundingBox())!
+      expect(Math.abs(box.y + box.height / 2 - y)).toBeLessThan(4)
+      const x = Math.max(box.x, there.x) + 20
+      expect(x).toBeLessThan(Math.min(box.x + box.width, there.x + there.width))
+      const taps = () =>
+        page.evaluate(() => (window as unknown as { __taps: string[] }).__taps)
+
+      const first = Date.now()
+      await page.touchscreen.tap(x, y)
+      // No sooner than the gap, and not before the question is drawn.
+      await expect(anyway()).toBeAttached()
+      await page.waitForTimeout(Math.max(0, gap - (Date.now() - first)))
+      await page.touchscreen.tap(x, y)
+      expect(await taps()).toEqual(['Sign out', 'Sign out anyway'])
+      await page.waitForTimeout(500)
+      await expect(question(page)).toBeVisible()
+      expect((await backend(page)).user).not.toBeNull()
+      expect(new URL(page.url()).pathname).toBe('/you')
+      // A press after that second is the person's own.
+      await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
+      await tap(page, anyway())
+      await page.waitForURL((url) => url.pathname === '/')
+      expect((await backend(page)).user).toBeNull()
+    })
 
   for (const [font, wide] of FONTS)
     for (const { width, height, text } of [

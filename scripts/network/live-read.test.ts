@@ -371,6 +371,8 @@ describe('read-only path: every runbook command', () => {
     // Accounts by balance contract.
     [['chain/tabPairOwners:count'], '{}'],
     [['chain/tabPairOwners:count', '{}'], '{}'],
+    [['earnings:movedWalletsCount'], '{}'],
+    [['earnings:movedWalletsCount', '{}'], '{}'],
     [['chain/tabReconcile:countAccountContracts'], '{}'],
     [['chain/tabReconcile:countAccountContracts', '{}'], '{}'],
     // Email lookup keys: the dry run, page by page.
@@ -408,6 +410,7 @@ describe('read-only path: every runbook command', () => {
       'userFieldLimits:countUserFieldsOverLimit',
       'userFieldLimits:countUserCopiesOverLimit',
       'chain/tabPairOwners:count',
+      'earnings:movedWalletsCount',
       'chain/tabReconcile:countAccountContracts',
     ])
   })
@@ -470,6 +473,9 @@ describe('read-only path: near misses', () => {
     ['chain/tabPairOwners:count', '{"apply":true}'],
     ['chain/tabPairOwners:count', '{"cursor":null}'],
     ['chain/tabPairOwners:page', '{"cursor":null}'],
+    ['earnings:movedWalletsCount', '{"cursor":null}'],
+    ['earnings:mine'],
+    ['earnings:registrationRequestsCount'],
     ['chain/tabPairOwners:walletPage', '{"cursor":null}'],
     ['chain/tabReconcile:countAccountContract'],
     // Missing or malformed arguments.
@@ -1075,6 +1081,45 @@ describe('read-only CLI', () => {
     expect(result.logged.at(-1)?.counts).toEqual(counts)
     expect(result.out + JSON.stringify(result.logged)).not.toContain('private-')
     expect(fs.existsSync(destination)).toBe(false)
+  })
+
+  it('shows the counts of moved wallets only when all ten are there, and nothing else', async () => {
+    const fn = 'earnings:movedWalletsCount'
+    const counts = {
+      accounts: 9,
+      accountsCollectedAboveSettled: 1,
+      pairs: 12,
+      wallets: 7,
+      walletsOfTwoAccounts: 1,
+      payouts: 4,
+      payoutsWithAnotherAccount: 1,
+      accountsPaidAboveOwnAtWallet: 1,
+      payoutsOfNoAccount: 0,
+      payoutsWithoutRecord: 0,
+    }
+    const run = (response: unknown) =>
+      cli(['run', fn], {
+        capture: {
+          status: 0,
+          stdout: JSON.stringify(response),
+          stderr: 'private-diagnostic',
+        },
+      })
+    const result = await run({
+      ...counts,
+      address: 'private-address',
+      other: 3,
+    })
+    expect(result.code).toBe(0)
+    expect(result.spawned).toEqual([['run', fn, '{}']])
+    expect(result.logged.at(-1)?.counts).toEqual(counts)
+    expect(result.out + JSON.stringify(result.logged)).not.toContain('private-')
+    for (const name of Object.keys(counts)) {
+      const part = await run({ ...counts, [name]: undefined })
+      expect(part.code).toBe(1)
+      expect(part.logged.at(-1)?.errorClass).toBe('incomplete-count')
+      expect(part.logged.at(-1)?.counts).toBeUndefined()
+    }
   })
 
   it('shows the accounts by balance contract as three numbers and nothing else', async () => {

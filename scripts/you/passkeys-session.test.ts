@@ -7,10 +7,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { QueryState } from '../../lib/convex/useQueryState'
-import {
-  SETTLE_MS,
-  watchPointer,
-} from '../../hooks/addMoney/useSettlingPresses'
+import { SETTLE_MS } from '../../hooks/addMoney/useSettlingPresses'
 import { SELF_CLOSE_HOLD_MS } from '../../system/pressGuard'
 import type { MyPasskeys } from '../../lib/passkey/backupAnswers'
 import type { PasskeysRead } from '../../components/you/passkeys/source'
@@ -136,9 +133,6 @@ describe('a session made with an email and a password', () => {
 })
 
 describe('the second press of a double press on the row', () => {
-  // The hold knows the presses since the first sheet with one was drawn.
-  beforeEach(() => watchPointer())
-
   test.each([
     { read: 60, then: 80, out: false },
     { read: 60, then: 300, out: false },

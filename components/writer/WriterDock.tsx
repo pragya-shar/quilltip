@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import type { Id } from '@/convex/_generated/dataModel'
 import { AppLink } from '@/system/components/AppLink'
+import { showingArticle } from '@/components/read/pageShown'
 import { ReaderIsland } from '@/components/read/ReaderIsland'
 import type { IslandArticle } from '@/components/read/readModel'
 import type { TipFirstPaint } from '@/components/read/tipFirstPaint'
@@ -60,7 +61,14 @@ export function WriterDock({
   // Drawn once the first tip's kit is known: the bar's hooks are the kit's,
   // so a bar drawn before it would be drawn again, and a press made on it
   // in between would be lost.
-  if (useOwnPage(userId) !== false || kit === undefined) return null
+  const drawn = useOwnPage(userId) === false && kit !== undefined
+  // A script draws this bar, some time after the page's first paint. The
+  // page's clock takes the first bar of a document as painted with it, so
+  // it is told here, after the bar's own effect: the bar came up now.
+  useLayoutEffect(() => {
+    if (drawn) showingArticle()
+  }, [drawn])
+  if (!drawn) return null
   return (
     // One island per article: a press held for one writer's article is
     // never sent for another's, whatever the router keeps mounted.

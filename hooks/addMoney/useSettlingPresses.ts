@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import {
   SELF_CLOSE_HOLD_MS,
   isPointerClick,
+  lastPointerAt,
   pressedAt,
 } from '@/system/pressGuard'
 
@@ -14,25 +15,20 @@ export const SETTLE_MS = 400
 /** How recent a press must be for an opening or a change to hold presses. */
 export const AFTER_PRESS_MS = 1000
 
-/** The last pointer press or release anywhere on the page. */
-let lastPointerAt = -Infinity
-/** The last press of any kind: a pointer's, or the click that a key or
+/** The last click anywhere on the page: a pointer's, or the one that a key or
  * assistive technology makes. Not a key as it goes down: a Space clicks as it
  * comes up, which can be after a change. */
-let lastPressAt = -Infinity
+let lastClickAt = -Infinity
 let watching = false
-/** Starts noting presses; called on first use. */
-export function watchPointer() {
+/** Starts noting clicks, on first use. The pointer's own presses are the
+ * shell's to note, from the first page on (`lastPointerAt`): the press that
+ * opens the first sheet of a page load is made before this code runs. */
+function watchClicks() {
   if (watching || typeof window === 'undefined') return
   watching = true
-  const note = () => {
-    lastPointerAt = lastPressAt = performance.now()
-  }
-  window.addEventListener('pointerdown', note, true)
-  window.addEventListener('pointerup', note, true)
   window.addEventListener(
     'click',
-    () => (lastPressAt = performance.now()),
+    () => (lastClickAt = performance.now()),
     true
   )
 }
@@ -87,16 +83,18 @@ export function useSettlingPresses<T extends HTMLElement>(
   const offered = useRef(false)
   /** It had a button that could change by itself. */
   const changeable = useRef(false)
-  watchPointer()
+  watchClicks()
 
   // Before paint, so no press lands between the change and the hold.
   useLayoutEffect(() => {
     const at = performance.now()
-    if (at - lastPointerAt <= AFTER_PRESS_MS)
+    if (at - lastPointerAt() <= AFTER_PRESS_MS)
       until.current = Math.max(until.current, at + hold.current)
     if (offered.current)
       until.current = Math.max(until.current, at + SELF_CLOSE_HOLD_MS)
     hold.current = SETTLE_MS
+    // The last press of any kind: a pointer's, or a key's click.
+    const lastPressAt = Math.max(lastPointerAt(), lastClickAt)
     if (changeable.current && at - lastPressAt > AFTER_PRESS_MS)
       allUntil.current = at + SELF_CLOSE_HOLD_MS
   }, [step])

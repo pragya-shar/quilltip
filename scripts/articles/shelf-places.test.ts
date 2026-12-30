@@ -39,6 +39,42 @@ beforeEach(() => {
 })
 
 describe('reading places on the Shelf', () => {
+  test('removes the scroll offset too, restores it only on Undo and never overwrites newer work', async () => {
+    const { saveReadingProgress, readReadingProgress } =
+      await import('../../lib/articles/readingProgress')
+    const a = place('a', { at: 43, gap: 107 })
+    const pos = { id: 'a', offset: 0.25, ratio: 0.35 }
+    localStorage.setItem(READING_PLACE_KEY, JSON.stringify([a, place('b')]))
+    saveReadingProgress(pos)
+    const removed = removePlace('a')!
+    expect(readReadingProgress()).toEqual([])
+    restorePlace(removed)
+    expect(readReadingProgress()).toEqual([pos])
+    expect(JSON.parse(localStorage.getItem(READING_PLACE_KEY)!)[0]).toEqual(a)
+    removePlace('a')
+    localStorage.setItem(
+      READING_PLACE_KEY,
+      JSON.stringify([place('a', { updatedAt: 62 })])
+    )
+    saveReadingProgress({ ...pos, offset: 0.5 })
+    restorePlace(removed)
+    expect(readReadingProgress()[0]?.offset).toBe(0.5)
+    expect(readShelfPlaces()[0]?.updatedAt).toBe(62)
+  })
+
+  test('retries the clear marker after a full store has made room', async () => {
+    const { clearReadingPlaces, readingGeneration } =
+      await import('../../hooks/read/readingPlace')
+    localStorage.setItem(READING_PLACE_KEY, JSON.stringify([place('a')]))
+    const write = localStorage.setItem
+    localStorage.setItem = (k, v) => {
+      if (localStorage.getItem(READING_PLACE_KEY)) throw Error('quota')
+      write(k, v)
+    }
+    expect(clearReadingPlaces()).toBe(true)
+    expect(readingGeneration()).toBe(1)
+  })
+
   test('shows started, unfinished places with a title, newest first as stored', () => {
     localStorage.setItem(
       READING_PLACE_KEY,
@@ -52,6 +88,26 @@ describe('reading places on the Shelf', () => {
       ])
     )
     expect(readShelfPlaces().map((p) => p.articleId)).toEqual(['a', 'f'])
+  })
+
+  test('removing one article leaves every other exact position intact, including above a picture', () => {
+    const positions = [
+      place('first', { at: 0, gap: 0, updatedAt: 3 }),
+      place('second', { at: 871, gap: 32.5, updatedAt: 1 }),
+    ]
+    localStorage.setItem(READING_PLACE_KEY, JSON.stringify(positions))
+    const removed = removePlace('first')!
+    expect(readShelfPlaces()).toEqual(positions.slice(1))
+    restorePlace(removed)
+    expect(readShelfPlaces()).toEqual(positions)
+    removePlace('first')
+    localStorage.removeItem(READING_PLACE_KEY)
+    restorePlace(removed)
+    expect(localStorage.getItem(READING_PLACE_KEY)).toBeNull()
+    const newer = place('first', { at: 451, updatedAt: 10 })
+    localStorage.setItem(READING_PLACE_KEY, JSON.stringify([newer]))
+    restorePlace(removed)
+    expect(readShelfPlaces()).toEqual([newer])
   })
 
   test('a corrupt store reads as nothing', () => {

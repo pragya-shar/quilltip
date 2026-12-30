@@ -10,6 +10,10 @@ import { sheetStack } from '@/shell/sheetStack'
 import { noteThanksSeen } from '@/components/today/thanksSeen'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { usePocketSource } from '@/lib/pocket/source'
+import {
+  SETTLE_MS,
+  useSettlingPresses,
+} from '@/hooks/addMoney/useSettlingPresses'
 import type { ActivityItem } from '@/lib/pocket/types'
 import {
   CREDIT_WORDS,
@@ -66,6 +70,17 @@ export default function ReceiptBody({
   // already reads, so nothing more is asked of the server.
   const item = useItemNow(props.item, source.useActivity(props.item.role).items)
   const reader = item.role === 'reader'
+  // "Send" sends on the press, with no later question. So a receipt that
+  // offers it holds the second tap of the double tap that opened it; and
+  // when the button comes into a receipt already open (the tip came to wait
+  // meanwhile), a tap that was on its way to what stood there before. A
+  // receipt with no Send holds nothing as it opens.
+  const sendable = reader && !!item.waiting && !!item.requestId
+  const body = useSettlingPresses<HTMLDivElement>(
+    sendable ? 'send' : 'read',
+    sendable ? SETTLE_MS : 0,
+    !sendable
+  )
   const words = rowWords(item)
   // What arrived and what did not, in this side's terms: the tip for the
   // reader, the share for the writer. Written by the money layer.
@@ -116,7 +131,7 @@ export default function ReceiptBody({
       )
     : null
   return (
-    <div className="qt-pocket__receipt">
+    <div className="qt-pocket__receipt" ref={body}>
       <div className="qt-pocket__slip" ref={slip}>
         {zero ? (
           <p className="qt-pocket__fine">
@@ -231,7 +246,7 @@ export default function ReceiptBody({
           testnet line itself, once. The exact amount and, for the reader,
           the public record stay: they are the tip's true record. */}
       <TestnetNote />
-      {reader && item.waiting && item.requestId ? (
+      {sendable ? (
         // Sent only by this press, once, for the reader it belongs to.
         <div className="qt-pocket__add">
           <p className="qt-pocket__fine">{words.long}</p>

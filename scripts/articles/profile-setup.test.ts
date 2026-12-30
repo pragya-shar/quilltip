@@ -133,6 +133,63 @@ test('updateProfile rejects invalid fields on the server', async () => {
   expect(user).toMatchObject({ name: 'Anaïs O’Neil', bio: 'Old bio' })
 })
 
+test('updateProfile keeps a writer’s links by the one rule, and an empty list removes them', async () => {
+  const { t, ids, writer } = await setup()
+  const links = async () =>
+    (await t.run((ctx) => ctx.db.get(ids.writer)))?.links
+  await writer.mutation(api.users.updateProfile, {
+    links: ['https://Nora.example', '', 'https://social.example/@nora'],
+  })
+  const kept = ['https://nora.example/', 'https://social.example/@nora']
+  expect(await links()).toEqual(kept)
+  // Another part of the profile leaves them alone.
+  await writer.mutation(api.users.updateProfile, { bio: 'New' })
+  expect(await links()).toEqual(kept)
+
+  for (const [bad, said] of [
+    [['http://nora.example/'], 'Enter a full link starting with https://'],
+    [['javascript:alert(1)'], 'Enter a full link starting with https://'],
+    [
+      ['https://nora.example/', 'https://nora@other.example/'],
+      'Enter a full link starting with https://',
+    ],
+    [
+      [`https://nora.example/${'a'.repeat(200)}`],
+      'A link can be up to 200 characters.',
+    ],
+    [Array(5).fill('https://nora.example/'), 'You can add up to 4 links.'],
+  ] as const)
+    await expect(
+      // The name beside a refused link is not saved either.
+      writer.mutation(api.users.updateProfile, {
+        name: 'Half',
+        links: [...bad],
+      })
+    ).rejects.toThrow(said)
+  expect(await links()).toEqual(kept)
+  await expect(
+    t.mutation(api.users.updateProfile, { links: ['https://a.example/'] })
+  ).rejects.toThrow('Not authenticated')
+
+  await writer.mutation(api.users.updateProfile, { links: [''] })
+  const row = await t.run((ctx) => ctx.db.get(ids.writer))
+  expect(row).not.toHaveProperty('links')
+  expect(row?.name).toBe('Anaïs O’Neil')
+})
+
+test('no read by a name alone gives anyone’s links', async () => {
+  const { t, writer } = await setup()
+  const links = ['https://nora.example/']
+  await writer.mutation(api.users.updateProfile, { links })
+  const username = 'q6da1413b91a046bf95c'
+  const byName = await t.query(api.users.getUserByUsername, { username })
+  expect(byName).toMatchObject({ username })
+  expect(byName).not.toHaveProperty('links')
+  expect(await writer.query(api.users.getCurrentUser, {})).toMatchObject({
+    links,
+  })
+})
+
 test('updateProfile only changes the signed-in writer', async () => {
   const { t, ids, writer } = await setup()
   await writer.mutation(api.users.updateProfile, { name: 'Mine' })

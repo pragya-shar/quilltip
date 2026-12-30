@@ -11,7 +11,7 @@ export const READING_PLACE_KEY = 'quilltip:reading-position:v2'
 export const FINISHED_COOKIE = 'qt_finished'
 export const OPENED_COOKIE = 'qt_opened'
 /** The legacy store of `lib/articles/readingProgress.ts`, cleared with these. */
-const LEGACY_PROGRESS_KEY = 'quilltip:reading-progress:v1'
+export const LEGACY_PROGRESS_KEY = 'quilltip:reading-progress:v1'
 const COOKIE_ATTRIBUTES = 'Path=/; Max-Age=31536000; SameSite=Lax'
 
 export function writeCookie(name: string, ids: string[]) {
@@ -23,23 +23,60 @@ export function writeCookie(name: string, ids: string[]) {
     : `${name}=; Path=/; Max-Age=0; SameSite=Lax${secure}`
 }
 
+// A counter shared by tabs. No titles, timestamps or article IDs. A
+// suspended tab must reject a delayed write even before its storage event.
+const RESET_KEY = 'quilltip:reading-reset:v1'
+export function readingGeneration() {
+  try {
+    const n = Number(localStorage.getItem(RESET_KEY))
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0
+  } catch {
+    return 0
+  }
+}
+
 /**
  * Forgets every reading place in this browser: the store, the legacy
  * scroll positions and both cookies. The shell calls it on sign-out.
  */
 export function clearReadingPlaces() {
-  try {
-    localStorage.removeItem(READING_PLACE_KEY)
-    localStorage.removeItem(LEGACY_PROGRESS_KEY)
-  } catch {
-    // Storage may be blocked; there is nothing to clear then.
+  const next = readingGeneration() + 1
+  const invalidate = () => {
+    try {
+      localStorage.setItem(RESET_KEY, String(next))
+      return readingGeneration() === next
+    } catch {
+      return false
+    }
   }
-  try {
-    writeCookie(FINISHED_COOKIE, [])
-    writeCookie(OPENED_COOKIE, [])
-  } catch {
-    // Cookies may be blocked.
+  const reset = invalidate()
+  for (const key of [READING_PLACE_KEY, LEGACY_PROGRESS_KEY]) {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      /* Try the remaining keys. */
+    }
   }
+  for (const name of [FINISHED_COOKIE, OPENED_COOKIE]) {
+    try {
+      writeCookie(name, [])
+    } catch {
+      /* Cookies can be blocked separately. */
+    }
+  }
+  // The first write can fail at quota. Removing the two lists frees space.
+  return reset || invalidate()
+}
+
+/** A position can still be queued in a second tab when history is cleared. */
+export function readingWasCleared(event: StorageEvent) {
+  return (
+    event.key === RESET_KEY ||
+    (event.newValue === null &&
+      (event.key === null ||
+        event.key === READING_PLACE_KEY ||
+        event.key === LEGACY_PROGRESS_KEY))
+  )
 }
 
 export const VISITS_KEY = 'quilltip:reading-visits:v1'

@@ -1,3 +1,4 @@
+import type { ChosenSentence } from './shareLine'
 import type { JSONContent } from '@tiptap/core'
 
 /**
@@ -29,8 +30,8 @@ export type DraftRecord = {
   baseUpdatedAt: number | null
   /** Fingerprint of the account's title and body this draft started from. */
   baseFingerprint: string | null
-  /** The sentence chosen in Read it, kept by its text. */
-  shareLine: { text: string } | null
+  /** The sentence chosen in Read it, kept with its place when repeated. */
+  shareLine: ChosenSentence | null
   /** When this device last wrote the record (ms). */
   savedAt: number
   /** The `rev` the account last confirmed. */
@@ -121,7 +122,6 @@ export function isRecordId(value: string): boolean {
   return LOCAL_ID.test(value) || SERVER_LOCAL_ID.test(value)
 }
 
-/** Whether the account lacks a change this record holds. */
 /** Whether the signed-in writer (`userId`, null signed out) may see this
  * record: their own, or one written on this browser signed out. An earlier
  * editor's backup waits for its writer and is shown to nobody. */
@@ -187,6 +187,7 @@ export function takesFromOwner(
   )
 }
 
+/** Whether the account lacks a change this record holds. */
 export function hasUnsyncedWords(record: DraftRecord): boolean {
   return record.syncedRev === null || record.syncedRev < record.rev
 }
@@ -262,7 +263,18 @@ export function parseRecord(value: unknown): DraftRecord | null {
   if (v.shareLine !== null && v.shareLine !== undefined) {
     if (!isObject(v.shareLine) || typeof v.shareLine.text !== 'string')
       return null
-    shareLine = { text: v.shareLine.text }
+    const { text, startOffset, occurrences } = v.shareLine
+    shareLine = { text }
+    if (
+      typeof startOffset === 'number' &&
+      Number.isSafeInteger(startOffset) &&
+      startOffset >= 0 &&
+      typeof occurrences === 'number' &&
+      Number.isSafeInteger(occurrences) &&
+      occurrences > 0
+    ) {
+      shareLine = { text, startOffset, occurrences }
+    }
   }
   if (v.original !== undefined && !isObject(v.original)) return null
   if (

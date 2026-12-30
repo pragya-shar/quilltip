@@ -116,6 +116,7 @@ export function SearchResults({ q, found }: { q: string; found: SearchFound }) {
                 {result.first ? (
                   <p
                     className="qt-search__first"
+                    data-match={result.href.includes('#w-') ? '' : undefined}
                     dir={directionOf(result.first)}
                   >
                     {result.first}

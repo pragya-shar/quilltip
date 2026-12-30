@@ -298,6 +298,7 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
         <>
           <EarningsSection
             earnings={earnings}
+            received={writer}
             headingLevel={headingLevel}
             lead
           />
@@ -307,7 +308,11 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
         <>
           <SpendableSection balance={balance} compact={isWriter === true} />
           {isWriter === true ? (
-            <EarningsSection earnings={earnings} headingLevel={headingLevel} />
+            <EarningsSection
+              earnings={earnings}
+              received={writer}
+              headingLevel={headingLevel}
+            />
           ) : isWriter === null && earnings.status === 'loading' ? (
             // Not yet known whether this person writes: space held at a
             // fixed height, with no heading or figures that could be wrong.

@@ -246,6 +246,7 @@ the dashboard for the daily reconciliation dry run.
 | `userFieldLimits:countUserFieldsOverLimit`    | none                                                       | Count stored user fields over the limit                                 |
 | `userFieldLimits:countUserCopiesOverLimit`    | none                                                       | Count copied user fields over the limit                                 |
 | `chain/tabPairOwners:count`                   | none                                                       | Verify the writer on each voucher after a wallet moves                  |
+| `earnings:movedWalletsCount`                  | none                                                       | Check "Arrived" after a wallet moves between accounts                   |
 | `chain/tabReconcile:countAccountContracts`    | none                                                       | Before a change of the balance contracts                                |
 
 `unpublishedRows:countUnpublishedArticleRows` reports `rows` and `notPublished`
@@ -271,6 +272,36 @@ Pause the study if the call fails, a count is missing, a pair has a different
 writer or a sequence gap, or multiple accounts have verified the same wallet.
 Reconcile privately. Do not change ownership or resend funds based on this
 count. No address or private destination is needed.
+
+`earnings:movedWalletsCount` checks what `chain/tabPairOwners:count` cannot: a
+wallet where tips of two accounts arrived from different readers. A payout
+takes everything that arrived for its wallet and is booked to the account that
+holds the wallet then. The count reports, across all epochs in one snapshot:
+
+- `accounts`, and `accountsCollectedAboveSettled`: accounts booked more than
+  ever arrived for them. They see too little under "Arrived".
+- `pairs`, `wallets` where a tip arrived, and `walletsOfTwoAccounts`.
+- `payouts`, and `payoutsWithAnotherAccount`: recorded payouts of a wallet
+  where tips of an account that was not paid arrived too. That account can see
+  too much under "Arrived". This is an upper limit: a wallet that was emptied
+  before it changed accounts counts too.
+- `accountsPaidAboveOwnAtWallet`: accounts, for each such wallet they were paid
+  from, whose payouts there are above their own tips there. This is a lower
+  limit: later tips of their own at that wallet hide the difference.
+- `payoutsOfNoAccount`: payouts of such a wallet while no single account held
+  it.
+- `payoutsWithoutRecord`: every other payout of such a wallet with no
+  `tabClaims` row. It was applied before those rows began (see "Collected
+  earnings"), or its event is not applied yet. The other numbers cannot tell
+  whose money it was.
+
+It fails without a count above 500 vouchers, 2,000 accounts with earnings,
+2,000 recorded payouts, 2,000 payout events or 7 MiB read. All ten counts
+must be there. With `payoutsWithAnotherAccount`, `payoutsOfNoAccount` and
+`payoutsWithoutRecord` at zero, no account has a wrong figure from a moved
+wallet, as far as the stored events go. A count above zero moves no money and
+proves no loss: the contract pays by wallet, whatever Quilltip has booked.
+Change nothing by hand because of it.
 
 `chain/tabReconcile:countAccountContracts` counts the Tab accounts of the
 current chain epoch: `tabContract` in `TAB_CONTRACT_ID`, `otherContract` in

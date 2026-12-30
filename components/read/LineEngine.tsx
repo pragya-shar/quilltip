@@ -41,13 +41,14 @@ import {
   type ChosenPassage,
   type SelectionActivation,
 } from '@/hooks/read/usePassageSelection'
+import { SCROLL_KEYS } from '@/hooks/read/readerScroll'
 import { useReadingPosition } from '@/hooks/read/useReadingPosition'
 import type { ReadingPosition } from '@/lib/articles/readingProgress'
 import {
   useResumedIntent,
   useResumedIntentWithAccount,
 } from '@/hooks/read/useResumedIntent'
-import { noteVisit } from '@/hooks/read/visit'
+import { noteVisit, visit } from '@/hooks/read/visit'
 import { takeLiveArrival } from './liveArrival'
 import { holdBandIn, loadMotion, type BandHold } from './bandHold'
 import {
@@ -61,6 +62,7 @@ import { intentWaitsFor, type IntentPassage } from './signInIntent'
 import { takeReturnTop } from './returnLine'
 import {
   landedAt,
+  landHere,
   leftAtTop,
   markLanded,
   markPut,
@@ -119,6 +121,20 @@ function anchorTop(block: Element): number {
 
 const scrollPadding = () =>
   parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0
+
+/** Where the text is seen now: under the header while that shows, over the
+ * tip bar. */
+function textRoom() {
+  const header = document.querySelector('.qt-pushed__header:not([data-hidden])')
+  const bar = document.querySelector('.qt-read__dock')?.getBoundingClientRect()
+  return {
+    top: Math.max(0, header?.getBoundingClientRect().bottom ?? 0),
+    bottom: Math.min(
+      window.innerHeight,
+      bar?.height ? bar.top : window.innerHeight
+    ),
+  }
+}
 
 /** With no header above: at the page's scroll padding, or as much nearer to
  * the top of the screen as the whole line needs. */
@@ -281,17 +297,6 @@ function checkMove(span: PaintedSpan, from: number, to: number) {
 }
 
 let stopFollowing: (() => void) | null = null
-
-/** Keys that scroll the page: the reader taking the page over. */
-const SCROLL_KEYS = new Set([
-  'ArrowUp',
-  'ArrowDown',
-  'PageUp',
-  'PageDown',
-  'Home',
-  'End',
-  ' ',
-])
 
 /**
  * After the bar has drawn the rows a choice adds: two frames later, and
@@ -479,7 +484,7 @@ export function LineEngine({
     keepInViewSoon(chosen)
   }, [])
   const { passage, cursor, clear, choose, selectionMatches } =
-    usePassageSelection(body, { onChoose, enabled: !locked })
+    usePassageSelection(body, { onChoose, enabled: !locked, room: textRoom })
   const passageNow = useRef(passage)
   passageNow.current = passage
   // A line let go is no longer kept above the bar.
@@ -521,16 +526,22 @@ export function LineEngine({
     onPassage(passage ? lineOf(passage) : null)
   }, [passage, onPassage, lineOf])
 
-  // Today's opening skips what this browser opened (`qt_opened`).
-  useEffect(() => markOpened(article.id), [article.id])
-
   // This visit has its name before a sheet opens over the page: the sheet's
-  // entry takes it along.
-  useEffect(() => noteVisit(), [article.id])
+  // entry takes it along. Today's opening skips what this browser opened
+  // (`qt_opened`): a page from before a clear or a sign-out that loads again
+  // is no new opening (`back`), until the reader reads on (`onSave`).
+  useEffect(() => {
+    noteVisit()
+    if (!visit()?.back) markOpened(article.id)
+  }, [article.id])
 
   // `?live=1` and the publish token are read once and cleared, for every
   // visitor; the arrival runs only for the author (see liveArrival.ts).
+  const arrivalChecked = useRef<string | null>(null)
   useEffect(() => {
+    // Replaying this effect would consume the token twice and hide the card.
+    if (arrivalChecked.current === article.id) return
+    arrivalChecked.current = article.id
     onArrival(takeLiveArrival(article.id))
   }, [article.id, onArrival])
 
@@ -542,10 +553,16 @@ export function LineEngine({
   // script (Read more) use `#s-{p}-0`.
   useEffect(() => {
     placedOnReturn = false
-    const goToSentence = () => {
+    const goToSentence = (from?: number) => {
       if (placedOnReturn) return
-      const anchor = parseReadAnchor(location.hash)
       const root = body()
+      // `#w-…`: words the writer was tipped for, with code of its own.
+      if (root && location.hash.startsWith('#w-'))
+        void import('./landWords').then(
+          (words) => words.landOnWords(root, from),
+          () => {}
+        )
+      const anchor = parseReadAnchor(location.hash)
       if (!anchor || !root) return
       const block = document.getElementById(readAnchor(anchor.paragraph))
       if (!block || !root.contains(block)) return
@@ -562,13 +579,12 @@ export function LineEngine({
         ).getBoundingClientRect().top
       }
       window.scrollBy({ top: top - anchorTop(block), behavior: 'instant' })
-      markLanded()
-      markPut()
+      landHere()
     }
     // Back on an entry that landed before, the reader stays where they were;
     // that goes for Back and Forward inside the page too.
     const onHash = () => {
-      if (landedAt() === null) goToSentence()
+      if (landedAt() === null) goToSentence(window.scrollY)
     }
     let moved = staysPut()
     if (!moved) goToSentence()
@@ -790,6 +806,7 @@ export function LineEngine({
         updatedAt: Date.now(),
         finished: position.ratio >= FINISHED_AT,
       })
+      if (visit()?.back) markOpened(article.id)
     },
     [article.href, article.id, article.title, noteHere]
   )
@@ -822,6 +839,7 @@ export function LineEngine({
     body,
     onRestored,
     onSave,
+    onStay: noteHere,
     sentence: savedSentence,
     gap: savedGap,
     there: atSavedSentence,
@@ -837,6 +855,7 @@ export function LineEngine({
         markReader(top ? 'top' : 'text')
     },
     readOn: () => readerReadOn(body()),
+    touched: () => readerMoved(body()),
   })
 
   // `?highlight=<id>` (a kept line, from the Shelf): land on that line,
@@ -857,19 +876,36 @@ export function LineEngine({
     // stays where it opened.
     if (textBetween(root, line.startOffset, line.endOffset) !== line.text)
       return
-    const range = rangeAt(root, line.startOffset, line.endOffset)
-    const rect = range.getBoundingClientRect()
-    const stay = staysPut() || readerReadOn(root)
-    markLanded()
-    if (!stay) {
+    const range = () => rangeAt(root, line.startOffset, line.endOffset)
+    const land = () => {
       window.scrollBy({
-        top: rect.top - window.innerHeight * READING_LINE,
+        top:
+          range().getBoundingClientRect().top -
+          window.innerHeight * READING_LINE,
         behavior: 'instant',
       })
-      markPut()
+      landHere()
     }
-    const at = passagePlacement(range, frame)
+    const stay = staysPut() || readerReadOn(root)
+    markLanded()
+    if (!stay) land()
+    const at = passagePlacement(range(), frame)
     if (at) setTick({ ...at, kind: 'place' })
+    // The reading font can come after this, and lay the text out again. Where
+    // the line did not move with it, the page stays as the reader has it.
+    const downPage = () => range().getBoundingClientRect().top + window.scrollY
+    const put = window.scrollY
+    const before = downPage()
+    void document.fonts?.ready.then(() => {
+      if (!root.isConnected) return
+      const moved = Math.abs(downPage() - before) >= 1
+      if (moved && !stay && !readerReadOn(root, put)) land()
+      const now = passagePlacement(range(), frame)
+      if (now)
+        setTick((current) =>
+          current?.kind === 'place' ? { ...now, kind: 'place' } : current
+        )
+    })
   }, [keptOnServer, article.id])
 
   // After sign-in, on this page, once (the sign-in contract's resume): the

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import '../../../system/system.css'
@@ -10,6 +11,7 @@ import { BalanceSourceContext } from '../../../shell/balance'
 import { ArticleView } from '../../../components/read/ArticleView'
 import { WriterView } from '../../../components/writer/WriterView'
 import type { WriterArticle } from '../../../components/writer/writerModel'
+import { shownLink, writerLinks } from '../../../lib/profile/writerLinks'
 import type { SharedLanding } from '../../../lib/share/landing'
 import { drawSharedLine } from '../../../lib/share/drawSharedLine'
 import { SHARED_LINE_PLACE_SCRIPT } from '../../../lib/share/sharedLinePlace'
@@ -20,7 +22,7 @@ import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { VisiblePair } from '../../../lib/auth/privateView'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
 import { ARTICLE, LINES } from './article'
-import { useFixturePair } from './convex-react'
+import { useFixturePair, useFixtureSession } from './convex-react'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
 import { useFixtureTippedLines } from './tippedLines'
 import { RouteBoundary, UnguardedRead } from './routeBoundary'
@@ -298,6 +300,12 @@ const articleView = (
   />
 )
 
+// `?links=<address>`, once for each: the links the writer added.
+const writerLinksShown = writerLinks(query.getAll('links')).map((href) => ({
+  href,
+  ...shownLink(href),
+}))
+
 // `?page=writer`: the writer's page, as a reader sees it, its dock tipping
 // this article (the newest one), and two older articles under it.
 function writerView() {
@@ -340,6 +348,7 @@ function writerView() {
         bio: 'Writes about money, families and the things people keep.',
         avatar: null,
         avatarShown: null,
+        links: writerLinksShown,
         href: read.writer.href,
         payTo: read.writer.payTo,
         // `?sample=yes`: an account Quilltip made to test the site.
@@ -355,6 +364,14 @@ function writerView() {
     />
   )
 }
+
+/** The writer page: whose session this browser holds, known before the
+ * sign-in is confirmed, as the app's provider gives it. */
+const Session = ({ children }: { children: ReactNode }) => (
+  <VisiblePair.Provider value={useFixtureSession()}>
+    {children}
+  </VisiblePair.Provider>
+)
 
 function FixtureVisiblePair({ children }: { children: React.ReactNode }) {
   const pair = useFixturePair()
@@ -378,7 +395,7 @@ const page = (
             {/* `?route=unguarded`: inside the stand-in for Next's boundary,
                 with a live read that has none of its own (routeBoundary). */}
             {query.get('page') === 'writer' ? (
-              writerView()
+              <Session>{writerView()}</Session>
             ) : query.get('route') === 'unguarded' ? (
               <RouteBoundary>
                 <UnguardedRead />

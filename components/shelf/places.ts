@@ -1,18 +1,25 @@
 import {
   READING_PLACE_KEY,
   parsePlaces,
-  readPlaces,
+  storePlaces,
+  PLACE_LIMIT,
+  resumePlaces,
   type ReadingPlace,
-} from '@/components/today/readingPlace'
+} from '@/hooks/read/readingPlace'
+import {
+  readReadingProgress,
+  type ReadingPosition,
+} from '@/lib/articles/readingProgress'
 
-/**
- * The Shelf's view of the reading places this browser keeps (written by
- * the article view). It reads them with the article view's own parser, so
- * the format is never forked. When the article view's module is on this
- * branch's base, `readPlaces` comes from `@/hooks/read/readingPlace` and
- * `removePlace` becomes that module's remover (asked of the article view).
- */
+type Removed = ReadingPlace & { progress?: ReadingPosition; before?: string }
+
+// Use the article's parser when writing the store back. The Today
+// projection leaves out the exact sentence and image offsets.
 export type { ReadingPlace }
+
+// Same-window changes don't emit a StorageEvent. Keep the notification
+// local to Shelf rather than waking unrelated sign-in and wallet listeners.
+export const SHELF_CHANGED = 'quilltip:shelf-changed'
 
 /** Articles being read: started, not finished, with a title to show. */
 export function readingNow(places: ReadingPlace[]): ReadingPlace[] {
@@ -22,7 +29,7 @@ export function readingNow(places: ReadingPlace[]): ReadingPlace[] {
 }
 
 export function readShelfPlaces(): ReadingPlace[] {
-  return readingNow(readPlaces())
+  return readingNow(resumePlaces())
 }
 
 /**
@@ -30,30 +37,41 @@ export function readShelfPlaces(): ReadingPlace[] {
  * every other entry exactly as stored. Returns the removed entry (for
  * Undo), or null when it was not there or storage is blocked.
  */
-export function removePlace(articleId: string): ReadingPlace | null {
+export function removePlace(articleId: string): Removed | null {
   try {
     const all = parsePlaces(localStorage.getItem(READING_PLACE_KEY))
     const removed = all.find((place) => place.articleId === articleId) ?? null
     if (!removed) return null
-    localStorage.setItem(
-      READING_PLACE_KEY,
-      JSON.stringify(all.filter((place) => place.articleId !== articleId))
-    )
-    return removed
+    const progress = readReadingProgress().find((p) => p.id === articleId)
+    storePlaces(all.filter((place) => place.articleId !== articleId))
+    // Two saves can have the same millisecond. Remember the tie only
+    // in the short-lived Undo and leave newer positions ahead of both.
+    const next = all[all.indexOf(removed) + 1]
+    return {
+      ...removed,
+      progress,
+      before:
+        next?.updatedAt === removed.updatedAt ? next.articleId : undefined,
+    }
   } catch {
     return null
   }
 }
 
 /** Puts a removed entry back where it was in the order (newest first). */
-export function restorePlace(place: ReadingPlace) {
+export function restorePlace({ progress, before, ...place }: Removed) {
   try {
-    const all = parsePlaces(localStorage.getItem(READING_PLACE_KEY)).filter(
-      (entry) => entry.articleId !== place.articleId
+    const stored = localStorage.getItem(READING_PLACE_KEY)
+    if (stored === null) return
+    const all = parsePlaces(stored)
+    if (all.some((entry) => entry.articleId === place.articleId)) return
+    const at = all.findIndex(
+      (entry) =>
+        entry.updatedAt < place.updatedAt ||
+        (entry.updatedAt === place.updatedAt && entry.articleId === before)
     )
-    const at = all.findIndex((entry) => entry.updatedAt < place.updatedAt)
     all.splice(at === -1 ? all.length : at, 0, place)
-    localStorage.setItem(READING_PLACE_KEY, JSON.stringify(all.slice(0, 20)))
+    storePlaces(all.slice(0, PLACE_LIMIT), progress)
   } catch {
     // Storage blocked: nothing to restore into.
   }

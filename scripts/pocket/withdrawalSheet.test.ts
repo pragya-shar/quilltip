@@ -18,7 +18,7 @@ vi.mock('../../components/pocket/pocket.css', () => ({}))
 vi.mock('../../components/pocket/money/addMoney.css', () => ({}))
 vi.mock('../../components/pocket/money/claim.css', () => ({}))
 
-const { earnings } = fakePayments('ready')
+const { earnings, writerActivity: received } = fakePayments('ready')
 const address = 'GABC' + 'X'.repeat(48) + 'WXYZ'
 const walletAddress = 'GDEF' + 'X'.repeat(48) + 'QRST'
 const jobId = 'withdrawal' as WithdrawalJob
@@ -103,6 +103,7 @@ it.each(['off', 'not_eligible'] as const)(
   (state) => {
     const balance = createElement(EarningsSection, {
       earnings,
+      received,
       headingLevel: 2,
     })
     const unavailable = { ...status(state), jobId: null }
@@ -126,7 +127,7 @@ it('offers a passkey account no wallet withdrawal, even with a classic wallet li
   // G address is still a passkey account.
   const off = { ...status('off'), jobId: null }
   const section = renderWithdrawal(
-    createElement(EarningsSection, { earnings, headingLevel: 2 }),
+    createElement(EarningsSection, { earnings, received, headingLevel: 2 }),
     off,
     off,
     true
@@ -163,7 +164,11 @@ it('shows the withdrawal in its own token alone while the dollars also count ano
     return {
       sheet: text(createElement(Withdraw, { close: vi.fn(), props: {} })),
       section: text(
-        createElement(EarningsSection, { earnings: read, headingLevel: 2 })
+        createElement(EarningsSection, {
+          earnings: read,
+          received,
+          headingLevel: 2,
+        })
       ),
     }
   }

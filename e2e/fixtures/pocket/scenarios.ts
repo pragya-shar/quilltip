@@ -11,6 +11,8 @@
  *   Quilltip, as the server sends it, through the money layer's own view
  *   (./practiceSessions);
  * - `writer-zero`: a writer with earnings and no balance to tip with;
+ * - `first-tip`: a writer whose first tip is on its way, with nothing
+ *   arrived, who sent tips too and has no balance left to tip with;
  * - `closing`, `closing-overdue`, `closing-ready`, `closing-no-day`: a
  *   balance being withdrawn, as the server sends it, through the money
  *   layer's own view (./closingSessions): a day, "soon", unlocked, and an
@@ -57,6 +59,7 @@ const EXTRAS = [
   'practice-spent',
   'practice-and-own',
   'writer-zero',
+  'first-tip',
   'closing',
   'closing-overdue',
   'closing-ready',
@@ -110,8 +113,13 @@ export function scenario(
 ): FixtureViews {
   switch (name) {
     case 'none':
-    case 'writer-zero': {
-      const v = fromFake(name === 'none' ? 'empty' : 'ready', now, role)
+    case 'writer-zero':
+    case 'first-tip': {
+      const v = fromFake(
+        name === 'none' ? 'empty' : name === 'first-tip' ? 'sent' : 'ready',
+        now,
+        role
+      )
       return {
         ...v,
         balance: {

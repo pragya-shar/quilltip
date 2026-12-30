@@ -2,6 +2,7 @@
 /* The Share sheet of a line (ShareLine.tsx). Tokens only. */
 @layer surfaces {
   .qt-share {
+    container: qt-share / inline-size;
     display: grid;
     gap: var(--qt-space-4);
   }
@@ -15,6 +16,35 @@
   .qt-share__line blockquote {
     margin: 0;
   }
+  /* At the foot of the sheet, whatever the length of the line and the size of
+   * the text: the words scroll under it. It fills the foot of the sheet's
+   * body, so with everything in view it lies where plain buttons would. A
+   * sticky box stops at its scroller's padding: here that is the body's. */
+  .qt-share__foot {
+    position: sticky;
+    inset-block-end: calc(-1 * var(--qt-space-4));
+    display: grid;
+    gap: var(--qt-space-3);
+    margin-block-end: calc(-1 * var(--qt-space-4));
+    padding-block-end: var(--qt-space-4);
+    background: var(--qt-surface);
+    /* No words behind the home indicator, when the whole panel scrolls. */
+    box-shadow: 0 var(--qt-safe-bottom) 0 var(--qt-surface);
+  }
+  /* The whole panel scrolls (overlay.css), and its padding is the home
+   * indicator's. */
+  .qt-modal[data-whole] .qt-share__foot {
+    inset-block-end: 0;
+  }
+  .qt-share__foot::before {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 100%;
+    block-size: var(--qt-space-4);
+    background: linear-gradient(to top, var(--qt-surface), transparent);
+    pointer-events: none;
+  }
   .qt-share__actions {
     display: grid;
     gap: var(--qt-space-3);
@@ -22,5 +52,22 @@
   /* Two short labels: side by side, even at 320 px. */
   .qt-share__actions[data-count='2'] {
     grid-template-columns: 1fr 1fr;
+  }
+  /* Large text on a narrow screen (Page Zoom too: the room in rem, so both
+   * count). Both words need the room more than the picture beside the first
+   * one does, and a long word of the line breaks at a syllable, with a
+   * hyphen, as in the article's lists. A word the engine cannot hyphenate
+   * still breaks where it must. */
+  @container qt-share (inline-size < 12rem) {
+    .qt-share__actions .qt-button > svg:not(:only-child) {
+      display: none;
+    }
+    .qt-share__line blockquote {
+      -webkit-hyphens: auto;
+      hyphens: auto;
+      -webkit-hyphenate-limit-before: 4;
+      -webkit-hyphenate-limit-after: 4;
+      hyphenate-limit-chars: 8 4 4;
+    }
   }
 }

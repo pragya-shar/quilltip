@@ -560,7 +560,7 @@ describe('until her account answers', () => {
     expect(row).toMatchObject({ ownerless: true, offered: true })
     await removeDeleted(at.store, at.storage, {
       ...row,
-      askedBy: null,
+      ownerId: 'uB',
     })
     expect(await at.store.list()).toHaveLength(1)
     await removeDeleted(at.store, at.storage, row)

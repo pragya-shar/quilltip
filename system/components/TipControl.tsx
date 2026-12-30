@@ -351,6 +351,8 @@ export function TipControl({
           ref={tipButton}
           type="button"
           className="qt-tip__button"
+          // Safari's Tab passes over a button that does not say it is a stop.
+          tabIndex={0}
           data-focus-main=""
           data-status={busy ? '' : undefined}
           aria-busy={working || taken || earlierChecking || undefined}

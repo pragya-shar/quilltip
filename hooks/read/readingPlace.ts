@@ -1,10 +1,3 @@
-import {
-  FINISHED_COOKIE,
-  OPENED_COOKIE,
-  READING_PLACE_KEY,
-  writeCookie,
-} from './clearReading'
-
 /**
  * The reader's places: the one definition the article view (writer) and
  * Today's "Your place" row (reader) import. They belong to this browser,
@@ -38,12 +31,29 @@ import {
  * chosen, so resume never selects a line or arms the tip bar; an anchor
  * would turn the return off.
  */
+import {
+  LEGACY_PROGRESS_KEY,
+  readReadingProgress,
+  retainProgress,
+  type ReadingPosition,
+} from '@/lib/articles/readingProgress'
+
+import {
+  FINISHED_COOKIE,
+  OPENED_COOKIE,
+  READING_PLACE_KEY,
+  writeCookie,
+} from './clearReading'
+
 export {
   FINISHED_COOKIE,
   OPENED_COOKIE,
   READING_PLACE_KEY,
   clearReadingPlaces,
+  readingGeneration,
+  readingWasCleared,
 } from './clearReading'
+export { LEGACY_PROGRESS_KEY }
 export const PLACE_LIMIT = 20
 /** Share of the body that has passed the bottom of the screen at the end. */
 export const FINISHED_AT = 0.98
@@ -152,6 +162,28 @@ export function readPlaces(): ReadingPlace[] {
   }
 }
 
+/** Back can still use its own entry when this browser denies storage. */
+export function placesReadable() {
+  try {
+    localStorage.getItem(READING_PLACE_KEY)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** An older browser can already have two different sets of 20.
+ * Reconcile at entry to Shelf and the article, never in the scroll loop. */
+export function resumePlaces() {
+  const places = readPlaces()
+  try {
+    if (localStorage.getItem(READING_PLACE_KEY) !== null) retainProgress(places)
+  } catch {
+    // Reading doesn't require local storage.
+  }
+  return places
+}
+
 /** Cuts a sentence to 80 characters at a word, with an ellipsis. */
 export function shortSentence(sentence: string): string {
   const text = sentence.replace(/\s+/g, ' ').trim()
@@ -233,8 +265,14 @@ export function finishedIds(
   )
 }
 
-function writePlaces(places: ReadingPlace[]) {
+/** Shelf removes one place without changing the two Today cookies. */
+export function storePlaces(places: ReadingPlace[], restore?: ReadingPosition) {
   localStorage.setItem(READING_PLACE_KEY, JSON.stringify(places))
+  retainProgress(places, restore)
+}
+
+function writePlaces(places: ReadingPlace[], restore?: ReadingPosition) {
+  storePlaces(places, restore)
   writeCookie(
     FINISHED_COOKIE,
     finishedIds(places, cookieIds(document.cookie, FINISHED_COOKIE))
@@ -253,7 +291,11 @@ export function savePlace(
 }
 
 /** A removed place and where it stood, for `restorePlace`. */
-export type RemovedPlace = { place: ReadingPlace; index: number }
+export type RemovedPlace = {
+  place: ReadingPlace
+  index: number
+  progress?: ReadingPosition
+}
 
 /**
  * Forgets the place of one article (see the header for what it keeps).
@@ -265,8 +307,9 @@ export function removePlace(articleId: string): RemovedPlace | null {
     const index = places.findIndex((p) => p.articleId === articleId)
     if (index < 0) return null
     const place = places[index]!
+    const progress = readReadingProgress().find((p) => p.id === articleId)
     writePlaces(places.filter((_, i) => i !== index))
-    return { place, index }
+    return { place, index, progress }
   } catch {
     return null
   }
@@ -282,7 +325,7 @@ export function restorePlace(removed: RemovedPlace) {
     if (places.some((p) => p.articleId === removed.place.articleId)) return
     const next = [...places]
     next.splice(Math.min(removed.index, next.length), 0, removed.place)
-    writePlaces(next.slice(0, PLACE_LIMIT))
+    writePlaces(next.slice(0, PLACE_LIMIT), removed.progress)
   } catch {
     // Storage may be blocked; there is nothing to restore then.
   }

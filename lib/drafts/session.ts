@@ -514,7 +514,7 @@ export class DraftSession {
   /** The record now in memory is a version the words here are built on:
    * every later version names it (`lineage`). */
   private based() {
-    if (this.record.rev === 0 && !this.record.serverId) return
+    if (this.record.rev === 0) return
     this.record.lineage = extendLineage(this.record.lineage, [
       revEntry(this.record),
     ])
@@ -807,7 +807,7 @@ export class DraftSession {
   }
 
   /** The sentence chosen in Read it (kept on this device). */
-  setShareLine(shareLine: { text: string } | null) {
+  setShareLine(shareLine: DraftRecord['shareLine']) {
     if (this.closed || this.locked || this.gone) return
     this.ownWords()
     this.record.shareLine = shareLine
@@ -1029,7 +1029,9 @@ export class DraftSession {
     if (this.record.awaitsOwner !== undefined) return
     if (this.held && this.storedRev !== null) return
     const snapshot = this.snapshot()
-    if (snapshot.rev === 0 && !snapshot.serverId) return
+    // Nothing was written, and no draft came from the account: a record of
+    // it would open as an empty draft in place of the account's answer.
+    if (snapshot.rev === 0) return
     // An account's draft opened signed out: nothing of it is kept here.
     if (unownedAccountCopy(snapshot)) return
     if (this.storedRev === snapshot.rev && this.safeRev >= snapshot.rev) return
@@ -1239,7 +1241,7 @@ export class DraftSession {
     if (this.held || this.locked || this.gone || this.loading || this.forgotten)
       return false
     if (this.record.awaitsOwner !== undefined) return false
-    return this.record.rev !== 0 || this.record.serverId !== null
+    return this.record.rev !== 0
   }
 
   /** Puts words the device has not confirmed in the emergency slot, now.
@@ -1377,7 +1379,7 @@ export class DraftSession {
 
       if (!this.pending) {
         if (synced >= snap.rev) return
-        if (snap.rev === 0 && !this.record.serverId) return
+        if (snap.rev === 0) return
         // Another tab's words: that tab sends them.
         if (snap.rev <= this.foreignRev) return
         if (this.stopped) return
@@ -1588,14 +1590,11 @@ export class DraftSession {
       fp === fingerprint(this.record.title, this.record.doc) ||
       builtOn(this.record, fp)
     if (!builtHere && !this.ownRow(row, fp)) {
-      // Changed somewhere else. When the only text this device ever sent
-      // is the one it holds (it made the draft), nothing of this device's
-      // is missing from the account's copy: that copy is shown. Otherwise
-      // (more words here, typed since or sent and refused) both are kept.
-      const current = fingerprint(this.record.title, this.record.doc)
-      if (this.sent.size === 1 && this.sent.has(current) && !this.pending)
-        await this.adopt(row)
-      else await this.fork('account-changed')
+      // Changed somewhere else, or an older article made from this draft's
+      // id. Nothing shows that it was built on these words: that they were
+      // sent does not prove that they arrived, and words that are in one
+      // version only may be new there or taken out here. Both are kept.
+      await this.fork('account-changed')
       return false
     }
     const updatedAt = row.updatedAt

@@ -443,12 +443,30 @@ const NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {
     'unsettledReceiptsInMixedPairs',
     'inconsistentSequences',
   ],
+  'earnings:movedWalletsCount': [
+    'accounts',
+    'accountsCollectedAboveSettled',
+    'pairs',
+    'wallets',
+    'walletsOfTwoAccounts',
+    'payouts',
+    'payoutsWithAnotherAccount',
+    'accountsPaidAboveOwnAtWallet',
+    'payoutsOfNoAccount',
+    'payoutsWithoutRecord',
+  ],
   'chain/tabReconcile:countAccountContracts': [
     'tabContract',
     'otherContract',
     'truncated',
   ],
 }
+
+/** Counts that are of no use unless every one is there. */
+const WHOLE_ONLY: ReadonlySet<string> = new Set([
+  'chain/tabPairOwners:count',
+  'earnings:movedWalletsCount',
+])
 
 const LIST_FIELDS: Readonly<Record<string, readonly string[]>> = {
   'auth:planEmailKeys': ['rows'],
@@ -573,7 +591,8 @@ export function summarizeConvex(
     return { ...summary, errorClass: 'child-interrupted' }
   if (command.status !== 0) return { ...summary, errorClass: 'child-exit' }
   if (
-    fn === 'chain/tabPairOwners:count' &&
+    fn &&
+    WHOLE_ONLY.has(fn) &&
     Object.keys(counts).length !== NUMBER_FIELDS[fn]!.length
   ) {
     return {

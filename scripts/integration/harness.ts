@@ -246,6 +246,9 @@ export class Harness {
       'upload',
       '--wasm',
       path,
+      // The CLI's estimate for an upload is sometimes up to 0.1% too low.
+      '--instruction-leeway',
+      '1000000',
       '--source-account',
       source.secret(),
     ])

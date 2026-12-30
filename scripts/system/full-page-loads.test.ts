@@ -57,6 +57,8 @@ const ALLOWED: Record<string, string> = {
     'the sign-in link with no script; with one, every press is handled',
   'system/gallery/Gallery.tsx: <a href=':
     'the gallery index, to a place on this page',
+  'components/writer/WriterView.tsx: <a href=':
+    "the writer's own website and social pages, other sites",
   'components/write/sheets/WalletPickerSheet.tsx: <a href=':
     "a wallet's install page, another site, in a new tab",
 }

@@ -10,11 +10,11 @@ import { POCKET_PROJECTS } from './projects'
 const phone = { width: 390, height: 844 }
 const tablet = { width: 768, height: 1024 }
 const desktop = { width: 1440, height: 900 }
-const scripted = /pocket\.spec\.ts/
+const scripted = /pocket(-words)?\.spec\.ts/
 const noScript = /pocket-no-script\.spec\.ts/
 
 // POCKET_PROJECTS (names, comma-separated) keeps only those projects: CI runs
-// them in three jobs (e2e/suites/pocket.ts). Unset, every project runs.
+// them in four jobs (e2e/suites/pocket.ts). Unset, every project runs.
 const only = process.env.POCKET_PROJECTS?.split(',').map((name) => name.trim())
 
 const projects = [
@@ -82,7 +82,7 @@ if (unknown?.length) throw new Error(`No Pocket project ${unknown.join(', ')}`)
 
 export default defineConfig({
   testDir: '../..',
-  testMatch: /pocket(-no-script)?\.spec\.ts/,
+  testMatch: /pocket(-no-script|-words)?\.spec\.ts/,
   globalSetup: '../../global-setup.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,

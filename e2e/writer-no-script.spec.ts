@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import {
   FIXTURE_ARTICLE_PATH,
+  FIXTURE_LINKS,
   FIXTURE_WRITER,
 } from '../scripts/perf/convex-fixture'
 import { reservedWordsWithoutPage } from '../scripts/writer/reservedWords'
@@ -74,6 +75,70 @@ test('the page reads with no script, with plain links', async ({ page }) => {
         document.documentElement.clientWidth
     )
   ).toBeLessThanOrEqual(0)
+})
+
+test('the writer’s own links are whole addresses, and the page opens none of them', async ({
+  page,
+}) => {
+  const asked = new Set<string>()
+  page.on('request', (request) => asked.add(new URL(request.url()).hostname))
+  await page.goto('/fixture-writer-links')
+  const list = page.getByRole('list', { name: 'Links Nora added' })
+  const links = list.getByRole('link')
+  await expect(links).toHaveCount(3)
+  for (const [at, shown] of [
+    'nora.example',
+    'social.example/@noravale',
+    'a-long-name-for-a-small-magazine-of-short-stories.example/writers/nora-vale?from=quilltip&page=all#about',
+  ].entries()) {
+    const link = links.nth(at)
+    await expect(link).toHaveText(shown)
+    await expect(link).toHaveAttribute('href', FIXTURE_LINKS[at]!)
+    await expect(link).toHaveAttribute(
+      'rel',
+      'noopener noreferrer nofollow ugc'
+    )
+  }
+  await expect(page.locator('a[href^="javascript"]')).toHaveCount(0)
+  await expect(page.getByText(/verified/i)).toHaveCount(0)
+
+  // Whole, inside the page and large enough to touch, also in large text.
+  for (const [width, text] of [
+    [390, 100],
+    [320, 100],
+    [320, 200],
+  ]) {
+    await page.setViewportSize({ width: width!, height: 568 })
+    await page.evaluate((text) => {
+      document.documentElement.style.fontSize = `${text}%`
+    }, text)
+    const at = `${width} at ${text}%`
+    const boxes = await links.evaluateAll((all) =>
+      all.map((link) => {
+        const { left, right, height } = link.getBoundingClientRect()
+        return { left, right, height, cut: link.scrollWidth > link.clientWidth }
+      })
+    )
+    for (const box of boxes) {
+      expect(box.left, at).toBeGreaterThanOrEqual(0)
+      expect(box.right, at).toBeLessThanOrEqual(width!)
+      expect(box.height, at).toBeGreaterThanOrEqual(44)
+      expect(box.cut, at).toBe(false)
+    }
+    expect(
+      await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth
+      ),
+      at
+    ).toBeLessThanOrEqual(0)
+  }
+  expect([...asked].filter((host) => host.endsWith('.example'))).toEqual([])
+
+  // A writer without links has no empty list.
+  await page.goto(PATH)
+  await expect(page.getByRole('list', { name: /^Links / })).toHaveCount(0)
 })
 
 test('an unknown handle is a real 404, titled for a writer, never indexed', async ({

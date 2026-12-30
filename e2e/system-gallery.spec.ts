@@ -1,5 +1,5 @@
 import { holdLazyPart } from './helpers/lazyParts'
-import { PRESS_HOLD_MS } from '../system/pressGuard'
+import { PRESS_HOLD_MS, SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   auditControlContrast,
@@ -1369,6 +1369,10 @@ test('sign-out says what it would strand, once, and a broken check never blocks'
   await expect(page.getByText('Signed out (gallery)')).toHaveCount(0)
   await page.waitForTimeout(450) // the press hold after a modal closes
   await press(page, stranded.getByRole('button', { name: 'Sign out' }))
+  // "Sign out anyway" takes no pointer's press for a second after the
+  // question comes.
+  await expect(ask).toBeVisible()
+  await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
   await press(page, ask.getByRole('button', { name: 'Sign out anyway' }))
   await expect(
     page

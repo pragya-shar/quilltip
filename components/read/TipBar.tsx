@@ -518,7 +518,8 @@ export function TipBar({
   /** That amount as the button states it; none, and it states none. */
   const shownCold = coldAmount && short(coldAmount)
   // Until when a tap was not made on that amount: it came, or changed, by
-  // itself. The sheet states it then, before a passkey is asked for.
+  // itself, or the page itself just came (`signInWith`). The sheet states it
+  // then, before a passkey is asked for.
   const coldCents = coldAmount?.cents
   const coldStood = useRef(coldCents)
   const coldFrom = useRef(0)
@@ -914,9 +915,14 @@ export function TipBar({
     /** When the button was pressed (`pressedAt`). */
     at = Infinity
   ) => {
+    // One that came with the page (pageShown.ts) was not made on the amount
+    // and what the press agrees to: no passkey is asked for, nor for the
+    // rest of its gesture.
+    if (withPage(at)) coldFrom.current = at + SELF_CLOSE_HOLD_MS
     // What the press is for, as the sign-in contract's builders take it.
     const asked = {
       kind,
+      madeAt: at,
       article,
       passage: linePassage,
       ceiling: here?.amount ?? coldAmount ?? firstPaint.offer?.amount ?? null,
@@ -1163,6 +1169,8 @@ export function TipBar({
   const signInLink = (
     <a
       className="qt-tip__button qt-read__signin"
+      // Safari's Tab passes over a link that does not say it is a stop.
+      tabIndex={0}
       aria-describedby={
         cold
           ? `${READ_WHO_ID} ${READ_FINE_ID}${passage ? ` ${READ_CHOSEN_ID}` : ''}`

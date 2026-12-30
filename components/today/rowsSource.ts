@@ -5,6 +5,7 @@ import { useAccount } from '@/lib/auth/account'
 import { api } from '@/lib/convex/api'
 import { useQueryState, type QueryState } from '@/lib/convex/useQueryState'
 import { draftToShow, type DraftSummary } from './draftRow'
+import { readingGeneration } from '@/hooks/read/readingPlace'
 import { skipListHere } from './finished'
 import { latestToShow, type LatestSummary } from './latestRow'
 import { thanksSeenAt, onThanksSeen } from './thanksSeen'
@@ -42,7 +43,11 @@ function useStoredPlaces(): ReadingPlace[] | undefined {
     }
     read()
     window.addEventListener('storage', read)
-    return () => window.removeEventListener('storage', read)
+    window.addEventListener('pageshow', read)
+    return () => {
+      window.removeEventListener('storage', read)
+      window.removeEventListener('pageshow', read)
+    }
   }, [])
   return places
 }
@@ -67,12 +72,14 @@ export function useTodayRows(): TodayRowsReading {
     signedIn ? answer : account === null ? null : undefined
   // One indexed read of the caller's own newest draft: id, title, words.
   const draft = useQueryState(api.today.latestDraft, signedIn ? {} : 'skip')
-  // What this browser opened or finished, as the server's own skip list,
-  // read once for this visit.
-  const exclude = useMemo(
-    () => (signedIn ? skipListHere(document.cookie) : []),
-    [signedIn]
-  )
+  // Another tab can clear both cookies while Today is suspended.
+  const places = useStoredPlaces()
+  const generation = readingGeneration()
+  const exclude = useMemo(() => {
+    // One fresh cookie read per reset or sign-in.
+    void generation
+    return signedIn ? skipListHere(document.cookie) : []
+  }, [signedIn, generation])
   const latest = useQueryState(
     api.today.followedNew,
     signedIn ? { exclude } : 'skip'
@@ -91,7 +98,6 @@ export function useTodayRows(): TodayRowsReading {
     () => thanksSeenAt(account),
     () => null
   )
-  const places = useStoredPlaces()
   return {
     account,
     places,

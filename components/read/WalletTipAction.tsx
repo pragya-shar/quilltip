@@ -337,6 +337,8 @@ export function WalletTipAction({
         ref={button}
         type="button"
         className="qt-tip__button"
+        // Safari's Tab passes over a button that does not say it is a stop.
+        tabIndex={0}
         data-wallet-tip-action={sent ? 'sent' : failure ? 'failed' : phase}
         data-quiet={link || undefined}
         data-status={busy ? '' : undefined}

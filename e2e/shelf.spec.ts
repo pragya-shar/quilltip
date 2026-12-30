@@ -276,6 +276,8 @@ test.describe('with script', () => {
   test('a reading row comes off the shelf; Undo puts it back exactly, in place, and says so', async ({
     page,
   }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.name))
     const OLDER = {
       ...PLACE,
       articleId: 'placefixture0002',
@@ -330,6 +332,7 @@ test.describe('with script', () => {
     await expect(reading(page).getByRole('listitem')).toHaveCount(3)
     expect(await titles()).toEqual(before)
     await expect(page.getByText('Removed from Reading')).toHaveCount(0)
+    expect(errors).toEqual([])
   })
 
   test('Undo lasts 6 seconds; after that the removal stands', async ({
@@ -804,4 +807,151 @@ test.describe('with script', () => {
       ).toBeLessThanOrEqual(0)
     })
   }
+})
+
+test.describe('reading history on this browser', () => {
+  test.beforeEach(({}, info) =>
+    test.skip(noScript(info.project.name), 'Needs browser storage')
+  )
+  const open = (page: Page) =>
+    page.getByRole('button', { name: 'Clear reading history' })
+  const accept = (page: Page) =>
+    page.getByRole('button', { name: 'Clear history', exact: true })
+
+  test('the last article was removed. Clear its cookies and pending Undo, including in another tab', async ({
+    page,
+    context,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(error.name))
+    await seed(page, [PLACE])
+    await page.goto('/shelf')
+    await page.evaluate(() => {
+      document.cookie = 'qt_finished=aaaaaaaaaaaaaaaa; Path=/'
+      document.cookie = 'qt_opened=bbbbbbbbbbbbbbbb; Path=/'
+      document.cookie = 'preference=dark; Path=/'
+      sessionStorage.setItem('quilltip:reading-visits:v1', '[{}]')
+      localStorage.setItem('quilltip:reading-progress:v1', '[{}]')
+    })
+    const second = await context.newPage()
+    second.on('pageerror', (error) => errors.push(error.name))
+    await second.goto('/shelf')
+    await expect(reading(second)).toBeVisible()
+    await reading(page)
+      .getByRole('button', { name: /^Remove Notes/ })
+      .click()
+    await expect(page.getByText('Removed from Reading')).toBeVisible()
+    await expect(reading(second)).toHaveCount(0)
+    await open(second).click()
+    await accept(second).click()
+    await expect(
+      second.getByText('Reading history cleared in this browser.')
+    ).toBeVisible()
+    await expect(page.getByText('Removed from Reading')).toHaveCount(0)
+    await page.keyboard.press('Control+z')
+    await expect(reading(page)).toHaveCount(0)
+    const left = await page.evaluate(
+      (key) => [
+        localStorage.getItem(key),
+        localStorage.getItem('quilltip:reading-progress:v1'),
+        sessionStorage.getItem('quilltip:reading-visits:v1'),
+        document.cookie,
+      ],
+      PLACE_KEY
+    )
+    expect(left).toEqual([null, null, null, 'preference=dark'])
+    expect(errors).toEqual([])
+  })
+
+  test('a finished article leaves only a cookie. Cancelling and clearing both work at 200%', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 600 })
+    await page.addInitScript(() => {
+      document.cookie = 'qt_finished=aaaaaaaaaaaaaaaa; Path=/'
+    })
+    await page.goto('/shelf')
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    await open(page).click()
+    await expect(page.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(open(page)).toBeFocused()
+    expect(await page.evaluate(() => document.cookie)).toContain('qt_finished')
+    await open(page).click()
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - innerWidth
+      )
+    ).toBeLessThanOrEqual(1)
+    await accept(page).click()
+    await expect(
+      page.getByText('Reading history cleared in this browser.')
+    ).toBeFocused()
+    expect(await page.evaluate(() => document.cookie)).not.toContain(
+      'qt_finished'
+    )
+  })
+
+  test('leaves signed-in tips and kept lines alone and keeps the other exact position on remove', async ({
+    page,
+  }) => {
+    const other = {
+      ...PLACE,
+      articleId: 'placefixture0002',
+      title: 'My other article',
+      at: 751,
+      gap: 42.5,
+    }
+    await seed(page, [PLACE, other])
+    await page.goto('/shelf?auth=signed-in&tips=ready&kept=ready')
+    await expect(tips(page)).toBeVisible()
+    await expect(kept(page)).toBeVisible()
+    await reading(page)
+      .getByRole('button', { name: /^Remove Notes/ })
+      .click()
+    expect(
+      await page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key)!),
+        PLACE_KEY
+      )
+    ).toEqual([other])
+    await open(page).click()
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await expect(reading(page)).toBeVisible()
+    await open(page).click()
+    await accept(page).click()
+    await expect(reading(page)).toHaveCount(0)
+    await expect(tips(page)).toBeVisible()
+    await expect(kept(page)).toBeVisible()
+    await page.reload()
+    await expect(tips(page)).toBeVisible()
+    await expect(reading(page)).toHaveCount(0)
+    await expect(open(page)).toHaveCount(0)
+  })
+
+  test('never claims success while this browser still has a saved position', async ({
+    page,
+  }) => {
+    await seed(page, [PLACE])
+    await page.goto('/shelf')
+    await expect(reading(page)).toBeVisible()
+    await page.evaluate((key) => {
+      const remove = Storage.prototype.removeItem
+      Storage.prototype.removeItem = function (name) {
+        if (name === key) throw new DOMException('Unavailable', 'SecurityError')
+        return remove.call(this, name)
+      }
+    }, PLACE_KEY)
+    await open(page).click()
+    await accept(page).click()
+    await expect(
+      page.getByText('Couldn’t confirm', { exact: false })
+    ).toBeFocused()
+    await expect(
+      page.getByText('Reading history cleared in this browser.')
+    ).toHaveCount(0)
+    await expect(reading(page)).toBeVisible()
+  })
 })

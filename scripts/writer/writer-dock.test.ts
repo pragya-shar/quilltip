@@ -34,6 +34,12 @@ const world = vi.hoisted(() => ({
   device: {} as Record<string, 'checking' | 'yes'>,
   /** Article ids of each set-up the bar started. */
   setUps: [] as string[],
+  /** The page's own clock (pageShown.ts), in the cases about a press that
+   * comes with the bar; null: no press comes with it. */
+  clock: null as null | {
+    showing(): void
+    cameWithPage(madeAt: number): boolean
+  },
 }))
 
 vi.mock('next/navigation', () => ({
@@ -63,8 +69,8 @@ vi.mock('@/shell/Dock', async () => {
 // The bar takes no press in a page's first moments (pageShown.ts has its own
 // tests); the presses here come later.
 vi.mock('@/components/read/pageShown', () => ({
-  cameWithPage: () => false,
-  showingArticle: () => {},
+  cameWithPage: (madeAt: number) => world.clock?.cameWithPage(madeAt) ?? false,
+  showingArticle: () => world.clock?.showing(),
 }))
 vi.mock('@/shell/balance', () => ({
   useBalanceReading: () => world.reading,
@@ -228,6 +234,7 @@ beforeEach(() => {
   world.signIn = []
   world.device = {}
   world.setUps = []
+  world.clock = null
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -254,6 +261,45 @@ describe("the writer page's dock", () => {
     // Signed to the writer's verified payout address, from the server read.
     expect(world.paidTo).toEqual(['GNOORPAYOUT'])
   })
+
+  it.each([
+    ['comes with the bar', 0, []],
+    ['comes 1.6 seconds after it', 1_600, [A.article.id]],
+  ])(
+    'a bar drawn long after the page: a press that %s',
+    async (_, ago, sent) => {
+      const { pageClock } = await vi.importActual<
+        typeof import('../../components/read/pageShown')
+      >('@/components/read/pageShown')
+      // The page's clock runs ten seconds ahead of this process: the page
+      // was painted long before the bar came.
+      const now = () => performance.now() + 10_000
+      const clock = pageClock({
+        addEventListener: () => {},
+        document: { visibilityState: 'visible', addEventListener: () => {} },
+        location: { pathname: '/noor' },
+        performance: {
+          // The bar was drawn this long before the press below.
+          now: () => now() - ago,
+          getEntriesByName: () => [{ startTime: 100 }] as never,
+          getEntriesByType: (type) =>
+            (type === 'navigation'
+              ? [{ name: 'https://quilltip.example/noor', activationStart: 0 }]
+              : []) as never,
+        },
+      })
+      world.clock = {
+        showing: clock.showing,
+        cameWithPage: (madeAt) => clock.cameWithPage(madeAt + 10_000),
+      }
+      render(A)
+      await flush()
+      await act(async () => tipButton()!.click())
+      await flush()
+      expect(world.tips).toEqual(sent)
+      expect(/Nothing sent/.test(host.textContent ?? '')).toBe(!sent.length)
+    }
+  )
 
   it('offers no tip for a writer with no verified payout address', async () => {
     const C = writer('Lin', 'k17a8bcd9efgh0jkmnpqrstvwxyz1234c', null)

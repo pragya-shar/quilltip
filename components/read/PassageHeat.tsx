@@ -1,147 +1,81 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { Id } from '@/convex/_generated/dataModel'
+import { WORDS_SHEET, WORDS_TITLE } from '@/components/pocket/wordsSheet'
 import { api } from '@/lib/convex/api'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
-import { money } from '@/lib/payments/money'
+import { sheetStack } from '@/shell/sheetStack'
+import { warmSheet } from '@/shell/sheets/preload'
 import { Button } from '@/system/components/Button'
 import { Heading } from '@/system/components/Heading'
-import { MoneyFigure } from '@/system/components/MoneyFigure'
+import { LiveBoundary } from './LiveBoundary'
+import { PassageRanks } from './PassageRanks'
 import './passageHeat.css'
 
-const WINDOWS = [
-  { value: 'all', label: 'All time' },
-  { value: '7d', label: '7 days' },
-  { value: '30d', label: '30 days' },
-] as const
+/** The newest tip alone: enough to know whether there is a list to open. */
+const NEWEST = { numItems: 1, cursor: null }
 
-type Window = (typeof WINDOWS)[number]['value']
-const number = new Intl.NumberFormat('en')
-const MINUTE_MS = 60_000
-
-function currentHour() {
-  return Math.floor(Date.now() / (60 * MINUTE_MS))
-}
-
+/**
+ * Under the writer's own article: the way to the words readers tipped in it,
+ * and to what each earned. The list itself is read when it is opened. With
+ * nothing to open there is no button, and a line says what comes here.
+ *
+ * Compare passages opens the ten that earned most, below it. They are read
+ * only while they are open.
+ */
 export function PassageHeat({ articleId }: { articleId: Id<'articles'> }) {
-  const [timeRange, setTimeRange] = useState<Window>('all')
-  const [asOfHour, setAsOfHour] = useState(currentHour)
-  useEffect(() => {
-    if (timeRange === 'all') return
-    const update = () => setAsOfHour(currentHour())
-    const timer = window.setInterval(update, MINUTE_MS)
-    window.addEventListener('focus', update)
-    return () => {
-      window.clearInterval(timer)
-      window.removeEventListener('focus', update)
-    }
-  }, [timeRange])
-  const stats = useSteadyQuery(
-    api.highlightTips.getOwnArticlePassageStats,
-    {
-      articleId,
-      window: timeRange,
-      asOfHour: timeRange === 'all' ? 0 : asOfHour,
-    },
+  const newest = useSteadyQuery(
+    api.activity.tippedWords,
+    { articleId, paginationOpts: NEWEST },
     { lasting: 'throw' }
   )
-  if (stats === null) return null
-
-  const bound = stats?.complete === false
-  const atLeast = bound ? 'At least ' : ''
-  const max = stats?.topHighlights[0]?.totalAmountCents ?? 0
+  const [comparing, setComparing] = useState(false)
+  const [unread, setUnread] = useState(false)
+  if (!newest) return null
+  // The newest can be one that did not complete, with others before it.
+  const any = newest.page.length > 0 || !newest.isDone
   return (
     <section className="qt-passage-heat" aria-labelledby="passage-tips-heading">
       <Heading id="passage-tips-heading" level={2} variant="section">
-        Passage tips
+        {WORDS_TITLE}
       </Heading>
-      <div
-        className="qt-passage-heat__windows"
-        role="group"
-        aria-label="Time range"
+      <p>
+        {any
+          ? 'What readers tipped in this article, and what each sentence earned on Stellar testnet. Only you see this.'
+          : 'When a reader tips a sentence here from their balance, you find it in this place, with what it earned on Stellar testnet. Tips sent straight from a wallet are not listed.'}
+      </p>
+      {any ? (
+        <Button
+          variant="secondary"
+          {...warmSheet(WORDS_SHEET)}
+          onClick={() => sheetStack.open(WORDS_SHEET, { articleId })}
+        >
+          See the words
+        </Button>
+      ) : null}
+      <Button
+        variant="quiet"
+        aria-expanded={comparing}
+        aria-controls="passage-ranks"
+        onClick={() => {
+          setUnread(false)
+          setComparing(!comparing)
+        }}
       >
-        {WINDOWS.map(({ value, label }) => (
-          <Button
-            key={value}
-            variant={value === timeRange ? 'secondary' : 'quiet'}
-            aria-pressed={value === timeRange}
-            onClick={() => {
-              setAsOfHour(currentHour())
-              setTimeRange(value)
-            }}
-          >
-            {label}
-          </Button>
-        ))}
-      </div>
-      <div className="qt-passage-heat__results" aria-live="polite">
-        {stats === undefined ? (
-          <p>Loading passage tips…</p>
-        ) : stats.totalTips === 0 ? (
-          <p>
-            {bound
-              ? 'Some tips could not be counted.'
-              : timeRange === 'all'
-                ? 'No passage tips yet.'
-                : 'No passage tips in this period.'}
+        Compare passages
+      </Button>
+      <div id="passage-ranks" hidden={!comparing}>
+        {!comparing ? null : unread ? (
+          <p role="status">
+            The passages cannot be compared now. Close this and open it again.
           </p>
         ) : (
-          <dl className="qt-passage-heat__totals">
-            <div>
-              <dt>Total tipped on testnet</dt>
-              <dd>
-                {atLeast}
-                <MoneyFigure size="s" value={money(stats.totalAmountCents)} />
-              </dd>
-            </div>
-            <div>
-              <dt>Tips</dt>
-              <dd>
-                {atLeast}
-                {number.format(stats.totalTips)}
-              </dd>
-            </div>
-            <div>
-              <dt>Supporters</dt>
-              <dd>
-                {atLeast}
-                {number.format(stats.uniqueTippers)}
-              </dd>
-            </div>
-          </dl>
+          <LiveBoundary onError={() => setUnread(true)}>
+            <PassageRanks articleId={articleId} />
+          </LiveBoundary>
         )}
       </div>
-      {stats && stats.topHighlights.length > 0 ? (
-        <ol className="qt-passage-heat__list" aria-label="Top tipped passages">
-          {stats.topHighlights.map((passage) => (
-            <li key={passage.highlightId}>
-              <blockquote>{passage.text}</blockquote>
-              <p className="qt-passage-heat__figures">
-                <span>
-                  {atLeast}
-                  {number.format(passage.tipCount)}{' '}
-                  {passage.tipCount === 1 ? 'tip' : 'tips'}
-                </span>
-                <strong>
-                  {atLeast}
-                  <MoneyFigure
-                    size="s"
-                    value={money(passage.totalAmountCents)}
-                  />
-                </strong>
-              </p>
-              <div aria-hidden="true" className="qt-passage-heat__track">
-                <span
-                  style={{
-                    width: `${max > 0 ? (100 * passage.totalAmountCents) / max : 0}%`,
-                  }}
-                />
-              </div>
-            </li>
-          ))}
-        </ol>
-      ) : null}
     </section>
   )
 }

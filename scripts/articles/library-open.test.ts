@@ -125,11 +125,16 @@ const mark = () =>
   })
 
 const count = (html: string, part: string) => html.split(part).length - 1
-async function search(q: string) {
+/** What the search page shows. */
+async function searchPage(q: string) {
   const data = await readSearch(q)
   if (data.status !== 'ready') throw new Error(data.status)
   return renderToStaticMarkup(createElement(SearchResults, data))
 }
+/** The same by its articles: a result can lead to one sentence of its article
+ * (`#w-…`), and most of these cases ask only for the article. */
+const search = async (q: string) =>
+  (await searchPage(q)).replace(/#w-[0-9a-z-]+"/g, '"')
 const today = async () =>
   renderToStaticMarkup(
     createElement(TodayView, { data: await readToday(1_800_000_000_000, []) })
@@ -193,6 +198,14 @@ test('before the credits are written, nothing speaks of a Library', async () => 
   // A dry run writes nothing, and opens nothing.
   await t.mutation(internal.articleCredits.setCredits, {})
   await expectClosed()
+})
+
+test('a result whose sentence matched leads to that sentence', async () => {
+  await credits()
+  // "My own royal exchange came on every evening."
+  expect(await searchPage('evening')).toMatch(
+    /href="\/a_person\/my-own-exchange#w-[0-9a-z]+-0-44"/
+  )
 })
 
 test('once they are written it is open, also before its accounts are marked', async () => {

@@ -12,6 +12,7 @@ import { SURFACE_SUITES } from '../../e2e/suites'
 import { shardSuiteNames } from './plan'
 import { SHARDS, shardProblems } from './shards'
 import { POCKET_PROJECTS } from '../../e2e/fixtures/pocket/projects'
+import { READ_PROJECTS } from '../../e2e/fixtures/read/projects'
 import { WRITE_PROJECTS } from '../../e2e/fixtures/write/projects'
 
 const workflow = readFileSync(
@@ -222,11 +223,13 @@ describe('suites from e2e/suites/', () => {
     expect(own.map((s) => [s.name, s.shard])).toEqual([
       ['newcomer', 'newcomer'],
       ['newcomer-article', 'newcomer'],
-      ['pocket-chromium', 'pocket-chromium'],
+      ['pocket-chromium-phone', 'pocket-chromium-phone'],
+      ['pocket-chromium-wide', 'pocket-chromium-wide'],
       ['pocket-webkit-phone', 'pocket-webkit-phone'],
       ['pocket-webkit-wide', 'pocket-webkit-wide'],
       ['add-money', 'add-money'],
-      ['read', 'read'],
+      ['read-chromium', 'read-chromium'],
+      ['read-webkit', 'read-webkit'],
       ['signin', 'account'],
       ['write-phone', 'write-phone'],
       ['write-wide', 'write-wide'],
@@ -370,7 +373,46 @@ describe('the Write spec in three shards', () => {
   })
 })
 
-describe('the Pocket suite in three shards', () => {
+describe('the article suite in two shards', () => {
+  const readSuites = SURFACE_SUITES.filter(
+    (suite) => suite.config === 'e2e/fixtures/read/playwright.config.ts'
+  )
+  const projectsOf = (suite: (typeof readSuites)[number]) =>
+    (suite.env.READ_PROJECTS ?? '').split(',').filter(Boolean)
+
+  it('names every project of the config exactly once', () => {
+    expect(readSuites.map((suite) => suite.name)).toEqual([
+      'read-chromium',
+      'read-webkit',
+    ])
+    const named = readSuites.flatMap(projectsOf).sort()
+    expect(named).toEqual(READ_PROJECTS.map((p) => p.name).sort())
+  })
+
+  it('runs each project in a shard that installs its engine', () => {
+    for (const suite of readSuites) {
+      const shard = SHARDS.find((s) => s.shard === suite.shard)!
+      expect(shard.suites.split(','), suite.name).toContain(suite.name)
+      const engines = shard.browsers.split(' ')
+      for (const name of projectsOf(suite)) {
+        const project = READ_PROJECTS.find((p) => p.name === name)
+        expect(project, name).toBeDefined()
+        expect(engines, `${suite.name} ${name}`).toContain(project!.engine)
+      }
+    }
+  })
+
+  it('gives each suite its own port, the server the same as the specs', () => {
+    const ports = readSuites.map((suite) => suite.port)
+    expect(new Set(ports).size).toBe(ports.length)
+    for (const suite of readSuites) {
+      expect(suite.env.READ_FIXTURE_PORT).toBe(String(suite.port))
+      expect(suite.serverEnv?.READ_FIXTURE_PORT).toBe(String(suite.port))
+    }
+  })
+})
+
+describe('the Pocket suite in four shards', () => {
   const pocketSuites = SURFACE_SUITES.filter(
     (suite) => suite.config === 'e2e/fixtures/pocket/playwright.config.ts'
   )
@@ -379,7 +421,8 @@ describe('the Pocket suite in three shards', () => {
 
   it('names every project of the config exactly once', () => {
     expect(pocketSuites.map((suite) => suite.name)).toEqual([
-      'pocket-chromium',
+      'pocket-chromium-phone',
+      'pocket-chromium-wide',
       'pocket-webkit-phone',
       'pocket-webkit-wide',
     ])

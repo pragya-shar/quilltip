@@ -332,3 +332,139 @@ export const registrationRequestsCount = internalQuery({
     }
   },
 })
+
+/** The most rows `movedWalletsCount` reads: of `authorEarnings`, of recorded
+ * payouts and of payout events each, and of balance pairs. */
+export const MOVED_ROW_LIMIT = 2_000
+export const MOVED_PAIR_LIMIT = 500
+
+/**
+ * For an operator (internal, counts only): whether a wallet that went from
+ * one account to another makes "Arrived" wrong for either of them.
+ *
+ * A payout takes everything that arrived for its wallet, and all of it is
+ * booked to the account that holds the wallet then. Where some of it was
+ * another account's, that one keeps it under "Arrived", and the holder has
+ * collected more than it earned:
+ *
+ * - `accountsCollectedAboveSettled`: accounts booked more than ever arrived
+ *   for them, in any token. Their "Arrived" stays zero until new tips pass
+ *   the difference.
+ * - `walletsOfTwoAccounts`: wallets, of the `wallets` where a tip arrived,
+ *   where tips of more than one account did.
+ * - `payoutsWithAnotherAccount`: recorded payouts of a wallet where tips of
+ *   an account that was not paid arrived too, before the payout or after it.
+ *   Never too few: a wallet that was emptied before it moved counts too.
+ * - `accountsPaidAboveOwnAtWallet`: accounts, for each such wallet they were
+ *   paid from, with payouts there above all of their own tips there. Never too
+ *   many: later tips of their own at that wallet hide the difference.
+ * - `payoutsOfNoAccount`: payouts of a wallet where tips arrived, booked to
+ *   nobody, as no single account held the wallet.
+ * - `payoutsWithoutRecord`: the other payouts of such a wallet with no
+ *   `tabClaims` row: applied before those rows began, or not applied yet.
+ *   None of the numbers above can tell whose they were.
+ *
+ * All epochs, contracts and tokens, in one snapshot. It throws, with no
+ * count, when a table has more rows than its limit or past 7 MiB read: a part
+ * of an answer would look like the whole one.
+ */
+export const movedWalletsCount = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const counts = {
+      accounts: 0,
+      accountsCollectedAboveSettled: 0,
+      pairs: 0,
+      wallets: 0,
+      walletsOfTwoAccounts: 0,
+      payouts: 0,
+      payoutsWithAnotherAccount: 0,
+      accountsPaidAboveOwnAtWallet: 0,
+      payoutsOfNoAccount: 0,
+      payoutsWithoutRecord: 0,
+    }
+    const incomplete = () => new Error('Incomplete wallet count. No count.')
+    /** After each table too: its last rows can be fewer than 32, and long. */
+    const budget = async () => {
+      const { bytesRead } = await ctx.meta.getTransactionMetrics()
+      if (bytesRead.used > 7 * 1024 * 1024) throw incomplete()
+    }
+    let read = 0
+    const within = async (rows: number, limit: number) => {
+      if (rows > limit) throw incomplete()
+      if (++read % 32 === 0) await budget()
+    }
+    const key = (...parts: string[]) => JSON.stringify(parts)
+
+    for await (const row of ctx.db.query('authorEarnings')) {
+      await within(++counts.accounts, MOVED_ROW_LIMIT)
+      if (
+        Object.entries(row.collectedBaseUnits ?? {}).some(
+          ([token, collected]) =>
+            big(collected) > tabSettledOf(row, token).baseUnits
+        )
+      )
+        counts.accountsCollectedAboveSettled++
+    }
+    await budget()
+
+    /** By wallet, in one token of one epoch, and by account: what arrived
+     * there for it, and what it was paid from there. */
+    type ByWallet = Map<string, Map<Id<'users'>, bigint>>
+    const arrived: ByWallet = new Map()
+    const paid: ByWallet = new Map()
+    const add = (to: ByWallet, wallet: string, id: Id<'users'>, by: bigint) => {
+      const of = to.get(wallet) ?? new Map<Id<'users'>, bigint>()
+      to.set(wallet, of.set(id, (of.get(id) ?? ZERO) + by))
+    }
+    /** The same wallets by the contract that holds the money. */
+    const held = new Set<string>()
+    for await (const pair of ctx.db.query('tabVouchers')) {
+      await within(++counts.pairs, MOVED_PAIR_LIMIT)
+      const earned = big(pair.earnedNet)
+      if (earned <= ZERO) continue
+      const { chainEpoch, writerAddress } = pair
+      const wallet = key(chainEpoch, pair.tokenContractId, writerAddress)
+      add(arrived, wallet, pair.authorId, earned)
+      held.add(key(chainEpoch, pair.tabContractId, writerAddress))
+    }
+    await budget()
+    counts.wallets = arrived.size
+    for (const { size } of arrived.values())
+      if (size > 1) counts.walletsOfTwoAccounts++
+
+    const recorded = new Set<string>()
+    for await (const payout of ctx.db.query('tabClaims')) {
+      await within(++counts.payouts, MOVED_ROW_LIMIT)
+      recorded.add(key(payout.chainEpoch, payout.eventId))
+      const wallet = key(payout.chainEpoch, payout.token, payout.recipient)
+      const of = arrived.get(wallet)
+      if (!of) continue
+      add(paid, wallet, payout.userId, big(payout.amount))
+      if ([...of.keys()].some((account) => account !== payout.userId))
+        counts.payoutsWithAnotherAccount++
+    }
+    await budget()
+    for (const [wallet, of] of paid)
+      for (const [account, amount] of of)
+        if (amount > (arrived.get(wallet)!.get(account) ?? ZERO))
+          counts.accountsPaidAboveOwnAtWallet++
+
+    let events = 0
+    for await (const event of ctx.db
+      .query('chainEvents')
+      .withIndex('by_type_ledger', (q) => q.eq('type', 'claimed'))) {
+      await within(++events, MOVED_ROW_LIMIT)
+      const { chainEpoch, contractId, eventId } = event
+      if (
+        !held.has(key(chainEpoch, contractId, `${event.topics[1]}`)) ||
+        recorded.has(key(chainEpoch, eventId))
+      )
+        continue
+      if (event.handled === 'orphan') counts.payoutsOfNoAccount++
+      else counts.payoutsWithoutRecord++
+    }
+    await budget()
+    return counts
+  },
+})

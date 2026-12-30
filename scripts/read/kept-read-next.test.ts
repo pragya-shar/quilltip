@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 /**
  * Read next on the server (components/read/readNext.ts): one read a minute for
- * all who open an article. The real read runs against a stand-in backend behind
+ * all article pages. The real read runs against a stand-in backend behind
  * `fetch`, over an in-memory model of `unstable_cache`: an entry per key.
  */
 
@@ -22,6 +22,7 @@ const backend = {
   titles: ['The Lamp'],
   takes: 0,
   down: false,
+  oldBackend: false,
   asked: 0,
 }
 
@@ -36,12 +37,14 @@ beforeEach(() => {
     titles: ['The Lamp'],
     takes: 0,
     down: false,
+    oldBackend: false,
     asked: 0,
   })
   vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
     const { args } = JSON.parse(String(init.body)) as {
-      args: [{ articleId: string }]
+      args: [Record<string, unknown>]
     }
+    expect(args).toEqual([{}])
     backend.asked += 1
     if (backend.takes)
       await new Promise((resolve, reject) => {
@@ -50,9 +53,19 @@ beforeEach(() => {
           reject(init.signal!.reason)
         )
       })
+    if (backend.oldBackend)
+      return new Response(
+        JSON.stringify({
+          status: 'error',
+          errorMessage:
+            'ArgumentValidationError: Missing required field articleId',
+          logLines: [],
+        }),
+        { status: 560 }
+      )
     if (backend.down) return new Response('', { status: 503 })
-    const value = backend.titles.map((title) => ({
-      id: `after-${args[0].articleId}`,
+    const value = backend.titles.map((title, index) => ({
+      id: `post-${index}`,
       title,
       slug: 'the-lamp',
       username: 'noor',
@@ -89,17 +102,30 @@ test('one read serves every visitor for a minute, and the next minute reads agai
   expect(backend.asked).toBe(2)
 })
 
-test('ten at once ask once, and each article has its own list', async () => {
-  await Promise.all(Array.from({ length: 10 }, () => titles()))
-  expect(backend.asked).toBe(1)
-  expect(await readNextFor('b2', LIMIT)).toEqual([
-    {
-      id: 'after-b2',
-      title: 'The Lamp',
-      href: '/noor/the-lamp',
-      opening: 'It came on every evening.',
-    },
+test('different articles share one read while each skips its own link, including during a burst', async () => {
+  backend.titles = ['The Lamp', 'A Letter Home', 'The Pond']
+  const view = async (id: string) =>
+    (await readNextFor(id, LIMIT)).map((item) => item.title)
+  const first = await Promise.all(
+    ['post-0', 'post-1', 'post-2', 'outside'].map(view)
+  )
+  expect(first).toEqual([
+    ['A Letter Home', 'The Pond'],
+    ['The Lamp', 'The Pond'],
+    ['The Lamp', 'A Letter Home'],
+    ['The Lamp', 'A Letter Home'],
   ])
+  expect((await readNextFor('post-1', LIMIT))[0]).toEqual({
+    id: 'post-0',
+    title: 'The Lamp',
+    href: '/noor/the-lamp',
+    opening: 'It came on every evening.',
+  })
+  expect(backend.asked).toBe(1)
+  later(60_000)
+  backend.titles = ['The Lamp']
+  expect(await view('post-0')).toEqual([])
+  expect(await view('post-1')).toEqual(['The Lamp'])
   expect(backend.asked).toBe(2)
 })
 
@@ -119,4 +145,17 @@ test('a list that comes too late, or not at all, is left out and not kept', asyn
 test('no time left: no question', async () => {
   expect(await readNextFor('a1', 0)).toEqual([])
   expect(backend.asked).toBe(0)
+})
+
+test('an older backend requiring an article ID leaves no list or cached refusal, then recovers in the same minute', async () => {
+  backend.oldBackend = true
+  expect(await readNextFor('a1', LIMIT)).toEqual([])
+  expect(await readNextFor('a2', LIMIT)).toEqual([])
+  expect(backend.asked).toBe(2)
+  expect(store.size).toBe(0)
+  backend.oldBackend = false
+  expect(await titles()).toEqual(['The Lamp'])
+  expect(await titles()).toEqual(['The Lamp'])
+  expect(backend.asked).toBe(3)
+  expect(store.size).toBe(1)
 })

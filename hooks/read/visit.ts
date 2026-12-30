@@ -1,5 +1,5 @@
 import { VISIT_FIELD } from '@/system/modalHistory'
-import { VISITS_KEY, kept } from './clearReading'
+import { VISITS_KEY, kept, readingGeneration } from './clearReading'
 
 /**
  * What this tab keeps of one visit to an article: where its address landed,
@@ -31,6 +31,8 @@ export type VisitPlace = {
 
 export type Visit = {
   id: string
+  /** The browser restored a page that predates a clear or sign-out. */
+  back?: true
   /** When the page landed on the line its address names. */
   landed?: number
   /** The scroll the page last put itself at, for that line. */
@@ -39,6 +41,12 @@ export type Visit = {
    * the text. Not there while it is only where it landed. */
   reader?: 'top' | 'text'
   place?: VisitPlace
+  /** The article had no place in the list when `place` was noted, and got
+   * none by it: so nobody took one away since. It does not see that another
+   * tab saved a place for this article later and the reader removed it there.
+   * A reload here then still goes to this tab's own line, and nothing comes
+   * back into the list. */
+  alone?: true
 }
 
 const isVisit = (value: unknown): value is Visit =>
@@ -53,12 +61,23 @@ const onEntry = (): string | Visit | null => {
 const writeEntry = (value: string | Visit) =>
   history.replaceState({ ...history.state, [VISIT_FIELD]: value }, '')
 
+// Visits written before the first clear have no prefix. A second tab
+// may have missed the clear while suspended, including history fallbacks.
+const prefix = () => {
+  const generation = readingGeneration()
+  return generation ? String(generation) + '.' : ''
+}
+const valid = (id: string, tag: string) =>
+  tag ? id.startsWith(tag) : !id.includes('.')
 function stored(): Visit[] {
   try {
     const value: unknown = JSON.parse(
       sessionStorage.getItem(VISITS_KEY) ?? '[]'
     )
-    return Array.isArray(value) ? value.filter(isVisit) : []
+    const tag = prefix()
+    return Array.isArray(value)
+      ? value.filter(isVisit).filter((row) => valid(row.id, tag))
+      : []
   } catch {
     return []
   }
@@ -69,6 +88,7 @@ export function visit(): Readonly<Visit> | null {
   const on = onEntry()
   if (on === null) return null
   const last = typeof on === 'string' ? { id: on } : on
+  if (!valid(last.id, prefix())) return null
   if (kept.visit?.id !== last.id)
     kept.visit = stored().find(({ id }) => id === last.id) ?? last
   return kept.visit
@@ -83,9 +103,15 @@ export function visit(): Readonly<Visit> | null {
  */
 export function noteVisit(fields: Omit<Visit, 'id'> = {}) {
   if (!history.state) return
+  const previous = visit()
   const next: Visit = {
-    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
-    ...visit(),
+    ...(previous ?? {
+      id:
+        prefix() +
+        Date.now().toString(36) +
+        Math.random().toString(36).slice(2, 8),
+      ...(onEntry() !== null ? { back: true as const } : {}),
+    }),
     ...fields,
   }
   kept.visit = next

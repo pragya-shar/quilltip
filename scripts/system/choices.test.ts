@@ -302,6 +302,227 @@ describe('Choices', () => {
     vi.useRealTimers()
   })
 
+  it('with another address, or none, offers and confirms no earlier one', async () => {
+    const OTHER = 'https://quilltip.test/a/sample'
+    const field = () => host.querySelector('input')
+    for (const [props, offered] of [
+      [{ href: OTHER }, OTHER],
+      [{ href: null, unavailable: 'No link.' }, null],
+      // The same address drawn again changes nothing.
+      [{ href: ADDRESS }, ADDRESS],
+    ] as const) {
+      const draw = (props: object) =>
+        act(() =>
+          root.render(
+            createElement(
+              CopyLinkChoice,
+              { confirm: 'label', ...props },
+              'Copy link'
+            )
+          )
+        )
+      // A copy that worked before it.
+      setClipboard('works')
+      draw({ href: ADDRESS })
+      await press(buttonNamed('Copy link'))
+      draw(props)
+      const words = offered === ADDRESS ? LINK_COPIED : 'Copy link'
+      expect(buttonNamed(words)).toBeTruthy()
+      expect(host.querySelector('[aria-live]')!.textContent).toBe(
+        offered === ADDRESS ? LINK_COPIED : ''
+      )
+      act(() => root.render(null))
+
+      // A copy refused before it: the field keeps the reader, or gives the
+      // focus to the button as it goes.
+      setClipboard('refuses')
+      draw({ href: ADDRESS })
+      await press(buttonNamed('Copy link'))
+      expect(document.activeElement).toBe(field())
+      draw(props)
+      expect(field()?.value ?? null).toBe(offered)
+      expect(document.activeElement).toBe(
+        offered ? field() : buttonNamed('Copy link')
+      )
+      if (offered) expect(field()!.selectionEnd).toBe(offered.length)
+      act(() => root.render(null))
+
+      // A copy refused after it: the other way to copy does not put the
+      // earlier address on the clipboard.
+      let refuse!: () => void
+      writeText = vi.fn(
+        () =>
+          new Promise((_, reject) => (refuse = () => reject(new Error('no'))))
+      )
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      })
+      setSelectionCopy(true)
+      draw({ href: ADDRESS })
+      await press(buttonNamed('Copy link'))
+      draw(props)
+      await act(async () => {
+        refuse()
+        await Promise.resolve()
+      })
+      expect(execCommand).toHaveBeenCalledTimes(offered === ADDRESS ? 1 : 0)
+      setSelectionCopy(false)
+      act(() => root.render(null))
+    }
+    // With a toast as the confirmation, none comes for the earlier address.
+    let finish = () => {}
+    writeText = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)))
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const draw = (href: string) =>
+      act(() =>
+        root.render(createElement(CopyLinkChoice, { href }, 'Copy link'))
+      )
+    draw(ADDRESS)
+    await press(buttonNamed('Copy link'))
+    draw(OTHER)
+    await act(async () => {
+      finish()
+      await Promise.resolve()
+    })
+    expect(toastStore.get()).toEqual([])
+  })
+
+  describe('a link that its maker withdraws', () => {
+    const NEXT = 'https://quilltip.test/a/sample#s-p-4'
+    const onCopied = vi.fn()
+    const field = () => host.querySelector('input')
+    /** Ends what the browser, or the maker of the link, was asked for. */
+    let end!: { ok: (value?: unknown) => void; no: () => void }
+    const waits = () =>
+      vi.fn(
+        () =>
+          new Promise<never>(
+            (ok, no) =>
+              (end = { ok: ok as () => void, no: () => no(new Error('no')) })
+          )
+      )
+    const slowClipboard = () =>
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: (writeText = waits()) },
+      })
+    let make: () => Promise<string | null>
+    const draw = (linkRevision: number, props: object = {}) =>
+      act(() =>
+        root.render(
+          createElement(
+            CopyLinkChoice,
+            { href: null, make, linkRevision, onCopied, ...props },
+            'Copy link'
+          )
+        )
+      )
+    const settle = (how: () => void) =>
+      act(async () => {
+        how()
+        await new Promise((resolve) => setImmediate(resolve))
+      })
+    beforeEach(() => {
+      onCopied.mockClear()
+      make = async () => ADDRESS
+    })
+
+    it('leaves the open field, and gives the focus to the button', async () => {
+      setClipboard('refuses')
+      draw(0)
+      await press(buttonNamed('Copy link'))
+      await settle(() => {})
+      expect(field()?.value).toBe(ADDRESS)
+      expect(document.activeElement).toBe(field())
+      draw(1)
+      expect(field()).toBeNull()
+      expect(document.activeElement).toBe(buttonNamed('Copy link'))
+
+      // The next link is not in the field while the browser copies it.
+      make = async () => NEXT
+      slowClipboard()
+      draw(1)
+      await press(buttonNamed('Copy link'))
+      await settle(() => {})
+      expect(writeText).toHaveBeenCalledWith(NEXT)
+      expect(field()).toBeNull()
+      await settle(end.no)
+      expect(field()?.value).toBe(NEXT)
+    })
+
+    it('is copied in no other way once the browser refuses', async () => {
+      setSelectionCopy(true)
+      for (const [revision, times] of [
+        [0, 1],
+        [1, 0],
+      ] as const) {
+        execCommand.mockClear()
+        slowClipboard()
+        draw(0)
+        await press(buttonNamed('Copy link'))
+        await settle(() => {})
+        draw(revision)
+        await settle(end.no)
+        expect(execCommand).toHaveBeenCalledTimes(times)
+        expect(onCopied).toHaveBeenCalledTimes(1)
+        expect(field()).toBeNull()
+        act(() => root.render(null))
+      }
+      expect(toastStore.get()).toHaveLength(1)
+    })
+
+    it('is not offered by hand once the browser refuses', async () => {
+      slowClipboard()
+      draw(0)
+      await press(buttonNamed('Copy link'))
+      await settle(() => {})
+      // The same address drawn again changes nothing of that.
+      draw(1, { href: ADDRESS })
+      await settle(end.no)
+      expect(field()).toBeNull()
+      expect(onCopied).not.toHaveBeenCalled()
+    })
+
+    it('is not confirmed, in a toast or on the button', async () => {
+      slowClipboard()
+      draw(0)
+      await press(buttonNamed('Copy link'))
+      await settle(() => {})
+      draw(1)
+      await settle(end.ok)
+      expect(toastStore.get()).toEqual([])
+      expect(onCopied).not.toHaveBeenCalled()
+
+      setClipboard('works')
+      draw(1, { confirm: 'label' })
+      await press(buttonNamed('Copy link'))
+      await settle(() => {})
+      expect(host.querySelector('button')?.textContent).toBe(LINK_COPIED)
+      draw(2, { confirm: 'label' })
+      expect(host.querySelector('button')?.textContent).toBe('Copy link')
+    })
+
+    it('is not copied when it comes only after that', async () => {
+      make = waits()
+      draw(0)
+      await press(buttonNamed('Copy link'))
+      draw(1)
+      await settle(() => end.ok(ADDRESS))
+      expect(writeText).not.toHaveBeenCalled()
+      expect(field()).toBeNull()
+      // The button takes the next press.
+      make = async () => NEXT
+      draw(1)
+      await press(buttonNamed('Copy link'))
+      await settle(() => {})
+      expect(writeText).toHaveBeenCalledWith(NEXT)
+    })
+  })
+
   it('ignores presses while its address is being made', async () => {
     act(() =>
       root.render(createElement(CopyLinkChoice, { href: null }, 'Copy link'))

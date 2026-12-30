@@ -34,8 +34,8 @@ export type DeskDraft = {
   /** Written signed out: on no account yet, or its writer's account has
    * not said so. */
   ownerless: boolean
-  /** The writer whose account has not said so. */
-  askedBy: string | null
+  /** The account it belongs to; null for a draft written signed out. */
+  ownerId: string | null
   /** Written signed out, offered to the writer signed in now: labelled so
    * it is never taken for one of their own. */
   offered: boolean
@@ -55,7 +55,7 @@ function fromRecord(record: DraftRecord): DeskDraft {
     localId: record.localId,
     onDevice: !record.serverId,
     ownerless: needsAdding(record),
-    askedBy: record.askedToAdd ? record.ownerId : null,
+    ownerId: record.ownerId,
     offered: false,
     unsynced: hasUnsyncedWords(record),
   }
@@ -108,7 +108,7 @@ export function deskDrafts(
       localId: record?.localId ?? null,
       onDevice: false,
       ownerless: false,
-      askedBy: null,
+      ownerId: userId,
       offered: false,
       unsynced: false,
     })

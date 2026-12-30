@@ -90,13 +90,33 @@
   }
   .qt-you__photo {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--qt-space-4);
+    gap: var(--qt-space-2) var(--qt-space-4);
   }
+  /* The buttons go below the photo when the text is so large that they have
+     no room beside it. */
   .qt-you__photo-actions {
     display: flex;
+    flex: 1 1 10rem;
     flex-wrap: wrap;
     gap: var(--qt-space-2);
+    min-width: 0;
+  }
+  .qt-you__links {
+    display: flex;
+    flex-direction: column;
+    gap: var(--qt-space-3);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .qt-you__links > legend {
+    margin-block-end: var(--qt-space-1);
+  }
+  .qt-you__links > .qt-field__hint {
+    margin: 0;
   }
   .qt-you__choices {
     display: flex;

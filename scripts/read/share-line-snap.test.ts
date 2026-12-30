@@ -1,13 +1,17 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
-import { readShareable } from '@/convex/shares'
+import { readShareable, showsWords } from '@/convex/shares'
 import {
   choosePassage,
   lineSentences,
   textNodes,
   type Passage,
 } from '@/hooks/read/passageOffsets'
-import { sentenceRange, sentenceRangeText } from '@/lib/passages/sentences'
+import {
+  passageText,
+  sentenceRange,
+  sentenceRangeText,
+} from '@/lib/passages/sentences'
 import { identityVectors as vectors } from '@/lib/passages/vectors'
 import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
 
@@ -20,6 +24,10 @@ import { renderReadingHtml } from '@/lib/tiptap/renderReadingHtml'
 // a neighbour or a part: the same offsets, and the same words once both are
 // written the rule's way (the stored quote is NFC with one space per run of
 // white space; the page keeps the text as the reader sees it).
+//
+// The page also sends the words themselves, and `create` refuses a line whose
+// words are not the ones at its place (`showsWords`): every line, and a run
+// over everything a page can choose, has to pass that comparison unedited.
 //
 // Not covered: `identifyRange`, the 500-character cap and the signed-out
 // one-sentence rule. The cases below also cover documents whose reading
@@ -55,6 +63,42 @@ function created(
       sentenceRangeText(text.sentences, range.sentenceStart, range.sentenceEnd)
     ),
   }
+}
+
+/** Whether `shares.create` takes the page's words for this unedited text. */
+function taken(content: Doc, line: Passage) {
+  const { canonical, sentences } = readShareable(content)!
+  const range = sentenceRange(sentences, line.startOffset, line.endOffset)!
+  return showsWords(
+    line.text,
+    sentenceRangeText(sentences, range.sentenceStart, range.sentenceEnd),
+    passageText(canonical, range.startOffset, range.endOffset)
+  )
+}
+
+/** Everything from the first word a reader can choose to the last. */
+function everything(root: HTMLElement) {
+  const lines = lineSentences(root)
+  const nodes = textNodes(root)
+  let seen = 0
+  const pointAt = (offset: number) => {
+    seen = 0
+    for (const node of nodes) {
+      if (offset <= seen + node.data.length)
+        return { node, offset: offset - seen }
+      seen += node.data.length
+    }
+    throw new Error('past the end')
+  }
+  const first = lines[0]
+  const last = lines.at(-1)
+  return first && last
+    ? choosePassage(
+        root,
+        pointAt(first.startOffset + 1),
+        pointAt(last.endOffset)
+      )
+    : null
 }
 
 /** What `created` gives back for a line the page cut. */
@@ -168,10 +212,27 @@ describe('a shared line is the line the reader chose', () => {
         expect(vector.name).toMatch(/combining marks/)
         return
       }
-      for (const line of lineSentences(root))
+      for (const line of lineSentences(root)) {
         expect(created(content, line), line.text).toEqual(same(line, 1))
+        expect(taken(content, line), line.text).toBe(true)
+      }
+      const run = everything(root)
+      if (run) expect(taken(content, run), run.text).toBe(true)
     })
   }
+
+  it('a run of lines with full-width stops, which have no space between them', () => {
+    const content: Doc = {
+      type: 'doc',
+      content: [p(t('船は七時に出る。潮が朝を決める。')), p(t('終わり。'))],
+    }
+    const run = everything(mount(content)!)!
+    expect(run.text).toBe('船は七時に出る。潮が朝を決める。 終わり。')
+    expect(taken(content, run)).toBe(true)
+    expect(taken(content, { ...run, text: run.text.replace('朝', '夜') })).toBe(
+      false
+    )
+  })
 })
 
 const p = (...content: unknown[]) => ({ type: 'paragraph', content })
@@ -248,8 +309,10 @@ describe('shared lines in sanitised articles', () => {
       const root = mount(content)!
       const lines = lineSentences(root)
       expect(lines.length).toBeGreaterThan(0)
-      for (const line of lines)
+      for (const line of lines) {
         expect(created(content, line), line.text).toEqual(same(line, 1))
+        expect(taken(content, line), line.text).toBe(true)
+      }
     })
   }
 })

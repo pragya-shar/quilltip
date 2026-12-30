@@ -34,11 +34,11 @@ const NOT_EARNINGS_WITHDRAW = new RegExp(
 // The balance (the Pocket) on the application shell, on fixture money
 // (e2e/fixtures/pocket): it opens over a place or an article and gives
 // them back, every money scenario says what it should, and money sheets
-// follow the focus rules. Run: bun run test:e2e:fixtures --suite pocket-chromium,pocket-webkit-phone,pocket-webkit-wide
+// follow the focus rules. Run: bun run test:e2e:fixtures --suite pocket-chromium-phone,pocket-chromium-wide,pocket-webkit-phone,pocket-webkit-wide
 
 test.skip(
   !process.env.POCKET_FIXTURES,
-  'Needs the Pocket fixture server (bun run test:e2e:fixtures --suite pocket-chromium)'
+  'Needs the Pocket fixture server (bun run test:e2e:fixtures --suite pocket-chromium-phone)'
 )
 
 const wide = () => (test.info().project.use.viewport?.width ?? 0) >= 1024
@@ -87,6 +87,26 @@ async function pressAfterCheck(target: Locator) {
   await expect(target).toBeVisible()
   await target.page().waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
   await press(target)
+}
+
+/** Two presses at one place with no pause between them: the second lands on
+ * whatever is there then. The place must be at rest. */
+async function pressTwice(target: Locator) {
+  const page = target.page()
+  const box = (await target.boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  if (!hasTouch()) return page.mouse.dblclick(x, y)
+  await page.touchscreen.tap(x, y)
+  await page.touchscreen.tap(x, y)
+}
+
+/** The same after the button's step has settled (`settledPress`): the time is
+ * counted from the button, which can come long after its sheet. */
+async function settledDoublePress(target: Locator) {
+  await expect(target).toBeVisible()
+  await target.page().waitForTimeout(SETTLE_MS + 50)
+  await pressTwice(target)
 }
 
 /** The open Pocket: a sheet on a phone, the right panel on a desktop. */
@@ -250,7 +270,12 @@ test.describe('over what the person is doing', () => {
 
 type Expect = {
   spend?: string
-  earnings?: { withdraw: string; onWay: string; onWayLabel?: string } | null
+  /** `withdraw` null: nothing arrived yet, and no zero says so. */
+  earnings?: {
+    withdraw: string | null
+    onWay: string
+    onWayLabel?: string
+  } | null
   rows?: number
   texts?: (string | RegExp)[]
   absent?: (string | RegExp)[]
@@ -303,7 +328,7 @@ const SCENARIOS: Record<string, Expect> = {
   sent: {
     spend: '≈$2.44',
     earnings: {
-      withdraw: '$0.00',
+      withdraw: null,
       onWay: '$0.0975',
       onWayLabel: 'On its way, 1 tip',
     },
@@ -321,7 +346,7 @@ const SCENARIOS: Record<string, Expect> = {
     texts: ['in tips on its way to writers'],
   },
   lagging: {
-    earnings: { withdraw: '$0.00', onWay: '$0.0975' },
+    earnings: { withdraw: null, onWay: '$0.0975' },
     rows: 2,
     texts: ['On its way, slower than usual'],
   },
@@ -517,6 +542,54 @@ const SCENARIOS: Record<string, Expect> = {
 }
 
 test.describe('a writer with earnings and nothing to tip with', () => {
+  for (const kind of ['wallet', 'passkey'] as const)
+    test(`a first tip on its way is the one figure, with its words, above what the writer sent (${kind} account)`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `/pocket?scenario=first-tip${kind === 'passkey' ? '&passkey' : ''}`
+      )
+      const root = page.locator('.qt-pocket:visible')
+      const earnings = root.locator('[aria-labelledby="pocket-earnings"]')
+      const figures = earnings.locator('.qt-money')
+      await expect(figures).toHaveCount(1)
+      await expect(figures).toHaveAttribute('data-size', 'xl')
+      await expect(figures.locator('.qt-money__label')).toHaveText(
+        'On its way, 1 tip'
+      )
+      await expect(figures.locator('.qt-money__digits')).toHaveText('$0.0975')
+      await expect(root).not.toContainText('Arrived')
+      const words = earnings.locator('blockquote')
+      await expect(words).toHaveText('Leave it overnight.')
+      await expect(earnings.locator('figcaption')).toHaveText(
+        'From Leave It Overnight'
+      )
+      // Seen with no scrolling, on the smallest phone too.
+      await expect(words).toBeInViewport({ ratio: 1 })
+      await expect(root.locator('.qt-pocket__list-title')).toHaveText([
+        'Tips to you',
+        'Your tips',
+      ])
+    })
+
+  test('a first tip on a whole article says so, and two tips on their way show no one tip\u2019s words', async ({
+    page,
+  }) => {
+    const earnings = page.locator(
+      '.qt-pocket:visible [aria-labelledby="pocket-earnings"]'
+    )
+    await page.goto('/pocket?scenario=first-tip&first=article')
+    await expect(earnings.locator('figcaption')).toHaveText(
+      'For the whole of Leave It Overnight'
+    )
+    await expect(earnings.locator('blockquote')).toHaveCount(0)
+    await page.goto('/pocket?scenario=first-tip&first=two')
+    await expect(earnings.locator('.qt-money__label')).toHaveText(
+      'On its way, 2 tips'
+    )
+    await expect(earnings.locator('figure, blockquote')).toHaveCount(0)
+  })
+
   test('a deposit confirmed from this tab that the balance does not show yet is said above the quiet line', async ({
     page,
   }) => {
@@ -676,7 +749,12 @@ test.describe('every money scenario', () => {
           root.getByRole('heading', { name: 'Your earnings' })
         ).toHaveCount(0)
       else if (want.earnings) {
-        await expect(digits(root, 'Arrived')).toHaveText(want.earnings.withdraw)
+        if (want.earnings.withdraw === null)
+          await expect(digits(root, 'Arrived')).toHaveCount(0)
+        else
+          await expect(digits(root, 'Arrived')).toHaveText(
+            want.earnings.withdraw
+          )
         await expect(digits(root, 'On its way')).toHaveText(want.earnings.onWay)
         if (want.earnings.onWayLabel)
           await expect(
@@ -1765,10 +1843,10 @@ test.describe('every money scenario', () => {
     await stay()
   })
 
-  test('Your tips and Tips to you are two labelled lists', async ({ page }) => {
+  test('Tips to you and Your tips are two labelled lists', async ({ page }) => {
     await page.goto('/pocket?scenario=ready')
     const titles = page.locator('.qt-pocket__list-title')
-    await expect(titles).toHaveText(['Your tips', 'Tips to you'])
+    await expect(titles).toHaveText(['Tips to you', 'Your tips'])
     await expect(page.locator('[data-role="reader"] > li')).toHaveCount(3)
     await expect(page.locator('[data-role="writer"] > li')).toHaveCount(3)
     await expect(
@@ -1836,7 +1914,7 @@ test.describe('every money scenario', () => {
     await page.goto('/pocket?scenario=lagging&role=writer')
     const root = page.locator('.qt-pocket:visible')
     await expect(digits(root, 'On its way')).toHaveText('$0.0975')
-    await expect(digits(root, 'Arrived')).toHaveText('$0.00')
+    await expect(digits(root, 'Arrived')).toHaveCount(0)
   })
 
   test('the converted figure opens the exact token amount', async ({
@@ -4128,16 +4206,11 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
 
   test('a double press asks the wallet once', async ({ page }) => {
     const sheet = await openSheet(page, '&connected')
-    const button = withdrawButton(sheet)
-    await page.waitForTimeout(450)
-    if (hasTouch()) {
-      // Two taps at one place: the second lands on whatever is there then.
-      const at = (await button.boundingBox())!
-      const x = at.x + at.width / 2
-      const y = at.y + at.height / 2
-      await page.touchscreen.tap(x, y)
-      await page.touchscreen.tap(x, y)
-    } else await button.dblclick()
+    await settledDoublePress(withdrawButton(sheet))
+    // The counts first: a failure then says how often the wallet was asked.
+    await expect
+      .poll(() => log(page))
+      .toMatchObject({ signed: ['withdraw'], sent: ['withdraw'] })
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')
     ).toContainText('Withdrawn.')
@@ -4262,18 +4335,22 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       })
 })
 
-for (const { sheet: which, url, label, confirm } of [
+for (const { sheet: which, url, label, confirm, signs, ends } of [
   {
     sheet: 'the withdrawal',
     url: '/pocket?scenario=closing-ready&closing&balance=20&connected',
     label: 'Withdraw to your wallet',
     confirm: 'Withdraw 20 XLM',
+    signs: 'withdraw',
+    ends: 'Withdrawn.',
   },
   {
     sheet: 'the start of a withdrawal',
     url: '/pocket?start&role=reader&balance=20&connected',
     label: 'Start a withdrawal',
     confirm: 'Start the withdrawal',
+    signs: 'withdraw_start',
+    ends: 'Withdrawal started.',
   },
 ])
   test.describe(`${which}, while its request has no answer`, () => {
@@ -4386,6 +4463,51 @@ for (const { sheet: which, url, label, confirm } of [
       // The review works as any other after that.
       await settledPress(asks)
       await expect(asks).toHaveCount(0)
+    })
+
+    // The other side of "a double press asks the wallet once". The review
+    // comes on the heels of the press that opened the sheet, so it takes no
+    // press for a moment. The page's clock stands still for the presses, so
+    // how fast the machine is decides nothing.
+    test('a double press as the review arrives, or before its hold ends, asks no wallet; one after it asks once', async ({
+      page,
+    }) => {
+      const asks = content(page).getByRole('button', { name: confirm })
+      const log = () => page.evaluate(() => window.__wallet.log)
+      await page.clock.install()
+      await page.goto(url)
+      await drawn(page)
+      await hold(page)
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
+      await openIt(page)
+      await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await page.clock.runFor(250)
+      await held(page)
+      await expect(asks).toHaveCount(0)
+      await page.evaluate(() => window.__chain.answerRequest())
+      await expect(asks).toBeVisible()
+      await settled(page)
+      const unasked = () =>
+        expect
+          .poll(async () => ({ review: await asks.count(), ...(await log()) }))
+          .toMatchObject({ review: 1, signed: [], sent: [] })
+      await pressTwice(asks)
+      // In this time a wallet that was asked has signed. In two steps, so
+      // that a request on its way reaches the wallet in the first.
+      await page.clock.runFor(20)
+      await page.clock.runFor(SETTLE_MS - 40)
+      await unasked()
+      await pressTwice(asks)
+      await unasked()
+      // The hold is over: one press asks the wallet at once, and the presses
+      // before it add nothing.
+      await page.clock.runFor(70)
+      await press(asks)
+      await expect(asks).toHaveCount(0)
+      await page.clock.resume()
+      await expect.poll(log).toMatchObject({ signed: [signs], sent: [signs] })
+      await expect(content(page).getByRole('status')).toContainText(ends)
+      expect(await log()).toMatchObject({ signed: [signs], sent: [signs] })
     })
 
     test('closed and opened again it asks again, and the first answer changes nothing', async ({
@@ -6171,15 +6293,11 @@ test.describe('starting the withdrawal of an open balance', () => {
 
   test('a double press asks the wallet once', async ({ page }) => {
     const sheet = await openSheet(page, '&connected')
-    const button = startButton(sheet)
-    await page.waitForTimeout(450)
-    if (hasTouch()) {
-      const at = (await button.boundingBox())!
-      const x = at.x + at.width / 2
-      const y = at.y + at.height / 2
-      await page.touchscreen.tap(x, y)
-      await page.touchscreen.tap(x, y)
-    } else await button.dblclick()
+    await settledDoublePress(startButton(sheet))
+    // The counts first: a failure then says how often the wallet was asked.
+    await expect
+      .poll(() => log(page))
+      .toMatchObject({ signed: ['withdraw_start'], sent: ['withdraw_start'] })
     await expect(status(sheet)).toContainText('Withdrawal started.')
     expect(await log(page)).toMatchObject({
       signed: ['withdraw_start'],
@@ -6625,6 +6743,92 @@ test.describe('receipts and money sheets', () => {
       receipt.getByRole('button', { name: 'Send $1', exact: true })
     ).toBeVisible()
   })
+
+  // "Send" sends on the press, with no later question. A reader who asked
+  // for less motion has the receipt and its Send at their place at once, so
+  // a second tap of the tap that opened it can land there. The receipt holds
+  // it; one press after the hold is the reader's own.
+  for (const gap of [120, 300])
+    test(`a second tap ${gap} ms after the tap that opens a waiting tip's receipt, at the place of Send, sends nothing`, async ({
+      page,
+    }, info) => {
+      test.skip(!/-390$/.test(info.project.name), 'A finger on a phone')
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      const address = '/pocket?scenario=sending&role=reader&waiting-tip'
+      const opener = () =>
+        page
+          .locator('.qt-pocket:visible')
+          .locator('.qt-activity', { hasText: 'Waiting for you' })
+          .getByRole('button')
+          .first()
+      const receipt = page.getByRole('dialog', { name: 'Receipt' })
+      const send = receipt.getByRole('button', { name: 'Send $1', exact: true })
+      const middle = async (target: Locator) => {
+        await expect(target).toBeVisible()
+        const box = (await target.boundingBox())!
+        return [box.x + box.width / 2, box.y + box.height / 2] as const
+      }
+      const sends = () => page.evaluate(() => window.__sends())
+      // What each tap clicks and when, heard from the page's start, before
+      // anything of the page can hold it: the click is what would send.
+      await page.addInitScript(() => {
+        const heard: { on: string; at: number }[] = []
+        Object.assign(window, { __taps: heard })
+        window.addEventListener(
+          'click',
+          (event) =>
+            heard.push({
+              on:
+                (event.target as Element)
+                  .closest('button')
+                  ?.textContent?.trim() ?? '',
+              at: performance.now(),
+            }),
+          true
+        )
+      })
+      // Where Send stands once the receipt rests: read on a page load of its
+      // own. A receipt just drawn still stands below the screen for a frame.
+      await page.goto(address)
+      await page.touchscreen.tap(...(await middle(opener())))
+      await expect(send).toBeVisible()
+      await settled(page)
+      const [x, y] = await middle(send)
+      expect(y).toBeLessThan(page.viewportSize()!.height)
+
+      type Tap = { on: string; at: number }
+      let taps: Tap[] = []
+      // A machine so slow that the second tap comes after the hold is asked
+      // again, on a new page load.
+      for (let go = 0; go < 4; go++) {
+        // A new page load: its first receipt.
+        await page.goto(address)
+        const [openX, openY] = await middle(opener())
+        const first = Date.now()
+        await page.touchscreen.tap(openX, openY)
+        // No sooner than the gap, and not before Send is drawn.
+        await expect(send).toBeAttached()
+        await page.waitForTimeout(Math.max(0, gap - (Date.now() - first)))
+        await page.touchscreen.tap(x, y)
+        taps = await page.evaluate(
+          () => (window as unknown as { __taps: Tap[] }).__taps
+        )
+        if (taps.length === 2 && taps[1]!.at - taps[0]!.at < SETTLE_MS - 50)
+          break
+      }
+      expect(taps).toHaveLength(2)
+      expect(taps[1]!.on).toBe('Send $1')
+      expect(taps[1]!.at - taps[0]!.at).toBeLessThan(SETTLE_MS)
+      await page.waitForTimeout(300)
+      expect(await sends()).toEqual([])
+      await expect(send).toBeVisible()
+      // A press after the hold sends that tip, once, and the receipt closes.
+      await page.waitForTimeout(SETTLE_MS)
+      await page.touchscreen.tap(x, y)
+      await expect.poll(sends).toHaveLength(1)
+      await expect(receipt).toHaveCount(0)
+      expect(await sends()).toHaveLength(1)
+    })
 
   test('a tip that was not sent says so in its row and its receipt, and shows nothing a tip that was taken has', async ({
     page,
@@ -8335,8 +8539,10 @@ test.describe('thanks', () => {
     await expect(thanked).toHaveAttribute('aria-disabled', 'true')
     // (Safari takes focus off a button that is touched, so by key only.)
     if (!hasTouch()) await expect(thanked).toBeFocused()
-    await expect(first.locator('[aria-live="polite"]')).toHaveText('Thanked')
     await expect.poll(() => said(page)).toEqual(['writer-1'])
+    // Told, and then on the button only: nobody reads it twice.
+    await expect(first.locator('[aria-live="polite"]')).toHaveText('')
+    await expect(first.getByText('Thanked', { exact: true })).toHaveCount(1)
     expect(await heights(page, 'writer')).toEqual(before)
     // The tap did not open the row's receipt, and no other tip is thanked.
     await expect(page.getByRole('dialog', { name: 'Receipt' })).toHaveCount(0)
@@ -9274,7 +9480,7 @@ test.describe('review cases', () => {
     // The tips stay in their own two lists, above.
     await expect(
       page.locator('.qt-pocket__activity h3, .qt-pocket__activity h4')
-    ).toHaveText(['Your tips', 'Tips to you', 'Money in and out'])
+    ).toHaveText(['Tips to you', 'Your tips', 'Money in and out'])
     // One control in a line: its record, on another site.
     await expect(list.getByRole('button')).toHaveCount(0)
     await expect(

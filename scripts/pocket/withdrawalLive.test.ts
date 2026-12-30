@@ -68,7 +68,7 @@ vi.mock('@/system/components/Button', async (importOriginal) => {
   }
 })
 
-const { earnings } = fakePayments('ready')
+const { earnings, writerActivity: received } = fakePayments('ready')
 const address = 'confirmed-wallet'
 const jobId = 'confirmed-job' as WithdrawalJob
 const ready: WithdrawalStatus = {
@@ -230,6 +230,7 @@ it('retains the mounted receipt on reopen and only dispatches a current scoped r
       { value: liveSource },
       createElement(EarningsSection, {
         earnings: liveEarnings(),
+        received,
         headingLevel: 2,
       }),
       createElement(SheetLayer, { entries, wide: false })

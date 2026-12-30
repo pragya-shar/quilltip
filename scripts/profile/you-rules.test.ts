@@ -86,7 +86,13 @@ test('the handle field says what it found, in words', () => {
 })
 
 test('a pending edit shows at once and a failed one rolls back to the saved value', () => {
-  const saved = { name: 'Kim', bio: '', username: 'kim', avatar: null }
+  const saved = {
+    name: 'Kim',
+    bio: '',
+    username: 'kim',
+    avatar: null,
+    links: ['https://kim.example/'],
+  }
   pendingProfile.set({ name: 'Kim M.', username: 'kim_m' })
   expect(withPending(saved, pendingProfile.get())).toMatchObject({
     name: 'Kim M.',

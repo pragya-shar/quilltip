@@ -23,6 +23,7 @@ import {
   handleBaseFromName,
   handleFormatError,
 } from '@/lib/profile/handleRules'
+import { canLinkLine } from '@/lib/drafts/shareLine'
 import { writerLinkHost } from '@/lib/drafts/writerLink'
 import { LineCard } from '../LineCard'
 import { CoverThumb } from './CoverThumb'
@@ -189,14 +190,15 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
     return held(
       <TipsStep
         articleId={publish.published.articleId}
+        contentVersion={publish.published.contentVersion}
         title={publish.published.title}
         path={publish.published.path}
         onGo={publish.goToArticle}
-        line={publish.line}
+        passage={publish.published.passage}
         permanentCopy={permanentCopyWords(publish.permanentCopy.status)}
         card={
           <LineCard
-            line={publish.line}
+            line={publish.published.line}
             handle={publish.user?.username ?? (handle.handle || null)}
             name={publish.user?.name ?? (name || null)}
             title={publish.published.title}
@@ -393,8 +395,12 @@ export default function PublishSheet({ props }: SheetBodyProps<PublishProps>) {
       />
       <p className="qt-write-publish__note">
         {publish.shareLineLost
-          ? 'The line you chose is no longer in the article, so the first full sentence is shown. To choose another, use Read it and tap a sentence.'
-          : 'The line people see when the article is shared. To change it, use Read it and tap another sentence.'}
+          ? 'We couldn’t identify the exact line you chose. Choose it again in Read it, or share the whole article.'
+          : !publish.line
+            ? 'After publishing you can copy the article link.'
+            : !canLinkLine(publish.line)
+              ? 'This sentence is too long for a link. Choose a shorter one in Read it or share the whole article.'
+              : 'Share a link straight to these words after publishing. To change them, tap another sentence in Read it.'}
       </p>
 
       <div className="qt-write-publish__rows">

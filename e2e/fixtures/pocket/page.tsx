@@ -23,6 +23,7 @@ import { useSayThanks, useThanks } from '../../../hooks/payments/useThanks'
 import { useSupporterNumber } from '../../../hooks/payments/useSupporterNumber'
 import { money } from '../../../lib/payments/money'
 import { paymentsStore } from '../../../lib/payments/store'
+import { paymentsActions } from '../../../lib/payments/storeActions'
 import { tipCounts } from '../../../lib/payments/tipCounts'
 import type {
   ActivityItem,
@@ -67,6 +68,7 @@ import { accountOpeningFixture, withNoBalance } from './accountOpening'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
+import { useTippedWords, useWordsPlace, wordsReceipts } from './tippedWords'
 import { moneyMoves, movesWent } from './moves'
 import { passkeysFixture } from '../you/passkeys'
 import { PasskeysSourceContext } from '../../../components/you/passkeys/source'
@@ -80,6 +82,8 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //   ?auth=      signed-in (default), signed-out, loading
 //   ?cents=     one tip of this many cents on each side, arrived, and
 //               earnings of its share
+//   ?first=article|two  with ?scenario=first-tip: on the whole article,
+//                       or two tips on their way
 //   ?on-its-way= earnings of this many cents that have not arrived
 //   ?paid=      earnings of this many cents that were paid out already
 //   ?withdraw=  a withdrawal state or transition (./withdrawal)
@@ -152,7 +156,8 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //   ?open-start with ?open=balance-withdraw: the sheet at its first step,
 //               the start of the withdrawal
 //   ?waiting-tip  the reader's tip that is sending was kept unsent (an
-//               account switch): a $1 tip that goes only on their press
+//               account switch): a $1 tip that goes only on their press;
+//               `window.__sends()` lists the tips a press asked to send
 //   ?not-sent   a $1 tip that was under way when its page was left, and was
 //               not sent: told in this list alone, once
 //   ?no-record  the reader's tips that arrived have no public record yet
@@ -173,6 +178,9 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //               were thanked (../sentTips)
 //   ?words=     the words the newest tip to the person was for; past 160
 //               characters the row's are shortened, as the server does
+//   ?tipped=    the writer's tips by the words they were for (./tippedWords);
+//               ?open=tipped-words opens their sheet, and ?of= names the one
+//               article it is opened for
 //   ?saved-tip  the reader's first tip is saved, not sent, as the server says
 //               it (shell/savedTip.ts), until `endSavedTip()`
 // Tips "sent elsewhere" (/elsewhere) are kept in localStorage as the
@@ -194,6 +202,19 @@ if (auth !== 'signed-out' || params.get('held') === 'yes')
 const session = auth === 'signed-in' ? 'person1|session1' : null
 paymentsStore.readSession = () => paymentsStore.setSession(session)
 paymentsStore.set({ auth, session })
+// The tips a press on a receipt's Send asked to send, in order.
+declare global {
+  interface Window {
+    __sends: () => string[]
+  }
+}
+const sends: string[] = []
+const sendWaiting = paymentsActions.sendWaiting
+paymentsActions.sendWaiting = (requestId) => {
+  sends.push(requestId)
+  sendWaiting(requestId)
+}
+window.__sends = () => [...sends]
 const actKind = params.get('act')
 const lateSheet = declaredSheet(params.get('late-sheet') ?? '')
 if (lateSheet) {
@@ -299,6 +320,24 @@ if (params.has('writer'))
         : { name: 'Writer', username: null },
     })),
   }
+// `?first=article|two`: the first tip is on the whole article, or a second
+// one is on its way too.
+const firstTip = params.get('first')
+if (firstTip) {
+  const items = base.writer.items.filter((item) => item.status === 'sent')
+  base.writer = {
+    ...base.writer,
+    items:
+      firstTip === 'two'
+        ? [...items, { ...items[0]!, id: 'writer-first-2' }]
+        : items.map((item) => ({ ...item, passage: null })),
+  }
+  if (firstTip === 'two' && base.earnings.counts)
+    base.earnings = {
+      ...base.earnings,
+      counts: { ...base.earnings.counts, pending: 2 },
+    }
+}
 if (params.has('on-its-way') && base.earnings.status === 'ready')
   base.earnings = {
     ...base.earnings,
@@ -363,6 +402,7 @@ holdReceipts(
     thankedAt: thankedAt.get(item.id),
   }))
 )
+holdReceipts(wordsReceipts)
 if (allSent)
   base.reader = { ...base.reader, items: allSent.slice(0, FIRST_PAGE) }
 const askTip = tipAnswers(params, allSent ?? [])
@@ -749,6 +789,8 @@ const source: PocketSource = {
   useSupporterNumber,
   useThanks,
   useSayThanks,
+  useTippedWords,
+  useWordsPlace,
 }
 
 const reading: BalanceReading = {
@@ -811,7 +853,11 @@ const openSheet = () => {
   else
     sheetStack.open(
       openOnLoad!,
-      params.has('open-start') ? { start: true } : undefined
+      params.has('open-start')
+        ? { start: true }
+        : params.has('of')
+          ? { articleId: params.get('of') }
+          : undefined
     )
 }
 if (openOnLoad) window.setTimeout(openSheet, 300)
