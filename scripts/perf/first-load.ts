@@ -218,6 +218,14 @@ export const FORBIDDEN_FIRST_LOAD_TEXT: { label: string; text: string }[] = [
     label: "convex/react's useConvexConnectionState",
     text: '`useConvexConnectionState`',
   },
+  // Every route holds Next.js's own crash page, as the router's last fallback;
+  // a page of our own is added to it and does not replace it. The patch keeps
+  // its words and buttons and gives it one short style sheet.
+  {
+    label:
+      "the long styles of Next.js's crash page, about 1 KB on every page (next/dist/client/components/builtin/error-styles.js: patches/next@<version>.patch shortens it; after an upgrade of next, make the patch again for the new version)",
+    text: '--next-error-btn-secondary-border',
+  },
 ]
 
 function pkg(name: string): RegExp {
