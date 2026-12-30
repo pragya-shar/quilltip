@@ -540,7 +540,12 @@ export async function prepare(
 }
 
 /** The client side of 5.6 step 2: new root, payload, session signature. */
-export function sign(p: Prepared, reader = READER, seed = SESSION_SEED) {
+export function sign(
+  p: Prepared,
+  reader = READER,
+  seed = SESSION_SEED,
+  publicKey = SESSION_PUBLIC
+) {
   const leaves = [...p.leafHashes, receiptLeafHex(p.receipt)]
   const payload = voucherPayloadBytes({
     tab: p.tabContractId,
@@ -548,7 +553,7 @@ export function sign(p: Prepared, reader = READER, seed = SESSION_SEED) {
     reader,
     writer: p.writer,
     keyId: p.keyId,
-    publicKey: hexToBytes(SESSION_PUBLIC),
+    publicKey: hexToBytes(publicKey),
     cumulative: BigInt(p.receipt.cumulativeAfter),
     receiptsRoot: hexToBytes(receiptsRootHex(leaves)),
   })
