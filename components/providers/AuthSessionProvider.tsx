@@ -3,6 +3,7 @@
 import {
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -96,6 +97,10 @@ export class GatedConvexClient extends ConvexReactClient {
    * each `action('auth:signIn', ...)` starts, so two overlapping sign-ins
    * on one page never steal each other's turn or lock. */
   declare settleSignInQueue?: Array<(res: unknown) => Promise<unknown>>
+  /** True only once `AuthSessionProvider` has seen the server confirm this
+   * page is signed out (never while loading, signed in, or awaiting token
+   * confirmation). */
+  declare serverSignedOut?: boolean
   /** The account check's storage listener, set with the first session.
    * Listened for from the client's making, at module load, so it runs
    * before any other storage listener of the page: one registered later
@@ -190,7 +195,7 @@ export class GatedConvexClient extends ConvexReactClient {
 function useAwaitingConfirmation(
   current: Answer,
   token: string | null
-): boolean {
+): { awaiting: boolean; unconfirmed: boolean } {
   const [seen, setSeen] = useState<{
     previous: Answer
     answered: string | null
@@ -216,10 +221,19 @@ function useAwaitingConfirmation(
     return () => clearTimeout(timeout)
   }, [unconfirmed, token])
 
-  return unconfirmed && timedOutToken !== token
+  return { awaiting: unconfirmed && timedOutToken !== token, unconfirmed }
 }
 
-export function AuthSessionProvider({ children }: { children: ReactNode }) {
+const useClientLayoutEffect =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect
+
+export function AuthSessionProvider({
+  children,
+  client,
+}: {
+  children: ReactNode
+  client?: GatedConvexClient
+}) {
   const pathname = usePathname()
   const [signOut, setSignOut] = useState<{
     path: string
@@ -237,7 +251,8 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     : isAuthenticated
       ? 'current'
       : 'signed-out'
-  const awaitingConfirmation = useAwaitingConfirmation(answer, token)
+  const { awaiting: awaitingConfirmation, unconfirmed } =
+    useAwaitingConfirmation(answer, token)
   const pair = tokenSubject(token)
   const ended = useSyncExternalStore(
     subscribe,
@@ -246,6 +261,14 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   )
   const Retry = sessions?.Retry
   const visibility = ended && answer === 'current' ? 'checking' : answer
+  const serverSignedOut = visibility === 'signed-out' && !unconfirmed
+  useClientLayoutEffect(() => {
+    if (!client) return
+    client.serverSignedOut = serverSignedOut
+    return () => {
+      client.serverSignedOut = false
+    }
+  }, [client, serverSignedOut])
   const confirmed = token === null || visibility === 'current'
 
   const value = useMemo(

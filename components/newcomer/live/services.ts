@@ -304,6 +304,10 @@ export function liveServices(): NewcomerServices {
       // A page another account's session retired makes no passkey: the
       // page's client, as last joined (a retired page's is retired too).
       retired: () => clientRetired(joined?.convex),
+      deploymentUrl: () => joined?.convex.url,
+      serverSignedOut: () =>
+        (joined?.convex as { serverSignedOut?: boolean } | undefined)
+          ?.serverSignedOut === true,
     }))
   /** One bound flow per lost passkey (its wait counts from its first
    * answer), prepared before the tap that runs it. */

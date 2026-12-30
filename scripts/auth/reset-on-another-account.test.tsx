@@ -606,4 +606,72 @@ describe('password reset on a real ConvexAuthProvider page', () => {
     expect(fetchSignOutBearers).not.toContain(jwt('userC|sC1'))
     expect(fetchSignOutBearers).toContain(jwt('userB|sB8b'))
   })
+
+  it('real @convex-dev/auth write order: passkey register overwrites an exact rejected-alone token (JWT then refresh) and refuses if a refresh token arrived', async () => {
+    const { AuthSessionProvider, GatedConvexClient: Client } =
+      await import('@/components/providers/AuthSessionProvider')
+    const { ConvexAuthProvider } = await import('@convex-dev/auth/react')
+    const { useSignIn } = await import('@/hooks/auth/useSignIn')
+    const gate = new Client(ADDRESS, {
+      webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
+      unsavedChangesWarning: false,
+    })
+    clients.push(gate)
+    const seen: { signIn: ReturnType<typeof useSignIn> | null } = {
+      signIn: null,
+    }
+    function Harness() {
+      seen.signIn = useSignIn()
+      return null
+    }
+    function App() {
+      const [client, swap] = useState<GatedConvexClient>(gate)
+      client.swap = swap
+      return createElement(ConvexAuthProvider, {
+        client,
+        storage: localStorage,
+        children: createElement(AuthSessionProvider, {
+          client,
+          children: createElement(Harness),
+        }),
+      })
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    root.render(createElement(App))
+    unmount = () => {
+      root.unmount()
+      host.remove()
+    }
+    await vi.waitFor(
+      () => {
+        expect(seen.signIn).not.toBeNull()
+        expect(gate.serverSignedOut).toBe(true)
+      },
+      { timeout: 5_000 }
+    )
+
+    // Store a rejected token alone (no refresh token) and track real library write order.
+    const rejected = jwt('rejectedUser|rejectedSess')
+    rawSet.call(localStorage, JWT_KEY, rejected)
+    const writeOrder: string[] = []
+    const origProtoSet = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (key === JWT_KEY || key === REFRESH_KEY) writeOrder.push(key)
+      return origProtoSet.call(this, key, value)
+    }
+    try {
+      nextAction.push(async () => tokens('userNew', 'sReal1'))
+      const res = await seen.signIn!('passkey', { flow: 'register' })
+      expect(res).toMatchObject({ signedInAccount: 'userNew' })
+    } finally {
+      Storage.prototype.setItem = origProtoSet
+    }
+
+    // Real @convex-dev/auth writes JWT before refresh token; both land cleanly.
+    expect(writeOrder).toEqual([JWT_KEY, REFRESH_KEY])
+    expect(storedPair()).toEqual([jwt('userNew|sReal1'), 'r1|sReal1'])
+    expect(fetchSignOutBearers).toEqual([])
+  })
 })

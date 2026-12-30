@@ -39,6 +39,10 @@ export function startAuthPasskeyLoader(deps: {
           // passkey. The provider's client is the page's gate; a retired
           // page holds a fresh client that is retired too.
           retired: () => clientRetired(deps.convex),
+          deploymentUrl: deps.convex.url,
+          serverSignedOut: () =>
+            (deps.convex as { serverSignedOut?: boolean }).serverSignedOut ===
+            true,
         })
       ),
   })

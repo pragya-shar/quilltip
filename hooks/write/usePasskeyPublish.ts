@@ -83,8 +83,18 @@ export function usePasskeyPublish(
   // makes an account. Offered again once the page reads signed in and
   // then signed out, or once this browser stores no session.
   const [signedInHere, setSignedInHere] = useState(false)
+  // Dropped because another tab signed in or signed out during the passkey
+  // press: keep the superseded note visible even when the loader's post-run
+  // challenge fetch rejects (`ALREADY_SIGNED_IN` after `made = true`) and
+  // enters `state === 'failed'`.
+  const [superseded, setSuperseded] = useState<'none' | 'dropped' | 'created'>(
+    'none'
+  )
   useEffect(() => {
-    if (!asks) setSignedInHere(false)
+    if (!asks) {
+      setSignedInHere(false)
+      setSuperseded('none')
+    }
   }, [asks])
   // The session that refused it left this browser (a sign-out in another
   // tab) before this page read it: the passkey is offered again.
@@ -116,6 +126,7 @@ export function usePasskeyPublish(
       }
       hooks.keep(fields)
       setNote(null)
+      setSuperseded('none')
       const started = run()
       if (!started) {
         // Not ready: the code or the challenge is loading again; the person
@@ -140,6 +151,8 @@ export function usePasskeyPublish(
                 : 'spent'
           )
           setNote(passkeyPublishFailure(result.failure))
+          if (result.failure.kind === 'superseded')
+            setSuperseded(result.failure.created ? 'created' : 'dropped')
           if (
             result.failure.kind === 'refused' &&
             result.failure.code === ALREADY_SIGNED_IN
@@ -167,7 +180,7 @@ export function usePasskeyPublish(
     note:
       state === 'retired'
         ? PASSKEY_PUBLISH_WORDS.retired
-        : note === SIGN_IN_STORAGE_UNAVAILABLE
+        : note === SIGN_IN_STORAGE_UNAVAILABLE || superseded !== 'none'
           ? note
           : state === 'failed' && lost !== 'spent' && !signedInHere
             ? PASSKEY_PUBLISH_WORDS.loadFailed
@@ -179,7 +192,7 @@ export function usePasskeyPublish(
     resend: lost === 'resend',
     /** No tap here can publish with that passkey: the person signs in with
      * it ("I have an account"). */
-    spent: lost === 'spent',
+    spent: lost === 'spent' || superseded === 'created',
     /** Refused as signed in: no tap here makes an account, so no passkey
      * is offered again; "I have an account" loads the page with the
      * session. */

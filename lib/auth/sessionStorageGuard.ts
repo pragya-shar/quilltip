@@ -47,6 +47,8 @@ export type WritePermit = {
   readonly sessionId: string
   /** Exact session id of another account this permit is allowed to replace, or null. */
   readonly replacingSession: string | null
+  /** Exact text of a rejected-alone JWT this permit may overwrite when no refresh token is stored beside it. */
+  readonly replacingRejectedToken?: string | null
 }
 
 export type SessionObserver = {
@@ -292,13 +294,26 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
         }
         const liveAccount = tokenAccount(liveJwt)
         const liveSession = sessionIdOfJwt(liveJwt)
-        if (
-          liveAccount !== null &&
-          liveAccount !== nextAccount &&
-          (permit.replacingSession === null ||
-            liveSession !== permit.replacingSession)
-        )
-          return
+        if (liveAccount !== null && liveAccount !== nextAccount) {
+          const mayReplaceSession =
+            permit.replacingSession !== null &&
+            liveSession === permit.replacingSession
+          let mayReplaceRejected = false
+          if (
+            !mayReplaceSession &&
+            typeof permit.replacingRejectedToken === 'string' &&
+            permit.replacingRejectedToken.length > 0 &&
+            liveJwt === permit.replacingRejectedToken
+          ) {
+            try {
+              const refKey = `${REFRESH_PREFIX}${k.slice(JWT_PREFIX.length)}`
+              mayReplaceRejected = !slot.rawGetItem.call(this, refKey)
+            } catch {
+              mayReplaceRejected = false
+            }
+          }
+          if (!mayReplaceSession && !mayReplaceRejected) return
+        }
         return slot.rawSetItem.call(this, key, value)
       }
 

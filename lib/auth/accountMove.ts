@@ -47,6 +47,7 @@ import {
   endDroppedSession,
   formatSettledTurn,
   hasNewerSettledTurn,
+  isExactRejectedAlone,
   isTurnStale,
   readSettledTurn,
   saveRedirectTurn,
@@ -104,6 +105,7 @@ type Gate = Pick<
   | 'signInAccount'
   | 'signInActionDepth'
   | 'settleSignInQueue'
+  | 'serverSignedOut'
 >
 
 type EnterFlight = {
@@ -327,6 +329,16 @@ const refreshKey = (gate: Pick<Gate, 'url'>) =>
 function storedToken(gate: Pick<Gate, 'url'>): string | undefined {
   try {
     return window.localStorage.getItem(tokenKey(gate)) ?? ''
+  } catch {
+    return undefined
+  }
+}
+
+/** The refresh token this browser stores for `gate`: '' when absent,
+ * undefined when storage cannot be read. */
+function storedRefresh(gate: Pick<Gate, 'url'>): string | undefined {
+  try {
+    return window.localStorage.getItem(refreshKey(gate)) ?? ''
   } catch {
     return undefined
   }
@@ -970,7 +982,11 @@ export async function enter<T>(
   // is absent; otherwise require storage persistence.
   let myTurn: PressTurn | null = takeParamsTurn(params)
   if (!myTurn && flow !== 'reset-verification') {
-    if (store) myTurn = allocatePressTurn(store)
+    if (store)
+      myTurn = allocatePressTurn(store, {
+        deploymentUrl: gate.url,
+        serverSignedOut: gate.serverSignedOut === true,
+      })
     else if (createsAccount) throw new SignInStorageUnavailable()
   }
   // Snapshot any unsigned kept intent in JS memory for this single call so a
@@ -1038,18 +1054,35 @@ export async function enter<T>(
           lock.release = await acquireAuthStorageLock()
           const liveStore = readableStorage()
           const liveJwt = storedToken(gate)
+          const liveRefresh = storedRefresh(gate)
           const liveAccount =
             liveJwt === undefined ? undefined : tokenAccount(liveJwt)
           const liveSession = liveJwt ? sessionIdOfJwt(liveJwt) : null
+          const liveRejected = {
+            jwt: liveJwt,
+            refresh: liveRefresh,
+            serverSignedOut: gate.serverSignedOut === true,
+          }
           const canOverwrite = canTurnOverwriteStored(
             liveStore,
             turn,
             liveAccount,
             liveSession,
-            account
+            account,
+            liveRejected
           )
+          const replacingRejectedToken =
+            canOverwrite &&
+            liveAccount !== null &&
+            liveAccount !== account &&
+            isExactRejectedAlone(turn, liveRejected)
+              ? (liveJwt ?? null)
+              : null
           const replacingSession =
-            canOverwrite && liveAccount !== null && liveAccount !== account
+            canOverwrite &&
+            liveAccount !== null &&
+            liveAccount !== account &&
+            replacingRejectedToken === null
               ? liveSession
               : null
 
@@ -1089,7 +1122,7 @@ export async function enter<T>(
             return {}
           }
 
-          if (replacingSession && liveStore)
+          if ((replacingSession || replacingRejectedToken) && liveStore)
             clearBrowserReadingAtSignOut(liveStore)
 
           permitRef.current = {
@@ -1098,6 +1131,7 @@ export async function enter<T>(
             refreshToken,
             sessionId,
             replacingSession,
+            replacingRejectedToken,
           }
           setWritePermit(jwtKey, permitRef.current)
           settledOutcome = {

@@ -207,6 +207,10 @@ export type CeremonyDeps = {
    * fetch after a closed sheet). False holds them back; true by default.
    */
   mayRenew?: () => boolean
+  /** This client's deployment URL (or lazy getter) for press-turn allocation. */
+  deploymentUrl?: string | (() => string | undefined)
+  /** True only when this page read signed out from the server's answer. */
+  serverSignedOut?: () => boolean
 }
 
 /**
@@ -706,8 +710,15 @@ export function createCeremony(
     if (kind === 'add') return null
     const store = readableStorage()
     if (!store) return null
+    const deploymentUrl =
+      typeof deps.deploymentUrl === 'function'
+        ? deps.deploymentUrl()
+        : deps.deploymentUrl
     try {
-      return allocatePressTurn(store)
+      return allocatePressTurn(store, {
+        deploymentUrl,
+        serverSignedOut: deps.serverSignedOut?.() === true,
+      })
     } catch {
       // Storage blocked: `enter()` refuses with `SignInStorageUnavailable`.
       return null
