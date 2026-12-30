@@ -23,7 +23,7 @@ import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn } from '@/shell/openSignIn'
 import { signInAddress } from '@/shell/signInAddress'
 import { SESSION_ATTR } from '@/shell/prePaint'
-import { useBalanceReading } from '@/shell/balance'
+import { useBalanceReading, type BalanceReading } from '@/shell/balance'
 import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
 import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
 import { takeEarlyTip } from '@/shell/earlyTip'
@@ -260,6 +260,14 @@ function firstPaintTip(
   }
 }
 
+/** What the bar reads of the balance while the page asks again about the
+ * session it was drawn for: the reader's rows, and no figure. */
+const ASKING_AGAIN: BalanceReading = {
+  auth: 'signed-in',
+  available: null,
+  status: 'loading',
+}
+
 /** A button with no amount yet: the public terms were not read in time. */
 const NO_AMOUNT: Money = { cents: 0, display: '' }
 
@@ -361,7 +369,45 @@ export function TipBar({
   // Before the layer loads the one amount is the server's, in short form.
   const short =
     live?.short ?? ((amount: Money) => firstPaint.offer?.short ?? amount)
-  const amounts = live ? tip.amounts.map(live.short) : (firstPaint.picks ?? [])
+  // While the page asks who is here the layer's controller has nothing to
+  // say (lib/payments/runtime.ts, `shellController`): it is not ready, and
+  // has no reason and no amounts. That is so on every load of a signed-in
+  // reader, and when a session is checked a second time. The amounts and
+  // the amount on the button are then the ones the bar showed last, in
+  // their places, and take no press: a tap meant for an amount must not
+  // find the button there. The first paint's are anybody's; the layer's
+  // only stay for the session they were shown in.
+  const asking =
+    live !== null &&
+    tip === live.tip &&
+    !tip.ready &&
+    tip.unavailable === null &&
+    tip.amounts.length === 0
+  const layerAmounts = live
+    ? tip.amounts.map(live.short)
+    : (firstPaint.picks ?? [])
+  const pairHere = paymentsStore.get().session
+  const shownLast = useRef<{
+    pair: string | null | undefined
+    amounts: Money[]
+    amount: Money | null
+  } | null>(null)
+  if (!asking)
+    shownLast.current = {
+      pair: live ? pairHere : undefined,
+      amounts: layerAmounts,
+      amount: tip.amount,
+    }
+  const keptAmounts =
+    asking &&
+    shownLast.current &&
+    (shownLast.current.pair === undefined ||
+      shownLast.current.pair === pairHere)
+      ? shownLast.current
+      : null
+  const amounts = keptAmounts ? keptAmounts.amounts : layerAmounts
+  /** The amount the button states. */
+  const stating = keptAmounts ? keptAmounts.amount : tip.amount
   const state = tip.state
   // A failure is drawn by its outcome (`tipOutcome`, worked out by the
   // lazy code, `live.outcome`): only a confirmed refusal says nothing was
@@ -420,7 +466,20 @@ export function TipBar({
   }, [pauseMet])
   // The shell's store knows the session and the balance before the layer
   // loads, so the balance row does not wait for it.
-  const reading = useBalanceReading()
+  const readingNow = useBalanceReading()
+  // A second check of the session this bar was drawn for: the bar keeps a
+  // signed-in reader's rows in their places until the answer, with no
+  // figure in them: who is here is not known while the page asks. Another
+  // session, or none, by the token: nothing is kept.
+  const drawnFor = useRef<string | null>(null)
+  if (readingNow.auth === 'signed-in') drawnFor.current = pairHere
+  else if (readingNow.auth === 'signed-out') drawnFor.current = null
+  const reading =
+    readingNow.auth === 'loading' &&
+    drawnFor.current !== null &&
+    drawnFor.current === pairHere
+      ? ASKING_AGAIN
+      : readingNow
   const auth = reading.auth
   // Signed in: the balance caption loads now, before the reading arrives,
   // so it is normally here with the first amount.
@@ -1477,11 +1536,12 @@ export function TipBar({
         // After Keep reading: the usual button, which takes no press.
         taken={taken}
         disabled={showDisabledTip || (newTipsOff && state.phase === 'found')}
-        amount={tip.amount ? short(tip.amount) : null}
+        amount={stating ? short(stating) : null}
         // A first tip's bar has none, to its end.
         amounts={cold === 'on' ? [] : atPress.current}
-        // Before the layer has loaded they show, and take no press.
-        choosing={live !== null}
+        // Before the layer has loaded, and while it has nothing to say,
+        // they show and take no press.
+        choosing={live !== null && !asking}
         onAmountChange={(cents) => {
           readFor.current = null
           picked.current = cents
@@ -1523,6 +1583,9 @@ export function TipBar({
   // meant for one amount never sends another. An amount the reader picks, or
   // another line, is their own choice, and its tip is ready at once. (A new
   // line and what is known of it can come in two commits: `aligned`.)
+  // And so does the usual button when the amounts beside it come, go or
+  // change by themselves (the layer's are not the first paint's, or less is
+  // left to spend): it moves or grows to where an amount stood.
   // And so does the device's button that sends (`deviceWay`), where money
   // that landed takes away the way to more, also when something else stood
   // there for a moment in between: it is not `tipDrawn`, since it also comes
@@ -1537,10 +1600,18 @@ export function TipBar({
     (state.phase === 'idle' ||
       state.phase === 'found' ||
       state.phase === 'failed')
-  const cents = (sends && tip.amount?.cents) || null
+  const cents = (sends && stating?.cents) || null
+  // The amounts beside the button of a reader whose session this browser
+  // holds, as the control is given them. Null where none can show: a
+  // newcomer's bar.
+  const beside =
+    cold === 'on' || !tokenHeld
+      ? null
+      : atPress.current.map((amount) => amount.cents).join(' ')
   // The first paint's amount stands for the line it is shown with.
   const painted = tip === firstTip
   const tipStood = useRef(tipDrawn)
+  const besideStood = useRef(beside)
   // Until when what stood there counts: no end while it stands.
   const shortUntil = useRef(shortDrawn ? Infinity : 0)
   const pauseStood = useRef(pausing)
@@ -1561,11 +1632,16 @@ export function TipBar({
         was.cents !== cents &&
         picked.current !== cents) ||
       (tipDrawn && !tipStood.current) ||
+      (tipDrawn &&
+        beside !== null &&
+        besideStood.current !== null &&
+        besideStood.current !== beside) ||
       (sendsHere && now < shortUntil.current) ||
       (!reads && readFor.current === line)
     )
       tipFrom.current = from
     tipStood.current = tipDrawn
+    besideStood.current = beside
     if (shortDrawn) shortUntil.current = Infinity
     else if (sendsHere) shortUntil.current = 0
     else if (shortUntil.current === Infinity) shortUntil.current = from
@@ -1586,6 +1662,7 @@ export function TipBar({
     tip.amount?.cents,
     aligned,
     painted,
+    beside,
   ])
   /** For a slot of the bar: a press on its tip button that waits (`from`)
    * goes no further; any other goes on. */
