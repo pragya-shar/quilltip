@@ -30,6 +30,10 @@ export function unitTestDirs(root = scripts): string[] {
 
 export default defineConfig({
   resolve: { tsconfigPaths: true },
+  // A component's style import loads as nothing here. Without this line
+  // Vite reads the site's PostCSS settings for it, the load fails, and a
+  // part that loads late (`system/lazyPart.ts`) is never drawn in a test.
+  css: { postcss: { plugins: [] } },
   test: {
     environment: 'node',
     // Several jobs share a developer's machine, so a case may wait there for
