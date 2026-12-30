@@ -6,6 +6,8 @@ import {
   type Response,
 } from '@playwright/test'
 import { FIXTURE_WRITER } from '../scripts/perf/convex-fixture'
+import { brokenWords, setTextSize } from './helpers/wholeWords'
+import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 /**
  * The not-found pages (#731): a 404 status, a page title of their own (not
@@ -276,6 +278,113 @@ test('any other unknown address: 404, "Page not found · Quilltip"', async ({
     page.getByRole('heading', { level: 1, name: 'This page is missing.' })
   ).toBeVisible()
   await expect(page).toHaveTitle('Page not found · Quilltip')
+})
+
+/** The text size of each part of the page for an unknown address, in px. */
+const partSizes = (page: Page) =>
+  page.locator('main').evaluate((main) => {
+    const sizeOf = (selector: string) =>
+      parseFloat(getComputedStyle(main.querySelector(selector)!).fontSize)
+    return {
+      label: sizeOf('.failure-label'),
+      heading: sizeOf('h1'),
+      description: sizeOf('.failure-description'),
+      home: sizeOf('a[href="/"]'),
+      articles: sizeOf('a[href="/articles"]'),
+    }
+  })
+
+for (const width of [320, 390, 1440])
+  for (const text of [100, 200])
+    test(`an unknown address at ${width}px with ${text}% text: the text has the size the reader set, every word is whole, and both ways on can be pressed`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: width === 1440 ? 900 : 640 })
+      await page.goto('/qa-missing-route/deep/path')
+      const main = page.getByRole('main')
+      for (const [font, wide] of FONTS) {
+        if (wide) {
+          // This page has fonts of its own, so the wide one is set on it.
+          await setInAWideFont(page)
+          await page.addStyleTag({
+            content:
+              "main * { font-family: Verdana, 'DejaVu Sans' !important; }",
+          })
+        }
+        await setTextSize(page, 100)
+        const usual = await partSizes(page)
+        await setTextSize(page, text)
+        const sizes = await partSizes(page)
+        const share = text / 100
+        expect(
+          {
+            label: sizes.label / usual.label,
+            description: sizes.description / usual.description,
+            home: sizes.home / usual.home,
+            articles: sizes.articles / usual.articles,
+          },
+          `in ${font}, the size against 100%`
+        ).toEqual({
+          label: share,
+          description: share,
+          home: share,
+          articles: share,
+        })
+        // The heading stops growing where its longest word fills the screen.
+        expect(sizes.heading, `heading in ${font}`).toBeGreaterThan(
+          sizes.description
+        )
+        expect(await brokenWords(main), `broken in ${font}`).toEqual([])
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth - window.innerWidth
+          ),
+          `past the side in ${font}`
+        ).toBeLessThanOrEqual(0)
+        for (const name of ['Go home', 'Browse articles']) {
+          const link = main.getByRole('link', { name, exact: true })
+          expect(
+            await link.evaluate((element) => {
+              element.scrollIntoView({ block: 'center' })
+              const box = element.getBoundingClientRect()
+              const middle = document.elementFromPoint(
+                box.x + box.width / 2,
+                box.y + box.height / 2
+              )
+              return {
+                pressed: element.contains(middle),
+                height: box.height >= 44,
+                inside: box.top >= 0 && box.bottom <= window.innerHeight,
+              }
+            }),
+            `${name} in ${font}`
+          ).toEqual({ pressed: true, height: true, inside: true })
+        }
+      }
+    })
+
+test('the look at whole words finds a broken word and a word past the side', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto('/qa-missing-route/deep/path')
+  const main = page.getByRole('main')
+  const heading = main.getByRole('heading', { level: 1 })
+  expect(await brokenWords(main)).toEqual([])
+  // Too large for its longest word, which then breaks between two letters.
+  await heading.evaluate((element) => {
+    element.style.fontSize = '96px'
+  })
+  expect(await brokenWords(main)).toContain('missing.')
+  await heading.evaluate((element) => {
+    element.style.fontSize = ''
+    element.style.whiteSpace = 'nowrap'
+  })
+  expect(await brokenWords(main)).toEqual(['missing.'])
+  await heading.evaluate((element) => {
+    element.style.whiteSpace = ''
+  })
+  expect(await brokenWords(main)).toEqual([])
 })
 
 test('without JavaScript, a route word in capitals is no writer: /API answers 404 and /Shelf goes home', async ({
