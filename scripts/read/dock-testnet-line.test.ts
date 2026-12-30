@@ -33,6 +33,7 @@ vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 import { ColdFine } from '@/components/read/ColdFine'
 import { TipBar } from '@/components/read/TipBar'
 import { noKeep } from './lineActsFirst'
+import { TESTNET_SENTENCE } from '@/components/read/testnet'
 import { TESTNET_NOTE_SHORT } from '@/system/components/TestnetNote'
 
 const ARTICLE = {
@@ -94,6 +95,20 @@ describe('the testnet line in the server HTML', () => {
       expect(lines[0]!.closest('[data-when]')).toBeNull()
     })
   }
+})
+
+// The bar writes the sentence out, so that the article page does not load
+// the system's component for it first. This holds the copy to the original,
+// and the bar's file to no import.
+describe("the bar's own copy of the sentence", () => {
+  it("is the system's short form, and its file loads no other file", () => {
+    expect(TESTNET_SENTENCE).toBe(TESTNET_NOTE_SHORT)
+    const code = readFileSync(
+      path.resolve(__dirname, '../../components/read/testnet.ts'),
+      'utf8'
+    ).replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(code).not.toMatch(/\bimport\b|\bfrom\s*['"]/)
+  })
 })
 
 describe("the stylesheet's rules for the dock's line", () => {
