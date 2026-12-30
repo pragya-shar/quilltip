@@ -444,8 +444,12 @@ export function createFlow(deps: Deps) {
   let heldSheet: unknown = null
   /** What its button promised: the offer read by then, if any. */
   let heldMode: Offer['mode'] | null = null
+  /** XLM's price as it was held. */
+  let heldPrice: Promise<number | null> = Promise.resolve(null)
+  const readPrice = () => services.notePress().catch(() => null)
   const holdPress = (at: number, sheet: unknown, mode = offered()?.mode) => {
     heldAt = at
+    heldPrice = readPrice()
     heldSheet = sheet
     heldMode = mode ?? null
   }
@@ -453,8 +457,9 @@ export function createFlow(deps: Deps) {
   const offered = (): Offer | null => prepared ?? early
   /** The flow's own create(), for a held press that comes due. */
   let createNow: () => void = () => {}
-  /** The tap that `onceReady` does once more just now: when, its press, and
-   * XLM's price then. */
+  /** The press that waited and goes on just now (`onceReady`, a held one):
+   * when it was made, its two ends where they were kept, and XLM's price
+   * then. */
   let repeatedTap: {
     at: number
     press: Press | null
@@ -568,12 +573,11 @@ export function createFlow(deps: Deps) {
     press = repeatedTap?.press ?? { down: began ?? up, up }
     began = null
     runPress = repeatedTap?.at ?? now()
-    // A tap that waited keeps the price of its press. Where none could be
+    // A press that waited keeps the price it was made at. Where none could be
     // read then, it is read once more.
-    const read = () => services.notePress().catch(() => null)
     runPrice = repeatedTap
-      ? repeatedTap.price.then((price) => price ?? read())
-      : read()
+      ? repeatedTap.price.then((price) => price ?? readPrice())
+      : readPrice()
   }
   /** Whose gift this browser knew of (`giftMark`) as this start opened, or as
    * the run began, and of its own gift since. */
@@ -1112,7 +1116,14 @@ export function createFlow(deps: Deps) {
     showStart(here ? 'tap-again' : note)
     if (!letGo && current().name === 'start') {
       if (late) set({ name: 'start', note: 'tap-again' })
-      else createNow()
+      else {
+        repeatedTap = { at, press: null, price: heldPrice }
+        try {
+          createNow()
+        } finally {
+          repeatedTap = null
+        }
+      }
     }
     repeating = false
   }

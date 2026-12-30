@@ -602,6 +602,35 @@ describe("the press's price goes with the ready tip", () => {
     expect(ready()).toBe(0.2)
   })
 
+  it('pressed while the sheet still loads: the tip carries the time and the price of that press', async () => {
+    const offer = manual<Prepared>()
+    // At the press, then as the prompt opens.
+    const prices = [0.2]
+    const r = rig({
+      prepare: offer.fn,
+      notePress: vi.fn(async () => (prices.length ? prices.shift()! : 0.3)),
+    })
+    r.flow.open(one)
+    await flush()
+    const pressed = Date.now()
+    r.flow.create()
+    await vi.advanceTimersByTimeAsync(3_000)
+    offer.calls[0]!.resolve({
+      create: 'challenge-1',
+      mode: 'grant',
+      gift,
+      perTip: gift,
+    })
+    for (let i = 0; i < 6; i++) await flush()
+    const tip = firstTip.get()
+    expect({
+      phase: tip.phase,
+      ...(tip.phase === 'ready'
+        ? { price: tip.priceUsd, waited: (tip.pressedAt ?? 0) - pressed }
+        : {}),
+    }).toEqual({ phase: 'ready', price: 0.2, waited: 0 })
+  })
+
   it('no price could be read at the press: never handed, not sent and not charged', async () => {
     const r = rig({ notePress: vi.fn(async () => null) })
     r.flow.open(one)
