@@ -626,6 +626,22 @@ describe('the browser’s note of it, for a sign-out the server never hears of',
     expect(kept.size).toBe(0)
   })
 
+  it('old by the time its key would sign: nothing is signed, and what was fixed goes', async () => {
+    const r = watched()
+    let now = PRESSED + OLD - 1
+    r.deps.now = () => now
+    sign.answer = { kind: 'press_old' }
+    expect(await saveFirstTip(r.deps, input())).toEqual({ ok: 'old' })
+    expect(r.names()).toEqual(['save', 'drop'])
+    expect(r.forgotten).toEqual([])
+    expect(kept.size).toBe(0)
+    // The question the signer gets, directly before the key signs.
+    const { pressOld } = sign.calls[0]!.deps as { pressOld: () => boolean }
+    expect(pressOld()).toBe(false)
+    now = PRESSED + OLD
+    expect(pressOld()).toBe(true)
+  })
+
   it('signed in time, and it had not left: it does not leave, and its leaf goes', async () => {
     const r = slept('signature', OLD)
     expect(await saveFirstTip(r.deps, input())).toEqual({ ok: 'old' })

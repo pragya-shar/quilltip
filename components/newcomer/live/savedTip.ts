@@ -258,12 +258,14 @@ export async function saveFirstTip(
         writer: bounds.writer,
         keyId: 0,
         articleId: article,
+        pressOld: old,
       }
     )
   } catch {
     // Not signed, or signed and not written ahead: it never leaves.
     return notSigned('device')
   }
+  if (signed.kind === 'press_old') return dropped()
   if (signed.kind === 'retry_prepare') return notSigned('save-closed')
   if (signed.kind === 'stop')
     return notSigned(
