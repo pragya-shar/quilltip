@@ -545,7 +545,12 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
       const failed = failedAfter(code)
       expect(text()).toContain('You were not charged.')
       expect(text()).toContain('Try again $1')
-      act(() => vi.advanceTimersByTime(500))
+      // The button came with the result, by itself: it takes no press for
+      // a second, as after every change it makes by itself.
+      act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+      press()
+      expect(failed.tip).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(1))
       press()
       expect(failed.tip).toHaveBeenCalledTimes(1)
       expect(sent).toHaveLength(0)
@@ -556,7 +561,8 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     render({ live: { ...live(failed), refusal: refusal('EXPIRED_CONFIRMED') } })
     expect(text()).toContain('Not sent. You were not charged.')
     expect(button()!.textContent).toBe('Tip $1')
-    act(() => vi.advanceTimersByTime(500))
+    // After the second in which a button that came by itself takes no press.
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
     press()
     expect(failed.tip).toHaveBeenCalledTimes(1)
   })
@@ -633,7 +639,8 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(text()).toContain('That tip did not complete.')
     expect(text()).not.toContain('charged')
     expect(button()!.textContent).toContain('Try again $1')
-    act(() => vi.advanceTimersByTime(500))
+    // After the second in which a button that came by itself takes no press.
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
     press()
     expect(failed.tip).toHaveBeenCalledTimes(1)
   })

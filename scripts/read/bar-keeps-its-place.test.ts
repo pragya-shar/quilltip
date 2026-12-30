@@ -340,6 +340,7 @@ function Page({
   line,
   edition,
   rereads,
+  bar,
   thrownAway,
 }: {
   visibility: Visibility
@@ -359,6 +360,9 @@ function Page({
    * the bar locks it. The article's island does not; a page that did must
    * not get a tip for other words either. */
   rereads: boolean
+  /** Which bar of this article it is: another one is drawn anew, as when
+   * the reader leaves the article and comes back to it in the app. */
+  bar: number
   /** A render that is never drawn, with what its bar is given. */
   thrownAway?: { first?: typeof FIRST; noLive?: boolean }
 }) {
@@ -390,14 +394,14 @@ function Page({
           shell ? h(PaymentsShell, { key: 'shell' }) : null,
           liveCode
             ? h(LiveTip, {
-                key: 'live',
+                key: `live-${bar}`,
                 article: article as never,
                 passage: passage as never,
                 onLive: setLive,
               })
             : null,
           h(TipBar, {
-            key: 'bar',
+            key: `bar-${bar}`,
             article: article as never,
             firstPaint: (thrownAway?.first ?? first) as never,
             live: thrownAway?.noLive ? null : live,
@@ -429,6 +433,7 @@ const page = {
   line: LINE as typeof LINE | null,
   edition: 1,
   rereads: false,
+  bar: 1,
 }
 /** The clock, in small steps, each in its own `act`: what one step's draw
  * starts runs before the next step. One long step would run every timer
@@ -550,6 +555,7 @@ beforeEach(async () => {
   page.line = LINE
   page.edition = 1
   page.rereads = false
+  page.bar = 1
   server.waiting = []
   server.accepted = []
   forgetResults()
@@ -1489,6 +1495,273 @@ describe('a press that waits for the page is for the words and the edition it wa
     expect(await waits({ edition: 2 }, 'Tip Tomás $1')).toEqual([])
     expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
   })
+})
+
+describe('a press soon after an ordinary load is one tip or has words, never silent', () => {
+  /** The terms were not read in time for the first paint: its button
+   * states no amount, and no amounts stand beside it, until the live part
+   * brings them. */
+  const NO_AMOUNTS = { control: true, known: false, offer: null, picks: null }
+  const ONE_TIP = { tips: [100], sent: true, last: 'Tip this line $1' }
+  // A press on a button that stated no amount is for no amount.
+  const WORDS = {
+    tips: [],
+    sent: false,
+    last: 'Nothing sent. Tap to tip $1',
+  }
+  for (const [paint, first] of [
+    ['the first paint has the amounts', FIRST],
+    ['the first paint has no amounts', NO_AMOUNTS],
+  ] as const)
+    for (const comes of [0, 2_000])
+      for (const at of [200, 700, 1_200, 1_700, 2_200, 2_700]) {
+        const end = first === NO_AMOUNTS && at < comes ? WORDS : ONE_TIP
+        it(`${paint}, the live part and the session's answer come at ${comes} ms, a press at ${at} ms: ${end === ONE_TIP ? 'one tip' : 'no tip, and the button says so'}`, async () => {
+          page.first = first
+          reads.auth = { isAuthenticated: false, isLoading: true }
+          await draw({ visibility: 'checking', liveCode: false })
+          const words: string[] = []
+          for (let now = 0; now <= 8_000; now += STEP_MS) {
+            if (now === comes) {
+              await liveCodeComes()
+              await answersSame()
+            }
+            if (now === at) await press()
+            await answers()
+            await tick(STEP_MS)
+            const said = button().textContent ?? ''
+            if (words.at(-1) !== said) words.push(said)
+          }
+          expect({
+            tips: tips(),
+            sent: words.includes('Sent $1'),
+            last: words.at(-1),
+          }).toEqual(end)
+        })
+      }
+})
+
+describe('a press that is not sent, and the tip the bar shows since', () => {
+  const NOT_SENT = 'Nothing sent. Tap to tip $1'
+  /** What happens, and when, in ms from the first press. */
+  type Step = [at: number, what: () => Promise<unknown> | unknown]
+  /** One press on the settled bar at 0 ms, then the steps: the button's
+   * words as they change, to `until`. */
+  async function shows(steps: Step[], until: number) {
+    await settled()
+    await press()
+    const words: string[] = []
+    for (let at = 0; at <= until; at += STEP_MS) {
+      for (const [when, what] of steps) if (when === at) await what()
+      await tick(STEP_MS)
+      const now = button().textContent ?? ''
+      if (words.at(-1) !== now) words.push(now)
+    }
+    return words
+  }
+  /** The reader leaves the article and comes back to it in the app: the
+   * bar is another one, the payments engine is the same. */
+  const drawnAnew = (next: Partial<typeof page> = {}) =>
+    draw({ bar: 2, ...next })
+
+  for (const [order, result] of [
+    ['before the live part comes', 1_950],
+    ['after it', 2_600],
+  ] as const)
+    it(`the bar is drawn anew, pressed, and the first tip's result comes ${order}: the button says how that tip ended, never that nothing was sent, and takes one new press`, async () => {
+      const words = await shows(
+        [
+          [200, () => drawnAnew({ liveCode: false })],
+          [1_800, press],
+          [2_300, liveCodeComes],
+          [result, answers],
+          [6_000, press],
+          [6_300, answers],
+        ],
+        9_000
+      )
+      expect(words).not.toContain(NOT_SENT)
+      expect(words.filter((now) => now === 'Sent $1')).toHaveLength(2)
+      expect(words.at(-1)).toBe('Tip this line $1')
+      expect(tips()).toEqual([100, 100])
+    })
+
+  it('the bar is drawn anew while the page asks who is here, and pressed: it says that nothing was sent until it shows the first tip, and not after "Sent"', async () => {
+    const words = await shows(
+      [
+        [
+          200,
+          async () => {
+            await asksAgain()
+            await drawnAnew()
+          },
+        ],
+        [1_800, press],
+        [2_300, answersSame],
+        [2_600, answers],
+      ],
+      7_000
+    )
+    expect(tips()).toEqual([100])
+    expect(words.slice(words.indexOf(NOT_SENT))).toEqual([
+      NOT_SENT,
+      'Sending $1',
+      'Sent $1',
+      'Tip this line $1',
+    ])
+  })
+
+  for (const [where, line, offer] of [
+    ['another line', OTHER_LINE, 'Tip this line $1'],
+    ['the whole article', null, 'Tip Tomás $1'],
+  ] as const)
+    it(`the bar is drawn anew on ${where} and pressed: no tip of that press, and the button keeps saying that nothing was sent`, async () => {
+      const words = await shows(
+        [
+          [200, () => drawnAnew({ liveCode: false, line })],
+          [1_800, press],
+          [2_300, liveCodeComes],
+          [2_600, answers],
+        ],
+        7_000
+      )
+      expect(tips()).toEqual([100])
+      expect(words).toEqual(['Sending $1', offer, NOT_SENT])
+    })
+})
+
+describe('the end of a tip is shown once', () => {
+  /** One press at 0 ms, accepted at 300, to 7 s: how often "Sent $1" came
+   * to the button, its receipt rose, and it was said. */
+  async function ends(check?: readonly [number, number]) {
+    await settled()
+    await press()
+    const seen = { button: [''], receipt: [''], said: [''] }
+    const notes = (list: string[], now: string) =>
+      void (list.at(-1) !== now && list.push(now))
+    for (let at = 0; at <= 7_000; at += STEP_MS) {
+      if (at === check?.[0]) await asksAgain()
+      // The engine gives the signer the request again when it is back:
+      // each one is answered.
+      if (at >= 300) await answers()
+      if (at === check?.[1]) await answersSame()
+      await tick(STEP_MS)
+      notes(seen.button, button().textContent ?? '')
+      notes(
+        seen.receipt,
+        host.querySelector<HTMLElement>('[data-receipt]')?.dataset.receipt ?? ''
+      )
+      notes(seen.said, host.querySelector('.qt-read__said')?.textContent ?? '')
+    }
+    return {
+      button: seen.button.filter((now) => now === 'Sent $1').length,
+      receipt: seen.receipt.filter(Boolean).length,
+      said: seen.said.filter(Boolean),
+      tips: tips(),
+    }
+  }
+  const ONCE = {
+    button: 1,
+    receipt: 1,
+    said: ['Sent $1. You tipped Tomás.'],
+    tips: [100],
+  }
+
+  it('with no session check', async () => {
+    expect(await ends()).toEqual(ONCE)
+  })
+
+  for (const check of [
+    [100, 300],
+    [100, 1_000],
+    [500, 2_500],
+    [500, 700],
+    [1_000, 1_100],
+    [1_900, 2_400],
+    [2_100, 2_600],
+  ] as const)
+    it(`the page asks who is here from ${check[0]} to ${check[1]}`, async () => {
+      expect(await ends(check)).toEqual(ONCE)
+    })
+})
+
+describe('a press is judged by its own beginning', () => {
+  /** A first press at 0 ms, accepted at 300, then the steps, to 8 s. */
+  async function walks(
+    first: () => Promise<unknown>,
+    steps: [at: number, what: () => Promise<unknown> | unknown][]
+  ) {
+    await settled()
+    await first()
+    for (let at = 0; at <= 8_000; at += STEP_MS) {
+      if (at === 300) await answers()
+      for (const [when, what] of steps) if (when === at) await what()
+      await tick(STEP_MS)
+    }
+    return tips()
+  }
+  // The button offers a tip again 2,050 ms after the press, and takes a
+  // press 1 s after that.
+  const NEW_PRESS = 2_050 + 1_300
+
+  // The shell's guard gives a pointer's click the time of the last finger
+  // that came up, for 5 s (system/pressGuard.ts): this click comes later.
+  const LATER = 6_000
+  it('a tip by finger, then 6 s later a click with no pointer of its own (an assistive tool): a new press, two tips', async () => {
+    expect(
+      await walks(async () => {
+        await goesDown('finger')
+        await comesUp('finger')
+      }, [
+        [
+          LATER,
+          () =>
+            act(async () =>
+              button().dispatchEvent(
+                new MouseEvent('click', {
+                  bubbles: true,
+                  cancelable: true,
+                  detail: 1,
+                })
+              )
+            ),
+        ],
+        [LATER + 300, answers],
+      ])
+    ).toEqual([100, 100])
+  })
+
+  it('a key went down on an amount before the result and did not come up; a click on the button with no key of its own: a new press, two tips', async () => {
+    expect(
+      await walks(press, [
+        [
+          250,
+          () =>
+            act(async () =>
+              pick('$1')!.dispatchEvent(
+                new KeyboardEvent('keydown', { bubbles: true, key: ' ' })
+              )
+            ),
+        ],
+        [NEW_PRESS, press],
+        [NEW_PRESS + 300, answers],
+      ])
+    ).toEqual([100, 100])
+  })
+
+  for (const [after, sent] of [
+    [300, [100]],
+    [1_300, [100, 100]],
+  ] as const)
+    it(`the page lets the tipped line go with the result, and the button for the whole article is pressed ${after} ms later: ${sent.length === 1 ? 'no tip, the button came by itself' : 'a new press, two tips'}`, async () => {
+      expect(
+        await walks(press, [
+          [2_050, () => draw({ line: null })],
+          [2_050 + after, press],
+          [2_050 + after + 300, answers],
+        ])
+      ).toEqual(sent)
+    })
 })
 
 describe('a press in a second tab before its payments code loads', () => {

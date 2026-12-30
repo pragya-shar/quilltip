@@ -686,6 +686,10 @@ describe('a tip button that turns on', () => {
     }
     const next = controller({ target })
     render({ live: live(next) })
+    // The button offers a tip again by itself: no press for a second.
+    act(() => tipButton().click())
+    expect(next.tip).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
     act(() => tipButton().click())
     expect(next.tip).toHaveBeenCalledTimes(1)
   })

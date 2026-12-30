@@ -1171,7 +1171,12 @@ describe('the reader who pressed, and the words at the end', () => {
     render({ live: live(tip, RENEWING) })
     await flush()
     const before = said()
-    // The button says it too.
+    // "Nothing sent" came by itself when the money layer loaded, so the
+    // button takes no press for a second. The button says it too.
+    await act(
+      async () => void (await vi.advanceTimersByTimeAsync(SELF_CLOSE_HOLD_MS))
+    )
+    await flush()
     await press(/^Nothing sent\. Tap to tip \$1$/)
     const sending = said()
     await answerKey({ ok: true })
@@ -1324,6 +1329,11 @@ describe('a press on it that was not meant for this page', () => {
         render({ live: live(tip) })
         await flush()
         refused(tip)
+        // "Nothing sent" came by itself with the money layer, not under a
+        // press: the button takes no press for a second, then the next one.
+        await press(NOT_SENT)
+        refused(tip)
+        await wait(SELF_CLOSE_HOLD_MS)
         await nextPressSends(tip)
       }
     )

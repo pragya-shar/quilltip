@@ -34,7 +34,7 @@ import {
 import { takeEarlyTip } from '@/shell/earlyTip'
 import { cameWithPage, showingArticle } from './pageShown'
 // The store only (a first load may hold it): the session a press is made in.
-import { labelAmount } from '@/system/money/tip'
+import { labelAmount, quickPicks } from '@/system/money/tip'
 import { paymentsStore } from '@/lib/payments/store'
 import { VisiblePair } from '@/lib/auth/privateView'
 // The target key alone (no runtime): which target a controller sends for.
@@ -756,6 +756,14 @@ export function TipBar({
   const downAt = useRef<number | null>(null)
   const pointerDownAt = useRef<number | null>(null)
   const keyDown = useRef<{ at: number; on: EventTarget } | null>(null)
+  // Until when the bar showed a tip of its own (on its way, or sent; no
+  // end while it stands), and when the last press that waited or was
+  // stopped went down. A press that is not sent while the bar shows a tip
+  // has that tip's end as its answer: "Nothing sent" beside "Sent" would
+  // read as if the tip had failed, and would ask for a second one.
+  const tipSeen = useRef(0)
+  const lastPress = useRef<number | null>(null)
+  const seenSince = (at: number) => tipSeen.current >= at
   // The article's edition, and the one a kept press was made on.
   const edition = article.version.contentVersion
   const keptEdition = useRef(edition)
@@ -767,6 +775,7 @@ export function TipBar({
     // When the finger or the key went down for it, on the wall clock.
     const down = now - Math.max(0, performance.now() - (downAt.current ?? made))
     downAt.current = null
+    lastPress.current = null
     // A press already taken waits; a second one does nothing.
     if (early.pending) return
     // Nothing new while the article's state is unknown (a "Try again"
@@ -782,7 +791,12 @@ export function TipBar({
       // An earlier tip of this reader has no result yet, or got it after
       // this press began: the press is not kept (`LiveTipValue.mayTip`).
       const stood = tipsStood()
-      if (live?.mayTip?.(down, stood) === false) return early.miss()
+      lastPress.current = down
+      if (live?.mayTip?.(down, stood) === false) {
+        // Said only where the bar has shown no tip since the press.
+        if (!seenSince(down)) early.miss()
+        return
+      }
       // With the time it was made: the hand-over judges it by that, on the
       // page's clock (`keptMadeAt`). The early-press limit has it by its
       // age, so that the two clocks are never added: the page's clock can
@@ -950,8 +964,8 @@ export function TipBar({
   const letGo = () => {
     clearTimeout(covering.current)
     setAccepted(null)
-    if (sentShown.current) setLetGone(sentShown.current)
     if (latestTip.current.state.phase === 'sent') latestTip.current.reset()
+    else if (sentShown.current) setLetGone(sentShown.current)
   }
   // The receipt is for the line it names and the reader who sent it: the
   // next line chosen, or another reader, ends it. The tipped line itself is
@@ -1665,13 +1679,13 @@ export function TipBar({
       state.phase === 'found' ||
       state.phase === 'failed')
   const cents = (sends && stating?.cents) || null
-  // The amounts beside the button of a reader whose session this browser
-  // holds, as the control is given them. Null where none can show: a
-  // newcomer's bar.
+  // How many amounts stand beside the button of a reader whose session
+  // this browser holds, as the control draws them. Null where none can
+  // show: a newcomer's bar. With fewer, the button reaches over a place
+  // where an amount stood. With more it only gives room: a press on it
+  // still finds the button it was meant for, so nothing is held.
   const beside =
-    cold === 'on' || !tokenHeld
-      ? null
-      : atPress.current.map((amount) => amount.cents).join(' ')
+    cold === 'on' || !tokenHeld ? null : quickPicks(atPress.current).length
   // The first paint's amount stands for the line it is shown with.
   const painted = tip === firstTip
   const tipStood = useRef(tipDrawn)
@@ -1680,6 +1694,7 @@ export function TipBar({
   // The button said a tip of its own was on its way, or sent.
   const underWayNow = onItsWay(state)
   const underWayStood = useRef(underWayNow)
+  const resultFrom = useRef({ line: '', until: 0 })
   // Until when what stood there counts: no end while it stands.
   const shortUntil = useRef(shortDrawn ? Infinity : 0)
   const pauseStood = useRef(pausing)
@@ -1703,13 +1718,17 @@ export function TipBar({
       (tipDrawn &&
         beside !== null &&
         besideStood.current !== null &&
-        besideStood.current !== beside) ||
+        beside < besideStood.current) ||
       (early.missed && pendingStood.current) ||
-      (underWayStood.current && !underWayNow) ||
       (sendsHere && now < shortUntil.current) ||
       (!reads && readFor.current === line)
     )
       tipFrom.current = from
+    // And after its own tip has its result: the reader presses anew. A
+    // line they choose after that is their own choice; the same line, or
+    // none (the page let the tipped line go), came by itself.
+    if (underWayStood.current && !underWayNow)
+      resultFrom.current = { line, until: from }
     tipStood.current = tipDrawn
     besideStood.current = beside
     pendingStood.current = early.pending
@@ -1739,6 +1758,14 @@ export function TipBar({
     early.missed,
     underWayNow,
   ])
+  // With each draw of a tip of its own: a press that was not sent has its
+  // answer now, and its "Nothing sent" goes.
+  useLayoutEffect(() => {
+    if (underWayNow) tipSeen.current = Infinity
+    else if (tipSeen.current === Infinity) tipSeen.current = Date.now()
+    if (early.missed && lastPress.current && seenSince(lastPress.current))
+      early.clearMissed()
+  })
   /** For a slot of the bar: a press on its tip button that waits (`from`)
    * goes no further; any other goes on. */
   const slotPresses = (from: { current: number }) => {
@@ -1748,7 +1775,12 @@ export function TipBar({
     ) => {
       // Another control was here a moment ago (holdTips.ts).
       const dock = event.currentTarget.closest<HTMLElement>('.qt-read__dock')
-      const until = Math.max(from.current, +(dock?.dataset.tipsFrom ?? 0))
+      const after = resultFrom.current
+      const until = Math.max(
+        from.current,
+        +(dock?.dataset.tipsFrom ?? 0),
+        from === tipFrom && (!passage || after.line === line) ? after.until : 0
+      )
       return (
         at < until &&
         !!(event.target as Element).closest('.qt-tip__button, [data-tips]')
@@ -1788,6 +1820,9 @@ export function TipBar({
               ? keyDown.current.at
               : null) ?? made
         )
+        // One pointer press is one click: a later click with no pointer of
+        // its own (some assistive tools) is not judged by this one.
+        pointerDownAt.current = null
         downAt.current = down
         if (waits(event, down)) {
           // Signed out it is a link: not followed either.
@@ -1840,6 +1875,7 @@ export function TipBar({
       if (deviceWay === '') return
       const recorded = early.take(pairNow())
       if (!recorded) return
+      lastPress.current = null
       // Sent, if at all, only for the amount and the line it stated, and
       // judged by the time it was made.
       deviceEnd(keptMadeAt.current, null, recorded)
@@ -1853,6 +1889,9 @@ export function TipBar({
     // Only in the session the press was made in (the token is read again).
     const recorded = early.take(pairNow())
     if (!recorded) return
+    // Taken: what it comes to from here is its own end (a tip that fails
+    // says so).
+    lastPress.current = null
     // Another amount, another line, other words or another edition of the
     // article by now, or a tip of this reader that had no result when the
     // press was made: nothing is sent, and the bar says so with the amount
@@ -1861,10 +1900,14 @@ export function TipBar({
       tip.amount?.cents !== recorded.cents ||
       !sameLine(recorded.line, passage) ||
       recorded.line?.text !== passage?.text ||
-      keptEdition.current !== edition ||
-      live.mayTip?.(recorded.at, recorded.stood) === false
+      keptEdition.current !== edition
     ) {
       early.miss()
+      return
+    }
+    if (live.mayTip?.(recorded.at, recorded.stood) === false) {
+      // Said only where the bar has shown no tip since the press.
+      if (!seenSince(recorded.at)) early.miss()
       return
     }
     // A kept press that came with the page, by the time it was made and not
@@ -1941,6 +1984,7 @@ export function TipBar({
     const pair = pairNow()
     if (early.record(null, held.cents, pair, held.at, held.stood)) {
       pressed.current = { passage: null, at: held.at }
+      lastPress.current = held.at
       keptMadeAt.current = held.made
       keptEdition.current = edition
     }
