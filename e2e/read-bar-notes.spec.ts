@@ -14,7 +14,13 @@ import {
 } from '../system/money/tipNote'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
-import { stillBox, tap, tapLine, wideFromTheStart } from './helpers/articleBar'
+import {
+  stillBox,
+  tap,
+  tapLine,
+  tapWallet,
+  wideFromTheStart,
+} from './helpers/articleBar'
 import { passkeysOffered } from './helpers/webAuthn'
 import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
@@ -1175,7 +1181,7 @@ async function stoppedWithNoAccount(page: Page, text: number) {
     .locator('[data-wallet-tip]')
     .getByRole('button', { name: /Varial/ })
   await row.evaluate((el) => el.scrollIntoView({ block: 'center' }))
-  await tap(page, row)
+  await tapWallet(page, row)
   await expect(note(page)).toHaveText(HIGH_FEE)
   return stillBox(page, inBar(page, KEEP_READING))
 }

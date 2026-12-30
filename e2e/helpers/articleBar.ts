@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test'
+import { FRESH_MS } from '../../hooks/addMoney/useFreshAction'
 
 // Real taps on the article and its tip bar, for the suites that open the
 // article fixture (e2e/fixtures/read) on a phone.
@@ -90,4 +91,19 @@ export async function tapLine(page: Page, needle: string) {
   )
   const { x, y } = await point()
   await page.touchscreen.tap(x, y)
+}
+
+/** A tap on a wallet in the choice of wallets. A row that has just come takes
+ * no pointer's press for `FRESH_MS` from its first frame, so that a tap meant
+ * for what stood there before opens no wallet: this one comes after that. */
+export async function tapWallet(page: Page, row: Locator) {
+  await expect(row).toBeVisible()
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => setTimeout(done, 0))
+      )
+  )
+  await page.waitForTimeout(FRESH_MS + 50)
+  await tap(page, row)
 }
