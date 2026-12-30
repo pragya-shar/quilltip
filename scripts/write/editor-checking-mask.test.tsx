@@ -29,7 +29,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { ConvexProvider } from 'convex/react'
 import type { JSONContent } from '@tiptap/core'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { newLocalId, type DraftRecord } from '@/lib/drafts/record'
+import { isPrivateId, newLocalId, type DraftRecord } from '@/lib/drafts/record'
 import { emergencyCopies } from '@/lib/drafts/deviceStore'
 import { DraftSession } from '@/lib/drafts/session'
 import { PUBLISH_WAIT_MS } from '@/lib/drafts/publishWhenSaved'
@@ -1312,6 +1312,92 @@ describe('R75 editor cover during sign-in re-check', () => {
       const stored = await hoisted.store!.get(localId)
       expect(stored?.ownerId).toBeNull()
       expect(JSON.stringify(stored?.doc)).toContain('a late letter')
+      expect(hoisted.account!.calls).toHaveLength(calls)
+    }
+  )
+
+  /** What this device holds of the drafts open here, by whose they are. */
+  const kept = async () =>
+    (await hoisted.store!.list()).map((r) => ({
+      private: isPrivateId(r.localId),
+      ownerId: r.ownerId,
+      words: JSON.stringify(r.doc).match(/"text":"([^"]*)"/)?.[1],
+    }))
+
+  it('the first letter after a sign-in in another tab is the confirmed writer’s, and the guest’s draft keeps its last words', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+    hoisted.auth = as(null)
+    const render = await open(localId)
+    const calls = hoisted.account!.calls.length
+    hoisted.auth = { ...as(null), confirming: true }
+    await render()
+    await act(async () => hoisted.onBodyChange!(doc('Guest words, late')))
+    hoisted.auth = CHECKING
+    await render()
+    await act(async () => hoisted.onBodyChange!(doc('Guest words, later')))
+    await flush(60)
+    expect(await kept()).toEqual([
+      { private: false, ownerId: null, words: 'Guest words, later' },
+    ])
+
+    hoisted.auth = as(WRITER)
+    await render()
+    await flush()
+    expect(covered(main())).toBe(false)
+    const mounts = hoisted.surfaceMounts
+    await act(async () => hoisted.onBodyChange!(doc('The writer’s words')))
+    await flush(600)
+    const now = await kept()
+    expect(now).toHaveLength(2)
+    expect(now).toContainEqual({
+      private: false,
+      ownerId: null,
+      words: 'Guest words, later',
+    })
+    expect(now).toContainEqual({
+      private: true,
+      ownerId: 'user-b',
+      words: 'The writer’s words',
+    })
+    // The writer goes on in the same text, and no account was told.
+    expect(hoisted.surfaceMounts).toBe(mounts)
+    expect(hoisted.account!.calls).toHaveLength(calls)
+  })
+
+  it.each([
+    ['the same writer', WRITER, true],
+    ['another account', OTHER, false],
+    ['no one', null, false],
+  ])(
+    'a letter typed into a guest’s draft as a check begins is the writer’s who typed it, when the check ends on %s',
+    async (_name, viewer, shown) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+      hoisted.auth = as(WRITER)
+      const render = await open(localId)
+      const calls = hoisted.account!.calls.length
+      hoisted.auth = CHECKING
+      await render()
+      expect(covered(main())).toBe(true)
+      await act(async () => hoisted.onBodyChange!(doc('A letter of B')))
+      expect(covered(main())).toBe(true)
+      hoisted.auth = as(viewer)
+      await render()
+      await flush(600)
+      const now = await kept()
+      expect(now).toHaveLength(2)
+      expect(now).toContainEqual({
+        private: false,
+        ownerId: null,
+        words: 'Guest words',
+      })
+      expect(now).toContainEqual({
+        private: true,
+        ownerId: 'user-b',
+        words: 'A letter of B',
+      })
+      expect(covered(main())).toBe(shown ? false : null)
       expect(hoisted.account!.calls).toHaveLength(calls)
     }
   )
