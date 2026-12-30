@@ -1018,6 +1018,11 @@ const drawn = (page: Page) =>
       )
   )
 
+/** The button takes no press for a second after its own tip has a result,
+ * whatever it says then (`resultFrom` in TipBar.tsx). */
+const pastTheResult = (page: Page) =>
+  page.waitForTimeout(SELF_CLOSE_HOLD_MS + 100)
+
 /** A press whose own request is listed as pending, and is then refused
  * because that request holds the choice: the bar holds it as this tip. */
 async function heldByOwnTip(page: Page) {
@@ -1026,7 +1031,7 @@ async function heldByOwnTip(page: Page) {
   await press(page, tipButton(page))
   await expect(dock).toContainText('Checking your tip for this.')
   await expect(dock).not.toContainText('earlier')
-  await page.waitForTimeout(600)
+  await pastTheResult(page)
   await press(page, dock.getByRole('button', { name: 'Keep reading' }))
   await expect(barButton(page)).toHaveAccessibleName('Checking this tip $1')
   await expect(barButton(page)).toHaveAttribute('aria-disabled', 'true')
@@ -1488,8 +1493,8 @@ test('selected words tip the same passage on two deliberate presses', async ({
 
   await selectText(page, 'een', 'cloth')
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
-  // Past the bar's double-press guard, so this press is a new tip.
-  await page.waitForTimeout(500)
+  // The same words, so the button waits out the first tip's result.
+  await pastTheResult(page)
   await press(page, tipButton(page))
   await expect.poll(async () => (await server(page)).accepted.length).toBe(2)
   const targets = (await server(page)).accepted.map((entry) => entry.target)
@@ -3922,7 +3927,7 @@ test('a failed tip says nothing was charged and takes focus', async ({
   await expect(note).toContainText('You were not charged.')
   // One way on. The same tip would meet the same limit, so it is not Try
   // again, and leaving it sends nothing.
-  await page.waitForTimeout(600)
+  await pastTheResult(page)
   await press(
     page,
     page.locator('.qt-read__dock').getByRole('button', { name: 'Keep reading' })
@@ -3958,9 +3963,7 @@ test('a refusal no retry can change: Keep reading alone, then tipping stays off 
   await expect(dock.getByRole('button', { name: /^Try again/ })).toHaveCount(0)
   await expect(dock.getByRole('button', { name: 'Not now' })).toHaveCount(0)
   const keep = dock.getByRole('button', { name: 'Keep reading' })
-  // A button that now means another action holds presses for 500 ms
-  // (pressHoldAfter), so the second tap of a double tap is not taken.
-  await page.waitForTimeout(600)
+  await pastTheResult(page)
   await press(page, keep)
   await expect(dock.locator('[data-row="stopped"]')).toHaveText(
     TIP_FINAL_REFUSAL_SHORT
