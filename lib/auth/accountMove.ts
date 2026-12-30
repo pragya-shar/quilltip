@@ -33,6 +33,11 @@ import { clearBrowserReadingAtSignOut } from '@/shell/signOut/clearAtPress'
 import { markRetirement } from '@/shell/signOut/retirement'
 import { marked } from '@/shell/signOut/state'
 import {
+  browserSessionStorage,
+  clearLegacyTipStorage,
+  type LegacyTipStorage,
+} from '@/lib/tip/legacyTipStorage'
+import {
   FreshSignInRequired,
   SignInStorageUnavailable,
   SupersededSignIn,
@@ -200,6 +205,12 @@ const onSignInPage = () => isSignInPath(window.location.pathname)
  * closed. `move` names the accounts, for the once-only reload; `load`
  * false asks for none (the caller loads the page itself).
  */
+function clearLegacyTips(
+  storage: LegacyTipStorage | null = readableStorage()
+): void {
+  clearLegacyTipStorage(storage, browserSessionStorage())
+}
+
 function retire(
   gate: Gate,
   move: string,
@@ -221,6 +232,7 @@ function retire(
     if (tabSettled?.kind === 'in') tabSettled = null
   }
   refuseOwnSession(gate)
+  clearLegacyTips()
   // The connection ends now, before anything else of the page can act on
   // the change: an ended connection sends nothing, and its auth stops, so
   // no token fetch under way can resume it. The client itself closes once
@@ -698,6 +710,7 @@ async function checkedWithHold(
     if (fromEnded && storedToken(gate) === '') {
       markRetirement(window.localStorage)
       clearBrowserReadingAtSignOut(window.localStorage)
+      clearLegacyTips(window.localStorage)
     }
     // If the auth library's in-memory token became null (for example an older
     // session's refresh returned `{ tokens: null }` while our removeItem guard
@@ -885,6 +898,7 @@ export async function settleRedirectSignIn(
       return {}
     }
     if (replacingSession && store) clearBrowserReadingAtSignOut(store)
+    clearLegacyTips(store)
     const permit: WritePermit = {
       turn,
       jwt,
@@ -1124,6 +1138,7 @@ export async function enter<T>(
 
           if ((replacingSession || replacingRejectedToken) && liveStore)
             clearBrowserReadingAtSignOut(liveStore)
+          clearLegacyTips(liveStore)
 
           permitRef.current = {
             turn,
@@ -1193,6 +1208,7 @@ export async function enter<T>(
       throw new SupersededSignIn(outcome.reason, outcome.created)
     }
     if (outcome?.kind === 'same-account') {
+      clearLegacyTips()
       if (!overlapped) restoreUnsignedIntent(intentSnapshot)
       else clearIntent()
       return {
@@ -1272,9 +1288,11 @@ export async function enter<T>(
       if (landedSession) gateStoredSession.set(gate, landedSession)
       if (tokenAccount(liveJwt) && !isTurnStale(liveStore, myTurn))
         writeSettledTurn(liveStore, myTurn, 'in', landedSession)
+      clearLegacyTips(liveStore)
     } else if (flow === 'reset-verification') {
       const landedSession = sessionIdOfJwt(storedToken(gate))
       if (landedSession) gateStoredSession.set(gate, landedSession)
+      clearLegacyTips()
     }
   } finally {
     if (permitRef.current) {
