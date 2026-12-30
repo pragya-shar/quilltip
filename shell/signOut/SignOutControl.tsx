@@ -45,9 +45,6 @@ type SignOutControlProps = {
   size?: 'm' | 'l'
   /** Optional full-width button. */
   block?: boolean
-  /** Runs synchronously right before leaving after a confirmed or device-only
-   * sign-out (never called if the person chooses Stay). */
-  onBeforeLeave?: () => void
 }
 
 /**
@@ -78,7 +75,6 @@ export function SignOutControl({
   label = 'Sign out',
   size,
   block,
-  onBeforeLeave,
 }: SignOutControlProps) {
   const viewer = useSignOutViewer()
   const button = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
@@ -127,7 +123,6 @@ export function SignOutControl({
         // Ended here only (noted by the sign-out): said on the sign-in
         // page, reached with a full page load so no copy of the token
         // stays in memory.
-        onBeforeLeave?.()
         setLeft(true)
         window.location.replace(signInPageOf(signedOutTo))
         return
@@ -138,7 +133,6 @@ export function SignOutControl({
         demo()
         return
       }
-      onBeforeLeave?.()
       setLeft(true)
       window.location.assign(signedOutTo)
     } catch {
@@ -226,7 +220,6 @@ export function SignOutControl({
             loading={leaving}
             onClick={() => {
               setLeaving(true)
-              onBeforeLeave?.()
               void endOnThisDevice(signOut, undefined, signedOutTo)
                 .then((ended) => {
                   if (ended) setLeft(true)

@@ -242,6 +242,10 @@ export function SignInForm({
     onSigningInChange?.(pending || waiting || handedOver)
   }, [onSigningInChange, pending, waiting, handedOver])
   useEffect(() => {
+    const existing = email.current?.value ?? ''
+    if (existing) onEmailChange?.(existing)
+  }, [onEmailChange])
+  useEffect(() => {
     if (!initialEmail || !email.current || email.current.value) return
     email.current.value = initialEmail
     onEmailChange?.(initialEmail)

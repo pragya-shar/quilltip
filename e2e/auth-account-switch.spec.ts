@@ -4226,6 +4226,92 @@ test.describe('Release 72: kept press bound to its account', () => {
       }
     }
 
+    // Part 1a: Typed explicitly BEFORE page scripts run (chunks held until after fill) -> Sign out first keeps email only, never password.
+    {
+      const ctx = await browser.newContext()
+      try {
+        const tab1 = await ctx.newPage()
+        let releaseChunks!: () => void
+        const chunksReleased = new Promise<void>((done) => {
+          releaseChunks = done
+        })
+        let holding = true
+        await tab1.route('**/_next/static/chunks/**', async (route) => {
+          if (holding) await chunksReleased
+          await route.continue()
+        })
+        await tab1.goto('/signin?returnTo=%2Fyou', {
+          waitUntil: 'domcontentloaded',
+        })
+        await expect(tab1.locator('form[data-scripts-active]')).toHaveCount(0)
+        await tab1.getByLabel('Email').fill(accB.email)
+        await tab1.getByLabel('Password', { exact: true }).fill(accB.password)
+        holding = false
+        releaseChunks()
+        await expect(tab1.locator('form[data-scripts-active]')).toBeVisible({
+          timeout: 15_000,
+        })
+
+        const tab2 = await ctx.newPage()
+        await tab2.goto('/signin?returnTo=%2Fpocket')
+        await signInWithShownForm(tab2, accA)
+        await tab2.waitForURL((url) => url.pathname === '/pocket', {
+          timeout: 20_000,
+        })
+
+        await expect(
+          tab1.getByText('This browser is signed in now.')
+        ).toBeVisible({ timeout: 15_000 })
+        await tab1
+          .getByRole('button', { name: 'Sign out first', exact: true })
+          .click()
+        await expect(tab1.getByLabel('Email')).toBeVisible({ timeout: 20_000 })
+        await expect(tab1.getByLabel('Email')).toHaveValue(accB.email)
+        await expect(tab1.getByLabel('Password', { exact: true })).toHaveValue(
+          ''
+        )
+        expect(await storedAccount(tab1)).toBeNull()
+      } finally {
+        await ctx.close()
+      }
+    }
+
+    // Part 1b: Typed explicitly AFTER page scripts run -> Sign out first keeps email only, never password.
+    {
+      const ctx = await browser.newContext()
+      try {
+        const tab1 = await ctx.newPage()
+        await tab1.goto('/signin?returnTo=%2Fyou')
+        await expect(tab1.locator('form[data-scripts-active]')).toBeVisible({
+          timeout: 15_000,
+        })
+        await tab1.getByLabel('Email').fill(accB.email)
+        await tab1.getByLabel('Password', { exact: true }).fill(accB.password)
+
+        const tab2 = await ctx.newPage()
+        await tab2.goto('/signin?returnTo=%2Fpocket')
+        await signInWithShownForm(tab2, accA)
+        await tab2.waitForURL((url) => url.pathname === '/pocket', {
+          timeout: 20_000,
+        })
+
+        await expect(
+          tab1.getByText('This browser is signed in now.')
+        ).toBeVisible({ timeout: 15_000 })
+        await tab1
+          .getByRole('button', { name: 'Sign out first', exact: true })
+          .click()
+        await expect(tab1.getByLabel('Email')).toBeVisible({ timeout: 20_000 })
+        await expect(tab1.getByLabel('Email')).toHaveValue(accB.email)
+        await expect(tab1.getByLabel('Password', { exact: true })).toHaveValue(
+          ''
+        )
+        expect(await storedAccount(tab1)).toBeNull()
+      } finally {
+        await ctx.close()
+      }
+    }
+
     // Part 2: EMAIL_IN_USE fallback superseded never claims "Your account was created".
     {
       const ctx = await browser.newContext()

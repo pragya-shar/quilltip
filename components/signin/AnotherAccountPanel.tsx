@@ -61,10 +61,13 @@ export default function AnotherAccountPanel({
   }, [outerViewer, convex.url])
 
   const signOutCurrent = useCallback(async () => {
+    // Keep the typed email at the confirmed press: SignInPage can trigger a
+    // fresh load as soon as the session leaves storage, before leaveHere returns.
+    keepSignInEmail(typedEmail)
     const jwt = storedJwt(convex.url)
     if (jwt) await endDroppedSession(convex.url, jwt)
     await signOut()
-  }, [convex.url, signOut])
+  }, [convex.url, signOut, typedEmail])
 
   return (
     <div className="qt-signin" data-another-account="">
@@ -89,7 +92,7 @@ export default function AnotherAccountPanel({
           variant="secondary"
           size="l"
           block
-          onBeforeLeave={() => keepSignInEmail(typedEmail)}
+          onUnverified={() => keepSignInEmail('')}
         />
       </SignOutViewerContext.Provider>
     </div>

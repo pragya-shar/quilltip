@@ -164,6 +164,13 @@ export function SignInPage({
     const sync = () => {
       if (signingInHereRef.current) return
       const present = hasReadableStoredAccount(convex.url)
+      if (present) {
+        // Capture any value typed before scripts attached or filled by a
+        // password manager before AnotherAccountPanel replaces SignInForm.
+        const liveInput = document.getElementById('signin-email')
+        if (liveInput instanceof HTMLInputElement && liveInput.value)
+          typedEmailRef.current = liveInput.value
+      }
       setAnotherAccount((was) => {
         if (was && !present && typedEmailRef.current)
           setKeptEmail(typedEmailRef.current)

@@ -37,12 +37,16 @@ const h = vi.hoisted(() => ({
     })
   ),
   signOut: vi.fn(async () => {
+    h.emailSeenDuringLeave = sessionStorage.getItem(SIGNIN_KEEP_EMAIL_KEY)
     localStorage.clear()
   }),
   back: vi.fn(),
   mark: vi.fn(),
   phase: 'signed-out' as 'loading' | 'signed-in' | 'signed-out',
   balanceAuth: 'signed-out' as 'loading' | 'signed-in' | 'signed-out',
+  leaveOutcome: 'confirmed' as 'confirmed' | 'this-device' | 'unverified',
+  signOutSentences: [] as string[],
+  emailSeenDuringLeave: null as string | null,
 }))
 
 vi.mock('convex/react', () => ({ useConvex: () => h.gate }))
@@ -77,12 +81,31 @@ vi.mock(
 vi.mock('@/shell/signOut/loadSignOutFlow', () => ({
   warmSignOutFlowWhenIdle: () => () => {},
   loadForSignOut: async () => ({
-    checkSignOut: async () => ({ userId: 'userA', sentences: [] }),
+    checkSignOut: async () => ({
+      userId: 'userA',
+      sentences: h.signOutSentences,
+    }),
     leaveHere: async (signOut: () => Promise<void>) => {
       await signOut()
-      return 'confirmed' as const
+      return h.leaveOutcome
     },
-    SignOutDialog: () => null,
+    SignOutDialog: ({
+      onStay,
+      onLeave,
+    }: {
+      onStay: () => void
+      onLeave: () => void
+    }) =>
+      createElement(
+        'div',
+        { 'data-signout-dialog': '' },
+        createElement('button', { type: 'button', onClick: onStay }, 'Stay'),
+        createElement(
+          'button',
+          { type: 'button', onClick: onLeave },
+          'Sign out anyway'
+        )
+      ),
   }),
 }))
 
@@ -106,6 +129,9 @@ beforeEach(() => {
   h.mark.mockClear()
   h.phase = 'signed-out'
   h.balanceAuth = 'signed-out'
+  h.leaveOutcome = 'confirmed'
+  h.signOutSentences = []
+  h.emailSeenDuringLeave = null
   window.history.replaceState(null, '', '/signin?returnTo=%2Fwrite')
   vi.spyOn(globalThis, 'fetch').mockImplementation((async (
     input: RequestInfo | URL,
@@ -579,6 +605,152 @@ describe('open /signin tab when another account arrives', () => {
         act(() => root2.unmount())
       }
     } finally {
+      host.remove()
+      assign.mockRestore()
+    }
+  })
+
+  it('email filled without firing onChange (pre-hydration or autofill) is captured when AnotherAccountPanel replaces the form and kept BEFORE leaveHere runs', async () => {
+    const assign = vi
+      .spyOn(window.location, 'assign')
+      .mockImplementation(() => {})
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      await act(async () =>
+        root.render(
+          createElement(SignInPage, {
+            initialMode: 'sign-in',
+            returnTo: '/write',
+            plan: { kind: 'in-app', target: '/write' },
+            passkeyRegistration: false,
+            children: null,
+          })
+        )
+      )
+      // Mutate DOM value directly with no onChange event (pre-hydration / autofill).
+      const emailInput =
+        host.querySelector<HTMLInputElement>('input[name=email]')!
+      const pwInput = host.querySelector<HTMLInputElement>(
+        'input[name=password]'
+      )!
+      emailInput.value = 'autofill-b@example.test'
+      pwInput.value = 'Secret-Password-9'
+
+      localStorage.setItem(JWT_KEY, jwt('userA|sA1'))
+      await act(async () => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: JWT_KEY,
+            oldValue: null,
+            newValue: jwt('userA|sA1'),
+            storageArea: localStorage,
+          })
+        )
+        await vi.dynamicImportSettled()
+      })
+      await vi.waitFor(() =>
+        expect(host.textContent).toContain(BROWSER_SIGNED_IN_NOW)
+      )
+
+      const signOutBtn = Array.from(host.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Sign out first'
+      )
+      expect(signOutBtn).toBeTruthy()
+      await act(async () => {
+        signOutBtn!.click()
+        await vi.dynamicImportSettled()
+      })
+
+      // Kept email MUST already be written before leaveHere runs (so a reload
+      // triggered during signOutEverywhere still restores it), and password is never kept.
+      expect(h.emailSeenDuringLeave).toBe('autofill-b@example.test')
+      expect(sessionStorage.getItem(SIGNIN_KEEP_EMAIL_KEY)).toBe(
+        'autofill-b@example.test'
+      )
+      expect(JSON.stringify(sessionStorage)).not.toContain('Secret-Password-9')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      assign.mockRestore()
+    }
+  })
+
+  it('Sign out first keeps nothing on Stay and clears kept email on unverified sign-out', async () => {
+    const assign = vi
+      .spyOn(window.location, 'assign')
+      .mockImplementation(() => {})
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      await act(async () =>
+        root.render(
+          createElement(SignInPage, {
+            initialMode: 'sign-in',
+            returnTo: '/write',
+            plan: { kind: 'in-app', target: '/write' },
+            passkeyRegistration: false,
+            children: null,
+          })
+        )
+      )
+      const emailInput =
+        host.querySelector<HTMLInputElement>('input[name=email]')!
+      emailInput.value = 'stay-b@example.test'
+      localStorage.setItem(JWT_KEY, jwt('userA|sA1'))
+      await act(async () => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: JWT_KEY,
+            oldValue: null,
+            newValue: jwt('userA|sA1'),
+            storageArea: localStorage,
+          })
+        )
+        await vi.dynamicImportSettled()
+      })
+      await vi.waitFor(() =>
+        expect(host.textContent).toContain(BROWSER_SIGNED_IN_NOW)
+      )
+
+      // 1. Warning dialog -> Stay: leave() never runs, so email is never kept.
+      h.signOutSentences = ['An unsaved draft stays on this device.']
+      const signOutBtn = Array.from(host.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Sign out first'
+      )!
+      await act(async () => {
+        signOutBtn.click()
+        await vi.dynamicImportSettled()
+      })
+      const stayBtn = Array.from(host.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Stay'
+      )!
+      expect(stayBtn).toBeTruthy()
+      await act(async () => {
+        stayBtn.click()
+      })
+      expect(sessionStorage.getItem(SIGNIN_KEEP_EMAIL_KEY)).toBeNull()
+
+      // 2. Confirmed in dialog, then leaveHere returns 'unverified': kept email is removed.
+      h.leaveOutcome = 'unverified'
+      await act(async () => {
+        signOutBtn.click()
+        await vi.dynamicImportSettled()
+      })
+      const anywayBtn = Array.from(host.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Sign out anyway'
+      )!
+      await act(async () => {
+        anywayBtn.click()
+        await vi.dynamicImportSettled()
+      })
+      expect(h.emailSeenDuringLeave).toBe('stay-b@example.test')
+      expect(sessionStorage.getItem(SIGNIN_KEEP_EMAIL_KEY)).toBeNull()
+      expect(assign).not.toHaveBeenCalled()
+    } finally {
+      act(() => root.unmount())
       host.remove()
       assign.mockRestore()
     }
