@@ -4,6 +4,9 @@ import { useState } from 'react'
 import { MoneyFigure } from '../components/MoneyFigure'
 import { TestnetNote } from '../components/TestnetNote'
 import { TipControl } from '../components/TipControl'
+// The words for the refusals drawn below. A page with the money layer has them
+// from there; here nothing else loads them before the first draw.
+import '../money/tipOutcome'
 import { GallerySection } from './GallerySection'
 import { PressCount } from './PressCount'
 import { Specimen } from './Specimen'

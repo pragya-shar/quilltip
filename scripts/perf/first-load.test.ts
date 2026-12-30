@@ -212,6 +212,19 @@ describe('forbiddenModules', () => {
     ).toEqual([])
   })
 
+  it('refuses the words for a refused tip on the article and writer pages', () => {
+    const money = '[project]/system/money'
+    const modules = [
+      `${money}/tip.ts [app-client] (ecmascript)`,
+      `${money}/tipNote.ts [app-client] (ecmascript)`,
+      `${money}/tipOutcome.ts [app-client] (ecmascript)`,
+      `${money}/outcomeRegistry.ts [app-client] (ecmascript)`,
+    ]
+    for (const route of ['/[username]/[slug]', '/[username]'] as const)
+      expect(forbiddenModules(modules, route), route).toHaveLength(2)
+    expect(forbiddenModules(modules, '/pocket')).toEqual([])
+  })
+
   it("refuses Convex's validators on every measured route, and names the patch that leaves them out", () => {
     const esm = '[project]/node_modules/convex/dist/esm'
     for (const route of FIRST_LOAD_ROUTES) {

@@ -3,7 +3,8 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TipControl } from '@/system/components/TipControl'
-import { phaseShown, type TipControlPhase } from '@/system/money/tip'
+import { phaseUntilKnown, type TipControlPhase } from '@/system/money/tip'
+import { phaseShown } from '@/system/money/tipNote'
 import { TIP_OUTCOMES, tipOutcome } from '@/system/money/tipOutcome'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -114,10 +115,13 @@ describe('phaseShown', () => {
     const idle: TipControlPhase = { phase: 'idle' }
     expect(phaseShown(idle, tipOutcome)).toBe(idle)
     // Before the table loads, a coded failure is not known.
+    expect(phaseUntilKnown(idle, three)).toBe(idle)
     expect(
-      phaseShown({ phase: 'failed', code: 'TAB_SELF_TIP', amount: three }, null)
-        .phase
-    ).toBe('checking')
+      phaseUntilKnown(
+        { phase: 'failed', code: 'TAB_SELF_TIP', amount: three },
+        three
+      )
+    ).toEqual({ phase: 'checking', amount: three })
   })
 
   it('maps once: a mapped refusal is drawn as is', () => {
@@ -129,6 +133,6 @@ describe('phaseShown', () => {
       },
       tipOutcome
     )
-    expect(phaseShown(once, null)).toEqual(once)
+    expect(phaseShown(once, tipOutcome)).toEqual(once)
   })
 })

@@ -3,7 +3,9 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TipControl } from '@/system/components/TipControl'
-import { TIP_FINAL_REFUSAL_WORDS } from '@/system/money/tip'
+import { TIP_FINAL_REFUSAL_WORDS } from '@/system/money/tipNote'
+// The payment code brings the words with it.
+import '@/system/money/tipOutcome'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true

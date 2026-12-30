@@ -152,6 +152,17 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     pattern: /\[project\]\/components\/read\/BalanceCaption\.tsx\b/,
   },
   {
+    // Only a tip that was refused, found or not confirmed has words above the
+    // button. They come with the failure-code table, which the money layer
+    // loads, or the tip control itself (system/money/outcomeRegistry.ts).
+    label:
+      'the words for a refused tip on the article and writer pages (system/money/tipNote, system/money/tipOutcome; the tip control reads them from outcomeRegistry)',
+    pattern: /\[project\]\/system\/money\/tip(?:Note|Outcome)\.ts\b/,
+    allowedOn: FIRST_LOAD_ROUTES.filter(
+      (route) => route !== '/[username]/[slug]' && route !== '/[username]'
+    ),
+  },
+  {
     // With analytics off (default and CI), the build-time gate in
     // app/(app)/layout.tsx must eliminate the loader boundary completely so it
     // adds zero first-load bytes on every new-app route.

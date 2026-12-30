@@ -1,6 +1,6 @@
 import { Button } from '@/system/components/Button'
 import { TipIcon } from '@/system/icons'
-import { TIP_FINAL_REFUSAL_SHORT } from '@/system/money/tip'
+import { TIP_FINAL_REFUSAL_SHORT } from '@/system/money/tipNote'
 import { sheetFor } from '@/shell/sheetRegistry'
 import { declaredSheet } from '@/shell/sheets'
 import { sheetStack } from '@/shell/sheetStack'

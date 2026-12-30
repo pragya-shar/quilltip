@@ -1,9 +1,9 @@
+import type { TipRefusal } from '@/system/money/tip'
 import {
   CHARGE_NOT_CLAIMED,
   NOT_COMPLETED,
   TIP_NOT_THROUGH_WORDS as NOT_THROUGH,
-  type TipRefusal,
-} from '@/system/money/tip'
+} from '@/system/money/tipNote'
 
 /** What the bar does when the reader leaves a refusal: nothing more (the
  * usual bar returns), the add-money sheet, or this device's set-up. */

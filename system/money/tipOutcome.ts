@@ -1,6 +1,7 @@
 import { registerOutcomes } from './outcomeRegistry'
 import type { MoneyValue } from './figure'
 import type { TipControlPhase } from './tip'
+import { phaseShown, tipNote } from './tipNote'
 import type { StopReason } from '@/lib/stellar/v2/tab'
 
 /**
@@ -10,7 +11,7 @@ import type { StopReason } from '@/lib/stellar/v2/tab'
  *   submit with the acceptance itself, so no code means sent.
  * - 'refused': the server refused this request, or it stopped before
  *   anything was signed or sent, or the answer is final for this replay.
- *   For every code but those in `CHARGE_NOT_CLAIMED` (system/money/tip.ts)
+ *   For every code but those in `CHARGE_NOT_CLAIMED` (system/money/tipNote.ts)
  *   nothing was paid. `TAB_NOT_ACCEPTED`: a receipt accepted earlier closed
  *   unpaid, rejected or reset, and a partial payment may have come before
  *   the closure, so no surface may claim "not charged" for it.
@@ -199,9 +200,12 @@ export function tipOutcome(code: string): TipOutcome {
   return Object.hasOwn(TIP_OUTCOMES, code) ? TIP_OUTCOMES[code]! : 'unknown'
 }
 
-// For the tip control, which reads the table only once it is loaded
-// (system/money/outcomeRegistry.ts).
-registerOutcomes(tipOutcome)
+// For the tip control, which reads the table and the words for a refusal only
+// once they are loaded (system/money/outcomeRegistry.ts).
+registerOutcomes({
+  shown: (state) => phaseShown(state, tipOutcome),
+  note: tipNote,
+})
 
 /** The control's phase after a failure with `code`. */
 export function phaseAfterFailure(

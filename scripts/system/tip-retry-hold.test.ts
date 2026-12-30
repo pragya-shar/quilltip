@@ -3,6 +3,8 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TipControl } from '@/system/components/TipControl'
+// The payment code brings the words for a refusal with it.
+import '@/system/money/tipOutcome'
 import type { TipControlPhase } from '@/system/money/tip'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
