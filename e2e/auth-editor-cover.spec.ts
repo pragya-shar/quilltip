@@ -45,6 +45,12 @@ const refreshKey = () =>
 
 type Tokens = { token: string; refreshToken: string }
 
+/** The editor's own cover, its body and its sentence. The link sheet stands
+ * closed in the page once its code has come, with a cover of its own. */
+const PAGE_COVER = '.qt-write > .qt-write__cover-wrap >'
+const PAGE_BODY = `${PAGE_COVER} .qt-write__covered-body`
+const PAGE_SAYS = `${PAGE_COVER} [data-write-cover] [role="status"]`
+
 async function sessionOf(account: {
   email: string
   password: string
@@ -106,7 +112,19 @@ async function installClockOffset(context: BrowserContext) {
   })
 }
 
+/** Waits out the second in which the token was issued. A page asks for a new
+ * one as soon as it opens; within the same second the server gives the same
+ * text again, and the page then watches for no expiry. */
+async function pastItsSecond({ token }: Tokens) {
+  const { iat } = JSON.parse(
+    Buffer.from(token.split('.')[1]!, 'base64url').toString()
+  ) as { iat: number }
+  const left = (iat + 1) * 1_000 + 50 - Date.now()
+  if (left > 0) await new Promise((resolve) => setTimeout(resolve, left))
+}
+
 async function seedTokens(page: Page, tokens: Tokens) {
+  await pastItsSecond(tokens)
   await page.goto('/signin')
   await page.evaluate(
     ([tk, rk, value]) => {
@@ -332,7 +350,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
       await refreshGate.reached
 
       // Cover starts immediately: body + top status/actions hidden & inert, Close stays.
-      const coveredBody = dPage.locator('.qt-write__covered-body')
+      const coveredBody = dPage.locator(PAGE_BODY)
       await expect(coveredBody).toHaveAttribute('data-covered', 'true')
       await expect(coveredBody).toHaveAttribute('inert', '')
       await expect(coveredBody).toHaveCSS('visibility', 'hidden')
@@ -348,12 +366,10 @@ test.describe('R75 editor cover on sign-in re-check', () => {
         dPage.locator('[aria-label="Close the editor"]')
       ).toBeVisible()
       // No immediate text flash on the first frame.
-      await expect(
-        dPage.locator('[data-write-cover] [role="status"]')
-      ).toHaveCount(0)
+      await expect(dPage.locator(PAGE_SAYS)).toHaveCount(0)
 
       // Past 1 s: role="status" notice appears with exact stored wording.
-      const statusNotice = dPage.locator('[data-write-cover] [role="status"]')
+      const statusNotice = dPage.locator(PAGE_SAYS)
       await expect(statusNotice).toContainText('Checking your sign-in', {
         timeout: 4_000,
       })
@@ -412,7 +428,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
     phoneRefresh.arm()
     await wakePastTokenExpiry(page)
     await phoneRefresh.reached
-    await expect(page.locator('.qt-write__covered-body')).toHaveAttribute(
+    await expect(page.locator(PAGE_BODY)).toHaveAttribute(
       'data-covered',
       'true'
     )
@@ -480,7 +496,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
     await expect(tab2.getByText('Offline link draft text.')).toBeVisible({
       timeout: 15_000,
     })
-    await retryButton.click().catch(() => {
+    await retryButton.click({ timeout: 2_000 }).catch(() => {
       // Online event may already have recovered and removed the button.
     })
     await expect(page.locator('[data-write-cover]')).toHaveCount(0, {
@@ -561,7 +577,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
       gate.arm()
       await wakePastTokenExpiry(pSw)
       await gate.reached
-      await expect(pSw.locator('.qt-write__covered-body')).toHaveAttribute(
+      await expect(pSw.locator(PAGE_BODY)).toHaveAttribute(
         'data-covered',
         'true'
       )
@@ -638,10 +654,18 @@ test.describe('R75 editor cover on sign-in re-check', () => {
       await p1.keyboard.type(' Extra word.')
       holdSave = true
       await p1.getByRole('button', { name: 'Publish' }).click()
-      const sheetPublish = p1
-        .locator('dialog[open]')
-        .getByRole('button', { name: 'Publish', exact: true })
+      const sheet = p1.locator('dialog[open]')
+      const sheetPublish = sheet.getByRole('button', {
+        name: 'Publish',
+        exact: true,
+      })
       await expect(sheetPublish).toBeVisible({ timeout: 10_000 })
+      // The writer's first article: a name and a link come first.
+      await sheet.getByLabel('Name').fill('Cover Writer')
+      await sheet
+        .getByLabel('Your link')
+        .fill(`cover_${randomBytes(4).toString('hex')}`)
+      await expect(sheet.getByText('That link is free.')).toBeVisible()
       await sheetPublish.click()
       await saveReached
 
@@ -661,7 +685,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
       // Confirm same writer -> write:publish leaves once and publishes.
       await refreshGate.release()
       await expect(
-        p1.locator('dialog[open]').getByText('Published')
+        p1.locator('dialog[open]').getByText('Published', { exact: true })
       ).toBeVisible({ timeout: 15_000 })
       expect(publishCount).toBe(1)
     } finally {
@@ -736,7 +760,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
       await refreshGate.release()
 
       await expect(
-        p2.locator('dialog[open]').getByText('Published')
+        p2.locator('dialog[open]').getByText('Published', { exact: true })
       ).toBeVisible({ timeout: 15_000 })
       expect(publishCount).toBe(1)
     } finally {
@@ -785,14 +809,10 @@ test.describe('R75 editor cover on sign-in re-check', () => {
     // Another tab signs in; the server's answer to this page is held back.
     hold = true
     await storeFromAnotherPage(context, tokens)
-    const covered = page.locator(
-      '.qt-write > .qt-write__cover-wrap > .qt-write__covered-body[data-covered]'
-    )
+    const covered = page.locator(`${PAGE_BODY}[data-covered]`)
     await expect(covered).toHaveAttribute('inert', '', { timeout: 10_000 })
     await expect(covered).toHaveCSS('visibility', 'hidden')
-    await expect(
-      page.locator('.qt-write [data-write-cover] [role="status"]')
-    ).toContainText(
+    await expect(page.locator(PAGE_SAYS)).toContainText(
       'Your words are stored on this device. They come back when your sign-in is confirmed.',
       { timeout: 4_000 }
     )
