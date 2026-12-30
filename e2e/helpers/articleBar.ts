@@ -4,6 +4,10 @@ import { FRESH_MS } from '../../hooks/addMoney/useFreshAction'
 // Real taps on the article and its tip bar, for the suites that open the
 // article fixture (e2e/fixtures/read) on a phone.
 
+/** The host of the article's embedded player: never reached from a suite.
+ * Once the player's frame has started, the page's load event waits for it. */
+export const VIDEO_HOST = /^https:\/\/www\.youtube-nocookie\.com\//
+
 /** A system that draws the interface in a wide font draws it so from the
  * first frame, before the bar is placed (setInAWideFont, once the page is
  * there, adds the same rule and checks the font is wide). */

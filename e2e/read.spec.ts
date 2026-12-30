@@ -36,8 +36,9 @@ import { WITH_PAGE_MS } from '../components/read/pageShown'
 // tips and saved lines apart.
 
 let run = ''
-test.beforeEach(({}, info) => {
+test.beforeEach(async ({ context }, info) => {
   run = `${info.project.name}-${info.testId}-${Date.now()}`
+  await context.route(VIDEO_HOST, (route) => route.abort())
 })
 // A test can end while an answer that it changes is still on its way.
 test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }))
