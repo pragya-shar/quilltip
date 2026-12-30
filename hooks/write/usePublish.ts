@@ -25,6 +25,7 @@ import { useQueryState } from '@/lib/convex/useQueryState'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import type { Id } from '@/convex/_generated/dataModel'
 import { buildArticlePublicPath } from '@/lib/articles/public-url'
+import { OFFLINE_WORDS } from '@/lib/drafts/checkWords'
 import { publishCheck, publishRefusalWords } from '@/lib/drafts/publishChecks'
 import { permanentCopyOffer } from '@/lib/drafts/permanentCopy'
 import {
@@ -42,7 +43,7 @@ import {
 import type { PasskeyPublishHooks } from '@/hooks/write/usePasskeyPublish'
 import { useBoundAccount } from '@/hooks/auth/useBoundAccount'
 import { useSessionQuery } from '@/hooks/write/useSessionQuery'
-import { isDraftCovered } from '@/hooks/write/useDraft'
+import { useOwnDraftCover } from '@/hooks/write/useDraft'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
 import {
   PUBLISH_WAIT_MS,
@@ -93,8 +94,6 @@ export const WRONG_ACCOUNT_IN_ACCOUNT =
   'This browser is signed in to another account now. Nothing was published.'
 const wrongAccountWords = (serverId: string | null) =>
   serverId === null ? WRONG_ACCOUNT_ON_DEVICE : WRONG_ACCOUNT_IN_ACCOUNT
-const OFFLINE_WORDS =
-  'You are offline, so nothing was published. Publish again when you are back online.'
 /** A retry that ended because the writer left the sheet, went offline,
  * timed out waiting for sign-in confirmation, or switched accounts. */
 const LEFT = Symbol('left')
@@ -115,22 +114,23 @@ export function usePublish(props: PublishProps) {
     () => session.version,
     () => session.version
   )
-  const covered = isDraftCovered(session, auth)
+  // Nothing is sent while the check runs (`waits`), covered or not.
+  const { waits, covered } = useOwnDraftCover(session, auth)
   const stored = session.status.kind !== 'not-saved' && !session.needsLeaveGuard
   const authState = useRef({
     loading: auth.loading,
     userId: auth.userId,
-    covered,
+    waits,
   })
   authState.current = {
     loading: auth.loading,
     userId: auth.userId,
-    covered,
+    waits,
   }
   const waiters = useRef(new Set<() => void>())
   useEffect(() => {
     for (const wake of [...waiters.current]) wake()
-  }, [auth.loading, auth.userId, covered, session.version])
+  }, [auth.loading, auth.userId, waits, session.version])
   useEffect(() => {
     const active = waiters.current
     return () => {
@@ -147,8 +147,8 @@ export function usePublish(props: PublishProps) {
   const lastLink = useRef(liveLink)
   if (liveUser !== undefined) lastUser.current = liveUser
   if (liveLink !== undefined) lastLink.current = liveLink
-  const user = covered && liveUser === undefined ? lastUser.current : liveUser
-  const link = covered && liveLink === undefined ? lastLink.current : liveLink
+  const user = waits && liveUser === undefined ? lastUser.current : liveUser
+  const link = waits && liveLink === undefined ? lastLink.current : liveLink
   const updateProfile = useMutation(api.users.updateProfile)
   const keepFirst = useMutation(api.handles.keepFirstProfile)
   const publishDraft = useMutation(api.write.publish)
@@ -175,7 +175,7 @@ export function usePublish(props: PublishProps) {
         .some((entry) => entry.id === 'write-publish' && entry.open),
     []
   )
-  /** While sign-in is being re-checked (`covered`), hold any unsent publish
+  /** While sign-in is being re-checked (`waits`), hold any unsent publish
    * step without sending; resume only if the same writer is confirmed within
    * `deadline`. */
   const waitUntilConfirmed = useCallback(
@@ -193,7 +193,7 @@ export function usePublish(props: PublishProps) {
         | 'signed-out'
         | 'wait' => {
         if (!onSheet()) return 'left'
-        if (authState.current.covered || authState.current.loading) {
+        if (authState.current.waits || authState.current.loading) {
           return Date.now() >= deadline ? 'timeout' : 'wait'
         }
         if (targetAccount !== undefined) {
@@ -468,7 +468,7 @@ export function usePublish(props: PublishProps) {
           })
           if (
             outcome.kind === 'not-saved' &&
-            (authState.current.covered || authState.current.loading) &&
+            (authState.current.waits || authState.current.loading) &&
             Date.now() < deadline
           ) {
             const resumed = await waitUntilConfirmed(targetAccount, deadline)
@@ -605,7 +605,7 @@ export function usePublish(props: PublishProps) {
    * reached, nothing saved). */
   const keepFirstProfile = useCallback(
     (fields: { name: string; handle: string }, forAccount?: string) => {
-      if (authState.current.covered || authState.current.loading)
+      if (authState.current.waits || authState.current.loading)
         return Promise.resolve(null)
       const targetAccount =
         forAccount ??

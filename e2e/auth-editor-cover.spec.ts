@@ -5,9 +5,12 @@
  *    notice after ~1 s, keeps editor mounted (scroll place, Undo over cover,
  *    desktop focus & caret restored without TitleField stealing focus, and no
  *    scripted focus on touch phones).
- * 2. Offline wake after token expiry with LinkSheet open: dialog stays mounted
- *    and covered inside, "Check sign-in again" stays reachable, same writer in
- *    another tab + returning online lifts the cover with the typed URL intact.
+ * 2. Offline wake after token expiry covers nothing: the writer goes on, on
+ *    this device only. Back online the check can be answered: the page, or an
+ *    open link sheet inside its dialog, is covered until it is, and the words
+ *    and the typed URL are there again. A check with no answer in ten seconds
+ *    counts as offline. A sign-out or another account's sign-in in another tab
+ *    covers the draft offline too, and its words stay their writer's.
  * 3. Signed out or switched to another account while covered: editor unmounts
  *    and PublishSheet closes with zero words leaked to the next viewer.
  * 4. Publish before and after dispatch while covered: unsent Publish holds
@@ -18,6 +21,8 @@
  *    never covered.
  * 6. Another person's draft: a check brings none of its words into the page.
  * 7. The Publish sheet stays covered until it has left the page.
+ * 8. A key or a tap meant for the covered draft shows the notice at once, and
+ *    goes nowhere. A letter still being composed as the cover comes is kept.
  */
 import { randomBytes } from 'crypto'
 import {
@@ -222,6 +227,24 @@ async function wakePastTokenExpiry(page: Page) {
     document.dispatchEvent(new Event('visibilitychange'))
   })
 }
+
+/** Offline, and the page knows it. */
+async function goOffline(context: BrowserContext, page: Page) {
+  await context.setOffline(true)
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false)
+}
+
+/** The words in the editor, letter for letter, covered or not. */
+const wordsIn = (page: Page) =>
+  page.locator('.qt-write .ProseMirror').evaluate((el) => el.textContent)
+
+/** The notice comes only by a key or a tap: its own second never ends. */
+const noticeByPressOnly = (page: Page) =>
+  page.addInitScript(() => {
+    const real = window.setTimeout.bind(window)
+    window.setTimeout = ((run: TimerHandler, ms?: number, ...rest: unknown[]) =>
+      real(run, ms === 1_000 ? 600_000 : ms, ...rest)) as typeof setTimeout
+  })
 
 /** Tells the test, frame by frame and over reloads, where `secret` stands in
  * the page (fields too) with no cover over it, from the first cover on. With
@@ -447,68 +470,271 @@ test.describe('R75 editor cover on sign-in re-check', () => {
     expect(phoneFocused).not.toBe('Title')
   })
 
-  test('offline wake covers LinkSheet inside its dialog, keeps Check sign-in again, and recovers online with same writer in another tab', async ({
+  const checkAgain = (page: Page) =>
+    page.getByRole('button', { name: 'Check sign-in again' })
+
+  test('an offline wake covers nothing: the writer goes on, and back online their words are saved', async ({
     context,
     page,
   }) => {
-    const account = await newAccount('Offline Writer')
-    const tokens = await sessionOf(account)
+    const tokens = await sessionOf(await newAccount('Offline Writer'))
     await installClockOffset(context)
+    await noticeByPressOnly(page)
     await seedTokens(page, tokens)
-    const refreshTracker = await holdNextRefresh(page)
+    const gate = await holdNextRefresh(page)
+    const drawn = await watchCover(page)
 
     await page.goto('/write/new')
     const body = page.getByRole('textbox', { name: 'Article' })
     await expect(body).toBeVisible({ timeout: 15_000 })
     await body.click()
-    await page.keyboard.type('Offline link draft text.')
+    await page.keyboard.type('Before the tunnel.')
+    const status = page.locator('.qt-write__status-text')
+    await expect(status).toHaveText('Saved', { timeout: 15_000 })
+    await gate.waitForFreshToken()
+
+    // The check runs: its button is there. The draft stays open.
+    await goOffline(context, page)
+    await wakePastTokenExpiry(page)
+    await expect(checkAgain(page)).toBeVisible({ timeout: 5_000 })
+    await page.keyboard.type(' Written in it.')
+    await expect(status).toHaveText('On this device')
+    await page.waitForTimeout(1_500)
+    expect(drawn).toEqual([false])
+    expect(await wordsIn(page)).toBe('Before the tunnel. Written in it.')
+
+    // Online the check can be answered: covered until it is.
+    gate.arm()
+    await context.setOffline(false)
+    await gate.reached
+    await expect(page.locator(PAGE_BODY)).toHaveAttribute('inert', '')
+    await expect(page.locator(PAGE_BODY)).toHaveCSS('visibility', 'hidden')
+    await expect(page.locator(PAGE_SAYS)).toHaveCount(0)
+    const { width, height } = page.viewportSize()!
+    await page.touchscreen.tap(width / 2, height / 2)
+    await expect(page.locator(PAGE_SAYS)).toContainText('Checking your sign-in')
+    await gate.release()
+    await expect(page.locator('[data-write-cover]')).toHaveCount(0, {
+      timeout: 15_000,
+    })
+    expect(await wordsIn(page)).toBe('Before the tunnel. Written in it.')
+    await expect(status).toHaveText('Saved', { timeout: 15_000 })
+    expect(drawn).toEqual([false, true, false])
+  })
+
+  test('an open link sheet: left alone offline, covered inside its dialog while the check can be answered, the typed URL intact', async ({
+    context,
+    page,
+  }) => {
+    const tokens = await sessionOf(await newAccount('Link Writer'))
+    await installClockOffset(context)
+    await seedTokens(page, tokens)
+    const gate = await holdNextRefresh(page)
+
+    await page.goto('/write/new')
+    const body = page.getByRole('textbox', { name: 'Article' })
+    await expect(body).toBeVisible({ timeout: 15_000 })
+    await body.click()
+    await page.keyboard.type('Link draft text.')
     await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
       timeout: 15_000,
     })
-    await refreshTracker.waitForFreshToken()
-
-    // Open LinkSheet and enter a URL before going offline.
+    await gate.waitForFreshToken()
     await page.getByRole('button', { name: 'Add a link' }).click()
     const linkInput = page.getByLabel('Link address')
     await expect(linkInput).toBeVisible({ timeout: 5_000 })
+
+    await goOffline(context, page)
+    await wakePastTokenExpiry(page)
+    await expect(checkAgain(page)).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('[data-write-cover]')).toHaveCount(0)
     await linkInput.fill('https://example.com/private-reference')
 
-    // Go offline and wake past token expiry.
-    await context.setOffline(true)
-    await wakePastTokenExpiry(page)
-
-    // Dialog stays mounted and covered inside; notice appears after ~1 s;
-    // "Check sign-in again" stays reachable.
+    gate.arm()
+    await context.setOffline(false)
+    await gate.reached
     const sheetCovered = page.locator(
       'dialog[open] .qt-write__covered-body[data-covered]'
     )
-    await expect(sheetCovered).toHaveAttribute('inert', '', { timeout: 10_000 })
+    await expect(sheetCovered).toHaveAttribute('inert', '')
     await expect(sheetCovered).toHaveCSS('visibility', 'hidden')
     await expect(
       page.locator('dialog[open] [data-write-cover] [role="status"]')
     ).toContainText('Checking your sign-in', { timeout: 4_000 })
-    const retryButton = page.getByRole('button', {
-      name: 'Check sign-in again',
-    })
-    await expect(retryButton).toBeVisible({ timeout: 5_000 })
-
-    // Come back online while same writer opens another tab -> recovers cleanly
-    // with LinkSheet still mounted and holding the typed URL.
-    await context.setOffline(false)
-    const tab2 = await context.newPage()
-    await tab2.goto('/write')
-    await expect(tab2.getByText('Offline link draft text.')).toBeVisible({
-      timeout: 15_000,
-    })
-    await retryButton.click({ timeout: 2_000 }).catch(() => {
-      // Online event may already have recovered and removed the button.
-    })
+    await expect(checkAgain(page)).toBeVisible()
+    await gate.release()
     await expect(page.locator('[data-write-cover]')).toHaveCount(0, {
       timeout: 15_000,
     })
     await expect(linkInput).toBeVisible()
     await expect(linkInput).toHaveValue('https://example.com/private-reference')
-    await tab2.close()
+  })
+
+  test('a check with no answer: a key under the cover is said to go nowhere, and after ten seconds the writer goes on', async ({
+    context,
+    page,
+  }) => {
+    test.setTimeout(90_000)
+    const tokens = await sessionOf(await newAccount('Weak Network Writer'))
+    await installClockOffset(context)
+    await noticeByPressOnly(page)
+    await seedTokens(page, tokens)
+    const gate = await holdNextRefresh(page)
+    const drawn = await watchCover(page)
+
+    await page.goto('/write/new')
+    const body = page.getByRole('textbox', { name: 'Article' })
+    await expect(body).toBeVisible({ timeout: 15_000 })
+    await body.click()
+    await page.keyboard.type('Weak signal.')
+    const status = page.locator('.qt-write__status-text')
+    await expect(status).toHaveText('Saved', { timeout: 15_000 })
+    await gate.waitForFreshToken()
+
+    gate.arm()
+    await wakePastTokenExpiry(page)
+    await gate.reached
+    await expect(page.locator(PAGE_BODY)).toHaveAttribute('inert', '')
+    const since = Date.now()
+    await expect(page.locator(PAGE_SAYS)).toHaveCount(0)
+    await page.keyboard.press('x')
+    await expect(page.locator(PAGE_SAYS)).toContainText('Checking your sign-in')
+    await page.keyboard.type('yz')
+    expect(await wordsIn(page)).toBe('Weak signal.')
+
+    await expect(page.locator('[data-write-cover]')).toHaveCount(0, {
+      timeout: 15_000,
+    })
+    expect(Date.now() - since).toBeGreaterThan(8_000)
+    await expect(checkAgain(page)).toBeVisible()
+    await body.click()
+    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.type(' Still writing.')
+    await expect(status).toHaveText('On this device')
+    await gate.release()
+    await expect(status).toHaveText('Saved', { timeout: 15_000 })
+    expect(await wordsIn(page)).toBe('Weak signal. Still writing.')
+    expect(drawn).toEqual([false, true, false])
+  })
+
+  for (const [name, away] of [
+    ['a sign-out', false],
+    ['another account’s sign-in', true],
+  ] as const)
+    test(`offline, ${name} in another tab covers the draft, and what was written offline stays its writer’s`, async ({
+      context,
+      page,
+    }) => {
+      test.setTimeout(90_000)
+      const account = await newAccount('Train Writer')
+      const next = away
+        ? await sessionOf(await newAccount('Seat Neighbour'))
+        : null
+      const tokens = await sessionOf(account)
+      await installClockOffset(context)
+      await seedTokens(page, tokens)
+      const gate = await holdNextRefresh(page)
+      const secret = 'Nobody else reads this.'
+      const seen = await watchFor(page, secret)
+      const other = await context.newPage()
+      await other.goto('/icons.svg')
+
+      await page.goto('/write/new')
+      const body = page.getByRole('textbox', { name: 'Article' })
+      await expect(body).toBeVisible({ timeout: 15_000 })
+      await body.click()
+      await page.keyboard.type('First words.')
+      await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+        timeout: 15_000,
+      })
+      await gate.waitForFreshToken()
+      const draft = new URL(page.url()).pathname
+
+      await goOffline(context, page)
+      await wakePastTokenExpiry(page)
+      await expect(checkAgain(page)).toBeVisible({ timeout: 5_000 })
+      await page.keyboard.type(` ${secret}`)
+      expect(await wordsIn(page)).toBe(`First words. ${secret}`)
+
+      await other.evaluate(
+        ([tk, rk, value]) => {
+          if (value) {
+            localStorage.setItem(tk, value.token)
+            localStorage.setItem(rk, value.refreshToken)
+            return
+          }
+          localStorage.removeItem(tk)
+          localStorage.removeItem(rk)
+          localStorage.removeItem('quilltip:shell:signed-in')
+        },
+        [tokenKey(), refreshKey(), next] as const
+      )
+      // The page loads again, which it cannot do offline: whatever stands
+      // there, the words do not.
+      const open = page.locator('.qt-write__covered-body:not([data-covered])')
+      await expect(open).toHaveCount(0, { timeout: 2_000 })
+      await page.waitForTimeout(1_500)
+      await expect(open).toHaveCount(0)
+      expect(seen).toEqual([])
+
+      await context.setOffline(false)
+      await page.goto(draft)
+      await expect(
+        page.getByText(away ? 'This draft is not here.' : 'You are signed out')
+      ).toBeVisible({ timeout: 15_000 })
+      await expect(page.locator('body')).not.toContainText(secret)
+      expect(seen).toEqual([])
+
+      await storeFromAnotherPage(context, await sessionOf(account))
+      await page.goto(draft)
+      await expect(body).toBeVisible({ timeout: 15_000 })
+      await expect
+        .poll(() => wordsIn(page), { timeout: 15_000 })
+        .toBe(`First words. ${secret}`)
+      if (next) expect(await draftTitles(next)).toEqual([])
+    })
+
+  test('a letter still being composed as the cover comes is kept', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(browserName !== 'chromium', 'Only Chromium composes by command')
+    const tokens = await sessionOf(await newAccount('Accent Writer'))
+    await installClockOffset(context)
+    await seedTokens(page, tokens)
+    const gate = await holdNextRefresh(page)
+    await page.goto('/write/new')
+    const body = page.getByRole('textbox', { name: 'Article' })
+    await expect(body).toBeVisible({ timeout: 15_000 })
+    await body.click()
+    await page.keyboard.type('Un caf')
+    const status = page.locator('.qt-write__status-text')
+    await expect(status).toHaveText('Saved', { timeout: 15_000 })
+    await gate.waitForFreshToken()
+
+    const keyboard = await context.newCDPSession(page)
+    await keyboard.send('Input.imeSetComposition', {
+      text: 'é',
+      selectionStart: 1,
+      selectionEnd: 1,
+    })
+    expect(await wordsIn(page)).toBe('Un café')
+    gate.arm()
+    await wakePastTokenExpiry(page)
+    await gate.reached
+    await expect(page.locator(PAGE_BODY)).toHaveAttribute('inert', '')
+    await keyboard.send('Input.insertText', { text: 'x' })
+    expect(await wordsIn(page)).toBe('Un café')
+    await gate.release()
+    await expect(page.locator('[data-write-cover]')).toHaveCount(0, {
+      timeout: 15_000,
+    })
+    expect(await wordsIn(page)).toBe('Un café')
+    await expect(status).toHaveText('Saved', { timeout: 15_000 })
+    await page.reload()
+    await expect(body).toBeVisible({ timeout: 15_000 })
+    await expect.poll(() => wordsIn(page)).toBe('Un café')
   })
 
   test('signed out or switched to another account while covered unmounts editor and closes PublishSheet with zero leak', async ({
