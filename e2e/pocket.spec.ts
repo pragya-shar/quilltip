@@ -4691,6 +4691,8 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
         await expect
           .poll(log, by)
           .toMatchObject({ signed: [signs], sent: [signs] })
+        // The next one opens a sheet that follows no sent request.
+        await expect(content(page).getByRole('status')).toContainText(ends)
       }
     })
 
@@ -4832,7 +4834,8 @@ for (const { name, url, opens, title, confirm } of [
         const at = [box.x + box.width / 2, box.y + box.height / 2] as const
         if (hasTouch()) await page.touchscreen.tap(...at)
         else await page.mouse.click(...at)
-        await expect(asks, where).toBeFocused()
+        // Safari on a Mac takes the focus from a button that is pressed so.
+        await asks.focus()
         await page.keyboard.press('Enter')
         await page.keyboard.press('Space')
         await expect(asks, where).toBeDisabled()
