@@ -1549,6 +1549,92 @@ test.describe('a signed-in writer on a draft written signed out', () => {
     expect(await saves()).toBe(0)
   })
 
+  test('the sentence under the bar changes at her first letter and moves nothing, at any width and in large text', async ({
+    context,
+    page,
+  }) => {
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(line(page, GUESTS)).toBeVisible()
+    const first = page.viewportSize()!
+    /** How far the title, her text and the caret are under the start of the
+     * sentence, at each size. */
+    const places = async () => {
+      const found: string[] = []
+      for (const [width, text] of [
+        [320, 100],
+        [320, 200],
+        [360, 100],
+        [390, 200],
+        [430, 100],
+        [480, 100],
+        [540, 100],
+        [600, 100],
+        [1440, 100],
+        [1440, 200],
+      ] as const) {
+        await page.setViewportSize({ width, height: first.height })
+        const down = await page.evaluate(async (text) => {
+          document.documentElement.style.fontSize = `${text}%`
+          await document.fonts.ready
+          const top = (of: Element | Range) => of.getBoundingClientRect().top
+          const { anchorNode, anchorOffset } = getSelection()!
+          const letter = document.createRange()
+          letter.setStart(anchorNode!, anchorOffset - 1)
+          letter.setEnd(anchorNode!, anchorOffset)
+          const read = () => {
+            const from = top(document.querySelector('.qt-write__own')!)
+            return [
+              document.querySelector('.qt-write__title')!,
+              document.querySelector('.ProseMirror p')!,
+              letter,
+            ]
+              .map((of) => Math.round(top(of) - from))
+              .join(', ')
+          }
+          // The title's field takes its new height a little after the
+          // width changes: read a page that has been still for ten frames.
+          let last = read()
+          for (let still = 0; still < 10; still += 1) {
+            await new Promise((done) => requestAnimationFrame(done))
+            const now = read()
+            if (now !== last) still = -1
+            last = now
+          }
+          return last
+        }, text)
+        found.push(`${width} px, ${text}%: ${down}`)
+      }
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = ''
+      })
+      await page.setViewportSize(first)
+      return found
+    }
+    // In her first word, which stays on the first line at every size.
+    await toTheEnd(page)
+    await body(page).evaluate((el) => {
+      const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      getSelection()!.collapse(words.nextNode(), 3)
+    })
+    // The editor reads the caret a moment after the browser moves it.
+    await page.waitForTimeout(200)
+    const before = await places()
+    await page.keyboard.type('s')
+    await expect(page).toHaveURL(own)
+    await expect(line(page, HERS)).toBeVisible()
+    await expect(body(page)).toHaveText(WORDS.replace('Wri', 'Wris'))
+    await expect(body(page)).toBeFocused()
+    expect(await places()).toEqual(before)
+    // Undo takes her to the first draft again, and to its sentence.
+    await page.waitForTimeout(700)
+    await pressMod(page, 'z')
+    await expect(page).toHaveURL(address)
+    await expect(line(page, GUESTS)).toBeVisible()
+    expect(await places()).toEqual(before)
+  })
+
   test('her first change in the title: the whole of it, and the page ends right after it', async ({
     context,
     page,
