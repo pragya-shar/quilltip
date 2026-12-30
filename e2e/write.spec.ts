@@ -218,8 +218,23 @@ async function watchFor(page: Page, selector: string) {
  * that press, and for at least 100 ms after the change (a finger's second
  * tap). A button that asks a wallet or a passkey and comes by itself takes
  * no pointer's press for 400 ms, however long ago the last press was. A
- * deliberate tap comes later; so do the tests'. */
-const settle = (page: Page) => page.waitForTimeout(450)
+ * deliberate tap comes later; so do the tests'. That second hold counts from
+ * the frame that draws the button, which a busy machine draws late: so the
+ * wait begins with a frame, too. */
+async function settle(page: Page) {
+  await drawn(page)
+  await page.waitForTimeout(450)
+}
+
+/** Waits until the page has drawn what is in it now. Nobody presses a button
+ * before that, with a pointer or a key. */
+const drawn = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => setTimeout(done, 0))
+      )
+  )
 
 /** A deliberate tap on a sheet's control: once it is shown and the sheet
  * has settled. */
@@ -3928,7 +3943,7 @@ test.describe('publishing', () => {
     // site's address would lead to another deployment.
     await expect(card).toContainText(`${new URL(BASE).host}/noor_writes`)
     await expect(card).not.toContainText('quilltip.me')
-    await live.getByRole('button', { name: 'Copy line link' }).click()
+    await press(page, live.getByRole('button', { name: 'Copy line link' }))
     await expect(
       page
         .getByRole('button', { name: 'Line link copied', exact: true })
@@ -5801,7 +5816,7 @@ test.describe('turning tips on after publishing', () => {
         { subtree: true, childList: true, characterData: true }
       )
     })
-    await second.getByRole('button', { name: 'Turn on tips' }).click()
+    await press(page, second.getByRole('button', { name: 'Turn on tips' }))
     await chooseFreighter(page)
     await expect(
       second.getByText('The network fee is far above normal')
@@ -6327,6 +6342,7 @@ test.describe('turning tips on after publishing', () => {
     ).toHaveLength(1)
     const turnOn = sheet.getByRole('button', { name: 'Turn on tips' })
     await turnOn.focus()
+    await drawn(page)
     await page.keyboard.down('Enter')
     const row = page
       .getByRole('dialog', { name: 'Choose your wallet' })
