@@ -38,10 +38,10 @@ import { centsToBaseUnits } from '@/lib/payments/money'
 import {
   NO_ANSWER_MS,
   OUTBOX_TTL_MS,
-  createOutbox,
   entryFor,
   pressedOn,
   waitsForReader,
+  pageOutbox,
   type OutboxEntry,
 } from '@/lib/payments/outbox'
 import { pageLoad } from '@/lib/payments/pageLoad'
@@ -66,6 +66,7 @@ import {
 import { leftChoiceOf, leftTips } from '@/lib/payments/leftTips'
 import type { ActivityView, FirstTipRequest } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
+import { forgetResults, noteResult } from '@/lib/payments/pressAfterResult'
 import {
   buildTokenContractId,
   notePrice,
@@ -232,12 +233,7 @@ export function forgetEngineMemory(): void {
     dueSince: new Map(),
   }
   kept.firstPrepared = firstPrepares()
-}
-
-let sharedOutbox: ReturnType<typeof createOutbox> | null = null
-function outboxStore() {
-  sharedOutbox ??= createOutbox()
-  return sharedOutbox
+  forgetResults()
 }
 
 function subscribeOnline(listener: () => void) {
@@ -306,7 +302,7 @@ export function PaymentsEngine() {
   const stopKey = useMutation(api.tabs.prepareRevokeKey)
   const checkTipRequests = useMutation(api.tabs.checkTipRequests)
 
-  const outbox = outboxStore()
+  const outbox = pageOutbox()
   const outboxVersion = useSyncExternalStore(
     outbox.subscribe,
     outbox.version,
@@ -613,12 +609,14 @@ export function PaymentsEngine() {
     const queueKey = `${bindingKey}#${pair}`
     if (kept.queue?.key === queueKey) return kept.queue.queue
     const key = bindingKey
-    const report = (requestId: string, job: JobStatus) =>
+    const report = (requestId: string, job: JobStatus) => {
+      if (ENDED.has(job.status)) noteResult(binding.userId, [requestId])
       setJobState((state) =>
         state.key === key
           ? { key, jobs: { ...state.jobs, [requestId]: job } }
           : state
       )
+    }
     const made = createSendQueue(binding, {
       context: () => kept.live.context,
       // Read when each job starts: the token is read again, so a send
@@ -694,6 +692,14 @@ export function PaymentsEngine() {
   // (when the receipt is this tip), found (another receipt) or a confirmed
   // refusal. Asked again while any is open, one question at a time.
   const recent = session?.recentRequestIds.join(',') ?? ''
+  // The server's list is an answer too, where the send that asked never heard
+  // one (a new session of the reader). Before any waiting press is taken.
+  useEffect(() => {
+    if (!userId || !session) return
+    const listed = new Set(session.recentRequestIds)
+    for (const ids of entries.map(idsOf))
+      if (ids.some((id) => listed.has(id))) noteResult(userId, ids)
+  }, [userId, recent, entries]) // eslint-disable-line react-hooks/exhaustive-deps
   const checkIds = useMemo(() => {
     if (!session || session.status === 'none') return []
     const listed = new Set(session.recentRequestIds)
@@ -791,6 +797,7 @@ export function PaymentsEngine() {
             }
             // Kept when storage refuses the removal: asked again later.
             if (!outbox.remove(ended.requestId)) continue
+            noteResult(forUser, idsOf(entry))
             // The control waits on the id it was pressed with; after a fresh
             // prepare that is the tip's first id.
             for (const id of idsOf(entry)) setJob(id, ended.job)
@@ -885,6 +892,7 @@ export function PaymentsEngine() {
               setJobRef.current(id, job)
           return
         }
+        noteResult(userId, ids)
         endEarlier(entry, ids, job)
         for (const id of ids) setJobRef.current(id, job)
       },
@@ -1469,6 +1477,7 @@ export function PaymentsEngine() {
       )
       timer = window.setTimeout(ask, wait)
       const end = (t: (typeof tips)[number], job: JobStatus) => {
+        noteResult(forUser, t.ids)
         if (t.earlier) endEarlier(t.entry, t.ids, job)
         for (const id of t.ids) setJob(id, job)
       }
@@ -1519,7 +1528,7 @@ export function PaymentsEngine() {
             readerListedRef.current ||
             at - kept.seen.dueSince.get(t.pressed)! > ACTIVITY_WAIT_MS
           )
-            for (const id of t.ids) setJob(id, { status: 'unconfirmed' })
+            end(t, { status: 'unconfirmed' })
         }
       })
     }
@@ -1809,10 +1818,14 @@ export function PaymentsEngine() {
     // pressed (its own target, request id and amount), not for whatever
     // the control shows now. A press never sends an amount other than the
     // one on the button: if the reader's ladder does not offer it, nothing
-    // is sent and the control says so (`missed`).
-    for (const [id, controller] of Object.entries(controllers)) {
-      if (!(id in queuedTaps)) continue
-      if (!controller.ready) continue
+    // is sent and the control says so (`missed`). The earliest press first:
+    // one made after it, on another control, is no tip beside it.
+    const waiting = Object.keys(queuedTaps).sort(
+      (a, b) => queuedTaps[a]!.at - queuedTaps[b]!.at
+    )
+    for (const id of waiting) {
+      const controller = controllers[id]
+      if (!controller?.ready) continue
       const tap = paymentsActions.takeTap(id, pair)
       if (!tap || controller.unavailable) continue
       const cents = sendablePressedAmount(
