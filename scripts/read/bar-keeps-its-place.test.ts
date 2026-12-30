@@ -21,7 +21,15 @@ import {
 } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
@@ -34,8 +42,10 @@ import {
   type Visibility,
 } from '../../lib/auth/privateView'
 import { earlierEnds } from '../../lib/payments/earlierEnds'
-import type { OutboxEntry } from '../../lib/payments/outbox'
+import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import { forgetResults } from '../../lib/payments/pressAfterResult'
+import { OUTBOX_KEY } from '../../lib/payments/storedTips'
+import { EARLY_TIP_SCRIPT } from '../../shell/earlyTipScript'
 import { paymentsStore } from '../../lib/payments/store'
 import { BalanceSourceContext } from '../../shell/balance'
 import { useLiveBalance } from '../../shell/liveBalance'
@@ -1479,4 +1489,132 @@ describe('a press that waits for the page is for the words and the edition it wa
     expect(await waits({ edition: 2 }, 'Tip Tomás $1')).toEqual([])
     expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
   })
+})
+
+describe('a press in a second tab before its payments code loads', () => {
+  beforeAll(() => {
+    new Function(EARLY_TIP_SCRIPT)()
+  })
+
+  // Another page shares storage but has its own outbox and engine memory.
+  function inOtherTab(userId: string) {
+    const other = createOutbox()
+    other.put(
+      {
+        requestId: 'first',
+        userId,
+        articleId: ARTICLE.id,
+        passage: null,
+        amountCents: 100,
+        estimate: '1',
+        pressedFor: `${userId}|session-${userId}`,
+        createdAt: Date.now(),
+        load: 'other-tab',
+        meta: { articleTitle: ARTICLE.title, writerName: 'Tomás', href: null },
+      },
+      true
+    )
+    expect(other.list(userId)).toHaveLength(1)
+    return () => {
+      other.remove('first')
+      expect(other.list(userId)).toHaveLength(0)
+    }
+  }
+
+  for (const time of ['before hydration', 'after hydration']) {
+    const inline = time === 'before hydration'
+
+    // A line is selected only after hydration. Before that, the article's
+    // button belongs to the shell until the bar takes its record.
+    async function open() {
+      if (inline) {
+        page.line = null
+        window.history.replaceState(null, '', ARTICLE.href)
+        Object.defineProperty(performance, 'timeOrigin', {
+          configurable: true,
+          value: Date.now() - 60_000,
+        })
+        host.innerHTML = '<button data-early-tip="100">Tip Tomás $1</button>'
+      } else {
+        await loads()
+      }
+      await tick(300)
+    }
+
+    async function click() {
+      if (!inline) return press()
+      const b = host.querySelector('button')!
+      b.click()
+      expect(b.getAttribute('aria-busy')).toBe('true')
+      host.replaceChildren()
+    }
+
+    async function finish() {
+      await tick(200)
+      if (inline) await draw({ liveCode: false })
+      await liveCodeComes()
+      await answersSame()
+      await tick(PAST_EVERY_WAIT)
+    }
+
+    async function expectOneTip() {
+      expect(tips()).toEqual([100])
+      expect(server.sends[0].passage).toEqual(inline ? null : LINE)
+      await answers()
+      await tick(PAST_EVERY_WAIT)
+      expect(server.accepted).toEqual([server.sends[0].requestId])
+    }
+
+    it(`${time}: drops a press made during a tip even if it ends before the code arrives, then takes one fresh press`, async () => {
+      await open()
+      const end = inOtherTab(server.user)
+      await click()
+      end()
+      await finish()
+      expect(tips()).toEqual([])
+      expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
+      await press()
+      await tick(PAST_EVERY_WAIT)
+      await expectOneTip()
+    })
+
+    it(`${time}: drops a press if storage refused the read at the press`, async () => {
+      await open()
+      const read = localStorage.getItem.bind(localStorage)
+      const refused = vi
+        .spyOn(window.localStorage, 'getItem')
+        .mockImplementation((key) => {
+          if (key === OUTBOX_KEY)
+            throw new DOMException('Unavailable', 'SecurityError')
+          return read(key)
+        })
+      try {
+        expect(() => localStorage.getItem(OUTBOX_KEY)).toThrow('Unavailable')
+        await click()
+      } finally {
+        refused.mockRestore()
+      }
+      await finish()
+      expect(tips()).toEqual([])
+      expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
+    })
+
+    it(`${time}: a different reader’s tip does not block this press`, async () => {
+      await open()
+      const end = inOtherTab('another-reader')
+      await click()
+      end()
+      await finish()
+      await expectOneTip()
+    })
+
+    it(`${time}: a press after the other tab has a result sends once`, async () => {
+      await open()
+      const end = inOtherTab(server.user)
+      end()
+      await click()
+      await finish()
+      await expectOneTip()
+    })
+  }
 })

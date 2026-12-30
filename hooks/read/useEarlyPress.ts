@@ -3,6 +3,7 @@
 import { usePathname } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { TAP_WAIT_MS } from '@/lib/payments/store'
+import { EARLY_TIP_STORE } from '@/shell/earlyTipShared'
 import { sheetStack } from '@/shell/sheetStack'
 
 /**
@@ -14,13 +15,26 @@ import { sheetStack } from '@/shell/sheetStack'
 export const EARLY_PRESS_LIMIT_MS = TAP_WAIT_MS
 
 /** A tip press made before the controller was ready, as it was then: when,
- * for which line, the amount the button stated (cents), and the user and
- * session it was made in (the money layer's pair, or null). */
+ * for which line, the amount the button stated (cents), the user and
+ * session it was made in (the money layer's pair, or null), and the tips
+ * that had no answer yet (`tipsStood`). */
 export type EarlyPress<Line> = {
   at: number
   line: Line
   cents: number
   pair: string | null
+  stood: string | null
+}
+
+/** The text of this browser's tips with no answer yet, for a press made now:
+ * read by the payments code once it is here (`mayBecomeTip`). '' for none,
+ * null when the browser refuses the read. */
+export function tipsStood(): string | null {
+  try {
+    return localStorage.getItem(EARLY_TIP_STORE) ?? ''
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -52,16 +66,23 @@ export function useEarlyPress<Line>() {
   /** Records a press; false when one is already recorded. `at` is when
    * it was made: a press the shell held before the page scripts ran
    * (shell/earlyTip.ts) counts its limit from then, and one already past
-   * it is a miss at once. */
+   * it is a miss at once. `stood` is what `tipsStood` gave for it; without
+   * it nobody knows, and the press is not sent. */
   const record = useCallback(
-    (line: Line, cents: number, pair: string | null, at = Date.now()) => {
+    (
+      line: Line,
+      cents: number,
+      pair: string | null,
+      at = Date.now(),
+      stood: string | null = null
+    ) => {
       if (recorded.current) return false
       const left = EARLY_PRESS_LIMIT_MS - (Date.now() - at)
       if (left <= 0) {
         setMissed(true)
         return false
       }
-      recorded.current = { at, line, cents, pair }
+      recorded.current = { at, line, cents, pair, stood }
       setPending(true)
       setMissed(false)
       clearTimeout(timer.current)

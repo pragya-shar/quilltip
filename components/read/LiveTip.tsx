@@ -94,9 +94,10 @@ export type LiveTipValue = {
    * still become a tip (lib/payments/pressAfterResult.ts): not while an
    * earlier tip of theirs has no result, and not when it got its result
    * after the press began. The bar asks for a press it keeps, at the press
-   * and again when it hands it over.
+   * and again when it hands it over, with the tips that had no answer yet as
+   * it was made (`stood`, hooks/read/useEarlyPress.ts `tipsStood`).
    */
-  mayTip?: (at: number) => boolean
+  mayTip?: (at: number, stood: string | null) => boolean
   /** A button's amount in the layer's short form: "$1", "$0.50". */
   short: (amount: Money) => Money
   /**
@@ -232,9 +233,9 @@ const short = (amount: Money): Money => ({
 })
 
 /** `LiveTipValue.mayTip`, for the reader this browser holds now. */
-const mayTip = (at: number) => {
+const mayTip = (at: number, stood: string | null) => {
   const reader = readerOf(paymentsStore.get().session)
-  return reader === null || mayBecomeTip(reader, at)
+  return reader === null || mayBecomeTip(reader, at, stood)
 }
 
 /**
