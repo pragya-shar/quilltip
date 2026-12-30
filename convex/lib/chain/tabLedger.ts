@@ -132,7 +132,22 @@ function debitScanLimit(): number {
 export const DEFAULT_DEBIT_READ_BUDGET = 8000
 export const DEFAULT_DEBIT_DELETE_BUDGET = 2000
 
-export type DebitBudget = { reads: number; deletes: number }
+/**
+ * Prepares the end of a withdrawal looks at (`noteClosingEnd`): the reader's
+ * newest of each kind, and all of them in one mutation. A reader can hold
+ * thousands open, and a page that needs more look-ups than Convex allows
+ * (4,096) is not stored at all. One prepare takes up to 4, and 250 ends of a
+ * withdrawal take 3,250. An older one is refused at its submit.
+ */
+export const CLOSING_PREPARES = 25
+export const DEFAULT_CLOSING_BUDGET = 100
+
+export type DebitBudget = {
+  reads: number
+  deletes: number
+  /** Prepares looked at when a withdrawal ends. */
+  closings: number
+}
 
 /** A fresh budget for one mutation. */
 export function newDebitBudget(): DebitBudget {
@@ -143,6 +158,7 @@ export function newDebitBudget(): DebitBudget {
         ? Math.min(value, DEFAULT_DEBIT_READ_BUDGET)
         : DEFAULT_DEBIT_READ_BUDGET,
     deletes: DEFAULT_DEBIT_DELETE_BUDGET,
+    closings: DEFAULT_CLOSING_BUDGET,
   }
 }
 
@@ -192,6 +208,15 @@ function positiveCents(env: EnvLike, name: string, fallback: number): number {
     tabError('TAB_CONFIG_INVALID', `${name} must be a positive whole cents.`)
   }
   return Number(raw)
+}
+
+/**
+ * Whether an operator holds back new tips (`TAB_NEW_TIPS_PAUSED`,
+ * docs/SETUP.md). Any value but `false` does, so a typing fault stops tips and
+ * never lets one through.
+ */
+export function newTipsPaused(env: EnvLike = process.env): boolean {
+  return !['', 'false'].includes(env.TAB_NEW_TIPS_PAUSED?.trim() ?? '')
 }
 
 /** The daily limit in US cents (`TAB_DAILY_LIMIT_CENTS`). */
@@ -1156,6 +1181,106 @@ export async function releaseTabPrepare(ctx: MutationCtx, row: TipRow) {
   return true
 }
 
+/**
+ * Whether the press behind this tip is older than the end of its account's
+ * last withdrawal, by the chain's clock (`tabClosings`, whole seconds). A
+ * prepare made again before the signature (`replacesRequestId`) belongs to
+ * the press of the prepare it replaced. Such a refresh can be younger than a
+ * withdrawal the index had not read yet, so the prepares it replaced count.
+ */
+async function pressedBeforeClosing(
+  ctx: QueryCtx,
+  row: TipRow,
+  readerId: Id<'users'>
+) {
+  const closing = await ctx.db
+    .query('tabClosings')
+    .withIndex('by_account', (q) =>
+      q.eq('tabAccountId', row.tabPrepare!.tabAccountId)
+    )
+    .unique()
+  if (!closing) return false
+  const until = (closing.ledgerCloseTime + 1) * 1000
+  if (row.createdAt < until) return true
+  const highlight =
+    'startOffset' in row
+      ? {
+          startOffset: row.startOffset,
+          endOffset: row.endOffset,
+          text: row.highlightText,
+        }
+      : null
+  const { articleId, amountCents } = row
+  let first = row
+  for (const earlier of await tabChoiceRows(
+    ctx,
+    readerId,
+    { articleId, amountCents, highlight },
+    0,
+    8
+  ))
+    if (
+      earlier.replacedByRequestId &&
+      earlier.replacedByRequestId === first.requestId
+    )
+      first = earlier
+  return first.createdAt < until
+}
+
+/**
+ * The end of a withdrawal was read (cancelled or paid out): the reader's
+ * balance was closing until that ledger closed. While it was, every submit
+ * was refused. An open prepare from a press before the end can no longer be
+ * sent, also by a page that slept through the closing. The newest ones are
+ * closed here, in the transaction that opens the balance again (within
+ * `budget`), and `submitTabTip` refuses each older one. A tip accepted before
+ * stays accepted. An end read late (a backfill) closes only the prepares
+ * older than its ledger.
+ */
+export async function noteClosingEnd(
+  ctx: MutationCtx,
+  account: Doc<'tabAccounts'>,
+  ledgerCloseTime: number,
+  now: number,
+  budget: DebitBudget = newDebitBudget()
+) {
+  const noted = await ctx.db
+    .query('tabClosings')
+    .withIndex('by_account', (q) => q.eq('tabAccountId', account._id))
+    .unique()
+  if (noted && noted.ledgerCloseTime >= ledgerCloseTime) return
+  if (noted) await ctx.db.patch(noted._id, { ledgerCloseTime })
+  else
+    await ctx.db.insert('tabClosings', {
+      tabAccountId: account._id,
+      ledgerCloseTime,
+    })
+  // An older prepare has ended by its own time limit.
+  for (const table of ['tips', 'highlightTips'] as const) {
+    const most = Math.min(CLOSING_PREPARES, budget.closings)
+    if (most <= 0) return
+    // No filter: it would read every row the reader has.
+    const newest: TipRow[] = await ctx.db
+      .query(table)
+      .withIndex('by_tipper_channel_created', (q) =>
+        q
+          .eq('tipperId', account.userId)
+          .eq('channel', 'tab')
+          .gte('createdAt', now - TAB_PREPARE_TTL_MS)
+      )
+      .order('desc')
+      .take(most)
+    budget.closings -= newest.length
+    for (const row of newest)
+      if (
+        row.status === 'PREPARED' &&
+        row.tabPrepare?.tabAccountId === account._id &&
+        (await pressedBeforeClosing(ctx, row, account.userId))
+      )
+        await releaseTabPrepare(ctx, row)
+  }
+}
+
 /** A held first tip's quote and reference (`prepareTabTip`'s `held`). */
 export type HeldQuote = {
   holdId: Id<'firstTipHolds'>
@@ -1242,6 +1367,76 @@ export function tabChoiceRows(
         )
         .order('desc')
         .take(limit)
+}
+
+/** Only the original reader can reach this row. The other tab needs its exact
+ * id, never a guess based on the latest similar receipt. */
+function earlierTip(row: TipRow): never {
+  throw new ConvexError({
+    code: 'TAB_TIP_PENDING',
+    message: 'Checking the earlier tip.',
+    ...(row.requestId ? { earlierRequestId: row.requestId } : {}),
+  })
+}
+
+/** Whether this tip was not accepted and nobody can send it, or one in its
+ * place, any more. Only asks, where `releaseTabPrepare` closes it. */
+async function hasEnded(ctx: QueryCtx, row: TipRow, now: number) {
+  if (row.tabReceiptId || row.replacedByRequestId || !row.clientRef)
+    return false
+  const receipt = await ctx.db
+    .query('tabReceipts')
+    .withIndex('by_client_ref', (q) => q.eq('clientRef', row.clientRef!))
+    .first()
+  if (receipt) return false
+  if (row.status === 'EXPIRED') return true
+  return (
+    row.status === 'PREPARED' &&
+    (now > row.createdAt + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS ||
+      (await sequenceTaken(ctx, row)))
+  )
+}
+
+/** The newest tips of one choice that a refused press asks about. */
+const PAUSED_CHOICE_ROWS = 20
+
+/**
+ * Refuses a new tip while an operator holds them back, and writes nothing. A
+ * page says "You were not charged" of `TAB_NOT_READY`, and its reader means
+ * the tip, not the id: the same one may have gone out under another id that
+ * this page does not know. So a tip of these words and this amount that was
+ * accepted, was replaced or can still be accepted is named instead, and a
+ * list too long to read to its end is not called uncharged either.
+ */
+async function refuseNewTip(
+  ctx: QueryCtx,
+  args: {
+    userId: Id<'users'>
+    articleId: Id<'articles'>
+    amountCents: number
+    highlight?: HighlightInput | null
+    replacesRequestId?: string
+    now: number
+  }
+): Promise<never> {
+  const named =
+    args.replacesRequestId === undefined
+      ? null
+      : await tipRowByRequest(ctx, args.replacesRequestId)
+  const newest = await tabChoiceRows(
+    ctx,
+    args.userId,
+    args,
+    0,
+    PAUSED_CHOICE_ROWS
+  )
+  for (const row of named?.tipperId === args.userId
+    ? [named, ...newest]
+    : newest)
+    if (!(await hasEnded(ctx, row, args.now))) earlierTip(row)
+  if (newest.length === PAUSED_CHOICE_ROWS)
+    tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
+  tabError('TAB_NOT_READY', 'New tips are paused.')
 }
 
 export async function prepareTabTip(
@@ -1355,6 +1550,9 @@ export async function prepareTabTip(
   }
 
   const signed = args.held ?? args.saved
+  // Before the price, the balance and a closing, which would say "not charged"
+  // of a tip that nobody asked about yet.
+  if (!signed && newTipsPaused(args.env)) await refuseNewTip(ctx, args)
   const price = signed
     ? {
         priceUsd: signed.priceUsd,
@@ -1450,14 +1648,16 @@ export async function prepareTabTip(
         prior.expectedTipperAddress === check.readerAddress
       : await sequenceTaken(ctx, prior)
     if (!canRetire || !(await releaseTabPrepare(ctx, prior))) {
-      // Only the original reader can reach this row. The other tab needs
-      // its exact id, never a guess based on the latest similar receipt.
-      throw new ConvexError({
-        code: 'TAB_TIP_PENDING',
-        message: 'Checking the earlier tip.',
-        ...(prior.requestId ? { earlierRequestId: prior.requestId } : {}),
-      })
+      earlierTip(prior)
     }
+    // The page makes this prepare again by itself. A press from before the
+    // reader's withdrawal ends with it; only a new press tips after it. Not
+    // TAB_PREPARE_EXPIRED: a page answers that with one more prepare.
+    if (replacing && (await pressedBeforeClosing(ctx, prior, args.userId)))
+      tabError(
+        'TAB_STALE_PREPARE',
+        'The balance was closing after this tip was pressed. Press again.'
+      )
   }
 
   if (!args.sessionId) throw new ConvexError('SESSION_RETIRED')
@@ -1755,6 +1955,13 @@ export async function submitTabTip(
       'The prepared tip expired. Prepare it again.'
     )
   }
+  // The end of a withdrawal closes the newest prepares only, so each one is
+  // asked here too. A held or saved first tip is prepared in this mutation.
+  if (
+    row.createdAt < args.now &&
+    (await pressedBeforeClosing(ctx, row, args.userId))
+  )
+    tabError('TAB_PREPARE_NOT_FOUND', 'Prepared tip not found.')
 
   const receipt = expectedReceipt(row)
   if (!isReceiptShape(args.receipt) || !sameReceipt(args.receipt, receipt)) {

@@ -498,6 +498,32 @@ A tip is priced only with a price younger than 30 minutes; with none, no new
 tip is priced and the reads state no limits. A tip prepared before that is
 still accepted within 5 minutes, at the price it was quoted at.
 
+### Hold back new tips
+
+`TAB_NEW_TIPS_PAUSED` on the backend refuses each new tip from a balance. Any
+value but `false` does, so a typing fault stops tips and never lets one
+through. Unset it, or set it to `false`, to end the pause.
+
+What goes on: a tip that is prepared, signed or saved, a tip paid from a
+wallet, the first practice money, top-ups, settlement and withdrawals. No tip
+goes by itself once the pause ends; the reader presses again.
+
+What a reader hears:
+
+- A new tip: "Tipping is busy right now. You were not charged."
+- The same passage or article and the same amount as a tip that was accepted
+  or can still be: "Checking your earlier tip for this." This also meets a
+  reader who wants to give the same tip a second time. They are not told that
+  tips are held back, and can give it once the pause is over.
+- A first tip that a signed-out reader wants to save for later: "Quilltip
+  cannot save a tip right now. Nothing was sent." The account they made for
+  it stays, and first practice money comes as before. A reader whose first tip
+  waits or went out already hears that instead.
+
+To see that it holds, press one tip from a balance that nobody gave before: it
+is refused, and no tip is prepared. A release from before this setting ignores
+it, so check again after a step back.
+
 ## Soroban contracts
 
 Contract deployment is a separate operation from deploying the web app/backend.
