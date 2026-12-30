@@ -26,6 +26,7 @@ import {
   checkWalletProof,
   type WalletChallengeFields,
 } from '../../../convex/lib/walletChallenge'
+import { bytesToHex } from '../../../lib/stellar/bytes'
 
 /**
  * Records what reached the backend stand-ins, for assertions. `signedXdr` is
@@ -528,7 +529,8 @@ export function useConvexAuth() {
 
 /**
  * lib/stellar/v2/chain-runtime stand-in: simulation succeeds, and the send
- * records the signed envelope, then holds. Nothing is submitted.
+ * records the signed envelope, then holds; the signing page is told that it was
+ * accepted. Nothing is submitted.
  */
 export function v2Runtime() {
   return {
@@ -562,7 +564,9 @@ export function v2Runtime() {
       }),
       sendTransaction: async (tx: Transaction) => {
         window.__walletFixture.signedXdr = tx.toXDR()
-        return hold()
+        return params.get('view') === 'signing'
+          ? { status: 'PENDING', hash: bytesToHex(tx.hash()) }
+          : hold()
       },
       getTransaction: async () => ({ status: 'NOT_FOUND' }),
     },
