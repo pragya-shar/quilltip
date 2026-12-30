@@ -1,6 +1,12 @@
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, expect, test, vi } from 'vitest'
 import { spawn, type ChildProcess } from 'child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs'
 import { createServer, type Server } from 'http'
 import { createServer as createTcpServer } from 'net'
 import { tmpdir } from 'os'
@@ -30,6 +36,7 @@ vi.setConfig({ testTimeout: 15_000 })
  */
 
 const dir = mkdtempSync(join(tmpdir(), 'auth-e2e-run-'))
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
 const BUILD_ID = 'auth-e2e-test-build-0001'
 writeFileSync(join(dir, 'BUILD_ID'), BUILD_ID)
 const STAND_IN = join(dir, 'stand-in.mjs')

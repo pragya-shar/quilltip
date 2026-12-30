@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { execFileSync, spawn, type ChildProcess } from 'child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { createServer, type Server } from 'http'
 import { createServer as createTcpServer } from 'net'
 import { loadavg, tmpdir } from 'os'
@@ -33,6 +33,7 @@ import {
 vi.setConfig({ testTimeout: 15_000 })
 
 const dir = mkdtempSync(join(tmpdir(), 'perf-app-'))
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
 const BUILD_ID = 'test-build-id-0001'
 writeFileSync(join(dir, 'BUILD_ID'), BUILD_ID)
 const STAND_IN = join(dir, 'stand-in.mjs')
@@ -343,7 +344,7 @@ test('a named port another server answers on fails at once, with no start', asyn
 })
 
 test('two launches at once end on different ports, each on its own build', async () => {
-  const other = mkdtempSync(join(tmpdir(), 'perf-app-other-'))
+  const other = mkdtempSync(join(dir, 'other-'))
   writeFileSync(join(other, 'BUILD_ID'), 'test-build-id-0002')
   const [first, second] = await Promise.all([
     start('ours'),
