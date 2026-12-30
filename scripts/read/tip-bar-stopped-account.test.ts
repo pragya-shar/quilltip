@@ -49,6 +49,15 @@ const reading = vi.hoisted(() => ({
   },
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
+// "Tip from wallet" loads after the page and asks the Convex client for its
+// open tip. No client stands here: no tip is open, and nothing is recorded.
+// The action is drawn the same way whether its code came early or late.
+vi.mock('convex/react', async (original) => ({
+  ...(await original<typeof import('convex/react')>()),
+  useConvex: () => null,
+  useMutation: () => async () => null,
+  useQuery: () => undefined,
+}))
 const opened = vi.hoisted(() => [] as string[])
 vi.mock('@/shell/sheetStack', async (original) => {
   const real = await original<typeof import('@/shell/sheetStack')>()
