@@ -894,23 +894,36 @@ describe('the ids that a browser left', () => {
   /** What becomes of a call: `late`, it arrives with the next press. */
   const CALLS = ['answered', 'no answer', 'late', 'never'] as const
   type Call = (typeof CALLS)[number]
-  type Turn = { prepare: Call; release: Call; crossed: boolean }
+  type Turn = {
+    prepare: Call
+    release: Call
+    /** Another tip goes through under its finger. */
+    crossed: boolean
+    /** No answer came, and it asks again 15 seconds later. */
+    again?: { prepare: 'answered' | 'no answer'; crossed: boolean }
+    /** Its prepare is answered, and it asks for a fresh one. */
+    fresh?: Call
+  }
 
   /**
-   * One browser and one tip. Each press goes under the id that its list has,
-   * and ends with nothing signed; what it leaves decides the next one. Then a
-   * last press, whose calls are all answered: `late` calls arrive before its
-   * finger goes down, under the finger, or after its prepare. `wait`: how long
-   * after the others it is made. Gives how many presses it took.
+   * One browser and one tip. Each press goes under the ids that its list has,
+   * the newest one in place of the one before, and ends with nothing signed;
+   * what it leaves decides the next one. Then a last press, whose calls are all
+   * answered: `late` calls arrive before its finger goes down, under the
+   * finger, or after its prepare. `gap`: between two presses. `wait`: before
+   * the last one. `both`: the page closes both ids as it ends, or the newest
+   * only. `slow`: a late call comes with the last press, not with the next.
+   * Gives how many presses it took.
    */
   function presses(
     turns: Turn[],
     late: 'before' | 'under' | 'after',
-    wait: number
+    { wait = 0, gap = 0, both = false, slow = false } = {}
   ) {
     let time = 1_000
     const backend = server(() => time)
-    let list: { id: string; presses: readonly string[] } | null = null
+    let list: { id: string; was: string; presses: readonly string[] } | null =
+      null
     let arrive: (() => void)[] = []
     const lateOnes = () => {
       const all = arrive
@@ -930,95 +943,161 @@ describe('the ids that a browser left', () => {
       const answer = run()
       return how === 'answered' ? answer : null
     }
-    const take = (press: string) => {
-      const found = list
-      list = null
-      return { id: found?.id ?? press, named: found?.presses ?? [] }
-    }
-    turns.forEach(({ prepare, release, crossed: other }, i) => {
-      const press = `press ${i}`
+    /** A press that goes down now, under the ids of the list. */
+    const begins = (press: string) => {
       const seen = backend.revision()
+      const left = list?.presses ?? []
+      let id = list?.id ?? press
+      let was = list?.was ?? ''
+      list = null
+      const ask = (how: Call) => {
+        const [under, replaces] = [id, was]
+        return call(how, () =>
+          backend.prepare(under, press, seen, { left, replaces, tip })
+        )
+      }
+      return {
+        ask,
+        fresh(how: Call) {
+          was = id
+          id = `${press} fresh`
+          return ask(how)
+        },
+        accept: () => backend.accept(id, press),
+        /** It ends with nothing signed. */
+        ends(answer: ReturnType<typeof ask>, release: Call) {
+          const [under, before] = [id, was]
+          const end = (): PressEnd => {
+            if (answer === 'another press' || answer === 'the same tip')
+              return 'another press'
+            const said = call(release, () => {
+              if (both && before) backend.release(before, press)
+              return backend.release(under, press)
+            })
+            return said === 'closed' ? 'closed' : 'not known'
+          }
+          const keeps = stillLeft(press, left, end())
+          if (keeps.length) list = { id, was, presses: keeps }
+        },
+      }
+    }
+    turns.forEach((turn, i) => {
+      if (i > 0) time += gap
+      const press = begins(`press ${i}`)
       time += 100
-      if (i > 0) lateOnes()
-      if (other) otherTip()
-      const { id: first, named } = take(press)
-      let id = first
-      const ask = (under: string, replaces = '') =>
-        backend.prepare(under, press, seen, { left: named, replaces, tip })
-      let answer = call(prepare, () => ask(id))
-      if (answer === 'ended') {
-        const fresh = `${press} fresh`
-        answer = ask(fresh, id)
-        if (typeof answer !== 'string') id = fresh
+      if (i > 0 && !slow) lateOnes()
+      if (turn.crossed) otherTip()
+      let answer = press.ask(turn.prepare)
+      if (turn.again) {
+        time += 15_000
+        if (turn.again.crossed) otherTip()
+        answer = press.ask(turn.again.prepare)
       }
-      const end = (): PressEnd => {
-        if (answer === 'crossed') return 'refused'
-        if (typeof answer === 'string') return 'another press'
-        const said = call(release, () => backend.release(id, press))
-        return said === 'closed' ? 'closed' : 'not known'
-      }
-      const keeps = stillLeft(press, named, end())
-      if (keeps.length) list = { id, presses: keeps }
+      if (answer === 'ended') answer = press.fresh(turn.fresh ?? 'answered')
+      else if (turn.fresh && typeof answer !== 'string')
+        answer = press.fresh(turn.fresh)
+      press.ends(answer, turn.release)
     })
     time += wait
     if (late === 'before') lateOnes()
     for (let tries = 1; tries <= 3; tries++) {
-      const press = `last ${tries}`
-      const seen = backend.revision()
+      const press = begins(`last ${tries}`)
       time += 100
       if (late === 'under') lateOnes()
-      const { id, named } = take(press)
-      let under = id
-      const says = { left: named, tip }
-      let answer = backend.prepare(under, press, seen, says)
-      if (answer === 'ended') {
-        under = `${press} fresh`
-        answer = backend.prepare(under, press, seen, { ...says, replaces: id })
-      }
+      let answer = press.ask('answered')
+      if (answer === 'ended') answer = press.fresh('answered')
       lateOnes()
-      if (backend.accept(under, press)) return tries
-      const keeps = stillLeft(
-        press,
-        named,
-        answer === 'crossed' ? 'refused' : 'another press'
-      )
-      if (keeps.length) list = { id, presses: keeps }
+      if (press.accept()) return tries
+      press.ends(answer, 'never')
     }
     return Infinity
   }
 
-  const turns = CALLS.flatMap((prepare) =>
+  /** The chains and orders in which the last press is not a tip at once. */
+  const notAtOnce = (
+    chains: Turn[][],
+    also: Parameters<typeof presses>[2],
+    most = (_chain: Turn[], _late: string) => 1
+  ) => {
+    const bad: string[] = []
+    for (const chain of chains)
+      for (const late of ['before', 'under', 'after'] as const) {
+        const tries = presses(chain, late, also)
+        if (tries > most(chain, late))
+          bad.push(`${JSON.stringify(chain)}; late: ${late}; ${tries}`)
+      }
+    return { count: bad.length, first: bad.slice(0, 3) }
+  }
+  const none = { count: 0, first: [] }
+
+  const turns: Turn[] = CALLS.flatMap((prepare) =>
     CALLS.flatMap((release) =>
       [false, true].map((crossed) => ({ prepare, release, crossed }))
     )
   )
-  const chains = [
-    ...turns.map((one) => [one]),
-    ...turns.flatMap((one) => turns.map((two) => [one, two])),
-    ...turns.flatMap((one) =>
-      turns.flatMap((two) => turns.map((three) => [one, two, three]))
-    ),
-  ]
 
   it.each([0, LIFE + MARGIN / 2, LIFE + 2 * MARGIN])(
     'up to three presses ended unsigned, their calls answered, late or lost, and %i ms later the next one: it is one tip',
     (wait) => {
+      const chains = [
+        ...turns.map((one) => [one]),
+        ...turns.flatMap((one) => turns.map((two) => [one, two])),
+        ...turns.flatMap((one) =>
+          turns.flatMap((two) => turns.map((three) => [one, two, three]))
+        ),
+      ]
       expect(chains).toHaveLength(33_824)
-      const bad: string[] = []
-      for (const chain of chains)
-        for (const late of ['before', 'under', 'after'] as const) {
-          // Two prepares that arrive under its finger are two steps that its
-          // page could not know of: it is refused once.
-          const calls = chain.flatMap((each) => [each.prepare, each.release])
-          const many = calls.filter((how) => how === 'late').length > 1
-          const most = late === 'under' && many ? 2 : 1
-          const tries = presses(chain, late, wait)
-          if (tries > most)
-            bad.push(`${JSON.stringify(chain)}; late: ${late}; ${tries}`)
-        }
-      expect(bad.slice(0, 3)).toEqual([])
+      expect(notAtOnce(chains, { wait })).toEqual(none)
+      // Two late prepares that arrive under one finger are two changes that
+      // its page could not know of: it can be refused once.
+      const once = (chain: Turn[], late: string) =>
+        late === 'under' &&
+        chain.filter(({ prepare }) => prepare === 'late').length > 1
+          ? 2
+          : 1
+      expect(notAtOnce(chains, { wait, slow: true }, once)).toEqual(none)
     }
   )
+
+  // The same with more calls each: a fresh prepare, or the first one again.
+  const longer = turns.flatMap((turn): Turn[] => [
+    turn,
+    ...(turn.prepare === 'answered'
+      ? CALLS.map((fresh) => ({ ...turn, fresh }))
+      : (['answered', 'no answer'] as const).flatMap((prepare) =>
+          [false, true].map((crossed) => ({
+            ...turn,
+            again: { prepare, crossed },
+          }))
+        )),
+  ])
+
+  describe.each([
+    { gap: 0, wait: 0 },
+    { gap: 0, wait: LIFE + MARGIN / 2 },
+    // The first prepare runs out while the second press asks again.
+    { gap: LIFE - 10_000, wait: 0 },
+  ])('$gap ms between two presses, $wait ms before the last one', (times) => {
+    it.each([false, true])(
+      'two presses that ask for a fresh prepare or ask again, ended unsigned, and the next one: it is one tip (both ids closed: %s)',
+      (both) => {
+        const chains = [
+          ...longer.map((one) => [one]),
+          ...longer.flatMap((one) => longer.map((two) => [one, two])),
+        ]
+        expect(chains).toHaveLength(25_760)
+        expect(notAtOnce(chains, { ...times, both })).toEqual(none)
+      }
+    )
+  })
+
+  it('no page names more than eight: the oldest go', () => {
+    const eight = Array.from({ length: 8 }, (_, i) => `press ${i}`)
+    expect(stillLeft('now', eight, 'not known')).toEqual([
+      'now',
+      ...eight.slice(0, 7),
+    ])
+  })
 })
 
 it('the first tip beside a prepare of another device: refused each time, nothing left open, one tip once that prepare has run out', () => {
