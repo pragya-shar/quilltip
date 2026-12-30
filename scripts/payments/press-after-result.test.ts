@@ -50,6 +50,8 @@ const put = (requestId: string, more?: object) =>
 const may = (at = Date.now(), reader = READER) =>
   m.results.mayBecomeTip(reader, at)
 const later = (ms: number) => vi.setSystemTime(Date.now() + ms)
+/** The one tip that stands in the outbox, as the engine gives it at its end. */
+const standing = () => m.outbox.pageOutbox().list(READER)[0]!
 
 beforeEach(async () => {
   vi.useFakeTimers({ now: new Date('2026-12-30T00:00:00Z') })
@@ -83,13 +85,13 @@ describe('a press beside an earlier tip of its reader', () => {
   it('may when it is made after the end, also when the end is said again', () => {
     put('tip-1')
     later(100)
-    m.results.noteResult(READER, ['tip-1'])
+    m.results.noteResult(READER, ['tip-1'], standing())
     later(100)
     const after = Date.now()
     expect(may(after)).toBe(true)
     later(100)
     // The server's answer, under a second id the tip has had.
-    m.results.noteResult(READER, ['tip-1', 'tip-1b'])
+    m.results.noteResult(READER, ['tip-1', 'tip-1b'], standing())
     expect(may(after)).toBe(true)
     put('tip-2')
     expect(may(after)).toBe(false)
@@ -137,6 +139,113 @@ describe('a press beside an earlier tip of its reader', () => {
     put('tip-1')
     m.results.noteResult(READER, ['tip-0'])
     expect(may(Date.now(), 'reader-b')).toBe(true)
+  })
+})
+
+describe('a request id that goes out a second time', () => {
+  /** This page learned that the tip never left, and its id is kept for the
+   * next press of that tip, on any tab of this session. */
+  function neverLeft() {
+    put('tip-1', { load: 'an earlier load' })
+    later(100)
+    const entry = m.outbox.pageOutbox().list(READER)[0]!
+    m.outbox.pageOutbox().remove('tip-1')
+    m.results.noteResult(READER, ['tip-1'], entry)
+  }
+  /** The next press goes out under it: `noteSent` as the engine says it of
+   * its own tips; nothing says it of another tab's. */
+  const here = () => {
+    put('tip-1')
+    m.results.noteSent(READER, 'tip-1')
+  }
+  const PLACES: [string, () => void][] = [
+    ['here', here],
+    [
+      'here, once the page was put away and came back',
+      () => {
+        m.load.pageLoad.renew(true)
+        m.load.pageLoad.renew()
+        here()
+      },
+    ],
+    ['in another tab', () => void put('tip-1', { load: 'another tab' })],
+  ]
+  /** The clock between the end and the next sending, and after it. */
+  const CLOCKS: [string, number, number][] = [
+    ['the clock runs on', 5_000, 100],
+    ['the clock stands still', 0, 100],
+    ['the clock is set back to the first press', -100, 201],
+    [
+      'the clock is set back by an hour, and right again',
+      -3_600_000,
+      3_601_000,
+    ],
+  ]
+
+  it('one that ended and did not go out again holds nothing back', () => {
+    neverLeft()
+    later(1)
+    expect(may()).toBe(true)
+  })
+
+  for (const [where, sends] of PLACES)
+    for (const [clock, between, then] of CLOCKS) {
+      it(`${where}, ${clock}: it is on its way, also by what stood there at the press`, () => {
+        neverLeft()
+        later(between)
+        sends()
+        later(then)
+        expect(may()).toBe(false)
+        const text = localStorage.getItem(m.outboxKey)
+        m.outbox.pageOutbox().remove('tip-1')
+        expect(m.results.mayBecomeTip(READER, Date.now(), text)).toBe(false)
+      })
+
+      it(`${where}, ${clock}: its own end is an end, once, and a press after it may`, () => {
+        neverLeft()
+        later(between)
+        sends()
+        later(then)
+        const during = Date.now()
+        later(100)
+        m.results.noteResult(READER, ['tip-1'], standing())
+        expect(may(during)).toBe(false)
+        later(100)
+        const after = Date.now()
+        // Still in the outbox, then said again there and once it has left.
+        expect(may(after)).toBe(true)
+        later(100)
+        m.results.noteResult(READER, ['tip-1', 'tip-1b'], standing())
+        m.outbox.pageOutbox().remove('tip-1')
+        later(100)
+        m.results.noteResult(READER, ['tip-1'])
+        expect(may(during)).toBe(false)
+        expect(may(after)).toBe(true)
+      })
+    }
+
+  it('here: refused and gone before the end is said, that is an end too', () => {
+    neverLeft()
+    later(100)
+    here()
+    later(100)
+    const during = Date.now()
+    later(100)
+    m.outbox.pageOutbox().remove('tip-1')
+    m.results.noteResult(READER, ['tip-1'])
+    expect(may(during)).toBe(false)
+    later(100)
+    expect(may()).toBe(true)
+  })
+
+  it('an end known by the id alone does not say which: the press waits until it has left the outbox', () => {
+    put('tip-1')
+    later(100)
+    m.results.noteResult(READER, ['tip-1'])
+    later(100)
+    expect(may()).toBe(false)
+    m.outbox.pageOutbox().remove('tip-1')
+    expect(may()).toBe(true)
   })
 })
 
@@ -201,7 +310,7 @@ describe('a press that waits for the code, by what stood in the outbox as it was
   it('is a tip beside one whose end this page knew before the press, or one that waits for its reader', () => {
     put('tip-1')
     later(100)
-    m.results.noteResult(READER, ['tip-1'])
+    m.results.noteResult(READER, ['tip-1'], standing())
     later(100)
     // The server's list has not taken it out yet.
     const text = stood()

@@ -16,6 +16,8 @@ import {
   forgetEngineMemory,
 } from '../../components/payments/PaymentsEngine'
 import { pageOutbox, type OutboxEntry } from '../../lib/payments/outbox'
+import { leftTips } from '../../lib/payments/leftTips'
+import { noteResult } from '../../lib/payments/pressAfterResult'
 import { shellRuntime } from '../../lib/payments/runtime'
 import { holdFigures } from '../../lib/payments/sameReader'
 import { paymentsStore } from '../../lib/payments/store'
@@ -415,6 +417,82 @@ describe('a press in a new session while a tip of the reader has no result', () 
     expect(tipsOn('Line A')).toBe(0)
     expect(shows.a!.missed).toBe(true)
   })
+})
+
+/** The tip an earlier load of the page never sent, on line A. */
+const LEFT = {
+  requestId: 'earlier-tip',
+  articleId: ARTICLE as string,
+  amountCents: 100,
+  highlight: (A as { passage: OutboxEntry['passage'] }).passage,
+}
+/** This page learned that it never left: it ended, and its id is kept for the
+ * next press of that tip, on every tab of this session. */
+function neverLeft() {
+  leftTips.leave(pairOfReader(), {
+    ...LEFT,
+    madeAt: { wall: Date.now() - 20_000, steady: null },
+  })
+  noteResult(fake.user, [LEFT.requestId])
+}
+/** Another tab sends that tip under its id: signed, with no answer yet. */
+const otherTabSends = () =>
+  act(async () => {
+    leftTips.take(LEFT.requestId)
+    leftBehind()
+  })
+
+describe('a tip that goes out under a request id that ended once', () => {
+  for (const used of [true, false])
+    for (const [order, comes] of ORDERS)
+      for (const id of ['b', 'a'])
+        it(`${used ? 'here' : 'control, a new id'}, then ${id === 'a' ? 'the same line' : 'another line'}: ${order}; no tip comes of it`, async () => {
+          await opened(() => {
+            if (used) neverLeft()
+          })
+          await settle(50)
+          await firstTipLeaves()
+          expect(fake.sends[0]!.requestId === LEFT.requestId).toBe(used)
+          await newSession()
+          await press(id)
+          await comes()
+          await toTheEnd()
+          expect(tipsOn('Line A')).toBe(1)
+          expect(tipsOn('Line B')).toBe(0)
+        })
+
+  for (const id of ['b', 'a']) {
+    const text = id === 'a' ? 'Line A' : 'Line B'
+    it(`in another tab, then ${text} here: no tip comes of it; one made after the other tab's result is one tip`, async () => {
+      await opened(neverLeft)
+      await settle(50)
+      await otherTabSends()
+      await newSession()
+      await press(id)
+      await sessionAnswers()
+      await settle()
+      expect(tipsOn(text)).toBe(0)
+      expect(shows[id]!.missed).toBe(true)
+      server.accepted.push(LEFT.requestId)
+      await sessionAnswers()
+      await settle(300)
+      expect(tipsOn(text)).toBe(0)
+      await press('b')
+      await toTheEnd()
+      expect(tipsOn('Line B')).toBe(1)
+    })
+
+    it(`control, not sent again, then ${text} here: one tip`, async () => {
+      await opened(neverLeft)
+      await settle(50)
+      await newSession()
+      await press(id)
+      expect(shows[id]!.missed).toBe(false)
+      await sessionAnswers()
+      await toTheEnd()
+      expect(tipsOn(text)).toBe(1)
+    })
+  }
 })
 
 describe('what must stay as it is', () => {
