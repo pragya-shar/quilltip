@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { horizontalOverflow } from './helpers/systemAudit'
 import { everySentence } from './helpers/everySentence'
+import { drawnFrame } from './helpers/drawnFrame'
 import { pressAsItChanges } from './helpers/heldPress'
 import {
   focusOnThePage,
@@ -30,7 +31,9 @@ const hasTouch = () => Boolean(test.info().project.use.hasTouch)
 
 async function press(target: Locator) {
   await expect(target).toBeVisible()
-  // The sheet holds presses for a moment after its content changes.
+  // The sheet holds presses for a moment after its content changes, and a
+  // money button for 400 ms after the frame that draws it.
+  await drawnFrame(target.page())
   await target.page().waitForTimeout(450)
   if (hasTouch()) await target.tap()
   else await target.click()
