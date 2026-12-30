@@ -9,7 +9,14 @@
  * a tap meant for an amount never lands on the button, and a press on the
  * button that came to stand there a moment ago is not a tip.
  */
-import { act, createElement as h, useState } from 'react'
+import {
+  Suspense,
+  act,
+  createElement as h,
+  startTransition,
+  use,
+  useState,
+} from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,7 +39,7 @@ import { useLiveBalance } from '../../shell/liveBalance'
 import { SESSION_ATTR } from '../../shell/prePaint'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from '../payments/freshLocks'
-import { tokenNames } from '../payments/sessionToken'
+import { tokenNames, writeToken } from '../payments/sessionToken'
 import { lineActsFirst, noKeep } from './lineActsFirst'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -248,6 +255,19 @@ const FIRST = {
   picks: [100, 200, 500].map(short),
 }
 
+/** Another first paint, which no page here ever draws. */
+const NEVER_DRAWN = {
+  ...FIRST,
+  offer: { amount: { cents: 300, display: '$3.00' }, short: short(300) },
+  picks: [300, 400].map(short),
+}
+const never = new Promise<never>(() => {})
+/** A part of the page that is not ready: React throws the render away. */
+function NotReady({ on }: { on: boolean }) {
+  if (on) use(never)
+  return null
+}
+
 /** The page: the session's provider as it answers, the payments shell, the
  * live balance, the bar's live part once its code has loaded, and the bar. */
 function Page({
@@ -255,44 +275,59 @@ function Page({
   pair,
   liveCode,
   library,
+  shell,
+  first,
+  thrownAway,
 }: {
   visibility: Visibility
   pair: string | null
   liveCode: boolean
   library: boolean
+  /** Whether the payments shell is on the page yet. */
+  shell: boolean
+  /** The server's first paint. */
+  first: unknown
+  /** A render that is never drawn, with what its bar is given. */
+  thrownAway?: { first?: typeof FIRST; noLive?: boolean }
 }) {
   const [live, setLive] = useState<LiveTipValue | null>(null)
   const article = library ? LIBRARY_TEXT : ARTICLE
   return h(
-    VisiblePair.Provider,
-    { value: pair },
+    Suspense,
+    { fallback: null },
     h(
-      PrivateView.Provider,
-      { value: visibility },
+      VisiblePair.Provider,
+      { value: pair },
       h(
-        BalanceSourceContext.Provider,
-        { value: useLiveBalance },
-        h(PaymentsShell, { key: 'shell' }),
-        liveCode
-          ? h(LiveTip, {
-              key: 'live',
-              article: article as never,
-              passage: LINE as never,
-              onLive: setLive,
-            })
-          : null,
-        h(TipBar, {
-          key: 'bar',
-          article: article as never,
-          firstPaint: FIRST as never,
-          live,
-          passage: LINE as never,
-          keep: noKeep,
-          onLockChange: () => {},
-          onSent: () => {},
-          // As the article page passes it (components/read/ArticleIsland.tsx).
-          fine: h(ColdFine),
-        })
+        PrivateView.Provider,
+        { value: visibility },
+        h(
+          BalanceSourceContext.Provider,
+          { value: useLiveBalance },
+          shell ? h(PaymentsShell, { key: 'shell' }) : null,
+          liveCode
+            ? h(LiveTip, {
+                key: 'live',
+                article: article as never,
+                passage: LINE as never,
+                onLive: setLive,
+              })
+            : null,
+          h(TipBar, {
+            key: 'bar',
+            article: article as never,
+            firstPaint: (thrownAway?.first ?? first) as never,
+            live: thrownAway?.noLive ? null : live,
+            passage: LINE as never,
+            keep: noKeep,
+            onLockChange: () => {},
+            onSent: () => {},
+            // As the article page passes it
+            // (components/read/ArticleIsland.tsx).
+            fine: h(ColdFine),
+          }),
+          h(NotReady, { key: 'not-ready', on: thrownAway !== undefined })
+        )
       )
     )
   )
@@ -306,6 +341,8 @@ const page = {
   pair: null as string | null,
   liveCode: true,
   library: false,
+  shell: true,
+  first: FIRST as unknown,
 }
 /** The clock, in small steps, each in its own `act`: what one step's draw
  * starts runs before the next step. One long step would run every timer
@@ -324,6 +361,22 @@ async function draw(next: Partial<typeof page> = {}) {
   Object.assign(page, next)
   await act(async () => root.render(h(Page, { ...page })))
   await tick(0)
+}
+/** A render React begins and throws away, since a part of the page was not
+ * ready: nothing of it is drawn. */
+async function rendersAndThrowsAway(
+  next: Partial<typeof page>,
+  thrownAway: { first?: typeof FIRST; noLive?: boolean } = {}
+) {
+  let drawn = 0
+  commits.on = () => void drawn++
+  await act(async () =>
+    startTransition(() =>
+      root.render(h(Page, { ...page, ...next, thrownAway }))
+    )
+  )
+  commits.on = null
+  expect(drawn).toBe(0)
 }
 /** The provider asks again about a session the client calls current. */
 const asksAgain = () => draw({ visibility: 'checking' })
@@ -374,6 +427,22 @@ const tapWhere = (words: string) =>
     if (amount) amount.click()
     else button().click()
   })
+/** What each draw shows from now on: the amounts beside the button, and
+ * whether the rows are a signed-in reader's. */
+function draws() {
+  const seen: { amounts: string; own: boolean }[] = []
+  commits.on = () => {
+    const held = host.querySelector('[data-when="held"]')
+    if (!held) return
+    seen.push({
+      amounts: [...held.querySelectorAll('.qt-tip__picks label')]
+        .map((label) => label.textContent ?? '')
+        .join(' '),
+      own: !dock().hasAttribute('data-cold'),
+    })
+  }
+  return seen
+}
 /** The longest a press can wait before it is sent or dropped. */
 const PAST_EVERY_WAIT = EARLY_PRESS_LIMIT_MS + 2_000
 /** How long after a change in the bar a tap lands. */
@@ -390,6 +459,8 @@ beforeEach(async () => {
   page.pair = `${server.user}|session-${server.user}`
   page.liveCode = true
   page.library = false
+  page.shell = true
+  page.first = FIRST
   document.documentElement.setAttribute(SESSION_ATTR, 'held')
   tokenNames(page.pair)
   host = document.createElement('div')
@@ -725,5 +796,288 @@ describe('the page asks again who is here, for the session it holds', () => {
     await answersOther()
     await tick(PAST_EVERY_WAIT)
     expect(server.sends).toEqual([])
+  })
+})
+
+describe('another session comes to this browser while the page asks', () => {
+  // 40 cents: "$0.10" and "$0.25", amounts no first paint has. They say
+  // what this reader can spend.
+  const OWN = '$0.10 $0.25'
+  async function settledWithLittle() {
+    server.cents = 40
+    await draw()
+    await tick(2_000)
+    expect(picks().join(' ')).toBe(OWN)
+    expect(dock().hasAttribute('data-cold')).toBe(false)
+    await asksAgain()
+    await tick(300)
+    expect(picks().join(' ')).toBe(OWN)
+    expect(dock().hasAttribute('data-cold')).toBe(false)
+  }
+  const other = () => `${server.user}-other|session-${server.user}-other`
+  /** How the other session is heard of. Another tab writes the token: the
+   * store reads it, and the page still shows the first pair. A sign-in in
+   * this tab: the page shows the new pair, and no event tells the store. */
+  const WAYS = [
+    {
+      name: "another tab's token, which the store reads first",
+      comes: (pair: string | null) => act(async () => tokenNames(pair)),
+    },
+    {
+      name: "this tab's token, which the page shows first",
+      comes: (pair: string | null) => {
+        writeToken(pair)
+        return draw({ pair })
+      },
+    },
+  ]
+
+  for (const way of WAYS)
+    for (const who of ['another account', 'nobody'])
+      it(`${way.name}, names ${who}: from that draw on, the first reader's amounts and rows are in none`, async () => {
+        await settledWithLittle()
+        const seen = draws()
+        await way.comes(who === 'nobody' ? null : other())
+        await tick(600)
+        commits.on = null
+        expect(seen.length).toBeGreaterThan(0)
+        expect(seen.filter((draw) => draw.amounts === OWN || draw.own)).toEqual(
+          []
+        )
+        expect(server.sends).toEqual([])
+      })
+
+  for (const way of WAYS)
+    for (const after of AFTER)
+      it(`${way.name}, names another account: a tap where "$0.25" stood, ${after} ms after it, sends nothing from either account`, async () => {
+        await settledWithLittle()
+        await way.comes(other())
+        await tick(after)
+        await tapWhere('$0.25')
+        await tick(900 - after)
+        server.cents = 2000
+        await answersOther()
+        await tick(PAST_EVERY_WAIT)
+        expect(server.sends).toEqual([])
+      })
+
+  it('once the other account is known, one press on its button is one tip', async () => {
+    await settledWithLittle()
+    await act(async () => tokenNames(other()))
+    await tick(600)
+    server.cents = 2000
+    await answersOther()
+    await tick(2_000)
+    expect(picks()).toEqual(['$1', '$2', '$5'])
+    expect(button().textContent).toBe('Tip this line $1')
+    await press()
+    await tick(2_000)
+    expect(server.sends.map(({ cents }) => cents)).toEqual([100])
+  })
+})
+
+describe('a render that React throws away', () => {
+  it('is not what the bar showed last: the wait keeps the amounts that were drawn', async () => {
+    await loads()
+    await liveCodeComes()
+    await tick(300)
+    expect(picks()).toEqual(['$1', '$2', '$5'])
+    await rendersAndThrowsAway({}, { first: NEVER_DRAWN, noLive: true })
+    await draw()
+    await tick(300)
+    expect(picks()).toEqual(['$1', '$2', '$5'])
+    expect(button().textContent).toBe('Tip this line $1')
+  })
+
+  it("does not end what the bar keeps for the reader's session: the rows stay through a wait that follows", async () => {
+    await settled()
+    await rendersAndThrowsAway({ visibility: 'signed-out' })
+    await asksAgain()
+    await tick(300)
+    expect(dock().hasAttribute('data-cold')).toBe(false)
+    expect(picks()).toEqual(['$1', '$2', '$5'])
+    expect(button().textContent).toBe('Tip this line $1')
+  })
+})
+
+describe('a press that waited too long: the button says that nothing was sent, in the place of the amounts', () => {
+  const missed = () => (button().textContent ?? '').startsWith('Nothing sent')
+  async function untilMissed(words = 'Nothing sent. Tap to tip $1') {
+    for (let step = 0; step < 100 && !missed(); step++) await tick(50)
+    expect(button().textContent).toBe(words)
+    // The button has the whole row now.
+    expect(picks()).toEqual([])
+  }
+  const sent = () => server.sends.map(({ cents }) => cents)
+  /** Inside the second in which the grown button takes no press, and after it. */
+  const TAPS = [
+    ...AFTER.map((after) => ({ after, tips: [] as number[] })),
+    { after: 1_100, tips: [100] },
+  ]
+
+  for (const { after, tips } of TAPS)
+    it(`a load with the live part in: a tap where "$2" stood, ${after} ms after those words came, sends ${tips.length ? 'one tip of $1, which the button states' : 'nothing'}`, async () => {
+      await loads()
+      await liveCodeComes()
+      await tick(300)
+      await press()
+      await untilMissed()
+      await tick(after)
+      await tapWhere('$2')
+      await tick(1_200)
+      await answersSame()
+      await tick(PAST_EVERY_WAIT)
+      expect(sent()).toEqual(tips)
+    })
+
+  for (const { after, tips } of TAPS)
+    it(`a load before the live part: a tap where "$2" stood, ${after} ms after those words came, sends ${tips.length ? 'one tip of $1, which the button states' : 'nothing'}`, async () => {
+      await loads()
+      await tick(300)
+      await press()
+      await untilMissed()
+      await tick(after)
+      await tapWhere('$2')
+      await tick(500)
+      await liveCodeComes()
+      await tick(600)
+      await answersSame()
+      await tick(PAST_EVERY_WAIT)
+      expect(sent()).toEqual(tips)
+    })
+
+  for (const { after, tips } of TAPS)
+    it(`a second check of the session: a tap where "$2" stood, ${after} ms after those words came, sends ${tips.length ? 'one tip of $1, which the button states' : 'nothing'}`, async () => {
+      await settled()
+      await asksAgain()
+      await tick(300)
+      await press()
+      await untilMissed()
+      await tick(after)
+      await tapWhere('$2')
+      await tick(1_200)
+      await answersSame()
+      await tick(PAST_EVERY_WAIT)
+      expect(sent()).toEqual(tips)
+    })
+
+  for (const { after, tips } of TAPS)
+    it(`with "$2" chosen the words name $2, and a press on them ${after} ms after they came sends ${tips.length ? 'one tip of $2' : 'nothing'}`, async () => {
+      await settled()
+      await act(async () => pick('$2')!.click())
+      await tick(100)
+      await asksAgain()
+      await tick(300)
+      expect(button().textContent).toBe('Tip this line $2')
+      await press()
+      await untilMissed('Nothing sent. Tap to tip $2')
+      await tick(after)
+      await press()
+      await tick(1_200)
+      await answersSame()
+      await tick(PAST_EVERY_WAIT)
+      expect(sent()).toEqual(tips.map(() => 200))
+    })
+})
+
+describe('the payments shell comes to the page after the live part', () => {
+  for (const after of [...AFTER, 1_500])
+    it(`a tap where "$2" stands, ${after} ms after the shell came, sends nothing`, async () => {
+      page.shell = false
+      await loads()
+      await liveCodeComes()
+      await tick(500)
+      expect(picks()).toEqual(['$1', '$2', '$5'])
+      await draw({ shell: true })
+      expect(picks()).toEqual(['$1', '$2', '$5'])
+      expect(button().textContent).toBe('Tip this line $1')
+      await tick(after)
+      await tapWhere('$2')
+      await tick(1_600 - after)
+      await answersSame()
+      await tick(PAST_EVERY_WAIT)
+      expect(server.sends).toEqual([])
+    })
+})
+
+describe('the first paint has no amount', () => {
+  /** The public terms were not read in time. */
+  const NOT_READ = { control: true, known: false, offer: null, picks: null }
+  /** They were read, and have no price: the first paint says that tipping
+   * is paused, with no button. */
+  const NO_PRICE = { control: true, known: true, offer: null, picks: null }
+  async function loadsWith(first: unknown, at: number) {
+    page.first = first
+    reads.auth = { isAuthenticated: false, isLoading: true }
+    await draw({ visibility: 'checking', liveCode: false })
+    expect(picks()).toEqual([])
+    await liveCodeComes()
+    await tick(at)
+    // Never words that ask for a choice with nothing to choose.
+    expect(picks()).toEqual([])
+    expect(button().textContent).toBe('Tip this line $1')
+    await press()
+    await tick(900)
+    await answersSame()
+    await tick(PAST_EVERY_WAIT)
+    return server.sends.map(({ cents }) => cents)
+  }
+
+  it('the terms were not read in time: in the wait the button states an amount and keeps one press, which is one tip', async () => {
+    expect(await loadsWith(NOT_READ, 300)).toEqual([100])
+  })
+
+  it('the terms have no price: the button that comes in the place of the pause takes no press for a second', async () => {
+    expect(await loadsWith(NO_PRICE, 300)).toEqual([])
+  })
+
+  it('the terms have no price: a press on that button after its second is kept, and is one tip', async () => {
+    expect(await loadsWith(NO_PRICE, 1_100)).toEqual([100])
+  })
+})
+
+describe('presses on the button in the wait', () => {
+  it('three presses are one tip', async () => {
+    await settled()
+    await asksAgain()
+    await tick(300)
+    await press()
+    await tick(200)
+    await press()
+    await tick(700)
+    await press()
+    await answersSame()
+    await tick(PAST_EVERY_WAIT)
+    expect(server.sends.map(({ cents }) => cents)).toEqual([100])
+  })
+
+  it('with "$2" chosen before the wait, a press is one tip of $2 once the same session answers', async () => {
+    await settled()
+    await act(async () => pick('$2')!.click())
+    await tick(100)
+    await asksAgain()
+    await tick(300)
+    expect(button().textContent).toBe('Tip this line $2')
+    await press()
+    await tick(900)
+    await answersSame()
+    await tick(PAST_EVERY_WAIT)
+    expect(server.sends.map(({ cents }) => cents)).toEqual([200])
+  })
+
+  it('with "$5" chosen, and less than $5 left when the session answers: nothing is sent, and no smaller amount in its place', async () => {
+    await settled()
+    await act(async () => pick('$5')!.click())
+    await tick(100)
+    await asksAgain()
+    await tick(300)
+    expect(button().textContent).toBe('Tip this line $5')
+    await press()
+    await tick(900)
+    server.cents = 254
+    await answersSame()
+    await tick(PAST_EVERY_WAIT)
+    expect(server.sends).toEqual([])
+    expect(button().textContent).toBe('Nothing sent. Tap to tip $2')
   })
 })
