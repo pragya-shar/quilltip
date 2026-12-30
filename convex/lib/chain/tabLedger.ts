@@ -262,7 +262,31 @@ function positiveCents(env: EnvLike, name: string, fallback: number): number {
   return Number(raw)
 }
 
-/** The most tips of one kind that a renewal of the numbers reads at once. */
+/** The most rows of one kind that a look at the tips of all readers reads. */
+export const MOST_TIP_ROWS = 2_000
+
+/**
+ * The tips from a balance in this list, `most` of them at most. A wallet tip
+ * waits in the same list and has no number: it is read past, and counts for
+ * the rows alone. `more`: the list was not read to its end.
+ */
+async function balanceTips(
+  list: AsyncIterable<TipRow>,
+  most: number
+): Promise<{ tips: TipRow[]; more: boolean }> {
+  const tips: TipRow[] = []
+  let rows = 0
+  for await (const row of list) {
+    const counts = row.channel === 'tab'
+    if (rows === MOST_TIP_ROWS || (counts && tips.length === most))
+      return { tips, more: true }
+    rows += 1
+    if (counts) tips.push(row)
+  }
+  return { tips, more: false }
+}
+
+/** The most tips of one kind that a renewal of the numbers looks at. */
 export const MOST_RENEWAL_TIPS = 200
 
 /**
@@ -277,17 +301,17 @@ export async function openPrepares(
   const lives = TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS
   const found = { open: 0, more: false, lastEndsAt: null as number | null }
   for (const table of ['tips', 'highlightTips'] as const) {
-    const rows: TipRow[] = await ctx.db
-      .query(table)
-      .withIndex('by_status_created', (q) =>
-        q.eq('status', 'PREPARED').gte('createdAt', now - lives)
-      )
-      .order('desc')
-      .take(MOST_RENEWAL_TIPS + 1)
-    if (rows.length > MOST_RENEWAL_TIPS) found.more = true
-    for (const row of rows.slice(0, MOST_RENEWAL_TIPS)) {
-      // A wallet tip waits here too, and has no number.
-      if (row.channel !== 'tab') continue
+    const { tips, more } = await balanceTips(
+      ctx.db
+        .query(table)
+        .withIndex('by_status_created', (q) =>
+          q.eq('status', 'PREPARED').gte('createdAt', now - lives)
+        )
+        .order('desc'),
+      MOST_RENEWAL_TIPS
+    )
+    if (more) found.more = true
+    for (const row of tips) {
       found.open += 1
       found.lastEndsAt = Math.max(found.lastEndsAt ?? 0, row.createdAt + lives)
     }
@@ -295,25 +319,39 @@ export async function openPrepares(
   return found
 }
 
+/** The events that end a withdrawal, and how many of each a look reads. */
+const WITHDRAWAL_ENDS = ['withdraw_cancelled', 'withdrawn']
+const MOST_WITHDRAWAL_ENDS = 50
+
 /**
- * Whether the numbers were renewed and no older release took a tip since. That
- * one changes no number and keeps nothing of a press: a tip it prepared has no
- * row in `tipPresses`, and one it accepted has no acceptance there. False also
- * where the tips since then are too many to read.
+ * Whether the numbers were renewed and no older release did since what changes
+ * one here: it changes none, and keeps nothing of a press. A tip it prepared
+ * has no row in `tipPresses`, and one it accepted has no acceptance there. The
+ * end of a withdrawal does not say which release read it, so after one the
+ * numbers do not stand. Nor do they where the tips since then are too many.
  */
 export async function renewalStands(ctx: QueryCtx): Promise<boolean> {
-  const renewal = await renewalOf(ctx)
-  if (!renewal) return false
+  const { renewedAt } = (await renewalOf(ctx)) ?? {}
+  if (renewedAt === undefined) return false
+  for (const type of WITHDRAWAL_ENDS) {
+    const ends = await ctx.db
+      .query('chainEvents')
+      .withIndex('by_type_ledger', (q) => q.eq('type', type))
+      .order('desc')
+      .take(MOST_WITHDRAWAL_ENDS)
+    if (ends.some((end) => (end.firstHandledAt ?? 0) >= renewedAt)) return false
+  }
   for (const table of ['tips', 'highlightTips'] as const) {
-    const rows: TipRow[] = await ctx.db
-      .query(table)
-      .withIndex('by_creation_time', (q) =>
-        q.gte('_creationTime', renewal.renewedAt)
-      )
-      .take(MOST_RENEWAL_TIPS + 1)
-    if (rows.length > MOST_RENEWAL_TIPS) return false
-    for (const row of rows) {
-      if (row.channel !== 'tab') continue
+    const { tips, more } = await balanceTips(
+      ctx.db
+        .query(table)
+        .withIndex('by_creation_time', (q) =>
+          q.gte('_creationTime', renewedAt)
+        ),
+      MOST_RENEWAL_TIPS
+    )
+    if (more) return false
+    for (const row of tips) {
       const press = await pressRowOf(ctx, row._id)
       if (!press || (wasAccepted(row) && !press.acceptance)) return false
     }

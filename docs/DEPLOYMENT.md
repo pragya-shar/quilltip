@@ -537,11 +537,17 @@ release runs again, and only then let new tips go on:
    `"complete": true`. Wait for that word and for no clock. While a tip can
    still be accepted it writes nothing: `open` says how many there are, and
    `lastEndsAt` when the last of them ends. `more` means that a list was too
-   long to read to its end; run it again a few minutes later.
+   long to read to its end; run it again a few minutes later. If `more` stays,
+   tips from wallets fill the list: they go on during the pause. Unset
+   `WALLET_TIPS_ENABLED`, wait for `complete`, and set it again. Until then a
+   wallet can start no tip, one that was started goes on, and Activity and
+   earnings leave wallet tips out.
 3. End the pause.
 
 Without `apply` it gives the same answer and never writes. A run after it is
-complete changes nothing. Without the pause it is refused with `TIPS_ARE_ON`.
+complete changes nothing, until a withdrawal ends: nothing says which release
+read that, so it renews once more. Without the pause it is refused with
+`TIPS_ARE_ON`.
 Afterwards a page that stood open takes its new number by itself; a press from
 before is refused once and not charged. A page of an earlier release sends no
 new tip until it is loaded again.

@@ -1535,6 +1535,23 @@ describe('new tips are held back', () => {
     expect((await all(w)).receipts).toHaveLength(1)
   })
 
+  it('one that an older page saved is sent after the numbers were renewed, and those still stand', async () => {
+    over()
+    const { w, r } = await highWorld()
+    await saved(w, r)
+    vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true')
+    const renew = () =>
+      w.t.mutation(internal.tabs.renewNumbers, { apply: true })
+    expect(await renew()).toMatchObject({ complete: true, renewed: true })
+    await feesLow(w)
+    await pass(w)
+    expect((await mine(w, r))?.state).toBe('sent')
+    expect((await all(w)).receipts).toHaveLength(1)
+    const before = await wholeStore(w.t)
+    expect(await renew()).toMatchObject({ complete: true, renewed: false })
+    expect(await wholeStore(w.t)).toEqual(before)
+  })
+
   it('another press beside a tip that is held for its gift hears of that one', async () => {
     over()
     const w = await world({ FIRST_TIP_HOLD_ENABLED: 'true' })

@@ -16,6 +16,7 @@ import {
   LEDGER_SECONDS,
   MOST_OF_ONE_PRESS,
   MOST_RENEWAL_TIPS,
+  MOST_TIP_ROWS,
   TAB_PREPARE_TTL_MS,
   TIP_CLOSED_MARGIN_MS,
   newDebitBudget,
@@ -3685,27 +3686,87 @@ describe('the command after an older release ran for a while', () => {
     expect(await run(w)).toEqual(DONE)
   })
 
-  /** More rows like the one of this tip. */
-  const more = (w: World, p: Made, count: number, as: object = {}) =>
+  /** More rows like the one of this tip. `pressed`: with its press beside it,
+   * as this release leaves a tip. */
+  const more = (
+    w: World,
+    p: Made,
+    count: number,
+    { pressed = false, ...as }: { pressed?: boolean; channel?: 'direct' } = {}
+  ) =>
     w.t.run(async ({ db }) => {
       const { _id, _creationTime, ...row } = (await db.get(p.prepareId))!
       const table = 'highlightId' in row ? 'highlightTips' : 'tips'
-      for (let i = 0; i < count; i++)
-        await db.insert(table, { ...row, ...as } as never)
+      const kept = (await db.query('tipPresses').collect()).find(
+        (x) => x.prepareId === _id
+      )
+      for (let i = 0; i < count; i++) {
+        const id = await db.insert(table, { ...row, ...as } as never)
+        if (!pressed) continue
+        const { _id: _, _creationTime: __, ...press } = kept!
+        await db.insert('tipPresses', { ...press, prepareId: id as never })
+      }
     })
+  const WALLET = { channel: 'direct' } as const
+
+  it.each(
+    KINDS.flatMap((kind) =>
+      [MOST_RENEWAL_TIPS + 1, 1_000].map((count) => ({ kind, count }))
+    )
+  )(
+    'reads past $count tips from a wallet, and waits for the one from a balance ($kind)',
+    async ({ kind, count }) => {
+      const w = await world({ transactionLimits: true })
+      const p = await w.make({ kind })
+      // The newest are read first, so the open one comes last.
+      await more(w, p, count, WALLET)
+      held()
+      expect(await nothingBy(w)).toEqual({
+        ...NOT_YET,
+        ...{ open: 1, more: false, lastEndsAt: await endOf(w, p) },
+      })
+      expect(await w.release(p.id, p.press)).toBe(true)
+      expect(await run(w)).toEqual(DONE)
+    }
+  )
+
+  it('reads so many rows of both kinds, and with one more it waits until they are over', async () => {
+    const w = await world({ transactionLimits: true })
+    const both = [await w.make(), await w.make({ kind: 'line' })]
+    for (const p of both) await more(w, p, MOST_TIP_ROWS, WALLET)
+    const is = (p: Made, status: 'EXPIRED' | 'PREPARED') =>
+      w.t.run(({ db }) => db.patch(p.prepareId, { status, channel: 'direct' }))
+    for (const p of both) await is(p, 'EXPIRED')
+    held()
+    expect(await run(w, {})).toEqual({ ...NOT_YET, ...NONE })
+    for (const p of both) {
+      await is(p, 'PREPARED')
+      expect(await run(w)).toEqual({ ...NOT_YET, ...NONE, more: true })
+      await is(p, 'EXPIRED')
+    }
+    for (const p of both) await is(p, 'PREPARED')
+    expect(await run(w)).toEqual({ ...NOT_YET, ...NONE, more: true })
+    await w.pass(TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + SECOND)
+    expect(await run(w)).toEqual(DONE)
+  })
 
   it.each(KINDS)(
-    'waits where the list is too long to read to its end (%s)',
+    'looks at so many tips from a balance, and says when there are more (%s)',
     async (kind) => {
       const w = await world({ transactionLimits: true })
       const p = await w.make({ kind })
-      await more(w, p, MOST_RENEWAL_TIPS, { channel: 'direct' })
-      expect(await w.release(p.id, p.press)).toBe(true)
+      await more(w, p, MOST_RENEWAL_TIPS - 1)
       held()
-      // As many as it reads: it knows that none is open.
-      expect(await nothingBy(w, {})).toEqual({ ...NOT_YET, ...NONE })
-      await more(w, p, 1, { channel: 'direct', status: 'PREPARED' })
-      expect(await nothingBy(w)).toEqual({ ...NOT_YET, ...NONE, more: true })
+      const open = MOST_RENEWAL_TIPS
+      expect(await nothingBy(w)).toMatchObject({
+        ...NOT_YET,
+        ...{ open, more: false },
+      })
+      await more(w, p, 1)
+      expect(await nothingBy(w)).toMatchObject({
+        ...NOT_YET,
+        ...{ open, more: true },
+      })
       await w.pass(TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + SECOND)
       expect(await run(w)).toEqual(DONE)
     }
@@ -3770,20 +3831,51 @@ describe('the command after an older release ran for a while', () => {
     )
 
     it.each(KINDS)(
-      'renews again where the tips since then are too many to read (%s)',
+      'renews again where the tips since then are too many, those from a wallet aside (%s)',
       async (kind) => {
         const w = await renewed()
         held('')
         const p = await w.make({ kind, cents: 11 })
         expect(await w.release(p.id, p.press)).toBe(true)
         held()
-        await more(w, p, MOST_RENEWAL_TIPS - 1, { channel: 'direct' })
+        await more(w, p, 1_000, WALLET)
+        await more(w, p, MOST_RENEWAL_TIPS - 1, { pressed: true })
         expect(await nothingBy(w)).toEqual(STANDS)
-        await more(w, p, 1, { channel: 'direct' })
+        await more(w, p, 1, { pressed: true })
         expect(await nothingBy(w, {})).toEqual({ ...NOT_YET, ...NONE })
         await w.pass(SECOND)
         expect(await run(w)).toEqual(DONE)
         expect(await nothingBy(w)).toEqual(STANDS)
+      }
+    )
+
+    it.each([
+      ['cancelled', (o: object) => ev.withdrawCancelled(TEN, o)],
+      ['paid out', (o: object) => ev.withdrawn(TEN, o)],
+    ])(
+      'renews again after an older release read the end of a withdrawal: %s',
+      async (_how, end) => {
+        const w = await renewed()
+        held('')
+        const seen = await w.number()
+        const rows = () =>
+          w.t.run(({ db }) => db.query('tipRevisions').collect())
+        const [{ _id, _creationTime, ...was }] = await rows()
+        await w.started()
+        await w.pass(MINUTE)
+        await w.read(end)
+        // That release changes no number, so nothing tells an open page.
+        await w.t.run(({ db }) => db.replace(_id, was))
+        expect(await w.number()).toBe(seen)
+        await w.pass(SECOND)
+        held()
+        expect(await nothingBy(w, {})).toEqual({ ...NOT_YET, ...NONE })
+        expect(await run(w)).toEqual(DONE)
+        await w.pass(SECOND)
+        expect(await nothingBy(w)).toEqual(STANDS)
+        // A press that waited through the withdrawal is no tip after it.
+        held('')
+        await w.crossed(() => w.ask({ seen }))
       }
     )
   })
