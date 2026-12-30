@@ -5,6 +5,7 @@ import { Notice } from '@/system/components/Notice'
 import { limitReason } from '@/lib/drafts/limits'
 import {
   ADD_TO_ACCOUNT,
+  GUEST_DRAFT,
   OWN_DRAFT,
   statusSentence,
   type DraftNotice,
@@ -84,12 +85,18 @@ export function EditorNotices({
 }) {
   const line = statusSentence(status)
   const add = signedIn && (adding || status.kind === 'device')
+  const place = status.kind === 'device' ? line : OWN_DRAFT
   return (
     <div className="qt-write__notices">
       {add ? (
         <div className="qt-write__own">
-          <p className="qt-write__status-line">
-            {status.kind === 'device' ? line : OWN_DRAFT}
+          {/* The first letter on a draft written signed out changes this
+              sentence. The line has room for both, so her text stays. */}
+          <p
+            className="qt-write__status-line"
+            data-other={place === OWN_DRAFT ? GUEST_DRAFT : OWN_DRAFT}
+          >
+            <span>{place}</span>
           </p>
           <Button variant="secondary" loading={adding} onClick={onAdd}>
             {ADD_TO_ACCOUNT}
