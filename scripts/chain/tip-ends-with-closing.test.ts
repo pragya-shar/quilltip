@@ -284,6 +284,8 @@ describe.each(['article', 'passage'] as const)(
       vi.setSystemTime(at(2) + 3_000)
       const again = await w.make('refresh', 'before')
       await missed(w)
+      // Closed as the end is read, not only refused when it is sent.
+      expect((await w.row(again))?.status).toBe('EXPIRED')
       await w.refused('TAB_PREPARE_NOT_FOUND', w.send(again))
       await w.refused('TAB_STALE_PREPARE', w.make('third', 'refresh'))
       await w.none()
