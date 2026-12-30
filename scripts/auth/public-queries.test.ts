@@ -107,7 +107,9 @@ it('only marks genuinely caller-independent Convex queries as public', () => {
         const callee = node.expression.getText(sf)
         const isPublicHook = callee === 'usePublicQuery'
         const hasCallerIndependent =
-          (callee === 'useQueryState' || callee === 'useSteadyQuery') &&
+          ['useQueryState', 'useSteadyQuery', 'useSteadyState'].includes(
+            callee
+          ) &&
           node.arguments.length >= 3 &&
           node.arguments[2]!.getText(sf).includes('callerIndependent: true')
         if (isPublicHook || hasCallerIndependent) {

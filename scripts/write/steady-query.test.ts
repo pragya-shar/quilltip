@@ -15,6 +15,8 @@ import {
   ASK_AGAIN_MS,
   KEEP_MS,
   useSteadyQuery,
+  useSteadyState,
+  type SteadyState,
 } from '@/lib/convex/useSteadyQuery'
 import { TokenConfirmed } from '@/lib/auth/tokenConfirmed'
 
@@ -80,10 +82,19 @@ const wait = (ms: number) =>
     await vi.advanceTimersByTimeAsync(ms)
   })
 
+/** The name of the reader that asks how its value stands. */
+const STANDING = 'standing'
 let seen: Record<string, string | undefined>
 let caught: Error | null
 let lasting: 'keep' | 'throw'
+/** What a reader that asks how its value stands was told last. */
+let stands: SteadyState<string> | null
+function Standing() {
+  stands = useSteadyState(QUERY, {})
+  return null
+}
 function Reader({ name }: { name: string }) {
+  if (name === STANDING) return createElement(Standing)
   seen[name] = useSteadyQuery(QUERY, {}, { lasting })
   return null
 }
@@ -134,6 +145,7 @@ beforeEach(() => {
   tokenConfirmed = true
   confirms = true
   seen = {}
+  stands = null
   caught = null
   lasting = 'keep'
   token = sessionOf('writer')
@@ -229,6 +241,43 @@ describe('a read that outlives a failed answer', () => {
     await answer({ error: TIMED_OUT })
     expect(caught).toBe(TIMED_OUT)
   })
+
+  it('says whether its value is the answer of now, or one kept from before a failure', async () => {
+    await draw([STANDING, 'sheet'])
+    expect(stands).toEqual({ value: undefined, fresh: false, error: null })
+    await answer({ value: '$2.00' })
+    expect(stands).toEqual({ value: '$2.00', fresh: true, error: null })
+    await answer({ error: TIMED_OUT })
+    const kept = { value: '$2.00', fresh: false, error: null }
+    expect(stands).toEqual(kept)
+    await wait(ASK_AGAIN_MS[0]!)
+    expect(stands).toEqual(kept)
+    await answer({ value: '$1.00' })
+    expect(stands).toEqual({ value: '$1.00', fresh: true, error: null })
+    // The two hooks are one read.
+    expect(seen.sheet).toBe('$1.00')
+    expect(page.side.asks).toBe(2)
+  })
+
+  it.each([
+    ['never answered', undefined],
+    ['answered before', '$2.00'],
+  ])(
+    'never throws into a caller that asks how it stands: %s',
+    async (_, value) => {
+      await draw([STANDING])
+      if (value) await answer({ value })
+      for (let failure = 1; failure <= 3; failure++) {
+        expect(stands).toMatchObject({ value, error: null })
+        await answer({ error: TIMED_OUT })
+        await wait(60_000)
+      }
+      expect(stands).toEqual({ value, fresh: false, error: TIMED_OUT })
+      expect(caught).toBeNull()
+      await answer({ value: '$1.00' })
+      expect(stands).toEqual({ value: '$1.00', fresh: true, error: null })
+    }
+  )
 
   it('is not asked again while the client still holds the failed answer', async () => {
     confirms = false

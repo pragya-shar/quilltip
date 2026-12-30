@@ -228,6 +228,17 @@ const never = () => () => {}
 const nameOf = (query: FunctionReference<'query'>): string =>
   (query as unknown as Record<symbol, string>)[Symbol.for('functionName')]!
 
+/** A steady read as it stands now. */
+export type SteadyState<T> = {
+  /** The last answer to this account; undefined: not known yet. */
+  value: T | undefined
+  /** Whether that is what the server answers now. False for an answer that
+   * is kept while the read is asked again, or has failed for good. */
+  fresh: boolean
+  /** Every new ask has failed too. */
+  error: Error | null
+}
+
 /**
  * `useQuery` for a screen that one failed answer must not take down, such
  * as a sheet someone is publishing from. The client does not ask again for
@@ -266,9 +277,22 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
   args: FunctionArgs<Query> | 'skip',
   {
     lasting = 'keep',
-    callerIndependent = false,
+    ...options
   }: { lasting?: 'keep' | 'throw'; callerIndependent?: boolean } = {}
 ): FunctionReturnType<Query> | undefined {
+  const { value, error } = useSteadyState(query, args, options)
+  if (error && (value === undefined || lasting === 'throw')) throw error
+  return value
+}
+
+/** The same read, for a caller that must know whether its value is the
+ * server's answer of now, or that must not be taken down by its failure: it
+ * never throws. */
+export function useSteadyState<Query extends FunctionReference<'query'>>(
+  query: Query,
+  args: FunctionArgs<Query> | 'skip',
+  { callerIndependent = false }: { callerIndependent?: boolean } = {}
+): SteadyState<FunctionReturnType<Query>> {
   const client = useConvex()
   const rawAccount = tokenSubject(useAuthToken())
   const tokenConfirmed = useTokenConfirmed()
@@ -319,14 +343,15 @@ export function useSteadyQuery<Query extends FunctionReference<'query'>>(
     else if (state.status === 'error') read.failed()
   })
 
-  if (!read || (!callerIndependent && sessions?.has(account))) return undefined
-  if (state.status === 'success') return state.data
-  const answer = read.answer?.account === account ? read.answer : null
-  if (
-    state.status === 'error' &&
-    read.spentFor(account) &&
-    (!answer || lasting === 'throw')
-  )
-    throw state.error
-  return answer?.value as FunctionReturnType<Query> | undefined
+  if (!read || (!callerIndependent && sessions?.has(account)))
+    return { value: undefined, fresh: false, error: null }
+  if (state.status === 'success')
+    return { value: state.data, fresh: true, error: null }
+  const kept = read.answer?.account === account ? read.answer.value : undefined
+  return {
+    value: kept as FunctionReturnType<Query> | undefined,
+    fresh: false,
+    error:
+      state.status === 'error' && read.spentFor(account) ? state.error : null,
+  }
 }
