@@ -66,7 +66,11 @@ import {
 import { leftChoiceOf, leftTips } from '@/lib/payments/leftTips'
 import type { ActivityView, FirstTipRequest } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
-import { forgetResults, noteResult } from '@/lib/payments/pressAfterResult'
+import {
+  forgetResults,
+  noteResult,
+  noteSent,
+} from '@/lib/payments/pressAfterResult'
 import {
   buildTokenContractId,
   notePrice,
@@ -1046,6 +1050,7 @@ export function PaymentsEngine() {
       }
       // Kept in the outbox from here, under this request.
       leftTips.take(requestId)
+      noteSent(binding.userId, requestId)
       setJob(requestId, { status: 'sending' })
       queue.enqueue(entry)
     },

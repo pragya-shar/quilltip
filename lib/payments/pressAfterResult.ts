@@ -42,6 +42,12 @@ export function noteResult(reader: string, ids: readonly string[]): void {
   ends.set(reader, known)
 }
 
+/** A tip goes out under this id now. One that ended there without ever
+ * leaving (`lib/payments/leftovers.ts` `neverLeft`) says nothing of it. */
+export function noteSent(reader: string, id: string): void {
+  ends.get(reader)?.ids.delete(id)
+}
+
 /** A tip of this reader is on its way in these entries: with no end known
  * here. One that waits for its reader's press is not. */
 function onItsWay(reader: string, entries: OutboxEntry[]): boolean {

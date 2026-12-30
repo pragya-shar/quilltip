@@ -1831,6 +1831,14 @@ export function TipBar({
     tip.state.phase === 'idle'
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
+    // Whether a kept press is still for what the bar shows: the same line
+    // with the same words, the same edition of the article, and no tip of
+    // this reader that had no result when it was made.
+    const holds = (kept: NonNullable<ReturnType<typeof early.take>>) =>
+      sameLine(kept.line, passage) &&
+      kept.line?.text === passage?.text &&
+      keptEdition.current === edition &&
+      live.mayTip?.(kept.at, kept.stood) !== false
     // This device is not set up: the press was the device button's, so it
     // gets that button's one end (a wait for the key check, the choices, or
     // the set-up), never a silent drop.
@@ -1840,6 +1848,10 @@ export function TipBar({
       if (deviceWay === '') return
       const recorded = early.take(pairNow())
       if (!recorded) return
+      if (!holds(recorded)) {
+        early.miss()
+        return
+      }
       // Sent, if at all, only for the amount and the line it stated, and
       // judged by the time it was made.
       deviceEnd(keptMadeAt.current, null, recorded)
@@ -1857,13 +1869,7 @@ export function TipBar({
     // article by now, or a tip of this reader that had no result when the
     // press was made: nothing is sent, and the bar says so with the amount
     // it states now.
-    if (
-      tip.amount?.cents !== recorded.cents ||
-      !sameLine(recorded.line, passage) ||
-      recorded.line?.text !== passage?.text ||
-      keptEdition.current !== edition ||
-      live.mayTip?.(recorded.at, recorded.stood) === false
-    ) {
+    if (tip.amount?.cents !== recorded.cents || !holds(recorded)) {
       early.miss()
       return
     }
