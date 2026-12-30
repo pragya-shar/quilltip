@@ -54,12 +54,26 @@ export async function POST(request: Request) {
     })
     return NextResponse.json({ status: 'success', value })
   } catch (error) {
-    // Only a refusal's code goes back, never its message. Anything else is
-    // no answer: the page asks again with the same request id.
-    const code = (error as { data?: { code?: unknown } } | null)?.data?.code
+    // Only a refusal's code goes back, never its message, and the number that
+    // the next id begins with. Anything else is no answer: the page asks again
+    // with the same request id.
+    const data = (
+      error as { data?: { code?: unknown; tipRevision?: unknown } } | null
+    )?.data
+    const code = data?.code
     if (typeof code !== 'string' || !/^[A-Z_]{1,64}$/.test(code)) {
       return new Response(null, { status: 502 })
     }
-    return NextResponse.json({ status: 'error', errorData: { code } })
+    const tipRevision = data?.tipRevision
+    return NextResponse.json({
+      status: 'error',
+      errorData: {
+        code,
+        ...(typeof tipRevision === 'string' &&
+        /^[0-9a-z]{16}:[0-9a-z]{1,16}$/.test(tipRevision)
+          ? { tipRevision }
+          : {}),
+      },
+    })
   }
 }

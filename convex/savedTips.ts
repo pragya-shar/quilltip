@@ -67,6 +67,7 @@ import {
   tabLimits,
   tipPassage,
   tipRowByRequest,
+  validRequestId,
 } from './lib/chain/tabLedger'
 import {
   HELD_KEY_ID,
@@ -292,6 +293,8 @@ export const save = mutation({
     pressId: v.optional(v.string()),
     /** The first press of the tip that this one goes on with. */
     firstPressId: v.optional(v.string()),
+    /** The other id of that tip, or the one this press asked under before. */
+    replacesRequestId: v.optional(v.string()),
     /** The reader who pressed: another caller is refused with nothing
      * written (`lib/forAccount.ts`). */
     forAccount: forAccountArg,
@@ -307,6 +310,11 @@ export const save = mutation({
       savedError('SAVED_TIP_INVALID', 'Invalid device key.')
     if (!isSavedTipId(args.requestId))
       savedError('SAVED_TIP_INVALID', 'requestId must be a random UUID.')
+    if (
+      args.replacesRequestId !== undefined &&
+      !validRequestId(args.replacesRequestId)
+    )
+      savedError('SAVED_TIP_INVALID', 'Invalid replacesRequestId.')
     const sessionId = await sessionOf(ctx)
     const chain = requireTabChain()
 
@@ -350,7 +358,12 @@ export const save = mutation({
     const caller = callerOf(args)
     // The press can go on with a tip that was offered again, and that one may
     // have been sent. Then this is no first tip, whatever stands on the page.
-    if (caller && (await otherTipsOf(ctx, { ...args, userId }, caller, now)))
+    // Its ids are not kept with it, so both are joined with that press here,
+    // also one that has a tip, and also where the press goes on with nothing.
+    if (
+      caller &&
+      (await otherTipsOf(ctx, { ...args, userId }, caller, now, args))
+    )
       savedError('SAVED_TIP_NOT_FIRST', 'This is not a first tip.')
     if (
       !isPresentId(
@@ -359,7 +372,7 @@ export const save = mutation({
         caller && { ...caller, seen: null }
       )
     )
-      oldId(present)
+      oldId(present, caller)
     if (
       !Number.isInteger(args.amountCents) ||
       args.amountCents < 1 ||

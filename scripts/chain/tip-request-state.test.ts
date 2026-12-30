@@ -946,7 +946,7 @@ describe('reader recovery and writer evidence on another device', () => {
     expect(await errorCode(replace('other'))).toBe('TAB_TIP_PENDING')
     expect(await errorCode(submit(t, s, p))).toBe('TAB_PREPARE_NOT_FOUND')
     expect(await errorCode(prepare(t, s, { requestId: 'original' }))).toBe(
-      'TAB_PREPARE_EXPIRED'
+      'TAB_TIP_PENDING'
     )
     await submit(t, s, fresh)
     expect(pendingForChoice(await article(), choice)).toBeNull()

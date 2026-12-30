@@ -191,7 +191,8 @@ export function fromBeforeRestore(
  * Whether a request id with no tip of its own may make one. A page puts the
  * present renewal text before the id, or `none-` and its own press while it
  * knows no number yet. The bare id of an earlier release goes until the first
- * renewal.
+ * renewal. A page of that release can hold an id that a later one made, and
+ * does not know which tip it was for: without a press such an id makes none.
  */
 export function isPresentId(
   requestId: string,
@@ -199,9 +200,9 @@ export function isPresentId(
   press: TipPress | undefined
 ): boolean {
   const parts = NEW_ID.exec(requestId)
-  if (!parts) return !press && text === START_TEXT
+  if (!parts || !press) return !parts && !press && text === START_TEXT
   return parts[1] === 'none'
-    ? press?.seen === null && parts[2] === press.id
+    ? press.seen === null && parts[2] === press.id
     : parts[1] === text
 }
 
@@ -210,9 +211,22 @@ export function textOfId(requestId: string): string {
   return NEW_ID.exec(requestId)?.[1] ?? 'none'
 }
 
-/** The refusal of such an id. It brings the number that the next id and the
- * next prepare begin with. */
-export function oldId(present: { revision: string }): never {
+/**
+ * The refusal of such an id. It brings the number that the next id and the
+ * next prepare begin with. A page of an earlier release does not know that
+ * code and would leave the reader in doubt. It knows this other one, says that
+ * nothing was charged, and asks no more until it is loaded again.
+ */
+export function oldId(
+  present: { revision: string },
+  press: Pick<TipPress, 'id'> | undefined
+): never {
+  if (!press)
+    throw new ConvexError({
+      code: 'TAB_CONTRACT_MISMATCH',
+      message: 'This page is of an earlier release.',
+      reason: 'page_old',
+    })
   throw new ConvexError({
     code: 'TAB_OLD_ID',
     message: 'This tip needs a new id.',

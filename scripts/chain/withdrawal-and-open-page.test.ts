@@ -21,9 +21,11 @@ import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
 import { TipBar } from '../../components/read/TipBar'
+import { tipStops } from '../../components/read/tipStops'
 import type { Id } from '../../convex/_generated/dataModel'
 import schema from '../../convex/schema'
 import { DAY_LEDGERS, LEDGER_SECONDS } from '../../convex/lib/chain/tabLedger'
+import { START_TEXT } from '../../convex/lib/chain/tipRevision'
 import {
   PrivateView,
   VisiblePair,
@@ -353,6 +355,8 @@ function leavesPage() {
     paymentsActions.unregister(id)
   paymentsStore.setAuth('loading')
   paymentsStore.setSession(null)
+  tipStops.follow('another page')
+  tipStops.follow(null)
   page.asked.clear()
   page.told.clear()
 }
@@ -506,6 +510,26 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
     await nothingGoesByItself()
     await loadsAgain()
     await nothingGoesByItself()
+    await nextIsOneTip()
+  })
+
+  it('a press under an id that a page of a later release left in this browser, and that never had a tip: not charged, asked once, and the next press on the page loaded again is one tip', async () => {
+    leftTips.leave(pair, {
+      requestId: `${START_TEXT}-${crypto.randomUUID()}`,
+      articleId: ARTICLE,
+      amountCents: 100,
+      highlight: TARGETS[of] ? HIGHLIGHT : null,
+      madeAt: { wall: Date.now(), steady: null },
+    } as never)
+    await opens()
+    await tap()
+    await runs(5_000)
+    expect(words()).toMatch(/not working\. You were not charged/)
+    expect(asks()).toEqual([1, 0, 0])
+    await nothingGoesByItself()
+    expect(await accepted()).toBe(0)
+    expect(stored()).toEqual([])
+    await loadsAgain()
     await nextIsOneTip()
   })
 

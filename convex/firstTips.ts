@@ -342,7 +342,7 @@ export const hold = mutation({
         caller && { ...caller, seen: null }
       )
     )
-      oldId(present)
+      oldId(present, caller)
 
     const chain = requireTabChain()
     const config = await ctx.db

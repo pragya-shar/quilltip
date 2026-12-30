@@ -1617,10 +1617,29 @@ function firstPressOf({ row, press }: PressedTip): string {
   return press?.firstPressId ?? pressOfId(row.requestId!)
 }
 
+/** What a call knows of the tip it goes on with. */
+type OfferedTip = {
+  /** The tips that it brings. */
+  brought?: readonly PressedTip[]
+  press?: Pick<TipPress, 'id' | 'first'>
+  /** Its request id and the one it replaces, where there is no tip under it.
+   * Each can be all that is known of an offered tip, so it stands for a first
+   * press like any other. */
+  newId?: string
+  lostId?: string
+  /** No tip is made in this call, and the one that is made later knows its
+   * first press alone: both ids are joined with it now, whatever they lead
+   * to. */
+  kept?: boolean
+}
+
+/** The tips of one offered tip, the newest first, and those of the call's own
+ * ids that nothing leads from and nothing joins. */
+type OneTip = { tips: PressedTip[]; unjoined: string[] }
+
 /**
- * Every tip that was made for one offered tip, under whatever id, the newest
- * first. Asked with the tips that the call brings and the first press that
- * `press` names. Null: not all of them can be read.
+ * Every tip that was made for one offered tip, under whatever id. Null: not
+ * all of them can be read.
  *
  * Three ways lead from one to the next: the first press that a tip keeps, the
  * tip that took its place (`replacedByRequestId`), and two first presses that
@@ -1629,16 +1648,22 @@ function firstPressOf({ row, press }: PressedTip): string {
  * as a request id too.
  *
  * What is found here is one tip from now on, whichever of the first presses is
- * named next: those that nothing joins yet are joined. A refusal writes
- * nothing, and the next call finds the same.
+ * named next: those that nothing joins yet are joined. An id that gets its tip
+ * in this call needs no join, for that tip leads on; nor does one that a press
+ * of its own renews. A saved tip has no row until the server accepts it, so
+ * there both ids are joined (`kept`). A refusal writes nothing, and the next
+ * call finds the same.
  */
 async function tipsOfOnePress(
   ctx: MutationCtx,
   choice: Parameters<typeof isChoice>[1],
-  brought: readonly PressedTip[],
-  press?: Pick<TipPress, 'id' | 'first'>
-): Promise<PressedTip[] | null> {
+  { brought = [], press, newId, lostId, kept }: OfferedTip
+): Promise<OneTip | null> {
   const { userId } = choice
+  /** It goes on with nothing: all that is its own, the call brings. */
+  const isFirst = press?.first === press?.id
+  const [newName, lostName] = [newId, lostId].map((id) => id && pressOfId(id))
+  const unjoined: string[] = []
   const tips = new Map<string, PressedTip>()
   const firsts = new Set<string>()
   const joins: Doc<'joinedPresses'>[] = []
@@ -1660,9 +1685,12 @@ async function tipsOfOnePress(
   }
   for (const tip of brought) if (!(await add(tip))) return null
   if (press) firsts.add(press.first)
+  if (lostName) firsts.add(lostName)
+  if (newName) firsts.add(newName)
   // It grows while it is read.
   for (const first of firsts) {
     if (tooMany()) return null
+    let leadsOn = false
     const presses = await ctx.db
       .query('tipPresses')
       .withIndex('by_first_press', (q) =>
@@ -1676,13 +1704,16 @@ async function tipsOfOnePress(
       if (row && isChoice(row, choice))
         if (!(await add({ row, press: each }))) return null
     }
-    // The press itself brings what it asked under its own id.
-    for (const id of first === press?.id ? [] : idsOfPress(first)) {
+    const own = isFirst && first === press?.id
+    for (const id of own ? [] : idsOfPress(first)) {
+      if (id === newId || id === lostId) continue
+      leadsOn ||= tips.has(id)
       if (tips.has(id)) continue
       const row = await tipRowByRequest(ctx, id)
-      if (row && isChoice(row, choice))
-        if (!(await add({ row, press: await pressRowOf(ctx, row._id) })))
-          return null
+      if (!row || !isChoice(row, choice)) continue
+      leadsOn = true
+      if (!(await add({ row, press: await pressRowOf(ctx, row._id) })))
+        return null
     }
     const joined = [
       ...(await ctx.db
@@ -1701,12 +1732,20 @@ async function tipsOfOnePress(
     for (const { firstPressId, otherPressId } of joined)
       firsts.add(firstPressId).add(otherPressId)
     joins.push(...joined)
+    leadsOn ||= presses.length > 0 || joined.length > 0
+    const named = first === press?.first
+    if (first === newName || (isFirst && first === lostName))
+      if (!leadsOn && !named && !kept) unjoined.push(first)
   }
   if (tooMany()) return null
-  await joinPresses(ctx, userId, [...firsts], joins)
-  return [...tips.values()].sort(
-    (one, other) => other.row._creationTime - one.row._creationTime
-  )
+  const joinable = [...firsts].filter((first) => !unjoined.includes(first))
+  await joinPresses(ctx, userId, joinable, joins)
+  return {
+    tips: [...tips.values()].sort(
+      (one, other) => other.row._creationTime - one.row._creationTime
+    ),
+    unjoined,
+  }
 }
 
 /** Joins the first of these with each other one that no join leads to yet. */
@@ -1714,7 +1753,7 @@ async function joinPresses(
   ctx: MutationCtx,
   userId: Id<'users'>,
   [firstPressId, ...others]: readonly string[],
-  joins: readonly Doc<'joinedPresses'>[]
+  joins: readonly Doc<'joinedPresses'>[] = []
 ): Promise<void> {
   if (!others.length) return
   const reached = new Set([firstPressId!])
@@ -1783,10 +1822,12 @@ export async function goneForGood(
   readerId: Id<'users'>
 ): Promise<boolean> {
   const { row } = closed
-  const tips = await tipsOfOnePress(ctx, choiceOf(row, readerId), [closed])
-  if (!tips) return false
+  const found = await tipsOfOnePress(ctx, choiceOf(row, readerId), {
+    brought: [closed],
+  })
+  if (!found) return false
   const now = Date.now()
-  for (const tip of tips)
+  for (const tip of found.tips)
     if (
       (await acceptanceKnown(ctx, tip)) !== null ||
       (await submitWouldTake(ctx, tip, readerId, now))
@@ -1799,17 +1840,32 @@ export async function goneForGood(
  * The tips of a first press, for one more that is not prepared yet.
  * `open`: one can still be accepted, for minutes. `over`: one has an end, or
  * no more can be learned, however long it waits. Null: there is none of them.
+ *
+ * `ids`: what the page brings beside its press.
  */
 export async function otherTipsOf(
   ctx: MutationCtx,
   choice: Parameters<typeof isChoice>[1],
   press: Pick<TipPress, 'id' | 'first'>,
-  now: number
+  now: number,
+  ids: { requestId?: string; replacesRequestId?: string } = {}
 ): Promise<'over' | 'open' | null> {
-  const tips = await tipsOfOnePress(ctx, choice, [], press)
-  if (!tips) return 'over'
+  const { replacesRequestId: replaces } = ids
+  const row =
+    replaces === undefined ? null : await tipRowByRequest(ctx, replaces)
+  const found = await tipsOfOnePress(ctx, choice, {
+    press,
+    newId: ids.requestId,
+    lostId: replaces,
+    kept: true,
+    brought:
+      row && isChoice(row, choice)
+        ? [{ row, press: await pressRowOf(ctx, row._id) }]
+        : [],
+  })
+  if (!found) return 'over'
   let open = false
-  for (const tip of tips) {
+  for (const tip of found.tips) {
     if (await acceptanceKnown(ctx, tip)) return 'over'
     open ||= await submitWouldTake(ctx, tip, choice.userId, now)
   }
@@ -1931,6 +1987,8 @@ export async function prepareTabTip(
   const { press, now } = args
   const signed = args.held ?? args.saved
   const replacing = args.replacesRequestId !== undefined
+  if (press && replacing && !validRequestId(args.replacesRequestId!))
+    tabError('INVALID_PREPARE', 'Invalid replacesRequestId.')
   const existing = await tipRowByRequest(ctx, args.requestId)
   if (
     existing &&
@@ -1942,10 +2000,12 @@ export async function prepareTabTip(
 
   const present = await presentRevision(ctx, args.userId)
   let replacedRow: TipRow | null = null
+  let lostId: string | undefined
   if (replacing) {
     const named = await tipRowByRequest(ctx, args.replacesRequestId!)
-    if (named && isChoice(named, args)) replacedRow = named
-    else if (press && named && !existing)
+    if (!named) lostId = args.replacesRequestId
+    else if (isChoice(named, args)) replacedRow = named
+    else if (press && !existing)
       tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
   }
   const existingPress = existing && (await pressRowOf(ctx, existing._id))
@@ -1956,13 +2016,23 @@ export async function prepareTabTip(
   if (replacedRow) brought.push({ row: replacedRow, press: replacedRowPress })
   const isBrought = ({ row }: PressedTip) =>
     brought.some((tip) => tip.row._id === row._id)
+  const newId = existing ? undefined : args.requestId
+  const offered: OfferedTip = { brought, press, newId, lostId }
 
   if (press) {
-    const tips = await tipsOfOnePress(ctx, args, brought, press)
-    if (!tips) tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
+    const found = await tipsOfOnePress(ctx, args, offered)
+    if (!found) tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
+    const { tips, unjoined } = found
     const known = []
-    for (const tip of tips) known.push(await acceptanceKnown(ctx, tip))
-    for (const end of known) if (end && typeof end === 'object') return end
+    for (const tip of tips) {
+      const end = await acceptanceKnown(ctx, tip)
+      if (end && typeof end === 'object') {
+        // No tip is made under these ids: only a join leads on from them.
+        await joinPresses(ctx, args.userId, [firstPressOf(tip), ...unjoined])
+        return end
+      }
+      known.push(end)
+    }
     if (known.includes('unclear'))
       tabError('TAB_TIP_PENDING', 'Checking the original acceptance.')
     if (known[0] === 'failed')
@@ -1976,13 +2046,15 @@ export async function prepareTabTip(
       if (!isNamed || !tip.press?.pressId) anotherPress()
       earlierTip(tip.row)
     }
-  } else if (existing ? existing.status === 'PREPARED' : replacedRow) {
+  } else if (!signed && !(existing && wasAccepted(existing))) {
     // A page of an earlier release goes on with a tip as it always did, but
-    // not beside another one that was made for the same offered tip. A tip
-    // that has its end hears that below, as before.
-    const tips = await tipsOfOnePress(ctx, args, brought)
-    if (!tips) tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
-    for (const tip of tips) {
+    // not beside another one that was made for the same offered tip. That is
+    // said before the end of its own: told of that end, the page would ask
+    // under one more id, and a page that is loaded in between keeps only that
+    // one.
+    const found = await tipsOfOnePress(ctx, args, offered)
+    if (!found) tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
+    for (const tip of found.tips) {
       if (isBrought(tip)) continue
       const end = await acceptanceKnown(ctx, tip)
       if (end && end !== 'failed')
@@ -2020,7 +2092,7 @@ export async function prepareTabTip(
       ? wasAccepted(existing) || textOfPrepare(ownPress) === present.text
       : isPresentId(args.requestId, present.text, press))
   )
-    oldId(present)
+    oldId(present, press)
 
   /** Whether the press's own tip still stands. A replacement for another key
    * does not go on under the first one's comparison. */

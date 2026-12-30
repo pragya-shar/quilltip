@@ -307,6 +307,52 @@ type World = Awaited<ReturnType<typeof world>>
 
 const KINDS = ['article', 'line'] as const
 
+type Tip = { id: string; press: string | null }
+type Made = Awaited<ReturnType<World['make']>>
+/** What the next press sends whose button offers this tip again. */
+const offers = (tip: Tip, first = tip.press ?? tip.id) => ({
+  left: tip.press === null ? [] : [tip.press],
+  first,
+})
+const ways = (id: string) => [{ id }, { replaces: id }]
+/** Prepared by the server of an earlier release: it neither reads nor
+ * writes what is kept of the presses, and takes any id. */
+const byOldServer = async (w: World, { id, ...o }: Ask = {}) => {
+  const TABLES = ['tipPresses', 'joinedPresses', 'tipRevisions'] as const
+  /** Takes all of them out, and puts `back` in. */
+  const swap = (back: Awaited<ReturnType<typeof kept>> | null) =>
+    w.t.run(async ({ db }) => {
+      for (const table of TABLES) {
+        for (const x of await db.query(table).collect()) await db.delete(x._id)
+        for (const { _id, _creationTime, ...x } of back?.[table] ?? [])
+          await db.insert(table, x as never)
+      }
+    })
+  const kept = () =>
+    w.t.run(async ({ db }) => ({
+      tipPresses: await db.query('tipPresses').collect(),
+      joinedPresses: await db.query('joinedPresses').collect(),
+      tipRevisions: await db.query('tipRevisions').collect(),
+    }))
+  const before = await kept()
+  await swap(null)
+  const p = await w.make({ ...o, press: null })
+  await swap(before)
+  if (id === undefined) return p
+  await w.t.run(async ({ db }) => {
+    await db.patch(p.prepareId, { requestId: id })
+    const [earlier] = (await db.query('tips').collect()).filter(
+      (x) => x.replacedByRequestId === p.id
+    )
+    if (earlier) await db.patch(earlier._id, { replacedByRequestId: id })
+  })
+  return { ...p, id }
+}
+const renew = (w: World) =>
+  w.t.run((ctx) =>
+    renewRevisions(ctx as never, { now: Date.now(), restored: false })
+  )
+
 describe('the number', () => {
   it('begins with a fixed value, also for a reader without a balance', async () => {
     const w = await world()
@@ -898,21 +944,26 @@ describe('another press under the same id', () => {
 
   it("the gift's prepare goes on with a tip that is offered again", async () => {
     const w = await world()
-    const gift = async (press: string, first: string, id?: string) =>
+    const gift = async (press: string, first: string, replaces?: string) =>
       (await w.page.mutation(internal.practiceStore.prepareFirstTip, {
         userId: w.s.readerId,
         keyId: 0,
-        requestId: id ?? (await w.newId()),
+        requestId: await w.newId(),
         articleId: w.s.articleId,
         amountCents: 10,
         pressId: press,
         firstPressId: first,
         seenRevision: null,
+        ...(replaces ? { replacesRequestId: replaces } : {}),
       })) as Answer
-    // Two tabs offer it. No call under its first id ever arrived.
+    // Two tabs offer it. No call under its first ids ever arrived.
     const [first, press] = [newPress(), newPress()]
-    const p = await gift(press, first)
+    const lost = await w.newId()
+    const p = await gift(press, first, lost)
     await w.send({ ...p, id: '', press })
+    expect(
+      await w.ask({ left: [], first: lost, replaces: lost })
+    ).toMatchObject({ accepted: true })
     const on = { left: [first], first }
     for (const o of [{ id: `none-${first}` }, { replaces: `none-${first}` }])
       expect(await w.ask({ ...on, ...o })).toMatchObject({ accepted: true })
@@ -1155,18 +1206,22 @@ describe('an id whose tip was accepted', () => {
     }
     const before = await w.rows()
     const by = { press: newPress(), left: [p.press!], first: p.press! }
+    const id = await w.newId()
     for (const seen of [START, null])
       for (const o of [
         { id: p.id, press: p.press },
         { id: p.id, ...by },
-        { replaces: p.id, press: p.press },
-        { replaces: p.id, ...by },
+        { id, replaces: p.id, press: p.press },
+        { id, replaces: p.id, ...by },
         // Its key may have ended since.
         { id: p.id, ...by, key: 1 },
-        { replaces: p.id, ...by, key: 1 },
+        { id, replaces: p.id, ...by, key: 1 },
       ])
         expect(await w.ask({ ...o, seen })).toMatchObject(answer)
-    expect(await w.rows()).toEqual(before)
+    // The new id made no tip. Once, it is noted whose it is.
+    const { joins, ...rows } = await w.rows()
+    expect({ ...rows, joins: [] }).toEqual(before)
+    expect(joins).toMatchObject([{ firstPressId: p.press, otherPressId: id }])
     // The next press is a tip of its own, under a new id.
     await w.send(await w.make())
     expect(await w.tips()).toHaveLength(2)
@@ -1229,53 +1284,6 @@ describe('an id whose tip was accepted', () => {
 })
 
 describe('the first press of a tip that is offered again', () => {
-  type Tip = { id: string; press: string | null }
-  type Made = Awaited<ReturnType<World['make']>>
-  /** What the next press sends whose button offers this tip again. */
-  const offers = (tip: Tip, first = tip.press ?? tip.id) => ({
-    left: tip.press === null ? [] : [tip.press],
-    first,
-  })
-  const ways = (id: string) => [{ id }, { replaces: id }]
-  /** Prepared by the server of an earlier release: it neither reads nor
-   * writes what is kept of the presses, and takes any id. */
-  const byOldServer = async (w: World, { id, ...o }: Ask = {}) => {
-    const TABLES = ['tipPresses', 'joinedPresses', 'tipRevisions'] as const
-    /** Takes all of them out, and puts `back` in. */
-    const swap = (back: Awaited<ReturnType<typeof kept>> | null) =>
-      w.t.run(async ({ db }) => {
-        for (const table of TABLES) {
-          for (const x of await db.query(table).collect())
-            await db.delete(x._id)
-          for (const { _id, _creationTime, ...x } of back?.[table] ?? [])
-            await db.insert(table, x as never)
-        }
-      })
-    const kept = () =>
-      w.t.run(async ({ db }) => ({
-        tipPresses: await db.query('tipPresses').collect(),
-        joinedPresses: await db.query('joinedPresses').collect(),
-        tipRevisions: await db.query('tipRevisions').collect(),
-      }))
-    const before = await kept()
-    await swap(null)
-    const p = await w.make({ ...o, press: null })
-    await swap(before)
-    if (id === undefined) return p
-    await w.t.run(async ({ db }) => {
-      await db.patch(p.prepareId, { requestId: id })
-      const [earlier] = (await db.query('tips').collect()).filter(
-        (x) => x.replacedByRequestId === p.id
-      )
-      if (earlier) await db.patch(earlier._id, { replacedByRequestId: id })
-    })
-    return { ...p, id }
-  }
-  const renew = (w: World) =>
-    w.t.run((ctx) =>
-      renewRevisions(ctx as never, { now: Date.now(), restored: false })
-    )
-
   it.each(KINDS)(
     'is one tip (%s) in two tabs that both go on with it',
     async (kind) => {
@@ -1296,7 +1304,8 @@ describe('the first press of a tip that is offered again', () => {
             receipt: { receiptId: sent.receiptId, amountCents: 10 },
             revision: sent.revision,
           })
-      expect(await w.rows()).toEqual(before)
+      const { joins: _, ...rows } = await w.rows()
+      expect(before).toMatchObject(rows)
       // The next press on a button that offers nothing is a tip of its own.
       await w.send(await w.make({ kind }))
       expect(await w.tips()).toHaveLength(2)
@@ -1387,7 +1396,7 @@ describe('the first press of a tip that is offered again', () => {
   it('a page of an earlier release made the tip for it, and renewed it', async () => {
     const w = await world()
     const [press, id] = [newPress(), await w.newId()]
-    await w.make({ press: null, id })
+    await byOldServer(w, { id })
     const q = await w.make({ press: null, replaces: id })
     await w.send(q)
     for (const o of ways(id))
@@ -1561,6 +1570,183 @@ describe('the first press of a tip that is offered again', () => {
     }
   )
 
+  it.each(['the same id', 'a new id beside it'])(
+    'an id that never had a tip leads to it: a page of an earlier release asks again under %s',
+    async (how) => {
+      const w = await world()
+      // That page's call was lost, and the id stands in the shared list.
+      const id = newPress()
+      const q = await w.make({ left: [], first: id, replaces: id })
+      const o =
+        how === 'the same id'
+          ? { press: null, id }
+          : { press: null, replaces: id }
+      await w.refused('TAB_TIP_PENDING', () => w.ask(o), {
+        earlierRequestId: q.id,
+      })
+      await w.send(q)
+      await w.refused('TAB_TIP_PENDING', () => w.ask(o))
+      expect(await w.tips()).toEqual(['ACCEPTED'])
+    }
+  )
+
+  it.each(['goes first', 'goes second'])(
+    'the same between two tabs, where a page of an earlier release left the name out: the tab with the name %s',
+    async (order) => {
+      const w = await world()
+      const press = newPress()
+      const id = await w.newId()
+      const named = { left: [press], first: press, replaces: id }
+      const nameless = { left: [], first: id, replaces: id }
+      const [one, other] =
+        order === 'goes first' ? [named, nameless] : [nameless, named]
+      const q = await w.make(one)
+      await w.refused('TAB_ANOTHER_PRESS', () => w.ask(other))
+      await w.send(q)
+      for (const o of [other, { ...other, id, replaces: undefined }])
+        expect(await w.ask(o)).toMatchObject({
+          accepted: true,
+          requestId: q.id,
+        })
+      expect(await w.tips()).toEqual(['ACCEPTED'])
+    }
+  )
+
+  it.each(['accepted', 'ended'])(
+    'an id that a call brought without a tip leads to it from then on: that one was %s',
+    async (how) => {
+      const w = await world()
+      const p = await w.make()
+      if (how === 'accepted') await w.send(p)
+      else expect(await w.release(p.id, p.press)).toBe(true)
+      // Two calls whose answers were lost. The second made a tip, or none.
+      const lost = await w.newId()
+      const next = await w.newId()
+      const by = newPress()
+      const o = { ...offers(p), id: next, replaces: lost, press: by }
+      const said = await w.ask(o)
+      if (!('accepted' in said)) await w.send({ ...said, id: next, press: by })
+      for (const id of [lost, next])
+        expect(
+          await w.ask({ left: [], first: id, replaces: id })
+        ).toMatchObject({ accepted: true })
+      expect(await w.tips()).toEqual(['ACCEPTED'])
+    }
+  )
+
+  it.each(['both', 'the newest alone'])(
+    'an offer with two ids that never had a tip: the next press brings %s',
+    async (what) => {
+      const w = await world()
+      const press = newPress()
+      const older = await w.newId()
+      await renew(w)
+      const both = what === 'both'
+      await w.send(
+        await w.make({
+          ...offers({ id: older, press }),
+          id: await w.newId(),
+          replaces: both ? older : undefined,
+        })
+      )
+      // Another tab has the older one, and no name for it. It cannot be known
+      // from the newest alone: so a page brings both.
+      const said = await w.ask({ left: [], first: older, replaces: older })
+      expect('accepted' in said).toBe(both)
+    }
+  )
+
+  it.each([
+    'a later press replaces it, and is sent',
+    'its own press has a tip under it, and is sent',
+    'its own press replaces it, and hears of the tip',
+    'its own press asks under it, and hears of the tip',
+  ])(
+    'an id without a text is its press in every place, for one that goes on with another tip: %s',
+    async (how) => {
+      const w = await world()
+      const p = await w.make()
+      const heard = how.includes('hears')
+      if (heard) await w.send(p)
+      else expect(await w.release(p.id, p.press)).toBe(true)
+      const own = newPress()
+      const none = `none-${own}`
+      const press = how.startsWith('its own') ? own : newPress()
+      const o = { ...offers(p), press, seen: null }
+      const id = how.includes('under it') ? none : await w.newId()
+      const said = await w.ask({
+        ...o,
+        id,
+        ...(id === none ? {} : { replaces: none }),
+      })
+      expect('accepted' in said).toBe(heard)
+      if (!('accepted' in said)) await w.send({ ...said, id, press })
+      for (const { joins } of [await w.rows()])
+        for (const { firstPressId, otherPressId } of joins)
+          expect([firstPressId, otherPressId].join()).not.toContain('none-')
+      // Another tab knows that press alone, by its name or by the id.
+      for (const on of [
+        { left: [own], first: own },
+        { left: [], first: none, replaces: none },
+      ])
+        expect(await w.ask(on)).toMatchObject({ accepted: true })
+      expect(await w.tips()).toEqual(['ACCEPTED'])
+    }
+  )
+
+  it('an id that was joined before it had a tip leads both ways once it has one', async () => {
+    const w = await world()
+    const press = newPress()
+    const lost = await w.newId()
+    const on = offers({ id: lost, press })
+    const q = await w.make({ ...on, replaces: lost })
+    expect(await w.release(q.id, q.press)).toBe(true)
+    // Another tab makes a tip under it, and has no name for it.
+    const r = await w.make({ left: [q.press!], first: lost, id: lost })
+    const others = [on, offers(q, press), { left: [], first: lost }]
+    for (const o of others) await w.refused('TAB_ANOTHER_PRESS', () => w.ask(o))
+    await w.send(r)
+    for (const o of others)
+      expect(await w.ask(o)).toMatchObject({ accepted: true, requestId: lost })
+    expect(await w.tips()).toEqual(['ACCEPTED'])
+  })
+
+  it.each(['the same words', 'other words'])(
+    'a page of an earlier release hears of it before the end of its own tip, with %s',
+    async (words) => {
+      const w = await world()
+      const p = await w.make({ press: null })
+      expect(await w.release(p.id, null)).toBe(true)
+      const was = await w.newWords()
+      if (words === 'the same words') await w.newWords(was)
+      const q = await w.make({ ...offers(p), replaces: p.id })
+      // Told of the end, it would ask under one more id, and a page that is
+      // loaded in between keeps that one alone.
+      const again = [
+        { press: null, id: p.id },
+        { press: null, replaces: p.id },
+      ]
+      for (const o of again)
+        await w.refused('TAB_TIP_PENDING', () => w.ask(o), {
+          earlierRequestId: q.id,
+        })
+      await w.send(q)
+      for (const o of again) await w.refused('TAB_TIP_PENDING', () => w.ask(o))
+      expect(await w.tips()).toEqual(['ACCEPTED'])
+    }
+  )
+
+  it('an ordinary press joins nothing, also one that renews its own lost id', async () => {
+    const w = await world()
+    const p = await w.make()
+    await w.send(p)
+    const press = newPress()
+    const q = await w.make({ press, replaces: await w.newId() })
+    await w.send(await w.make({ press, replaces: q.id }))
+    await w.send(await w.make({ press: null, kind: 'other' }))
+    expect((await w.rows()).joins).toEqual([])
+  })
+
   it('leads on over several names, and joins each of them once', async () => {
     const w = await world()
     const [a, b, c] = [
@@ -1584,7 +1770,7 @@ describe('the first press of a tip that is offered again', () => {
     expect(joins).toHaveLength(2)
     await w.send(r)
     for (const tip of [a!, b!, c!])
-      expect(await w.ask({ ...offers(tip), replaces: tip.id })).toMatchObject({
+      expect(await w.ask({ ...offers(tip), id: tip.id })).toMatchObject({
         accepted: true,
         requestId: r.id,
       })
@@ -1842,17 +2028,19 @@ describe('the first press of a tip that is offered again', () => {
           ? byOldServer(w, { replaces: p.id })
           : w.make({ ...offers(p, first.press!), replaces: p.id })
       let last = first
-      // Those of an earlier release have a name each, the others one name.
-      const most = old ? MOST_OF_ONE_PRESS / 2 : MOST_OF_ONE_PRESS - 1
-      for (let i = 1; i < most; i++) {
+      // Those of an earlier release have a name each, the others one name. The
+      // id of the call itself counts too.
+      const most = Math.floor((MOST_OF_ONE_PRESS - 1) / (old ? 2 : 1))
+      const count = old ? most : most - 1
+      for (let i = 1; i < count; i++) {
         await w.pass(SECOND)
         last = await next(last)
       }
       const more = await next(last)
       const on = offers(first)
       const seen = await w.number()
-      for (const o of ways(first.id))
-        await w.refused('TAB_TIP_PENDING', () => w.ask({ ...on, ...o, seen }))
+      const late = { ...on, replaces: first.id, seen }
+      await w.refused('TAB_TIP_PENDING', () => w.ask(late))
       expect(await w.release(first.id, first.press)).toBe(false)
       // As if the last one had never been.
       await w.forget(more)
@@ -1882,19 +2070,18 @@ describe('the first press of a tip that is offered again', () => {
     const w = await world()
     const p = await w.make({ press: null })
     const q = await w.make({ press: null, replaces: p.id })
-    // Under its own id that page asks once more, and says what it replaces.
-    const [own, on] = ways(p.id).map((o) => ({ ...o, press: null }))
-    await w.refused('TAB_PREPARE_EXPIRED', () => w.ask(own))
-    await w.refused('TAB_TIP_PENDING', () => w.ask(on), {
-      earlierRequestId: q.id,
-    })
+    // Under its own id, or as the one that it replaces.
+    const both = ways(p.id).map((o) => ({ ...o, press: null }))
+    for (const o of both)
+      await w.refused('TAB_TIP_PENDING', () => w.ask(o), {
+        earlierRequestId: q.id,
+      })
     // The one that took its place is that page's own.
     expect(
       await w.ask({ id: q.id, press: null, replaces: p.id })
     ).toMatchObject({ existing: true })
     await w.send(q)
-    await w.refused('TAB_PREPARE_EXPIRED', () => w.ask(own))
-    await w.refused('TAB_TIP_PENDING', () => w.ask(on))
+    for (const o of both) await w.refused('TAB_TIP_PENDING', () => w.ask(o))
     expect(await w.ask({ id: q.id, press: null })).toMatchObject({
       existing: true,
     })
@@ -1902,6 +2089,8 @@ describe('the first press of a tip that is offered again', () => {
 
   it('is a press or a request id, and comes with a press', async () => {
     const w = await world()
+    for (const replaces of ['', 'a b', 'a'.repeat(101)])
+      await w.refused('INVALID_PREPARE', () => w.ask({ replaces }))
     const ask = async (names: object) =>
       w.page.mutation(api.tabs.prepareTip, {
         ...{ ...w.target('article'), amountCents: 10, keyId: 0 },
@@ -2366,6 +2555,8 @@ describe('a withdrawal', () => {
 })
 
 describe('a request id', () => {
+  const PAGE_OLD = { reason: 'page_old' }
+
   it('has the form a page gives it, and says which text it was made under', async () => {
     const id = newPress()
     for (const good of [id, `none-${id}`, `${START_TEXT}-${id}`])
@@ -2386,10 +2577,13 @@ describe('a request id', () => {
     const w = await world()
     const press = newPress()
     const other = 'k3v9q0c7x2m8b1zt'
+    // A page of an earlier release hears it by a code that it knows.
     const old = async (o: Ask) =>
-      w.refused('TAB_OLD_ID', () => w.ask(o), {
-        tipRevision: await w.number(),
-      })
+      o.press === null
+        ? w.refused('TAB_CONTRACT_MISMATCH', () => w.ask(o), PAGE_OLD)
+        : w.refused('TAB_OLD_ID', () => w.ask(o), {
+            tipRevision: await w.number(),
+          })
     const check = async (text: string) => {
       await old({ id: `${other}-${newPress()}`, press })
       await old({ id: newPress(), press })
@@ -2413,6 +2607,27 @@ describe('a request id', () => {
     await check(text)
     await old({ press: null })
     await old({ id: `${START_TEXT}-${newPress()}`, press: null })
+  })
+
+  it('that a later release made is none for a page of an earlier one', async () => {
+    const w = await world()
+    const press = newPress()
+    // That page found the id in the shared list. No call under it arrived.
+    const id = await w.newId()
+    for (const o of [{ id }, { id: `none-${press}` }])
+      await w.refused(
+        'TAB_CONTRACT_MISMATCH',
+        () => w.ask({ ...o, press: null }),
+        PAGE_OLD
+      )
+    // The tab that knows the tip goes on with it.
+    await w.send(await w.make({ left: [press], first: press, replaces: id }))
+    expect(await w.tips()).toEqual(['ACCEPTED'])
+    // A tip that is there is that page's own, as before.
+    const p = await byOldServer(w, { id: await w.newId(), kind: 'other' })
+    expect(await w.ask({ id: p.id, press: null, kind: 'other' })).toMatchObject(
+      { existing: true }
+    )
   })
 
   it('refused as old, the press goes once under a new one, and names the old', async () => {

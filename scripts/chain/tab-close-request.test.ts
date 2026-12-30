@@ -222,15 +222,17 @@ describe('closing a prepared tip by its request id', () => {
       keyId: 0,
       amountCents: 10,
     })) as Awaited<ReturnType<typeof prepare>>
-    // The first id reads closed and closes "again", while the tip is open.
+    // The first id reads closed. Its release does not say so while the tip
+    // that replaced it can still be accepted.
     expect(await stateOf(t, s, 'first')).toEqual({
       requestId: 'first',
       state: 'closed',
       replacedByRequestId: 'second',
     })
-    expect(await close(t, s, 'first')).toBe(true)
+    expect(await close(t, s, 'first')).toBe(false)
     expect((await stateOf(t, s, 'second')).state).toBe('open')
     expect(await close(t, s, 'second')).toBe(true)
+    expect(await close(t, s, 'first')).toBe(true)
     expect(await errorCode(submit(t, s, second))).toBe('TAB_PREPARE_NOT_FOUND')
     expect((await money(t)).receipts.map((r) => r.requestId)).toEqual([
       'between',

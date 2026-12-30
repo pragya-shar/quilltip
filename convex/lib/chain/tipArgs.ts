@@ -36,6 +36,8 @@ export const tipFieldsValidator = {
   highlight: v.optional(v.union(highlightValidator, v.null())),
   // The gift's tip names no earlier press: a late one takes no tip over.
   ...pressFieldsValidator,
+  /** The id under which the press asked before, or the tip was offered. */
+  replacesRequestId: v.optional(v.string()),
 }
 
 export type TipFields = ObjectType<typeof tipFieldsValidator>
@@ -79,19 +81,21 @@ export function parseTipFields(value: unknown): TipFields | null {
     'seenRevision',
     'pressId',
     'firstPressId',
+    'replacesRequestId',
   ])
   if (!t) return null
   if (typeof t.requestId !== 'string' || typeof t.articleId !== 'string') {
     return null
   }
   if (typeof t.amountCents !== 'number') return null
-  const { seenRevision, pressId, firstPressId } = t
+  const { seenRevision, pressId, firstPressId, replacesRequestId } = t
   if (
     (seenRevision !== undefined &&
       seenRevision !== null &&
       typeof seenRevision !== 'string') ||
     (pressId !== undefined && typeof pressId !== 'string') ||
-    (firstPressId !== undefined && typeof firstPressId !== 'string')
+    (firstPressId !== undefined && typeof firstPressId !== 'string') ||
+    (replacesRequestId !== undefined && typeof replacesRequestId !== 'string')
   )
     return null
   const highlight = parseHighlight(t.highlight)
@@ -104,6 +108,7 @@ export function parseTipFields(value: unknown): TipFields | null {
     ...(seenRevision === undefined ? {} : { seenRevision }),
     ...(pressId === undefined ? {} : { pressId }),
     ...(firstPressId === undefined ? {} : { firstPressId }),
+    ...(replacesRequestId === undefined ? {} : { replacesRequestId }),
   }
 }
 

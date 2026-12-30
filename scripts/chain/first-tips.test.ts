@@ -3076,10 +3076,14 @@ describe('19. the id of a hold, and what is told while a receipt may be missing'
           () => 'held',
           (error) => error.data
         )
-      ).toMatchObject({
-        code: 'TAB_OLD_ID',
-        tipRevision: expect.stringMatching(/^[0-9a-z]{16}:0$/),
-      })
+      ).toMatchObject(
+        pressId
+          ? {
+              code: 'TAB_OLD_ID',
+              tipRevision: expect.stringMatching(/^[0-9a-z]{16}:0$/),
+            }
+          : { code: 'TAB_CONTRACT_MISMATCH', reason: 'page_old' }
+      )
       expect(
         await t.run((ctx) => ctx.db.query('firstTipHolds').collect())
       ).toEqual([])
@@ -3091,6 +3095,8 @@ describe('19. the id of a hold, and what is told while a receipt may be missing'
       await old(t, n, `k3v9q0c7x2m8b1zt-${uuid()}`, press)
       await old(t, n, `none-${uuid()}`, press)
       await old(t, n, `none-${press}`)
+      // Without a press only the plain id of an earlier release makes one.
+      await old(t, n, `${text}-${uuid()}`)
       await old(t, n, uuid(), press)
       if (renewed) {
         await old(t, n, uuid())
@@ -3113,10 +3119,9 @@ describe('19. the id of a hold, and what is told while a receipt may be missing'
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
     const requestId = `${START_TEXT}-${uuid()}`
+    const by = { requestId, pressId: uuid() }
     const h =
-      kind === 'unsigned'
-        ? await hold(t, n, { requestId })
-        : await signed(t, n, { requestId })
+      kind === 'unsigned' ? await hold(t, n, by) : await signed(t, n, by)
     if (kind === 'accepted') {
       await gift.land(t, n)
       await acceptOne(t, h.holdId)
@@ -3170,7 +3175,8 @@ describe('19. the id of a hold, and what is told while a receipt may be missing'
     const t = convexTest(schema, modules)
     const n = await seedNewcomer(t)
     const { text } = await renew(t, true)
-    const h = await hold(t, n, { requestId: `${text}-${uuid()}` })
+    const by = { requestId: `${text}-${uuid()}`, pressId: uuid() }
+    const h = await hold(t, n, by)
     expect(
       await asReader(t, n).mutation(api.firstTips.release, { holdId: h.holdId })
     ).toEqual({ status: 'failed' })

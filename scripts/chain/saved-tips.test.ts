@@ -683,6 +683,7 @@ type SaveOptions = {
   pressId?: string
   /** The first press of the tip that the press goes on with. */
   first?: string
+  replaces?: string
 }
 
 const save = (w: World, r: Reader, o: SaveOptions = {}): Promise<TipToSave> =>
@@ -696,6 +697,7 @@ const save = (w: World, r: Reader, o: SaveOptions = {}): Promise<TipToSave> =>
     ...(o.highlight ? { highlight: o.highlight } : {}),
     ...(o.pressId ? { pressId: o.pressId } : {}),
     ...(o.first ? { firstPressId: o.first } : {}),
+    ...(o.replaces === undefined ? {} : { replacesRequestId: o.replaces }),
   })
 
 /** The page's signature over exactly the receipt it was given. */
@@ -1259,7 +1261,6 @@ describe('saving and signing', () => {
   it('under an id of this release: the present text, or this very press', async () => {
     const press = nextPress()
     for (const [requestId, pressId] of [
-      [`${START_TEXT}-${nextPress()}`, undefined],
       [`${START_TEXT}-${nextPress()}`, press],
       [`none-${press}`, press],
     ] as const) {
@@ -1282,12 +1283,18 @@ describe('saving and signing', () => {
           () => 'saved',
           (error) => error.data
         )
-      ).toMatchObject({
-        code: 'TAB_OLD_ID',
-        tipRevision: expect.stringMatching(/^[0-9a-z]{16}:/),
-      })
+      ).toMatchObject(
+        pressId
+          ? {
+              code: 'TAB_OLD_ID',
+              tipRevision: expect.stringMatching(/^[0-9a-z]{16}:/),
+            }
+          : { code: 'TAB_CONTRACT_MISMATCH', reason: 'page_old' }
+      )
     await refused(`${LATER}-${nextPress()}`)
     await refused(`${LATER}-${nextPress()}`, press)
+    // Without a press only the plain id of an earlier release makes a tip.
+    await refused(`${START_TEXT}-${nextPress()}`)
     // `none` belongs to one press, and says which.
     await refused(`none-${press}`)
     await refused(`none-${nextPress()}`, press)
@@ -3961,19 +3968,18 @@ describe('each step asked by itself', () => {
   /** A signed tip whose gift could be given now. */
   async function ready(
     over: Record<string, string> = {},
-    o: SaveOptions = {}
+    o: SaveOptions = {},
+    before?: (w: World, r: Reader) => Promise<unknown>
   ): Promise<Part> {
     const { w, r } = await highWorld(over)
+    await before?.(w, r)
     const s = await saved(w, r, o)
     await feesLow(w)
     return { w, r, s, tipId: (await rowOf(w, s.requestId))._id }
   }
   /** The same, its account made and its gift there: only not accepted yet. */
-  async function funded(
-    over: Record<string, string> = {},
-    o: SaveOptions = {}
-  ) {
-    const x = await ready(over, o)
+  async function funded(...how: Parameters<typeof ready>) {
+    const x = await ready(...how)
     net.indexes = false
     await pass(x.w, 3 * MINUTE)
     net.indexes = true
@@ -4791,10 +4797,13 @@ describe('each step asked by itself', () => {
 
     describe('beside the other tips of its first press', () => {
       /** A saved tip of the press `first`, its gift there. */
-      const offered = async () => {
+      const offered = async (
+        o: SaveOptions = {},
+        before?: Parameters<typeof ready>[2]
+      ) => {
         const first = nextPress()
         const requestId = `${START_TEXT}-${nextPress()}`
-        const x = await funded({}, { requestId, pressId: first })
+        const x = await funded({}, { requestId, pressId: first, ...o }, before)
         return { ...x, first }
       }
       type Offered = Awaited<ReturnType<typeof offered>>
@@ -4850,6 +4859,127 @@ describe('each step asked by itself', () => {
               requestId: x.s.requestId,
             })
         expect((await all(x.w)).receipts).toHaveLength(1)
+      })
+
+      it('each id that its press brought leads to it', async () => {
+        const [first, press] = [nextPress(), nextPress()]
+        const [none, lost] = [`none-${first}`, `${START_TEXT}-${nextPress()}`]
+        for (const replaces of [none, lost]) {
+          const x = await offered({
+            pressId: press,
+            first: 'offered',
+            replaces,
+          })
+          expect((await accept(x)).status).toBe('sent')
+          // Another tab has that id alone, or the saved tip's own.
+          for (const id of [replaces, x.s.requestId])
+            for (const o of [{ first: id }, { first: id, replaces: id }])
+              expect(await ask(x, o)).toMatchObject({
+                accepted: true,
+                requestId: x.s.requestId,
+              })
+          expect((await all(x.w)).receipts).toHaveLength(1)
+        }
+      })
+
+      /** The names that the server joined, sorted in each group. */
+      const joined = (w: World) =>
+        w.t.run(async ({ db }) => {
+          const groups: Set<string>[] = []
+          for (const join of await db.query('joinedPresses').collect()) {
+            const pair = [join.firstPressId, join.otherPressId]
+            const mine = groups.filter((g) => pair.some((each) => g.has(each)))
+            const all = new Set([...mine.flatMap((g) => [...g]), ...pair])
+            groups.splice(0, 9, ...groups.filter((g) => !mine.includes(g)), all)
+          }
+          return groups.map((g) => [...g].sort())
+        })
+
+      it('an id that it brought has a tip of another first press: each name leads to the saved one', async () => {
+        const [first, pressId, theirs] = [nextPress(), nextPress(), nextPress()]
+        const [requestId, replaces] = [1, 2].map(
+          () => `${START_TEXT}-${nextPress()}`
+        ) as [string, string]
+        const x = await offered(
+          { requestId, replaces, pressId, first },
+          // Set by hand: a page that asked for a gift can leave such a tip.
+          (w, r) =>
+            w.t.run(async ({ db }) => {
+              const { authorId, title, slug } = (await db.get(w.articleId))!
+              const at = Date.now() - 1
+              const prepareId = await db.insert('tips', {
+                ...{ articleId: w.articleId, tipperId: r.id, authorId },
+                ...{ articleTitle: title, articleSlug: slug },
+                ...{ amountUsd: 1, amountCents: 100, channel: 'tab' },
+                ...{ requestId: replaces, clientRef: 'ce'.repeat(16) },
+                ...{ status: 'EXPIRED', createdAt: at, updatedAt: at },
+              })
+              await db.insert('tipPresses', {
+                ...{ prepareId, userId: r.id, pressId: theirs },
+                ...{
+                  firstPressId: theirs,
+                  seen: 'null',
+                  step: { from: '0', to: '1' },
+                },
+                ...{ steppedAt: at, beforeAt: null, firstAt: at },
+              })
+            })
+        )
+        expect(await joined(x.w)).toEqual([
+          [first, requestId, replaces, theirs].sort(),
+        ])
+        expect((await accept(x)).status).toBe('sent')
+        for (const name of [theirs, replaces, requestId, first])
+          expect(await ask(x, { first: name })).toMatchObject({
+            accepted: true,
+            requestId,
+          })
+        expect((await all(x.w)).receipts).toHaveLength(1)
+      })
+
+      it('one that was dropped never gets a tip, and its id still leads to the next', async () => {
+        const [first, dropped] = [nextPress(), `${START_TEXT}-${nextPress()}`]
+        const x = await offered(
+          {
+            pressId: nextPress(),
+            first,
+            replaces: `${START_TEXT}-${nextPress()}`,
+          },
+          async (w, r) => {
+            const o = { requestId: dropped, pressId: nextPress(), first }
+            await saved(w, r, o)
+            await as(w, r).mutation(api.savedTips.drop, { requestId: dropped })
+          }
+        )
+        expect((await accept(x)).status).toBe('sent')
+        // Another tab has that id alone.
+        for (const o of [{}, { id: dropped }, { replaces: dropped }])
+          expect(await ask(x, { first: dropped, ...o })).toMatchObject({
+            accepted: true,
+            requestId: x.s.requestId,
+          })
+        expect((await all(x.w)).receipts).toHaveLength(1)
+      })
+
+      it('its own press is joined with its id, and one that is refused joins nothing', async () => {
+        const x = await offered()
+        const own = [[x.first, x.s.requestId].sort()]
+        expect(await joined(x.w)).toEqual(own)
+        // An id that names the press is that press.
+        const third = await newcomer(x.w)
+        const pressId = nextPress()
+        await save(x.w, third, { requestId: `none-${pressId}`, pressId })
+        expect(await joined(x.w)).toEqual(own)
+        const other = await newcomer(x.w)
+        const requestId = `${START_TEXT}-${nextPress()}`
+        const o = { requestId, pressId: nextPress(), first: nextPress() }
+        const replaces = `none-${o.first}`
+        const refused = (more: SaveOptions) =>
+          errorCode(save(x.w, other, { ...o, replaces, ...more }))
+        expect(await refused({ cents: 101 })).toBe('SAVED_TIP_AMOUNT')
+        for (const bad of ['', 'a b', 'a'.repeat(101)])
+          expect(await refused({ replaces: bad })).toBe('SAVED_TIP_INVALID')
+        expect(await joined(x.w)).toEqual(own)
       })
 
       it('waits while one of them can still be sent', async () => {

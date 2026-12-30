@@ -74,6 +74,9 @@ export async function POST(request: Request) {
     // A device may have lost the reply to its signature. Preserve the
     // server's hold result so it follows that press without signing again.
     const hold = 'hold' in grant ? grant.hold : undefined
+    // What became of the tip, for a page that named its press: it was sent
+    // before, or why it was not prepared.
+    const { accepted, tipRefused } = grant
     return NextResponse.json({
       status: 'success',
       value: {
@@ -81,6 +84,8 @@ export async function POST(request: Request) {
         ...(hold === 'waiting' || hold === 'accepted' || hold === 'failed'
           ? { hold }
           : {}),
+        ...(accepted ? { accepted } : {}),
+        ...(tipRefused ? { tipRefused } : {}),
       },
     })
   } catch (error) {
