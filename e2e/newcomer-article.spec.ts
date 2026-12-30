@@ -3547,16 +3547,9 @@ for (const how of ['Space', 'a mouse button'] as const)
     await expect(usual).toHaveCount(0)
     // It came by itself: its first second takes no press.
     await page.waitForTimeout(1_100)
-    const sent = () =>
-      page.evaluate(
-        (run) =>
-          (
-            JSON.parse(
-              localStorage.getItem(`read-fixture:outbox:${run}`) ?? '[]'
-            ) as unknown[]
-          ).length,
-        run
-      )
+    // Every tip the server was asked for. The page's own list is empty again
+    // as soon as the answer is there.
+    const asked = async () => (await sent(page, run)).requests
     // Each click the page gets from here on, by what it is on.
     await page.evaluate(() => {
       const clicks: string[] = []
@@ -3576,11 +3569,14 @@ for (const how of ['Space', 'a mouse button'] as const)
       )
     })
     const box = (await offer.boundingBox())!
+    // Right of the middle: at 360 px the middle is the gap between the amounts
+    // and the button that comes, and a press there goes to an amount.
+    const at = { x: box.x + box.width * 0.75, y: box.y + box.height / 2 }
     if (how === 'Space') {
       await offer.focus()
       await page.keyboard.down('Space')
     } else {
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await page.mouse.move(at.x, at.y)
       await page.mouse.down()
     }
     await page.waitForTimeout(80)
@@ -3589,6 +3585,15 @@ for (const how of ['Space', 'a mouse button'] as const)
     )
     await expect(usual).toContainText('Tip')
     await expect(offer).toHaveCount(0)
+    // The mouse button comes up on the button that came.
+    if (how === 'a mouse button')
+      expect(
+        await usual.evaluate(
+          (button, { x, y }) =>
+            button.contains(document.elementFromPoint(x, y)),
+          at
+        )
+      ).toBe(true)
     await page.waitForTimeout(1_200)
     if (how === 'Space') await page.keyboard.up('Space')
     else await page.mouse.up()
@@ -3601,7 +3606,7 @@ for (const how of ['Space', 'a mouse button'] as const)
       type: `the click of ${how}`,
       description: clicks.join(', ') || 'none',
     })
-    expect(await sent()).toBe(0)
+    expect(await asked()).toBe(0)
     await expect(bar(page)).not.toContainText(/Sending|Sent/)
     await expect(start(page)).toHaveCount(0)
     await page.screenshot({ path: info.outputPath('after-the-held-press.png') })
@@ -3610,9 +3615,9 @@ for (const how of ['Space', 'a mouse button'] as const)
       await usual.focus()
       await page.keyboard.press('Space')
     } else await usual.click()
-    await expect.poll(sent).toBe(1)
+    await expect.poll(asked).toBe(1)
     await page.waitForTimeout(700)
-    expect(await sent()).toBe(1)
+    expect(await asked()).toBe(1)
   })
 
 for (const after of [0, 300, 700])
@@ -3633,26 +3638,29 @@ for (const after of [0, 300, 700])
     await expect(offer).toHaveText('Tip $1')
     await page.waitForTimeout(1_100)
     const box = (await offer.boundingBox())!
-    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-    const sent = () =>
-      page.evaluate(
-        (run) =>
-          (
-            JSON.parse(
-              localStorage.getItem(`read-fixture:outbox:${run}`) ?? '[]'
-            ) as unknown[]
-          ).length,
-        run
-      )
+    // Right of the middle: at 360 px the middle is the gap between the amounts
+    // and the button that comes, and a tap there goes to an amount.
+    const at = { x: box.x + box.width * 0.75, y: box.y + box.height / 2 }
+    // Every tip the server was asked for. The page's own list is empty again
+    // as soon as the answer is there.
+    const asked = async () => (await sent(page, run)).requests
     // The change and each tap are timed in the page, on its own clock: a
     // tap by its own event's time. The tap's place is the first button's,
     // and what stands there by then takes it.
     await page.evaluate(() => {
-      const taps: number[] = []
+      const taps: { at: number; tips: boolean }[] = []
       Object.assign(window, { __taps: taps })
-      addEventListener('pointerdown', (event) => taps.push(event.timeStamp), {
-        capture: true,
-      })
+      addEventListener(
+        'pointerdown',
+        (event) =>
+          taps.push({
+            at: event.timeStamp,
+            tips: !!(event.target as Element).closest(
+              'button.qt-tip__button:not([data-wallet-tip-action])'
+            ),
+          }),
+        { capture: true }
+      )
       ;(window as unknown as { __moneyArrives: () => void }).__moneyArrives()
       Object.assign(window, { __changed: performance.now() })
     })
@@ -3662,16 +3670,17 @@ for (const after of [0, 300, 700])
       page.evaluate(() => {
         const { __changed, __taps } = window as unknown as {
           __changed: number
-          __taps: number[]
+          __taps: { at: number; tips: boolean }[]
         }
         return {
           now: performance.now() - __changed,
-          taps: __taps.map((at) => at - __changed),
+          taps: __taps.map(({ at }) => at - __changed),
+          tips: __taps.map(({ tips }) => tips),
         }
       })
     await page.waitForTimeout(Math.max(0, after - (await since()).now))
     await page.touchscreen.tap(at.x, at.y)
-    const first = (await since()).taps
+    const { taps: first, tips } = await since()
     info.annotations.push({
       type: 'the tap came after the change by',
       description: `${Math.round(first[0] ?? NaN)} ms`,
@@ -3679,13 +3688,17 @@ for (const after of [0, 300, 700])
     // Only a tap inside the second counts as a proof.
     expect(first).toHaveLength(1)
     expect(first[0]).toBeLessThan(1_000)
+    // And only one that the button that came was given.
+    expect(tips).toEqual([true])
     await page.waitForTimeout(700)
-    expect(await sent()).toBe(0)
+    expect(await asked()).toBe(0)
     await expect(bar(page)).not.toContainText(/Sending|Sent/)
     await expect(start(page)).toHaveCount(0)
     await page.waitForTimeout(Math.max(0, 1_500 - (await since()).now))
     await page.touchscreen.tap(at.x, at.y)
-    await expect.poll(sent).toBe(1)
+    await expect.poll(asked).toBe(1)
+    await page.waitForTimeout(700)
+    expect(await asked()).toBe(1)
     expect((await since()).taps[1]).toBeGreaterThanOrEqual(1_000)
   })
 
