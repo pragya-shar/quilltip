@@ -1,7 +1,9 @@
 /**
- * Settlement soon after acceptance. An acceptance schedules one settler run
- * `DEFAULT_SETTLE_AFTER_MS` later, so a tip reaches the chain within about a
- * minute. A deployment needs no setting for this.
+ * Settlement soon after acceptance. An acceptance schedules one settler run,
+ * so a tip reaches the chain within about a minute: `QUIET_SETTLE_AFTER_MS`
+ * later when no tip came in the last `QUIET_MS`, else `DEFAULT_SETTLE_AFTER_MS`
+ * later, so that tips close together share a transaction. A deployment needs
+ * no setting for this.
  *
  * - One scheduled run per window: the `settle-request` lease is held for
  *   the delay, and acceptances inside it schedule nothing more. The run
@@ -16,11 +18,11 @@
  *   (`settler.ts`). While anything waits (`settlementWaits`) one starts every
  *   `SETTLE_CRON_MINUTES`. Every `SETTLE_IDLE_MINUTES` a small run looks after
  *   the rest (`tabSettler.settleFallback`).
- * - `TAB_SETTLE_AFTER_ACCEPT_MS` changes the delay (1 s to 10 min). The
- *   value `off` holds settlement: no run follows an acceptance, and the
- *   cron settles only closing tabs and keys near the end of their window
- *   (`HOLD_DUE_RULE`). Any other value that is not a delay in range is
- *   ignored, so a typo never slows settlement.
+ * - `TAB_SETTLE_AFTER_ACCEPT_MS` sets one delay for every run (1 s to
+ *   10 min), also after a quiet time. The value `off` holds settlement: no
+ *   run follows an acceptance, and the cron settles only closing tabs and
+ *   keys near the end of their window (`HOLD_DUE_RULE`). Any other value that
+ *   is not a delay in range is ignored, so a typo never slows settlement.
  * - Nothing here touches the network or a secret; the scheduled action runs
  *   the settler's own guards (`settlerConfig`).
  */
@@ -35,6 +37,10 @@ type EnvLike = Record<string, string | undefined>
 export const SETTLE_REQUEST_LEASE = 'settle-request'
 /** The delay between the first acceptance of a window and its settler run. */
 export const DEFAULT_SETTLE_AFTER_MS = 15_000
+/** The same delay for the first tip after a quiet time: nothing to wait for. */
+export const QUIET_SETTLE_AFTER_MS = 1_000
+/** The time without a tip that counts as quiet. */
+export const QUIET_MS = 60_000
 /** Shortest and longest delay a deployment may configure. */
 export const MIN_SETTLE_AFTER_MS = 1_000
 export const MAX_SETTLE_AFTER_MS = 10 * 60 * 1000
@@ -56,16 +62,34 @@ export const MAX_SETTLE_FOLLOW_UPS = 5
  */
 export const MAX_DRAIN_RUNS = 20
 
-/** The delay before the run an acceptance schedules, or null while held. */
-export function settleAfterAcceptMs(env: EnvLike = process.env): number | null {
+/** The delay a deployment set, null while held, undefined without a valid one. */
+function delaySet(env: EnvLike): number | null | undefined {
   const raw = env.TAB_SETTLE_AFTER_ACCEPT_MS?.trim()
   if (raw?.toLowerCase() === SETTLE_HOLD) return null
-  if (!raw || !/^[0-9]{1,9}$/.test(raw)) return DEFAULT_SETTLE_AFTER_MS
+  if (!raw || !/^[0-9]{1,9}$/.test(raw)) return undefined
   const ms = Number(raw)
-  if (ms < MIN_SETTLE_AFTER_MS || ms > MAX_SETTLE_AFTER_MS) {
-    return DEFAULT_SETTLE_AFTER_MS
-  }
-  return ms
+  return ms < MIN_SETTLE_AFTER_MS || ms > MAX_SETTLE_AFTER_MS ? undefined : ms
+}
+
+/**
+ * The longest delay before the run an acceptance schedules, or null while
+ * held. After a quiet time the run comes sooner (`requestSettlement`).
+ */
+export function settleAfterAcceptMs(env: EnvLike = process.env): number | null {
+  const set = delaySet(env)
+  return set === undefined ? DEFAULT_SETTLE_AFTER_MS : set
+}
+
+/**
+ * Whether no tip came in the last `QUIET_MS`. Every tip is accepted before the
+ * end of its window, and the request lease keeps the end of the last one.
+ */
+async function isQuiet(ctx: MutationCtx, now: number): Promise<boolean> {
+  const last = await ctx.db
+    .query('chainLeases')
+    .withIndex('by_name', (q) => q.eq('name', SETTLE_REQUEST_LEASE))
+    .unique()
+  return !last || now - last.expiresAt >= QUIET_MS
 }
 
 /**
@@ -106,7 +130,8 @@ export function nextRun(
 
 /**
  * Schedules one settler run after the delay unless one is already scheduled
- * inside that window. Returns whether it scheduled.
+ * inside that window. Returns whether it scheduled. A follow-up always waits
+ * the full delay: the run it follows met another one or an open settlement.
  */
 export async function requestSettlement(
   ctx: MutationCtx,
@@ -115,8 +140,13 @@ export async function requestSettlement(
 ): Promise<boolean> {
   const env = options.env ?? process.env
   if (env.SETTLEMENT_ENABLED?.trim() !== 'true') return false
-  const delay = settleAfterAcceptMs(env)
-  if (delay === null) return false
+  const set = delaySet(env)
+  if (set === null) return false
+  const delay =
+    set ??
+    (!options.followUp && (await isQuiet(ctx, now))
+      ? QUIET_SETTLE_AFTER_MS
+      : DEFAULT_SETTLE_AFTER_MS)
   const chain = readChainEnv(env)
   const scheduled = await acquireLease(ctx, {
     name: SETTLE_REQUEST_LEASE,
