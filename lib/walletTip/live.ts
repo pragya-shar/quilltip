@@ -8,8 +8,9 @@
  * The one Core call goes through `runTip`, the same client path as every
  * direct tip: the prepared values are checked against this site's network,
  * Core and token and the reader's own request, the call is simulated with
- * the payer as source, the wallet signs exactly that envelope, and only a
- * sent envelope's hash is recorded. The server alone says it was paid.
+ * the payer as source, a payer who cannot spend the tip and its fee is not
+ * asked, the wallet signs exactly that envelope, and only a sent envelope's
+ * hash is recorded. The server alone says it was paid.
  */
 import type { ConvexReactClient } from 'convex/react'
 import { api } from '@/convex/_generated/api'
@@ -107,6 +108,7 @@ export function createLiveWalletTipServices(
             throw error
           }
         },
+        canSpend: payer.canSpend,
         recordSubmitted: async (id, txHash) => {
           await convex.mutation(api.walletTips.recordSubmitted, {
             submissionId: id as Id<'chainSubmissions'>,

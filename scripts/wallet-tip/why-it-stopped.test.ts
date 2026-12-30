@@ -40,6 +40,8 @@ vi.mock('@/lib/stellar/v2/wallet-kit', () => ({
   },
 }))
 
+import { highFeeWords } from '@/lib/payments/highFee'
+import { FUNDS_READ_MS } from '@/lib/tab-ui/walletFunds'
 import { walletTipRun, type WalletTipPhase } from '@/lib/walletTip/flow'
 import { createLiveWalletTipServices } from '@/lib/walletTip/live'
 import { STOPPED } from '@/lib/walletTip/stopped'
@@ -58,6 +60,16 @@ let sent: string[]
 let sends: number
 let asked: number
 let accountReads: number
+/** Reads of the whole latest ledger, half a megabyte each on testnet. */
+let ledgerReads: number
+/** The tip the server prepares, and the fee of its envelope: the resource
+ * fee and the smallest inclusion fee, in stroops. */
+const TIP = 100_000_000
+const RESOURCES = 543_210
+const FEE = RESOURCES + 100
+/** The least an account keeps: two reserves of 0.5 XLM. */
+const RESERVE = 10_000_000
+let baseReserve: number
 /** What happens elsewhere as the server is told of a stop. */
 let whenTold: () => void
 
@@ -120,13 +132,70 @@ const ledger = (answer: () => Promise<unknown>) =>
       return (await answer()) as never
     })
 
+/** The network's entry of an account that holds this many stroops. */
+const holds = (
+  balance: number,
+  {
+    entries = 0,
+    promised = 0,
+    pays,
+  }: {
+    entries?: number
+    promised?: number
+    /** Entries it pays the reserve of for others, and others for it. */
+    pays?: { forOthers: number; byOthers: number }
+  } = {}
+) => ({
+  latestLedger: 1,
+  entries: [
+    {
+      val: xdr.LedgerEntryData.account(
+        new xdr.AccountEntry({
+          accountId: payer.xdrAccountId(),
+          balance: BigInt(balance),
+          seqNum: BigInt(1),
+          numSubEntries: entries,
+          inflationDest: null,
+          flags: 0,
+          homeDomain: '',
+          thresholds: new Uint8Array([1, 0, 0, 0]),
+          signers: [],
+          ext: xdr.AccountEntryExt.v1(
+            new xdr.AccountEntryExtensionV1({
+              liabilities: new xdr.Liabilities({
+                buying: BigInt(0),
+                selling: BigInt(promised),
+              }),
+              ext: pays
+                ? xdr.AccountEntryExtensionV1Ext.v2(
+                    new xdr.AccountEntryExtensionV2({
+                      numSponsoring: pays.forOthers,
+                      numSponsored: pays.byOthers,
+                      signerSponsoringIDs: [],
+                      ext: xdr.AccountEntryExtensionV2Ext.v0(),
+                    })
+                  )
+                : xdr.AccountEntryExtensionV1Ext.v0(),
+            })
+          ),
+        })
+      ),
+    },
+  ],
+})
+const never = () => new Promise<never>(() => {})
+const after = <T>(ms: number, answer: T) =>
+  new Promise<T>((resolve) => setTimeout(resolve, ms, answer))
+
 beforeEach(() => {
   told = []
   sent = []
   sends = 0
   asked = 0
   accountReads = 0
+  ledgerReads = 0
   whenTold = () => {}
+  baseReserve = RESERVE / 2
   at.config = {
     network: 'TESTNET',
     passphrase: Networks.TESTNET,
@@ -142,8 +211,10 @@ beforeEach(() => {
       latestLedger: 1,
       events: [],
       _parsed: true,
-      transactionData: new SorobanDataBuilder(),
-      minResourceFee: '100',
+      transactionData: new SorobanDataBuilder().setResourceFee(
+        String(RESOURCES)
+      ),
+      minResourceFee: String(RESOURCES),
       result: { auth: [], retval: xdr.ScVal.scvVoid() },
     }),
     sendTransaction: async (tx: Transaction) => {
@@ -166,9 +237,13 @@ beforeEach(() => {
       return { signedTxXdr: tx.toXDR() }
     },
   }
-  ledger(async () => {
-    throw new Error('Not to be asked here')
-  })
+  ledger(async () => holds(RESERVE + 10 * TIP))
+  vi.spyOn(rpc.Server.prototype, 'getLatestLedger').mockImplementation(
+    async () => {
+      ledgerReads += 1
+      return { headerXdr: { baseReserve } } as never
+    }
+  )
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -189,7 +264,7 @@ function bar() {
       told.push([name, args])
       if (name === 'walletTips:recordSendFailed') whenTold()
       if (name !== 'walletTips:prepare') return null
-      const amount = '100000000'
+      const amount = String(TIP)
       return {
         submissionId: `sub-${args.requestId as string}`,
         method: 'tip',
@@ -199,7 +274,7 @@ function bar() {
         networkPassphrase: Networks.TESTNET,
         chainEpoch: 'test',
         contractId: CORE,
-        tokenContractId: TOKEN,
+        tokenContractId: at.config.tokenContractId,
         tipperAddress: args.payerAddress,
         maxTime: Math.floor(Date.now() / 1000) + 300,
         serverNow: Date.now(),
@@ -233,6 +308,7 @@ function bar() {
     store: () => store,
   }
   let last: WalletTipPhase | null = null
+  const seen: string[] = []
   /** One press of the bar's button, to its end. */
   const press = async (options?: { ask?: boolean }) => {
     const run = walletTipRun(
@@ -244,7 +320,10 @@ function bar() {
         line: null,
         payee: WRITER,
       },
-      (phase) => (last = phase)
+      (phase) => {
+        last = phase
+        seen.push(phase.phase)
+      }
     )
     await run.start(options)
     return run
@@ -253,7 +332,12 @@ function bar() {
     if (last?.phase !== 'not-sent') return [last?.phase]
     return [last.message, last.way ?? wayAfter(last.message)]
   }
-  return { press, says, kept: () => map.get('quilltip.walletTip.v1') ?? null }
+  return {
+    press,
+    says,
+    seen,
+    kept: () => map.get('quilltip.walletTip.v1') ?? null,
+  }
 }
 const names = () => told.map(([name]) => name.split(':')[1])
 const failure = () =>
@@ -366,7 +450,7 @@ describe('a wallet tip that stopped before it was sent', () => {
     expect(failure()).toBe(reason)
     expect(sends).toBe(0)
     expect(b.kept()).toBeNull()
-    expect(accountReads).toBe(0)
+    expect(accountReads).toBe(1)
   })
 
   it.each<[string, () => void]>([
@@ -386,12 +470,44 @@ describe('a wallet tip that stopped before it was sent', () => {
       },
     ],
   ])('keeps the plain sentence, at once: %s', async (_, stop) => {
+    vi.useFakeTimers()
     const b = bar()
     stop()
-    await b.press()
+    const pressed = b.press()
+    await vi.advanceTimersByTimeAsync(0)
     expect(b.says()).toEqual(PLAIN)
+    await pressed
     expect(sent).toEqual([])
-    expect(accountReads).toBe(0)
+  })
+
+  it.each<[string, () => void, readonly string[]]>([
+    ['paused', fails(named(CORE, 1000)), [WORDS.paused, 'leave']],
+    ['too little for the tip itself', fails(named(TOKEN, 10)), LOW],
+    [
+      'a fee far above normal',
+      () => {
+        at.server.simulateTransaction = async () => ({
+          id: '1',
+          latestLedger: 1,
+          events: [],
+          _parsed: true,
+          transactionData: new SorobanDataBuilder().setResourceFee('10000001'),
+          minResourceFee: '10000001',
+          result: { auth: [], retval: xdr.ScVal.scvVoid() },
+        })
+      },
+      [highFeeWords('this tip', '10000101'), 'leave'],
+    ],
+  ])('does not wait for what the wallet holds: %s', async (_, stop, words) => {
+    vi.useFakeTimers()
+    const b = bar()
+    stop()
+    ledger(never)
+    const pressed = b.press()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(b.says()).toEqual(words)
+    await pressed
+    expect(asked).toBe(0)
   })
 
   it('shows no text of the wallet or the network', async () => {
@@ -449,23 +565,20 @@ describe('a wallet with no account on Stellar testnet', () => {
 
   // The page's clock moves only when it is told to.
   it.each<[string, () => Promise<unknown>]>([
-    ['never comes', () => new Promise(() => {})],
+    ['never comes', never],
     [
       'comes a moment too late',
-      () =>
-        new Promise((resolve) =>
-          setTimeout(resolve, 2_001, { entries: [], latestLedger: 1 })
-        ),
+      () => after(FUNDS_READ_MS + 1, { entries: [], latestLedger: 1 }),
     ],
   ])(
-    'an answer that %s: no words at 1,999 ms, the plain sentence at 2,000',
+    'an answer that %s: no words before the limit, the plain sentence at it',
     async (_, answer) => {
       vi.useFakeTimers()
       const b = bar()
       noAccountRead()
       ledger(answer)
       const pressed = b.press()
-      await vi.advanceTimersByTimeAsync(1_999)
+      await vi.advanceTimersByTimeAsync(FUNDS_READ_MS - 1)
       expect(accountReads).toBe(1)
       expect(b.says()).toEqual(['preparing'])
       await vi.advanceTimersByTimeAsync(1)
@@ -477,18 +590,13 @@ describe('a wallet with no account on Stellar testnet', () => {
     }
   )
 
-  it('an answer at 1,999 ms is still in time', async () => {
+  it('an answer a moment before the limit is still in time', async () => {
     vi.useFakeTimers()
     const b = bar()
     noAccountRead()
-    ledger(
-      () =>
-        new Promise((resolve) =>
-          setTimeout(resolve, 1_999, { entries: [], latestLedger: 1 })
-        )
-    )
+    ledger(() => after(FUNDS_READ_MS - 1, { entries: [], latestLedger: 1 }))
     const pressed = b.press()
-    await vi.advanceTimersByTimeAsync(1_999)
+    await vi.advanceTimersByTimeAsync(FUNDS_READ_MS - 1)
     await pressed
     expect(b.says()[0]).toBe(STOPPED.noAccount)
   })
@@ -508,6 +616,230 @@ describe('a wallet with no account on Stellar testnet', () => {
     await pressed
     expect(b.says()).toEqual(PLAIN)
   })
+})
+
+describe('a wallet that has the tip, but not the tip and its fee', () => {
+  const short = async () => holds(RESERVE + TIP + FEE - 1)
+
+  it.each<[string, () => unknown, boolean]>([
+    ['exactly the tip and the fee', () => holds(RESERVE + TIP + FEE), true],
+    ['one stroop less', short, false],
+    ['the tip alone', () => holds(RESERVE + TIP), false],
+    [
+      'enough only with what it must keep',
+      () => holds(RESERVE + TIP + FEE + 14_999_999, { entries: 3 }),
+      false,
+    ],
+    [
+      'enough beside what it must keep',
+      () => holds(RESERVE + TIP + FEE + 15_000_000, { entries: 3 }),
+      true,
+    ],
+    [
+      'enough only with what its offers have promised',
+      () => holds(RESERVE + TIP + FEE + 499, { promised: 500 }),
+      false,
+    ],
+    [
+      'enough beside what its offers have promised',
+      () => holds(RESERVE + TIP + FEE + 500, { promised: 500 }),
+      true,
+    ],
+    [
+      'enough only with what it keeps for others',
+      () =>
+        holds(RESERVE + TIP + FEE + 9_999_999, {
+          pays: { forOthers: 2, byOthers: 0 },
+        }),
+      false,
+    ],
+    [
+      'enough, as others keep it for this wallet',
+      () =>
+        holds(RESERVE + TIP + FEE, {
+          entries: 2,
+          pays: { forOthers: 0, byOthers: 2 },
+        }),
+      true,
+    ],
+  ])('%s', async (_, account, goes) => {
+    const b = bar()
+    ledger(async () => account())
+    await b.press()
+    expect(b.says()).toEqual(goes ? ['sending'] : LOW)
+    expect([asked, sends]).toEqual(goes ? [1, 1] : [0, 0])
+    expect(b.seen.includes('approve')).toBe(goes)
+    expect(names()).toEqual([
+      'prepare',
+      goes ? 'recordSubmitted' : 'recordSendFailed',
+    ])
+    // The large read only before a stop, never for a tip that goes on.
+    expect([accountReads, ledgerReads]).toEqual(goes ? [1, 0] : [2, 1])
+  })
+
+  it.each<[string, () => void]>([
+    [
+      'the network asks a smaller reserve by now',
+      () => {
+        baseReserve = 1_000_000
+        ledger(async () => holds(RESERVE + TIP + FEE - 8_000_000))
+      },
+    ],
+    [
+      'money came in meanwhile',
+      () =>
+        ledger(async () =>
+          holds(RESERVE + TIP + FEE - (accountReads === 1 ? 1 : 0))
+        ),
+    ],
+  ])('looks short, and is not: %s', async (_, how) => {
+    const b = bar()
+    how()
+    await b.press()
+    expect(b.says()).toEqual(['sending'])
+    expect([asked, sends]).toEqual([1, 1])
+    expect([accountReads, ledgerReads]).toEqual([2, 1])
+  })
+
+  it('the tip is closed as for a high fee, and the next press at once is one new tip', async () => {
+    const b = bar()
+    ledger(short)
+    await b.press()
+    expect(failure()).toBe('simulation_failed')
+    expect(b.kept()).toBeNull()
+    ledger(async () => holds(RESERVE + TIP + FEE))
+    await b.press()
+    expect(b.says()).toEqual(['sending'])
+    expect(names()).toEqual([
+      'prepare',
+      'recordSendFailed',
+      'prepare',
+      'recordSubmitted',
+    ])
+    expect(told[2]![1].requestId).not.toBe(told[0]![1].requestId)
+    expect([asked, sends]).toEqual([1, 1])
+  })
+
+  it.each<[string, () => void]>([
+    [
+      'the read failed',
+      () =>
+        ledger(async () => {
+          throw new Error('Network request failed')
+        }),
+    ],
+    [
+      'the reserve could not be read',
+      () => {
+        ledger(short)
+        vi.spyOn(rpc.Server.prototype, 'getLatestLedger').mockRejectedValue(
+          new Error('HTTP 503')
+        )
+      },
+    ],
+    [
+      'it says there is no account, after the account was read',
+      () => ledger(async () => ({ entries: [], latestLedger: 1 })),
+    ],
+    [
+      'the tip is in another token than XLM',
+      () => {
+        at.config.tokenContractId = CORE
+        ledger(short)
+      },
+    ],
+  ])('the figure says nothing, so the tip goes on: %s', async (_, how) => {
+    const b = bar()
+    how()
+    await b.press()
+    expect(b.says()).toEqual(['sending'])
+    expect([asked, sends]).toEqual([1, 1])
+  })
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['never', never],
+    ['a moment too late', () => after(FUNDS_READ_MS + 1, holds(RESERVE))],
+  ])(
+    'answered %s: the wallet is asked at the limit, not before',
+    async (_, answer) => {
+      vi.useFakeTimers()
+      const b = bar()
+      ledger(answer)
+      const pressed = b.press()
+      await vi.advanceTimersByTimeAsync(FUNDS_READ_MS - 1)
+      expect(b.says()).toEqual(['preparing'])
+      expect(asked).toBe(0)
+      await vi.advanceTimersByTimeAsync(1)
+      await pressed
+      expect(b.says()).toEqual(['sending'])
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect([asked, sends]).toEqual([1, 1])
+    }
+  )
+
+  it('looks short, and the second read never ends: the wallet is asked at its limit', async () => {
+    vi.useFakeTimers()
+    const b = bar()
+    ledger(short)
+    vi.spyOn(rpc.Server.prototype, 'getLatestLedger').mockImplementation(never)
+    const pressed = b.press()
+    await vi.advanceTimersByTimeAsync(FUNDS_READ_MS - 1)
+    expect(b.says()).toEqual(['preparing'])
+    await vi.advanceTimersByTimeAsync(1)
+    await pressed
+    expect(asked).toBe(1)
+  })
+
+  // The tip's own reads take 100 and 400 ms here.
+  it.each([
+    ['is the faster', 200, 500],
+    ['ends with the simulation', 500, 500],
+    ['is the slower', 700, 700],
+  ])(
+    'a read that %s: the wallet is asked when both are there',
+    async (_, takes, at_) => {
+      vi.useFakeTimers()
+      const b = bar()
+      const { getAccount, simulateTransaction } = at.server as Record<
+        string,
+        (input: unknown) => Promise<unknown>
+      >
+      at.server.getAccount = async (id: string) => {
+        await after(100, null)
+        return getAccount!(id)
+      }
+      at.server.simulateTransaction = async (tx: unknown) => {
+        await after(400, null)
+        return simulateTransaction!(tx)
+      }
+      ledger(() => after(takes, holds(RESERVE + TIP + FEE)))
+      const pressed = b.press()
+      await vi.advanceTimersByTimeAsync(at_ - 1)
+      expect(asked).toBe(0)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(asked).toBe(1)
+      await pressed
+    }
+  )
+
+  it.each<[string, unknown]>([
+    ['another account', { address: other.publicKey(), walletId: 'varial' }],
+    ['another wallet', { address: payer.publicKey(), walletId: 'xbull' }],
+    ['no wallet', null],
+  ])(
+    'the page has %s by then: nothing is said of this one, and none is asked',
+    async (_, now) => {
+      const b = bar()
+      ledger(async () => {
+        at.wallet.now = now
+        return short()
+      })
+      await b.press()
+      expect(b.says()).toEqual(PLAIN)
+      expect([asked, sends]).toEqual([0, 0])
+      expect(failure()).toBe('simulation_failed')
+    }
+  )
 })
 
 describe('the wallet changed while the tip was stopping', () => {
@@ -776,6 +1108,29 @@ describe('once the network was given the tip', () => {
     expect(asked).toBe(1)
     expect(failure()).toBe('send_error')
   })
+
+  it.each([
+    ['first', [null, 'TRY_AGAIN_LATER', 'TRY_AGAIN_LATER'], 1],
+    ['later', ['TRY_AGAIN_LATER', null, 'TRY_AGAIN_LATER'], 2],
+  ] as const)(
+    'one try had no answer (%s), the others were not taken: it is followed, never called unsent',
+    async (_, tries, stopsAt) => {
+      vi.useFakeTimers()
+      const b = bar()
+      answers(async () => {
+        const status = tries[Math.min(sends, tries.length) - 1]
+        if (!status) throw new Error('Network request failed')
+        return { status }
+      })
+      const pressed = b.press()
+      await vi.advanceTimersByTimeAsync(20_000)
+      await pressed
+      expect(b.says()).toEqual(['sending'])
+      expect(b.seen).not.toContain('not-sent')
+      expect(names()).toEqual(['prepare', 'recordSubmitted'])
+      expect(sends).toBe(stopsAt)
+    }
+  )
 
   it('no end by the time it can land: not called unsent, and no way on but to read', async () => {
     vi.useFakeTimers()
