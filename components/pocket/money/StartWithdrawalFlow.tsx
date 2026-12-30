@@ -59,12 +59,17 @@ import {
   startOutcomeView,
   startWithdrawalState,
 } from '@/lib/pocket/startWithdrawal'
-import { withdrawalFeeWords } from '@/lib/pocket/withdrawalFee'
+import {
+  USUAL_WITHDRAWAL_FEE,
+  withdrawalFeeWords,
+} from '@/lib/pocket/withdrawalFee'
+import { FEE_CHECKING } from '@/lib/addMoney/turnOffWords'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { START_WITHDRAWAL_CONFIRM, closingWords } from '../copy'
 import { AskButton } from './AskButton'
+import { AskingLine } from './AskingLine'
 import { Rows } from './Rows'
 import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
@@ -201,10 +206,21 @@ export function StartWithdrawalFlow({
   // a sent one is followed: its own answer decides.
   const blocked = BEFORE_SEND.has(step.at) && gate.kind !== 'ready' && !pending
   const shown = blocked ? `gate-${gate.kind}` : step.at
+  // The review stands from the start, its button busy until the request is
+  // built, so nothing the reader presses moves as it is ready.
+  const stands =
+    gate.kind === 'ready' &&
+    (step.at === 'review' ||
+      step.at === 'preparing' ||
+      (step.at === 'checking' && !pending))
 
   const nobody = nobodyHere(reading)
   const followed = followedAt(step)
-  useStepFocus(nobody ? `signed-out-${followed}` : shown, message)
+  // One step for the focus, from the wait on.
+  useStepFocus(
+    nobody ? `signed-out-${followed}` : stands ? 'review' : shown,
+    message
+  )
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -663,28 +679,13 @@ export function StartWithdrawalFlow({
         {closeButton()}
       </>
     )
-  } else if (step.at === 'checking' || step.at === 'preparing') {
-    // One quiet button at the foot, where the review has its own way out. On
-    // a small phone the button that asks the wallet can be at that place:
-    // the end of this wait holds presses (`useSettlingPresses`).
-    body = (
-      <>
-        <p className="qt-add__body qt-add__status" role="status">
-          <Spinner /> {slow ? STILL_GETTING_READY : GETTING_READY}
-        </p>
-        {slow ? (
-          <Button variant="quiet" block onClick={close}>
-            Close
-          </Button>
-        ) : null}
-      </>
-    )
-  } else if (step.at === 'review' && gate.kind === 'ready') {
-    const { prepared } = step
-    const highFee = withdrawalFeeWords('start', prepared.fee)
-    const feeCents = price
-      ? (Number(prepared.fee.stroops) / 1e7) * price * 100
-      : null
+  } else if (stands) {
+    const { prepared, note } =
+      step.at === 'review' ? step : { prepared: null, note: null }
+    const fee = prepared?.fee ?? null
+    const highFee = fee ? withdrawalFeeWords('start', fee) : null
+    const feeCents = (stroops: string) =>
+      price ? (Number(stroops) / 1e7) * price * 100 : null
     const about = dollars(gate.own)
     body = (
       <div className="qt-add__step">
@@ -723,15 +724,15 @@ export function StartWithdrawalFlow({
             },
             {
               label: 'Network fee',
-              value: feeRow(
-                prepared.fee.stroops,
-                feeCents,
-                prepared.fee.paidBy
-              ),
-              spoken: feeSpoken(
-                prepared.fee.stroops,
-                prepared.fee.paidBy,
-                feeCents
+              value: fee
+                ? feeRow(fee.stroops, feeCents(fee.stroops), fee.paidBy)
+                : FEE_CHECKING,
+              spoken: fee
+                ? feeSpoken(fee.stroops, fee.paidBy, feeCents(fee.stroops))
+                : undefined,
+              room: feeRow(
+                USUAL_WITHDRAWAL_FEE,
+                feeCents(USUAL_WITHDRAWAL_FEE)
               ),
             },
           ]}
@@ -749,14 +750,14 @@ export function StartWithdrawalFlow({
             your balance first.
           </p>
         ) : null}
-        <p className="qt-add__body">
-          Nothing leaves your balance now. Your wallet asks you to approve the
-          start on {network} and pays a network fee for it. Quilltip never holds
-          your wallet’s keys.
-        </p>
-        {step.note ? (
+        <AskingLine
+          says={`Nothing leaves your balance now. Your wallet asks you to approve the start on ${network} and pays a network fee for it. Quilltip never holds your wallet’s keys.`}
+          waits={prepared ? null : slow ? STILL_GETTING_READY : GETTING_READY}
+          quiet={note !== null}
+        />
+        {note ? (
           <p className="qt-add__body" role="status">
-            {step.note}
+            {note}
           </p>
         ) : null}
         <div className="qt-add__actions">
@@ -765,6 +766,7 @@ export function StartWithdrawalFlow({
             variant="primary"
             size="l"
             block
+            loading={!prepared}
             onClick={onStart}
           >
             {START_WITHDRAWAL_CONFIRM}
@@ -774,6 +776,13 @@ export function StartWithdrawalFlow({
           </Button>
         </div>
       </div>
+    )
+  } else if (step.at === 'checking' || step.at === 'preparing') {
+    // Only while a start this tab sent is found, which the next step follows.
+    body = (
+      <p className="qt-add__body qt-add__status" role="status">
+        <Spinner /> {GETTING_READY}
+      </p>
     )
   } else if (step.at === 'wallets') {
     body = (

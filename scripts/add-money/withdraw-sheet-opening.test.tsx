@@ -286,7 +286,9 @@ describe('the practice money the balance page states', () => {
     const press = async (name: string) => {
       const button = () =>
         [...host.querySelectorAll('button')].find(
-          (b) => b.textContent?.trim() === name
+          (b) =>
+            b.textContent?.trim() === name &&
+            b.getAttribute('aria-busy') !== 'true'
         )
       await until(() => expect(button()).toBeDefined())
       await act(async () => button()!.click())

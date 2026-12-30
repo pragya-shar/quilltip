@@ -138,6 +138,12 @@ export const button = (name: string | RegExp) =>
     const said = (b.textContent ?? '').trim()
     return typeof name === 'string' ? said === name : name.test(said)
   })
+/** The button once it takes a press: one that is busy stands there and takes
+ * none. */
+export const ready = (name: string | RegExp) => {
+  const found = button(name)
+  return found?.getAttribute('aria-busy') === 'true' ? undefined : found
+}
 /** As a keyboard does: a click with no pointer is never held. */
 export const click = (target: HTMLElement) => act(async () => target.click())
 /** As a finger or a mouse does: held where the sheet holds presses. */
@@ -152,13 +158,18 @@ export const press = async (name: string | RegExp) => {
   await click(button(name)!)
 }
 
+type Over = (emulated: AddMoneyServices) => Partial<AddMoneyServices>
+
 /** Opens the sheet up to its review. */
-export async function open(
-  sheet: Sheet,
-  over: (emulated: AddMoneyServices) => Partial<AddMoneyServices> = () => ({}),
-  signedOut = false
-) {
+export async function open(sheet: Sheet, over?: Over, signedOut = false) {
   if (signedOut) instead = NOBODY
+  await mount(sheet, over)
+  if (!signedOut) await toReview(sheet)
+  expect(log.asked).toEqual([])
+}
+
+/** Opens the sheet, as it is before its request is answered. */
+export async function mount(sheet: Sheet, over: Over = () => ({})) {
   vi.resetModules()
   history.replaceState(null, '', `/?${sheet.search}`)
   const react = await import('react')
@@ -226,14 +237,12 @@ export async function open(
     await show()
   }
   await show()
-  if (!signedOut) await toReview(sheet)
-  expect(log.asked).toEqual([])
 }
 
 export async function toReview(sheet: Sheet) {
   if (sheet.first) await press(sheet.first)
   await until(() =>
-    expect(button(sheet.confirm), host.textContent!).toBeDefined()
+    expect(ready(sheet.confirm), host.textContent!).toBeDefined()
   )
   if (sheet.known)
     await until(() => expect(host.textContent).toContain(sheet.known))
@@ -308,7 +317,7 @@ export function oneReaderCases(sheet: Sheet) {
         const answerRequests = holdRequests()
         await read(change)
         // Not one paint with the old review.
-        if (!sheet.ends) expect(button(sheet.confirm)).toBeUndefined()
+        if (!sheet.ends) expect(ready(sheet.confirm)).toBeUndefined()
         await answerRequests()
         await startsAgain(sheet, change.address ?? address)
         expect(log.asked).toEqual([])
@@ -358,7 +367,7 @@ export function oneReaderCases(sheet: Sheet) {
       await open(sheet)
       await read(NOBODY)
       // Not one paint with the old review.
-      expect(button(sheet.confirm)).toBeUndefined()
+      expect(ready(sheet.confirm)).toBeUndefined()
       await saysSignedOut()
       await run(100)
       expect(log.asked).toEqual([])

@@ -54,12 +54,18 @@ import {
   withdrawOutcomeView,
 } from '@/lib/pocket/balanceWithdraw'
 import { nothingOwnWords } from '@/lib/pocket/withdrawAmount'
-import { feeOverWords, withdrawalFeeWords } from '@/lib/pocket/withdrawalFee'
+import {
+  USUAL_WITHDRAWAL_FEE,
+  feeOverWords,
+  withdrawalFeeWords,
+} from '@/lib/pocket/withdrawalFee'
+import { FEE_CHECKING } from '@/lib/addMoney/turnOffWords'
 import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { BALANCE_END_WITHDRAWAL_LABEL, closingWords } from '../copy'
 import { AskButton } from './AskButton'
+import { AskingLine } from './AskingLine'
 import { Rows } from './Rows'
 import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
@@ -221,10 +227,23 @@ export function BalanceWithdrawFlow({
   // Not while a sent one is followed: its own answer decides.
   const blocked = BEFORE_SEND.has(step.at) && gate.kind !== 'ready' && !pending
   const shown = blocked ? `gate-${gate.kind}` : step.at
+  // The review stands from the start, its button busy until the request is
+  // built, so nothing the reader presses moves as it is ready. Not with no
+  // money to withdraw: that says so in a review of its own.
+  const stands =
+    gate.kind === 'ready' &&
+    gate.amount !== '0' &&
+    (step.at === 'review' ||
+      step.at === 'preparing' ||
+      (step.at === 'checking' && !pending))
 
   const nobody = nobodyHere(reading)
   const followed = followedAt(step)
-  useStepFocus(nobody ? `signed-out-${followed}` : shown, message)
+  // One step for the focus, from the wait on.
+  useStepFocus(
+    nobody ? `signed-out-${followed}` : stands ? 'review' : shown,
+    message
+  )
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -702,6 +721,106 @@ export function BalanceWithdrawFlow({
         {closeButton()}
       </>
     )
+  } else if (stands) {
+    const { prepared, note } =
+      step.at === 'review' ? step : { prepared: null, note: null }
+    const fee = prepared?.fee ?? null
+    const highFee = fee ? withdrawalFeeWords('balance', fee) : null
+    const feeOver = fee ? feeOverWords(fee, gate.amount) : null
+    const feeCents = (stroops: string) =>
+      price ? (Number(stroops) / 1e7) * price * 100 : null
+    const about = dollars(gate.amount)
+    body = (
+      <div className="qt-add__step">
+        <p className="qt-add__lead">
+          Withdraw {tokens(gate.amount)} to your wallet.
+        </p>
+        <Rows
+          rows={[
+            {
+              label: 'Amount',
+              value: about
+                ? `${tokens(gate.amount)} (${about})`
+                : tokens(gate.amount),
+            },
+            {
+              label: 'From',
+              value: prepared ? (
+                <>Your Quilltip balance · {whole(prepared.contractId)}</>
+              ) : (
+                'Your Quilltip balance'
+              ),
+              room: 'Your Quilltip balance · CB2O…\u2060TLFK',
+            },
+            {
+              label: 'To',
+              value: (
+                <>
+                  {connection?.address === address
+                    ? `${connection.walletName} · `
+                    : null}
+                  {whole(address!)}
+                </>
+              ),
+            },
+            {
+              label: 'Network fee',
+              value: fee
+                ? feeRow(fee.stroops, feeCents(fee.stroops), fee.paidBy)
+                : FEE_CHECKING,
+              spoken: fee
+                ? feeSpoken(fee.stroops, fee.paidBy, feeCents(fee.stroops))
+                : undefined,
+              room: feeRow(
+                USUAL_WITHDRAWAL_FEE,
+                feeCents(USUAL_WITHDRAWAL_FEE)
+              ),
+            },
+          ]}
+        />
+        {highFee ? <p className="qt-add__body">{highFee}</p> : null}
+        {about ? (
+          <p className="qt-add__fine">
+            Your wallet receives the exact amount in XLM. The dollar figure is
+            at today’s price.
+          </p>
+        ) : null}
+        {BigInt(gate.stays) > BigInt(0) ? (
+          <p className="qt-add__fine">
+            {practiceNow
+              ? `${practiceNow} of practice money (${tokens(gate.stays)})`
+              : `${tokens(gate.stays)} of practice money`}{' '}
+            stays in your balance. It can only be tipped.
+          </p>
+        ) : null}
+        {feeOver ? <p className="qt-add__fine">{feeOver}</p> : null}
+        <AskingLine
+          says={`Your wallet asks you to approve it on ${network}. Quilltip never holds your wallet’s keys.`}
+          waits={prepared ? null : slow ? STILL_GETTING_READY : GETTING_READY}
+          quiet={note !== null}
+        />
+        {note ? (
+          <p className="qt-add__body" role="status">
+            {note}
+          </p>
+        ) : null}
+        <div className="qt-add__actions">
+          <AskButton
+            asks={`review|${gate.amount}|${address}`}
+            variant="primary"
+            size="l"
+            block
+            loading={!prepared}
+            onClick={onWithdraw}
+          >
+            Withdraw {tokens(gate.amount)}
+          </AskButton>
+          <Button variant="quiet" block onClick={close}>
+            Not now
+          </Button>
+        </div>
+      </div>
+    )
   } else if (step.at === 'checking' || step.at === 'preparing') {
     // One quiet button at the foot, where the review has its own way out. On
     // a small phone the button that asks the wallet can be at that place:
@@ -718,11 +837,7 @@ export function BalanceWithdrawFlow({
         ) : null}
       </>
     )
-  } else if (
-    step.at === 'review' &&
-    gate.kind === 'ready' &&
-    gate.amount === '0'
-  ) {
+  } else if (step.at === 'review' && gate.kind === 'ready') {
     // Nothing of the reader's own is left: the contract's withdraw then
     // sends nothing and ends the withdrawal. Practice money left can be
     // tipped again; with nothing left, the balance is no longer held.
@@ -787,98 +902,6 @@ export function BalanceWithdrawFlow({
             onClick={onWithdraw}
           >
             {BALANCE_END_WITHDRAWAL_LABEL}
-          </AskButton>
-          <Button variant="quiet" block onClick={close}>
-            Not now
-          </Button>
-        </div>
-      </div>
-    )
-  } else if (step.at === 'review' && gate.kind === 'ready') {
-    const { prepared } = step
-    const highFee = withdrawalFeeWords('balance', prepared.fee)
-    const feeOver = feeOverWords(prepared.fee, gate.amount)
-    const feeCents = price
-      ? (Number(prepared.fee.stroops) / 1e7) * price * 100
-      : null
-    const about = dollars(gate.amount)
-    body = (
-      <div className="qt-add__step">
-        <p className="qt-add__lead">
-          Withdraw {tokens(gate.amount)} to your wallet.
-        </p>
-        <Rows
-          rows={[
-            {
-              label: 'Amount',
-              value: about
-                ? `${tokens(gate.amount)} (${about})`
-                : tokens(gate.amount),
-            },
-            {
-              label: 'From',
-              value: <>Your Quilltip balance · {whole(prepared.contractId)}</>,
-            },
-            {
-              label: 'To',
-              value: (
-                <>
-                  {connection?.address === address
-                    ? `${connection.walletName} · `
-                    : null}
-                  {whole(address!)}
-                </>
-              ),
-            },
-            {
-              label: 'Network fee',
-              value: feeRow(
-                prepared.fee.stroops,
-                feeCents,
-                prepared.fee.paidBy
-              ),
-              spoken: feeSpoken(
-                prepared.fee.stroops,
-                prepared.fee.paidBy,
-                feeCents
-              ),
-            },
-          ]}
-        />
-        {highFee ? <p className="qt-add__body">{highFee}</p> : null}
-        {about ? (
-          <p className="qt-add__fine">
-            Your wallet receives the exact amount in XLM. The dollar figure is
-            at today’s price.
-          </p>
-        ) : null}
-        {BigInt(gate.stays) > BigInt(0) ? (
-          <p className="qt-add__fine">
-            {practiceNow
-              ? `${practiceNow} of practice money (${tokens(gate.stays)})`
-              : `${tokens(gate.stays)} of practice money`}{' '}
-            stays in your balance. It can only be tipped.
-          </p>
-        ) : null}
-        {feeOver ? <p className="qt-add__fine">{feeOver}</p> : null}
-        <p className="qt-add__body">
-          Your wallet asks you to approve it on {network}. Quilltip never holds
-          your wallet’s keys.
-        </p>
-        {step.note ? (
-          <p className="qt-add__body" role="status">
-            {step.note}
-          </p>
-        ) : null}
-        <div className="qt-add__actions">
-          <AskButton
-            asks={`review|${gate.amount}|${address}`}
-            variant="primary"
-            size="l"
-            block
-            onClick={onWithdraw}
-          >
-            Withdraw {tokens(gate.amount)}
           </AskButton>
           <Button variant="quiet" block onClick={close}>
             Not now
