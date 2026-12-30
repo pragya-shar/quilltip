@@ -179,6 +179,7 @@ const services: WalletTipServices = {
         submissionId: id,
         ...stoppedWords(viewFromTxOutcome(STOPS[next as keyof typeof STOPS]), {
           moved: false,
+          changed: false,
           missing: false,
         }),
       }

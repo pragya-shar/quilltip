@@ -42,6 +42,7 @@ vi.mock('@/lib/stellar/v2/wallet-kit', () => ({
 
 import { walletTipRun, type WalletTipPhase } from '@/lib/walletTip/flow'
 import { createLiveWalletTipServices } from '@/lib/walletTip/live'
+import { STOPPED } from '@/lib/walletTip/stopped'
 import { WORDS, wayAfter } from '@/lib/walletTip/words'
 
 const CORE = 'CC7Q3HDXQHMSI2WUE6C2KC35TRLPL22T3WEGZ67AB7KK5PDDJHQPZMZY'
@@ -53,8 +54,12 @@ const WRITER = Keypair.random().publicKey()
 /** What the server was told, by name, and what reached the network. */
 let told: Array<[string, Record<string, unknown>]>
 let sent: string[]
+/** Calls of the network's own send, whatever it answered. */
+let sends: number
 let asked: number
 let accountReads: number
+/** What happens elsewhere as the server is told of a stop. */
+let whenTold: () => void
 
 const named = (contract: string, code: number) => ({
   error: `HostError: Error(Contract, #${code})`,
@@ -82,10 +87,20 @@ const fails = (answer: { error: string; events?: unknown[] }) => () => {
     ...answer,
   })
 }
-const refuses = (error: unknown, moved?: string) => () => {
+const refuses = (error: unknown) => () => {
   at.wallet.sign = async () => {
-    if (moved) at.wallet.now = { address: moved, walletId: 'varial' }
     throw error
+  }
+}
+/** The wallet is on another account as it is to sign: the adapter follows it
+ * there, and says so before anything is signed. */
+const movedBeforeSigning = (to: string) => () => {
+  at.wallet.sign = async () => {
+    at.wallet.now = { address: to, walletId: 'varial' }
+    throw new WalletError('wrong-account', 'another account', {
+      expectedAddress: payer.publicKey(),
+      walletAddress: to,
+    })
   }
 }
 const wallet = (kind: ConstructorParameters<typeof WalletError>[0]) =>
@@ -108,8 +123,10 @@ const ledger = (answer: () => Promise<unknown>) =>
 beforeEach(() => {
   told = []
   sent = []
+  sends = 0
   asked = 0
   accountReads = 0
+  whenTold = () => {}
   at.config = {
     network: 'TESTNET',
     passphrase: Networks.TESTNET,
@@ -130,6 +147,7 @@ beforeEach(() => {
       result: { auth: [], retval: xdr.ScVal.scvVoid() },
     }),
     sendTransaction: async (tx: Transaction) => {
+      sends += 1
       sent.push(tx.source)
       return { status: 'PENDING', hash: 'f'.repeat(64) }
     },
@@ -169,6 +187,7 @@ function bar() {
     mutation: async (ref: never, args: Record<string, unknown>) => {
       const name = getFunctionName(ref)
       told.push([name, args])
+      if (name === 'walletTips:recordSendFailed') whenTold()
       if (name !== 'walletTips:prepare') return null
       const amount = '100000000'
       return {
@@ -241,7 +260,7 @@ const failure = () =>
   told.find(([name]) => name === 'walletTips:recordSendFailed')?.[1]?.reason
 
 const LOW = [
-  'Your wallet does not have enough testnet XLM for this tip. Nothing was sent.',
+  'This wallet needs more testnet XLM for the tip and fee. Nothing was sent.',
   'another',
 ]
 const NETWORK = [
@@ -263,17 +282,6 @@ describe('a wallet tip that stopped before it was sent', () => {
       fails(named(TOKEN, 14)),
       LOW,
       'simulation_failed',
-    ],
-    [
-      'the network refused it for the fee, after the wallet signed',
-      () => {
-        at.server.sendTransaction = async () => ({
-          status: 'ERROR',
-          errorResult: { result: { type: 'txInsufficientBalance' } },
-        })
-      },
-      LOW,
-      'send_error',
     ],
     [
       'a wallet that says it is on another network, before it signs',
@@ -329,13 +337,7 @@ describe('a wallet tip that stopped before it was sent', () => {
     ],
     [
       'the wallet had changed account before it was asked',
-      refuses(
-        new WalletError('wrong-account', 'another account', {
-          expectedAddress: payer.publicKey(),
-          walletAddress: other.publicKey(),
-        }),
-        other.publicKey()
-      ),
+      movedBeforeSigning(other.publicKey()),
       [
         'Your wallet changed account before signing. Nothing was sent.',
         'again',
@@ -362,7 +364,7 @@ describe('a wallet tip that stopped before it was sent', () => {
     // The server is told what it was told before: no hash, one failure.
     expect(names()).toEqual(['prepare', 'recordSendFailed'])
     expect(failure()).toBe(reason)
-    expect(sent).toEqual([])
+    expect(sends).toBe(0)
     expect(b.kept()).toBeNull()
     expect(accountReads).toBe(0)
   })
@@ -445,17 +447,176 @@ describe('a wallet with no account on Stellar testnet', () => {
     expect(accountReads).toBe(1)
   })
 
-  it('an answer that does not come holds the words for two seconds, no more', async () => {
+  // The page's clock moves only when it is told to.
+  it.each<[string, () => Promise<unknown>]>([
+    ['never comes', () => new Promise(() => {})],
+    [
+      'comes a moment too late',
+      () =>
+        new Promise((resolve) =>
+          setTimeout(resolve, 2_001, { entries: [], latestLedger: 1 })
+        ),
+    ],
+  ])(
+    'an answer that %s: no words at 1,999 ms, the plain sentence at 2,000',
+    async (_, answer) => {
+      vi.useFakeTimers()
+      const b = bar()
+      noAccountRead()
+      ledger(answer)
+      const pressed = b.press()
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(accountReads).toBe(1)
+      expect(b.says()).toEqual(['preparing'])
+      await vi.advanceTimersByTimeAsync(1)
+      await pressed
+      expect(b.says()).toEqual(PLAIN)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(b.says()).toEqual(PLAIN)
+      expect(sends).toBe(0)
+    }
+  )
+
+  it('an answer at 1,999 ms is still in time', async () => {
     vi.useFakeTimers()
     const b = bar()
     noAccountRead()
-    ledger(() => new Promise(() => {}))
+    ledger(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(resolve, 1_999, { entries: [], latestLedger: 1 })
+        )
+    )
     const pressed = b.press()
-    await vi.advanceTimersByTimeAsync(1_900)
-    expect(b.says()).toEqual(['preparing'])
-    await vi.advanceTimersByTimeAsync(200)
+    await vi.advanceTimersByTimeAsync(1_999)
+    await pressed
+    expect(b.says()[0]).toBe(STOPPED.noAccount)
+  })
+
+  it('a read refused after a second says so at once', async () => {
+    vi.useFakeTimers()
+    const b = bar()
+    noAccountRead()
+    ledger(
+      () =>
+        new Promise((_, reject) =>
+          setTimeout(reject, 1_000, new Error('Refused'))
+        )
+    )
+    const pressed = b.press()
+    await vi.advanceTimersByTimeAsync(1_000)
     await pressed
     expect(b.says()).toEqual(PLAIN)
+  })
+})
+
+describe('the wallet changed while the tip was stopping', () => {
+  const moves = (now: unknown) => () => {
+    at.wallet.now = now
+  }
+  const toAnother = () =>
+    moves({ address: other.publicKey(), walletId: 'varial' })
+  /** As the server is told of the stop, which takes its own time. */
+  const asTold = (move: () => void) => {
+    whenTold = move
+  }
+
+  it.each<[string, () => void, readonly string[]]>([
+    ['too little in it', fails(named(TOKEN, 10)), LOW],
+    ['another account signed', wallet('wrong-account'), [STOPPED.signer]],
+    ['locked', wallet('locked'), [STOPPED.locked]],
+    ['on another network', wallet('wrong-network'), [STOPPED.network]],
+    ['no answer', wallet('timeout'), [STOPPED.noAnswer]],
+    ['its window blocked', wallet('popup-blocked'), [STOPPED.popup]],
+  ])(
+    '%s: another account by then gets no words of it',
+    async (_, stop, own) => {
+      const still = bar()
+      stop()
+      await still.press()
+      expect(still.says()[0]).toBe(own[0])
+
+      for (const now of [
+        { address: other.publicKey(), walletId: 'varial' },
+        // The same account, in another wallet.
+        { address: payer.publicKey(), walletId: 'xbull' },
+      ]) {
+        at.wallet.now = { address: payer.publicKey(), walletId: 'varial' }
+        const b = bar()
+        asTold(moves(now))
+        await b.press()
+        expect(b.says()).toEqual(PLAIN)
+        expect(sends).toBe(0)
+      }
+
+      // Gone, not changed: the words are still of the wallet that was asked.
+      at.wallet.now = { address: payer.publicKey(), walletId: 'varial' }
+      const gone = bar()
+      asTold(moves(null))
+      await gone.press()
+      expect(gone.says()[0]).toBe(own[0])
+    }
+  )
+
+  it('too little in it: changed while the network was still asked', async () => {
+    const b = bar()
+    const move = toAnother()
+    at.server.simulateTransaction = async () => {
+      move()
+      return {
+        id: '1',
+        latestLedger: 1,
+        _parsed: true,
+        ...named(TOKEN, 10),
+      }
+    }
+    await b.press()
+    expect(b.says()).toEqual(PLAIN)
+  })
+
+  it('another account signed, and only then the wallet moved: it is not said to have moved before', async () => {
+    const b = bar()
+    at.wallet.sign = async () => {
+      toAnother()()
+      throw new WalletError('wrong-account', 'signed with another', {
+        expectedAddress: payer.publicKey(),
+      })
+    }
+    await b.press()
+    expect(b.says()).toEqual(PLAIN)
+  })
+
+  it('moved before signing, and back by then: what happened is still said', async () => {
+    const b = bar()
+    movedBeforeSigning(other.publicKey())()
+    asTold(moves({ address: payer.publicKey(), walletId: 'varial' }))
+    await b.press()
+    expect(b.says()).toEqual([STOPPED.moved, 'again'])
+  })
+
+  it.each([
+    ['before the read', 0],
+    ['during the read', 900],
+    ['in the moment of its answer', 1_500],
+  ])('no account: changed %s', async (_, when) => {
+    vi.useFakeTimers()
+    const b = bar()
+    noAccountRead()
+    const move = toAnother()
+    ledger(async () => {
+      if (when === 0) move()
+      else if (when < 1_500) setTimeout(move, when)
+      await new Promise((resolve) => setTimeout(resolve, 1_500))
+      if (when === 1_500) move()
+      return { entries: [], latestLedger: 1 }
+    })
+    const pressed = b.press()
+    await vi.advanceTimersByTimeAsync(1_499)
+    expect(b.says()).toEqual(['preparing'])
+    await vi.advanceTimersByTimeAsync(1)
+    await pressed
+    expect(b.says()).toEqual(PLAIN)
+    expect(accountReads).toBe(1)
   })
 })
 
@@ -518,7 +679,7 @@ describe('the way on after a stop', () => {
   it('a wallet that moved to another account tips from that one', async () => {
     const b = bar()
     const sign = at.wallet.sign
-    refuses(new WalletError('wrong-account', 'moved'), other.publicKey())()
+    movedBeforeSigning(other.publicKey())()
     await b.press()
     at.wallet.sign = sign
     await b.press()
@@ -527,13 +688,88 @@ describe('the way on after a stop', () => {
   })
 })
 
-it('a send whose end is not known is followed, never called unsent', async () => {
-  const b = bar()
-  at.server.sendTransaction = async () => {
-    throw new Error('Network request failed')
+describe('once the network was given the tip', () => {
+  const answers = (answer: () => unknown) => {
+    at.server.sendTransaction = async () => {
+      sends += 1
+      return answer()
+    }
   }
-  await b.press()
-  expect(b.says()).toEqual(['sending'])
-  expect(names()).toEqual(['prepare', 'recordSubmitted'])
-  expect(b.kept()).not.toBeNull()
+  const causes = Object.values(STOPPED) as string[]
+
+  it.each<[string, () => unknown]>([
+    ['no answer', () => Promise.reject(new Error('Network request failed'))],
+    ['taken', () => ({ status: 'PENDING', hash: 'f'.repeat(64) })],
+    ['taken before', () => ({ status: 'DUPLICATE', hash: 'f'.repeat(64) })],
+  ])('%s: it is followed, and nothing offers another', async (_, answer) => {
+    const b = bar()
+    answers(answer)
+    await b.press()
+    expect(b.says()).toEqual(['sending'])
+    expect(sends).toBe(1)
+    expect(names()).toEqual(['prepare', 'recordSubmitted'])
+    expect(b.kept()).not.toBeNull()
+    // A press meanwhile shows the same tip: no second request.
+    await b.press()
+    expect(b.says()).toEqual(['sending'])
+    expect(names().filter((name) => name === 'prepare')).toHaveLength(1)
+    expect(asked).toBe(1)
+    expect(sends).toBe(1)
+  })
+
+  it.each([
+    'txInsufficientBalance',
+    'txBadSeq',
+    'txInsufficientFee',
+    'txNoAccount',
+    'txBadAuth',
+    'txSorobanInvalid',
+    null,
+  ])(
+    'refused (%s): the plain sentence, and no cause of the wallet’s',
+    async (type) => {
+      for (const by of [payer, other]) {
+        told = []
+        sends = 0
+        at.wallet.now = { address: payer.publicKey(), walletId: 'varial' }
+        whenTold = () => {
+          at.wallet.now = { address: by.publicKey(), walletId: 'varial' }
+        }
+        const b = bar()
+        answers(() => ({
+          status: 'ERROR',
+          ...(type ? { errorResult: { result: { type } } } : {}),
+        }))
+        await b.press()
+        expect(b.says()).toEqual(PLAIN)
+        expect(causes).not.toContain(b.says()[0])
+        expect(sends).toBe(1)
+        expect(failure()).toBe('send_error')
+        expect(b.kept()).toBeNull()
+      }
+    }
+  )
+
+  it('not taken at any try: the plain sentence', async () => {
+    vi.useFakeTimers()
+    const b = bar()
+    answers(() => ({ status: 'TRY_AGAIN_LATER' }))
+    const pressed = b.press()
+    await vi.advanceTimersByTimeAsync(60_000)
+    await pressed
+    expect(b.says()).toEqual(PLAIN)
+    expect(asked).toBe(1)
+    expect(failure()).toBe('send_error')
+  })
+
+  it('no end by the time it can land: not called unsent, and no way on but to read', async () => {
+    vi.useFakeTimers()
+    const b = bar()
+    answers(() => Promise.reject(new Error('Network request failed')))
+    await b.press()
+    await vi.advanceTimersByTimeAsync(20 * 60_000)
+    expect(b.says()).toEqual([WORDS.unconfirmed, 'leave'])
+    expect(b.says()[0]).not.toMatch(/Nothing was sent/)
+    expect(sends).toBe(1)
+  })
 })

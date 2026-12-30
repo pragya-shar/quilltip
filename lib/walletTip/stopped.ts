@@ -12,7 +12,7 @@ import { WORDS, type WalletTipWay } from './words'
  * their network or account, and only their signature shows it. */
 export const STOPPED = {
   lowBalance:
-    'Your wallet does not have enough testnet XLM for this tip. Nothing was sent.',
+    'This wallet needs more testnet XLM for the tip and fee. Nothing was sent.',
   noAccount: 'Your wallet has no testnet XLM yet. Nothing was sent.',
   network:
     'Your wallet is on another network. Switch it to Testnet, then try again. Nothing was sent.',
@@ -31,26 +31,27 @@ export const STOPPED = {
 const ANOTHER: readonly string[] = [STOPPED.lowBalance, STOPPED.noAccount]
 
 export type StoppedPayer = {
-  /** The connection is on another account now than the one that was asked. */
+  /** The wallet was found on another account before it was asked to sign. */
   moved: boolean
+  /** The page's wallet, or its account, is another one by now. */
+  changed: boolean
   /** The network answered that it has no such account. */
   missing: boolean
 }
 
 function words({ show, record }: TxOutcomeView, payer: StoppedPayer): string {
+  // The signed tip was given to the network, which did not take it. No cause
+  // is named once anything has left the page.
+  if (record?.reason === 'send_error') return WORDS.failed
+  const notice = show.kind === 'notice' ? show.notice.kind : null
+  if (notice === 'paused') return WORDS.paused
+  if (notice === 'tips-unavailable') return WORDS.unavailable
+  if (payer.moved) return STOPPED.moved
+  // The other causes speak of the wallet that was asked, so none is named
+  // once the page has another.
+  if (payer.changed) return WORDS.failed
   if (payer.missing) return STOPPED.noAccount
-  if (show.kind === 'notice') {
-    switch (show.notice.kind) {
-      case 'insufficient-balance':
-        return STOPPED.lowBalance
-      case 'paused':
-        return WORDS.paused
-      case 'tips-unavailable':
-        return WORDS.unavailable
-      default:
-        return WORDS.failed
-    }
-  }
+  if (notice === 'insufficient-balance') return STOPPED.lowBalance
   if (record?.reason !== 'wallet_rejected') return WORDS.failed
   // A wallet's kind of failure (`WalletErrorKind`).
   switch (record.detail) {
@@ -63,7 +64,7 @@ function words({ show, record }: TxOutcomeView, payer: StoppedPayer): string {
     case 'popup-blocked':
       return STOPPED.popup
     case 'wrong-account':
-      return payer.moved ? STOPPED.moved : STOPPED.signer
+      return STOPPED.signer
     default:
       return WORDS.failed
   }

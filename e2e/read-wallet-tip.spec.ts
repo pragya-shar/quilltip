@@ -776,7 +776,7 @@ for (const { width, height, text, wide } of [
 // Other stops before a send say their own cause (lib/walletTip/stopped.ts):
 // the longest sentence, and the one with the longer button.
 const LOW_BALANCE =
-  'Your wallet does not have enough testnet XLM for this tip. Nothing was sent.'
+  'This wallet needs more testnet XLM for the tip and fee. Nothing was sent.'
 for (const { width, height, text, wide } of [
   { width: 390, height: 844, text: 100, wide: false },
   { width: 320, height: 568, text: 200, wide: false },

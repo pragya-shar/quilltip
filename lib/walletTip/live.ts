@@ -18,6 +18,7 @@ import { bytesToHex } from '@/lib/stellar/bytes'
 import { v2Runtime } from '@/lib/stellar/v2/chain-runtime'
 import { highFeeWords } from '@/lib/payments/highFee'
 import { runTip } from '@/lib/stellar/v2/tip-actions'
+import { isWalletError } from '@/lib/stellar/v2/wallet-errors'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
 import { payerOnNetwork } from './payerOnNetwork'
@@ -63,6 +64,10 @@ export function createLiveWalletTipServices(
       // The prepared payee must be the address the page was given.
       let payeeDiffers = false
       const payer = payerOnNetwork(runtime)
+      // The wallet this tip is asked of, and whether it was found on another
+      // account before it signed.
+      let asked = wallet.getConnection()
+      let moved = false
       const result = await runTip({
         config: runtime.config,
         server: payer.server,
@@ -89,10 +94,19 @@ export function createLiveWalletTipServices(
         },
         connect: async () => {
           if (payeeDiffers) return null
-          return wallet.getConnection()?.address ?? null
+          asked = wallet.getConnection()
+          return asked?.address ?? null
         },
-        sign: async (xdr, address) =>
-          (await wallet.signTransaction(xdr, { address })).signedTxXdr,
+        sign: async (xdr, address) => {
+          try {
+            return (await wallet.signTransaction(xdr, { address })).signedTxXdr
+          } catch (error) {
+            // Only an error from before the signature names that account.
+            moved =
+              isWalletError(error, 'wrong-account') && !!error.walletAddress
+            throw error
+          }
+        },
         recordSubmitted: async (id, txHash) => {
           await convex.mutation(api.walletTips.recordSubmitted, {
             submissionId: id as Id<'chainSubmissions'>,
@@ -166,14 +180,17 @@ export function createLiveWalletTipServices(
           const show = result.view.show
           if (show.kind === 'cancelled' || show.kind === 'declined')
             return { kind: 'cancelled', submissionId }
-          const now = wallet.getConnection()?.address
+          const missing = await payer.missing()
+          // Read after that wait, with none before the words: the reader can
+          // change account, or wallet, until then.
+          const now = wallet.getConnection()
+          const changed =
+            !!now &&
+            (now.address !== asked?.address || now.walletId !== asked.walletId)
           return {
             kind: 'not-sent',
             submissionId,
-            ...stoppedWords(result.view, {
-              moved: !!now && now !== input.address,
-              missing: await payer.missing(),
-            }),
+            ...stoppedWords(result.view, { moved, changed, missing }),
           }
         }
       }
