@@ -1122,9 +1122,9 @@ describe('a run with two contracts', () => {
   })
 
   it.each([
-    ['after it gave the lease back, with no list', '', -2],
-    ['before the USDC cycle, under the lease, with one', LIST, 0],
-  ])('records a good run %s', async (_when, list, place) => {
+    ['under the lease, with no list', ''],
+    ['before the USDC cycle, under the lease, with one', LIST],
+  ])('records a good run %s', async (_when, list) => {
     vi.stubEnv('BALANCE_CONTRACTS', list)
     const t = await deployment({ usdcLedger: list ? LEDGER : null })
     await addPair(t, TAB)
@@ -1149,8 +1149,8 @@ describe('a run with two contracts', () => {
       ...(list ? { extras } : {}),
     })
     expect(result).toMatchObject({ status: 'confirmed', settled: 1 })
-    expect(order).toEqual(place ? ['release', 'record'] : ['record', 'release'])
-    expect(leased).toBe(Boolean(list))
+    expect(order).toEqual(['record', 'release'])
+    expect(leased).toBe(true)
     expect((await settlerRow(t))!.lastOkAt).toBe(T0 + 2_000)
   })
 

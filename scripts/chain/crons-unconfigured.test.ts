@@ -13,6 +13,7 @@ const V2_TABLES = [
   'chainEvents',
   'chainCursor',
   'chainLeases',
+  'settlerRunStatus',
   'tabAccounts',
   'tabSessionKeys',
   'tabReceipts',

@@ -12,6 +12,7 @@ import {
   type QueryCtx,
 } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
+import { chainNetworkValidator } from './lib/chain/schema'
 import { acquireLease, releaseLease } from './lib/chain/lease'
 import {
   beginSettlement,
@@ -98,23 +99,100 @@ export const releaseSettlerLease = internalMutation({
   },
 })
 
-/**
- * Records the end of a settler run that did not fail on the `settler` lease
- * row, which the run created or renewed (#647). Read by `/ops/chain`.
- */
-export const recordSettlerRun = internalMutation({
-  args: { at: v.number() },
-  handler: (ctx, args) => noteSettlerRun(ctx, args.at),
+const runScope = v.object({
+  network: chainNetworkValidator,
+  chainEpoch: v.string(),
+  tabContractId: v.string(),
 })
 
-async function noteSettlerRun(ctx: MutationCtx, at: number): Promise<void> {
+/** Older actions can finish during a deployment. Without the identity of the
+ * run they cannot attest to the current contract. */
+export const recordSettlerRun = internalMutation({
+  args: {
+    at: v.number(),
+    holder: v.optional(v.string()),
+    scope: v.optional(runScope),
+  },
+  handler: (ctx, args) => noteSettlerRun(ctx, args),
+})
+
+async function noteSettlerRun(
+  ctx: MutationCtx,
+  {
+    at,
+    holder,
+    scope,
+  }: {
+    at: number
+    holder?: string
+    scope?: {
+      network: 'TESTNET' | 'MAINNET'
+      chainEpoch: string
+      tabContractId: string
+    }
+  }
+): Promise<void> {
+  // An action and its mutation can run on different clocks. Bound drift,
+  // and never move the success time ahead of this database transaction.
+  const now = Date.now()
+  if (
+    !holder ||
+    !scope ||
+    !Number.isSafeInteger(at) ||
+    at <= 0 ||
+    at > now + 60_000
+  )
+    return
+  const endedAt = Math.min(at, now)
+  // A configuration change between an action and its final mutation
+  // cannot prove which contract completed. Leave the marker untouched.
+  let current: ReturnType<typeof readChainEnv>
+  try {
+    current = readChainEnv()
+  } catch {
+    return
+  }
+  if (
+    current.network !== scope.network ||
+    current.chainEpoch !== scope.chainEpoch ||
+    current.tabContractId !== scope.tabContractId
+  )
+    return
   const lease = await ctx.db
     .query('chainLeases')
     .withIndex('by_name', (q) => q.eq('name', 'settler'))
     .unique()
-  if (!lease) return
-  if (lease.lastOkAt !== undefined && lease.lastOkAt >= at) return
-  await ctx.db.patch(lease._id, { lastOkAt: at })
+  // An idle check records and releases in a single mutation. Other workers
+  // must not attest to a run after the lease has changed hands.
+  if (
+    !lease ||
+    lease.holder !== holder ||
+    lease.network !== scope.network ||
+    lease.chainEpoch !== scope.chainEpoch
+  )
+    return
+  // The old worker knows only the lease. A missing, duplicate or
+  // mismatched marker cannot attest to its run after a rollback.
+  const rows = await ctx.db.query('settlerRunStatus').take(2)
+  const [old, duplicate] = rows
+  // Only a new, verified run can replace ambiguous markers. Bound repairs
+  // to a single excess row per run. Readers still reject any duplicates.
+  if (duplicate) await ctx.db.delete(duplicate._id)
+  if (
+    !duplicate &&
+    old &&
+    old.leaseId === lease._id &&
+    old.at === lease.lastOkAt &&
+    old.network === scope.network &&
+    old.chainEpoch === scope.chainEpoch &&
+    old.tabContractId === scope.tabContractId &&
+    old.at >= endedAt
+  )
+    return
+  const marker = { ...scope, at: endedAt, leaseId: lease._id }
+  if (old) await ctx.db.replace(old._id, marker)
+  else await ctx.db.insert('settlerRunStatus', marker)
+  await ctx.db.patch(lease._id, { lastOkAt: endedAt })
 }
 
 export const listOpenSettlements = internalQuery({
@@ -163,10 +241,10 @@ async function sweep(
  * and nothing was done.
  */
 export const fallbackRun = internalMutation({
-  args: { ledger: v.number() },
+  args: { ledger: v.number(), scope: v.optional(runScope) },
   handler: async (
     ctx,
-    { ledger }
+    { ledger, scope }
   ): Promise<{
     status: 'nothing_due' | 'started' | 'busy'
     /** Pairs of a listed contract that no sweep closes (`sweepEndedPairs`). */
@@ -205,7 +283,7 @@ export const fallbackRun = internalMutation({
       await start()
       return { status: 'started', uncovered: [] }
     }
-    await noteSettlerRun(ctx, now)
+    await noteSettlerRun(ctx, { at: now, holder, scope })
     return { status: 'nothing_due', uncovered }
   },
 })
