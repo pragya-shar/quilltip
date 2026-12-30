@@ -7,6 +7,7 @@ import {
 } from '@playwright/test'
 import { WITH_PAGE_MS } from '../components/read/pageShown'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import { VIDEO_HOST } from './helpers/articleBar'
 import { networkQuiet } from './helpers/networkQuiet'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 
@@ -14,6 +15,10 @@ import { FONTS, setInAWideFont } from './helpers/wideFont'
 // tip on (e2e/fixtures/read, READ_FIXTURE_FIRST_TIP=1 and
 // READ_FIXTURE_WALLET_TIP=1). A first tip for another article ended unsent
 // while no article bar was shown; this bar says it.
+
+test.beforeEach(({ context }) =>
+  context.route(VIDEO_HOST, (route) => route.abort())
+)
 
 /** The name the fixture's server counts under: each attempt its own, since a
  * retry has the id of the test it repeats. */
