@@ -460,3 +460,7 @@ export function createOutbox(
     version: () => version,
   }
 }
+
+let shared: Outbox | null = null
+/** This page's own outbox, for whoever reads or writes tips on it. */
+export const pageOutbox = (): Outbox => (shared ??= createOutbox())
