@@ -257,8 +257,14 @@ export const tabTables = {
    */
   tipPresses: defineTable({
     prepareId: v.union(v.id('tips'), v.id('highlightTips')),
+    /** The tip's reader. */
+    userId: v.id('users'),
     /** Missing: a page of an earlier release, or the server itself. */
     pressId: v.optional(v.string()),
+    /** The press that this tip was first offered for. A later press that goes
+     * on with the tip, under whatever id, names it. Without a press: the id
+     * that the tip was first asked under (`pressOfId`). */
+    firstPressId: v.string(),
     /** What the call that made the prepare sent as `seenRevision`: a number,
      * null, or nothing. `server`: the server sent a held or saved tip. */
     seen: v.union(
@@ -280,7 +286,32 @@ export const tabTables = {
     ),
     /** The end of the reader's withdrawal closed the tip, unsent. */
     endedBy: v.optional(v.literal('withdrawal')),
-  }).index('by_prepare', ['prepareId']),
+  })
+    .index('by_prepare', ['prepareId'])
+    .index('by_first_press', ['userId', 'firstPressId']),
+  /**
+   * Two first presses of one tip. A page of an earlier release did not name
+   * the first press, or its server did not keep it, and a later call knew
+   * both. Whoever names one of them asks for the tips of both.
+   */
+  joinedPresses: defineTable({
+    userId: v.id('users'),
+    firstPressId: v.string(),
+    otherPressId: v.string(),
+  })
+    .index('by_first', ['userId', 'firstPressId'])
+    .index('by_other', ['userId', 'otherPressId']),
+  /**
+   * The first press of a saved first tip (`savedTips.save`), for the press row
+   * that its acceptance makes. None: a page of an earlier release saved it.
+   */
+  savedTipPresses: defineTable({
+    userId: v.id('users'),
+    savedTipId: v.id('savedTips'),
+    firstPressId: v.string(),
+  })
+    .index('by_saved_tip', ['savedTipId'])
+    .index('by_user', ['userId']),
   tabAccounts: defineTable({
     network: chainNetworkValidator,
     chainEpoch: v.string(),

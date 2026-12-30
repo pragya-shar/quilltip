@@ -13,11 +13,13 @@ export const highlightValidator = v.object({
 /**
  * How a page names its press beside a prepare (`tipRevision.ts`): the number
  * it knew as the finger went down, null when it knew none, and the press's own
- * random id. A page of an earlier release sends neither.
+ * random id. A press that goes on with a tip offered again also names the
+ * first press of that tip. A page of an earlier release sends none of them.
  */
 export const pressFieldsValidator = {
   seenRevision: v.optional(v.union(v.string(), v.null())),
   pressId: v.optional(v.string()),
+  firstPressId: v.optional(v.string()),
 }
 
 /** The earlier presses whose tip this one may take over, the newest first. */
@@ -76,18 +78,20 @@ export function parseTipFields(value: unknown): TipFields | null {
     'highlight',
     'seenRevision',
     'pressId',
+    'firstPressId',
   ])
   if (!t) return null
   if (typeof t.requestId !== 'string' || typeof t.articleId !== 'string') {
     return null
   }
   if (typeof t.amountCents !== 'number') return null
-  const { seenRevision, pressId } = t
+  const { seenRevision, pressId, firstPressId } = t
   if (
     (seenRevision !== undefined &&
       seenRevision !== null &&
       typeof seenRevision !== 'string') ||
-    (pressId !== undefined && typeof pressId !== 'string')
+    (pressId !== undefined && typeof pressId !== 'string') ||
+    (firstPressId !== undefined && typeof firstPressId !== 'string')
   )
     return null
   const highlight = parseHighlight(t.highlight)
@@ -99,6 +103,7 @@ export function parseTipFields(value: unknown): TipFields | null {
     ...(highlight === undefined ? {} : { highlight }),
     ...(seenRevision === undefined ? {} : { seenRevision }),
     ...(pressId === undefined ? {} : { pressId }),
+    ...(firstPressId === undefined ? {} : { firstPressId }),
   }
 }
 

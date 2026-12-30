@@ -294,6 +294,7 @@ async function stateOf(
       next.articleId !== row.articleId ||
       next.amountCents !== row.amountCents ||
       next.tabPrepare?.tabAccountId !== row.tabPrepare.tabAccountId ||
+      next.tabPrepare.keyId !== row.tabPrepare.keyId ||
       next.tabPrepare.contentHash !== row.tabPrepare.contentHash ||
       next.expectedAuthorAddress !== row.expectedAuthorAddress ||
       next.expectedTipperAddress !== row.expectedTipperAddress ||

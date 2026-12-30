@@ -39,6 +39,7 @@ import {
   TAB_UNACCEPTED_MAX_PAGES,
   TAB_UNACCEPTED_PAGE,
   expireUnacceptedTabTipsPage,
+  goneForGood,
   unacceptedTabTipCutoff,
   insertTabAccount,
   listedKeys,
@@ -127,10 +128,11 @@ async function requireUserId(ctx: QueryCtx): Promise<Id<'users'>> {
  *
  * `seenRevision` and `pressId`: the number the page knew as the finger went
  * down, and the press's own id; `leftPressId`: the earlier presses whose tip
- * it may take over. The answer then has the press's own step, how long ago
- * the last change by another press was, and the reader's other tips that may
- * still be sent (`prepareTabTip`). An id whose tip was accepted answers
- * `accepted`, with that receipt.
+ * it may take over. `firstPressId`: the first press of the tip that this one
+ * goes on with. The answer then has the press's own step, how long ago the
+ * last change by another press was, and the reader's other tips that may still
+ * be sent (`prepareTabTip`). Where the tip it goes on with was accepted, under
+ * whatever id, the answer is `accepted`, with that receipt.
  */
 export const prepareTip = mutation({
   args: {
@@ -149,10 +151,17 @@ export const prepareTip = mutation({
   },
   handler: async (
     ctx,
-    { expectedReader, seenRevision, pressId, leftPressId, ...args }
+    {
+      expectedReader,
+      seenRevision,
+      pressId,
+      firstPressId,
+      leftPressId,
+      ...args
+    }
   ) => {
     const { userId, sessionId } = await requireCaller(ctx)
-    const press = pressOf({ seenRevision, pressId, leftPressId })
+    const press = pressOf({ seenRevision, pressId, firstPressId, leftPressId })
     // Key numbers repeat across balances. A delayed prepare would otherwise
     // block the new reader's identical choice even if nothing gets signed.
     if (
@@ -199,7 +208,9 @@ export const prepareTip = mutation({
  * another press has is not closed, and the answer is `another-press`. A page
  * of an earlier release reads every word but false as "closed", so without
  * `pressId` that answer is false. Closed, but not known to be unsent
- * (`whyUnknown`): false too, and `checkTipRequests` says why.
+ * (`whyUnknown`): false too, and `checkTipRequests` says why. False as well
+ * while another tip of the same first press was or can be accepted
+ * (`goneForGood`).
  */
 export const releasePrepare = mutation({
   args: {
@@ -229,6 +240,9 @@ export const releasePrepare = mutation({
       await requireOriginatingSession(ctx, row._id, sessionId)
     }
     if (!(await releaseTabPrepare(ctx, row))) return false
+    // Another press can have gone on with this tip under an id of its own.
+    const closed = (await ctx.db.get(row._id))!
+    if (!(await goneForGood(ctx, { row: closed, press }, userId))) return false
     return (await whyUnknown(ctx, textOfPrepare(press))) === null
   },
 })

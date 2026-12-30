@@ -29,6 +29,21 @@ const UUID =
   '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 const PRESS_ID = new RegExp(`^${UUID}$`)
 const NEW_ID = new RegExp(`^(none|[0-9a-z]{16})-(${UUID})$`)
+/** A press, or the request id of a tip that a page of an earlier release
+ * offers again: that page kept no press. */
+const FIRST_PRESS_ID = /^[A-Za-z0-9_-]{1,100}$/
+
+/** The press that a request id stands for, where nothing else says so: an id
+ * made without a number holds it, any other stands for itself. */
+export function pressOfId(id: string): string {
+  const [, text, press] = NEW_ID.exec(id) ?? []
+  return text === 'none' ? press! : id
+}
+
+/** The request ids that stand for this press (`pressOfId`). */
+export function idsOfPress(press: string): string[] {
+  return PRESS_ID.test(press) ? [press, `none-${press}`] : [press]
+}
 
 /** Whether `id` is a request id as a page makes one: a random UUID, alone (an
  * earlier release) or after a renewal text or `none`. */
@@ -53,12 +68,15 @@ export type TipPress = {
   /** The presses whose tip this one may take over, the newest first. Missing:
    * the page brought no list, which is less than an empty one. */
   left?: readonly string[]
+  /** The first press of the tip it goes on with. Its own id: a new tip. */
+  first: string
 }
 
 /** The arguments in which a page names its press, checked. */
 export type PressArgs = {
   pressId?: string
   leftPressId?: string[]
+  firstPressId?: string
 }
 
 function invalid(message: string): never {
@@ -67,19 +85,23 @@ function invalid(message: string): never {
 
 /** The press a call names, or undefined for a page of an earlier release. */
 export function callerOf(args: PressArgs): Omit<TipPress, 'seen'> | undefined {
-  const { pressId, leftPressId } = args
+  const { pressId, leftPressId, firstPressId } = args
   if (pressId === undefined) {
-    if (leftPressId !== undefined) invalid('Invalid press.')
+    if (leftPressId !== undefined || firstPressId !== undefined)
+      invalid('Invalid press.')
     return undefined
   }
   if (!PRESS_ID.test(pressId)) invalid('Invalid press.')
+  if (firstPressId !== undefined && !FIRST_PRESS_ID.test(firstPressId))
+    invalid('Invalid press.')
   if (
     leftPressId &&
     (leftPressId.length > MOST_LEFT ||
       leftPressId.some((id) => !PRESS_ID.test(id)))
   )
     invalid('Invalid press.')
-  return { id: pressId, left: leftPressId }
+  const first = pressOfId(firstPressId ?? pressId)
+  return { id: pressId, left: leftPressId, first }
 }
 
 /** The press a prepare names, with the number it saw. One never comes without

@@ -58,6 +58,7 @@ import { requestSettlement } from './lib/chain/settleSchedule'
 import {
   centsToStroops,
   checkTipArticle,
+  otherTipsOf,
   prepareTabTip,
   requireTabChain,
   submitTabTip,
@@ -289,6 +290,8 @@ export const save = mutation({
     highlight: v.optional(v.union(highlightValidator, v.null())),
     /** The press, for an id made before the page knew a number. */
     pressId: v.optional(v.string()),
+    /** The first press of the tip that this one goes on with. */
+    firstPressId: v.optional(v.string()),
     /** The reader who pressed: another caller is refused with nothing
      * written (`lib/forAccount.ts`). */
     forAccount: forAccountArg,
@@ -345,6 +348,10 @@ export const save = mutation({
       savedError('SAVED_TIP_INVALID', 'requestId belongs to another request.')
     const present = await presentRevision(ctx, userId)
     const caller = callerOf(args)
+    // The press can go on with a tip that was offered again, and that one may
+    // have been sent. Then this is no first tip, whatever stands on the page.
+    if (caller && (await otherTipsOf(ctx, { ...args, userId }, caller, now)))
+      savedError('SAVED_TIP_NOT_FIRST', 'This is not a first tip.')
     if (
       !isPresentId(
         args.requestId,
@@ -484,6 +491,12 @@ export const save = mutation({
       createdAt: now,
       updatedAt: now,
     })
+    if (caller)
+      await ctx.db.insert('savedTipPresses', {
+        userId,
+        savedTipId: id,
+        firstPressId: caller.first,
+      })
     return tipToSave((await ctx.db.get(id))!, false, now)
   },
 })
@@ -1044,7 +1057,8 @@ export type Accepted =
  * Accepts a saved tip whose gift is there (internal): the prepare every quick
  * tip has, at the price and with the reference the reader signed, then the
  * same submit with the stored signature, in one mutation with the tip's own
- * end. A refusal of either throws and writes nothing.
+ * end. A refusal of either throws and writes nothing. It waits while another
+ * tip of the same first press can still be accepted: one press, one tip.
  */
 export const accept = internalMutation({
   args: { tipId: v.id('savedTips') },
@@ -1071,6 +1085,25 @@ export const accept = internalMutation({
     const user = await ctx.db.get(row.userId)
     if (verifiedStellarAddress(user, check.chain.passphrase) !== row.reader)
       return { status: 'wait', why: 'account' }
+    const { userId, articleId, amountCents, highlight } = row
+    const pressed = await ctx.db
+      .query('savedTipPresses')
+      .withIndex('by_saved_tip', (q) => q.eq('savedTipId', row._id))
+      .unique()
+    if (pressed) {
+      const others = await otherTipsOf(
+        ctx,
+        { userId, articleId, amountCents, highlight },
+        { id: row.requestId, first: pressed.firstPressId },
+        now
+      )
+      if (others === 'open') return { status: 'wait', why: 'other-tip' }
+      if (others === 'over') {
+        // No wait: while its gift is there it holds back every other tip.
+        await endSavedTip(ctx, row, 'other', now)
+        return { status: 'ended', reason: 'other' }
+      }
+    }
     const prepared = await prepareTabTip(ctx, {
       userId: row.userId,
       sessionId: row.sessionId,
@@ -1085,6 +1118,7 @@ export const accept = internalMutation({
         priceUsd: row.priceUsd,
         source: row.priceSource,
         fetchedAt: row.priceFetchedAt,
+        firstPressId: pressed?.firstPressId,
       },
       now,
     })

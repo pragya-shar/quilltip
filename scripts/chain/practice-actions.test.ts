@@ -6012,6 +6012,7 @@ describe("the first tip's prepare, run by grantFirst once its grant is sent and 
 
   const PRESS = {
     pressId: '0b9e4a52-7c1d-4f3a-9b8e-2d6c5f7a1e03',
+    firstPressId: '7f3c2a10-5b6d-4e8f-a1b2-c3d4e5f60718',
     seenRevision: null,
   }
 
@@ -6059,6 +6060,7 @@ describe("the first tip's prepare, run by grantFirst once its grant is sent and 
     ['an article id of no article', { articleId: 'not-an-article' }],
     ['an amount that is not a number', { amountCents: '100' }],
     ['a field the tip does not have', { extra: 1 }],
+    ['a press that is no text', { ...PRESS, firstPressId: 1 }],
     ['a malformed passage', { highlight: { text: 'x' } }],
   ] as const)(
     'a tip with %s: the gift is given as without one, and nothing is prepared',

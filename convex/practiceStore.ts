@@ -1893,12 +1893,12 @@ export const prepareFirstTip = internalMutation({
     const caller = await liveIdentity(ctx)
     if (!caller || caller.userId !== args.userId)
       throw new Error('Not authenticated')
-    const { seenRevision, pressId, ...tip } = args
+    const { seenRevision, pressId, firstPressId, ...tip } = args
     return prepareAnswer(
       ctx,
       await prepareTabTip(ctx, {
         ...tip,
-        press: pressOf({ seenRevision, pressId }),
+        press: pressOf({ seenRevision, pressId, firstPressId }),
         sessionId: caller.sessionId,
         now: Date.now(),
       })
