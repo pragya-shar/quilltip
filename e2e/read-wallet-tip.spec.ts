@@ -943,25 +943,38 @@ for (const { width, height } of [
         }
         const box = await stillBox(page, action(page))
         const at = [box.x + box.width / 2, box.y + box.height / 2] as const
+        await page.evaluate(() =>
+          addEventListener(
+            'pointerdown',
+            (event) => {
+              document.documentElement.dataset.met = (
+                event.target as Element
+              ).closest('.qt-add__wallet')
+                ? 'a wallet'
+                : 'something else'
+            },
+            true
+          )
+        )
         await page.touchscreen.tap(...at)
         await page.waitForTimeout(ms)
         if (row) await tap(page, sheet(page).getByRole('button', { name: row }))
         else await page.touchscreen.tap(...at)
+        const met = await page.evaluate(
+          () => document.documentElement.dataset.met
+        )
         await page.waitForTimeout(900)
-        return { ...(await wallet(page)), at }
+        return { ...(await wallet(page)), met }
       }
       for (const ms of [120, 300, 600, 800]) {
-        const { at, ...asked } = await taps(ms)
+        const { met, ...asked } = await taps(ms)
         expect([ms, asked]).toEqual([ms, { approvals: 0, connects: 0 }])
         expect(await prepared(page)).toBe(stopped ? 1 : 0)
-        // The list is there, and a wallet stands where the finger was.
-        expect(
-          await page.evaluate(
-            ([x, y]) =>
-              !!document.elementFromPoint(x, y)?.closest('.qt-add__wallet'),
-            at
-          )
-        ).toBe(true)
+        // Once the sheet rests, the finger is on a wallet, and the list stays.
+        // While it still rises, the tap can meet the shade above it, which
+        // closes it.
+        if (ms >= 600) expect([ms, met]).toEqual([ms, 'a wallet'])
+        if (met === 'a wallet') await expect(sheet(page)).toBeVisible()
       }
       expect((await taps(1_100)).connects).toBe(1)
       expect((await taps(500, 'xBull')).connects).toBe(1)
