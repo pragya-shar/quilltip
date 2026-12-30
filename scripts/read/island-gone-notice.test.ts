@@ -40,7 +40,7 @@ vi.mock('@/hooks/read/tippedLines', () => ({
 vi.mock('@/system/toast', () => ({ showToast: vi.fn() }))
 
 import { ReaderIsland } from '@/components/read/ReaderIsland'
-import { Button } from '@/system/components/Button'
+import { Button, type ButtonProps } from '@/system/components/Button'
 import { EmptyState } from '@/system/components/EmptyState'
 
 const ARTICLE = {
@@ -61,8 +61,12 @@ const FIRST = { control: true, known: true, offer: null } as never
 
 const TITLE = 'This article is not here'
 const BODY = 'It may have been unpublished or moved.'
-const toToday = () =>
-  createElement(Button, { variant: 'primary', href: '/' }, 'Go to Today')
+const TO_TODAY: ButtonProps = {
+  variant: 'primary',
+  href: '/',
+  children: 'Go to Today',
+}
+const toToday = () => createElement(Button, TO_TODAY)
 
 const roots: Root[] = []
 /** What an element draws, as HTML. */
