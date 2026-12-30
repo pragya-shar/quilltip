@@ -912,4 +912,59 @@ describe('latest press wins: finished-press gate and pair check', () => {
       })
     }
   })
+
+  it('when SETTLED_TURN_KEY cannot be written during a replacing press, the stored account keeps both its session and its reading places', async () => {
+    const tab1 = await makeTab()
+    const tab2 = await makeTab()
+    const ansA = deferred<ActionAnswer>()
+    const ansB = deferred<ActionAnswer>()
+    nextAction.push(
+      () => ansA.promise,
+      () => ansB.promise
+    )
+
+    const pA = tab1.move.enter(tab1.gate, tab1.signIn, 'password', {
+      flow: 'signIn',
+    })
+    const pB = tab2.move.enter(tab2.gate, tab2.signIn, 'password', {
+      flow: 'signIn',
+    })
+
+    ansA.resolve({
+      tokens: { token: jwt('userA|sA1'), refreshToken: 'rA1|sA1' },
+    })
+    await expect(pA).resolves.toMatchObject({ signedInAccount: 'userA' })
+
+    localStorage.setItem('quilltip:reading-position:v2', '{"a":120}')
+    localStorage.setItem('quilltip:tip-accepted-here', '1')
+
+    // Simulate storage refusing only the SETTLED_TURN_KEY write when B tries to settle.
+    const origLocalSet = localStorage.setItem.bind(localStorage)
+    const setSpy = vi
+      .spyOn(localStorage, 'setItem')
+      .mockImplementation((key: string, value: string) => {
+        if (key === SETTLED_KEY) throw new DOMException('QuotaExceededError')
+        return origLocalSet(key, value)
+      })
+    try {
+      ansB.resolve({
+        tokens: { token: jwt('userB|sB1'), refreshToken: 'rB1|sB1' },
+      })
+      await expect(pB).rejects.toMatchObject({
+        name: 'SupersededSignIn',
+        data: { reason: 'another-account', created: false },
+      })
+    } finally {
+      setSpy.mockRestore()
+    }
+
+    // A keeps both its session AND its browser-wide reading places and tip mark.
+    expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userA|sA1'))
+    expect(localStorage.getItem(REFRESH_KEY)).toBe('rA1|sA1')
+    expect(localStorage.getItem('quilltip:reading-position:v2')).toBe(
+      '{"a":120}'
+    )
+    expect(localStorage.getItem('quilltip:tip-accepted-here')).toBe('1')
+    expect(signOutBearers).toEqual([jwt('userB|sB1')])
+  })
 })

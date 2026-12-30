@@ -336,7 +336,7 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
         : sessionIdOfRefresh(liveValue)
       if (
         liveSession !== null &&
-        tracked.some((obs) => !obs.isRetired() && obs.ownsSession(liveSession))
+        tracked.some((obs) => obs.ownsSession(liveSession))
       ) {
         return rawRemoveItem.call(this, key)
       }

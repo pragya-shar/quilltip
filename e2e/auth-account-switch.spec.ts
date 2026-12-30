@@ -2236,6 +2236,54 @@ test.describe('session ends by itself and password reset return', () => {
     })
   }
 
+  test('(d) signed in as X, reset another account B password: browser is signed out at the end', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000)
+    const accX = await newAccount()
+    const accB = await newAccount()
+    const newPassword = `NewPassB1${randomBytes(6).toString('hex')}`
+    const code = String(
+      10_000_000 + (randomBytes(4).readUInt32BE(0) % 90_000_000)
+    )
+
+    await page.goto('/signin?returnTo=%2Fpocket')
+    await signInWithForm(page, accX)
+    await page.waitForURL((url) => url.pathname === '/pocket', {
+      timeout: 20_000,
+    })
+    expect(await storedAccount(page)).toBeTruthy()
+
+    await page.goto('/signin/reset')
+    issueLocalResetCode(accB.email, code)
+    await page.getByRole('button', { name: 'Enter it' }).click()
+    await page.getByLabel('Email', { exact: true }).fill(accB.email)
+    await page.getByLabel('Code from the email').fill(code)
+    await page.getByLabel('New password').fill(newPassword)
+    await page.getByRole('button', { name: 'Change password' }).click()
+    await expect(
+      page.getByText('Your password is changed. Sign in with it.')
+    ).toBeVisible({ timeout: 20_000 })
+
+    // Neither X nor B may remain stored after the reset finishes.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            ([jwtKey, refKey]) => [
+              localStorage.getItem(jwtKey),
+              localStorage.getItem(refKey),
+            ],
+            [tokenKey(), refreshKey()]
+          ),
+        { timeout: 10_000 }
+      )
+      .toEqual([null, null])
+
+    await page.reload()
+    expect(await storedAccount(page)).toBeNull()
+  })
+
   // A draft's last words, typed while this browser's store waits for another
   // page, when the session is over and the writer moves to /signin inside
   // the app: /signin loads itself, and no question is asked first.

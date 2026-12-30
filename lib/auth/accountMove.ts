@@ -538,7 +538,9 @@ function watch(gate: Gate) {
     boundAccount: () => gate.bound,
     boundTurn: () => gateBoundTurn.get(gate) ?? null,
     ownsSession: (sessionId: string) => {
-      if (gate.retired) return false
+      // A retired page may still undo what it stored itself (a password reset
+      // on a page that held another account signs out all the same).
+      if (gate.retired) return sessionId === gateStoredSession.get(gate)
       const refreshing = gateRefreshingSession.get(gate)
       if (refreshing !== undefined && refreshing !== null)
         return sessionId === refreshing
@@ -824,11 +826,11 @@ export async function settleRedirectSignIn(
     }
     const replacingSession =
       liveAccount !== null && liveAccount !== account ? liveSession : null
-    if (replacingSession && store) clearBrowserReadingAtSignOut(store)
     if (!writeSettledTurn(store, turn, 'in', sessionId)) {
       await endDroppedSession(gate.url, jwt)
       return {}
     }
+    if (replacingSession && store) clearBrowserReadingAtSignOut(store)
     const permit: WritePermit = {
       turn,
       jwt,
@@ -1010,8 +1012,6 @@ export async function enter<T>(
             return {}
           }
 
-          if (replacingSession && liveStore)
-            clearBrowserReadingAtSignOut(liveStore)
           if (!writeSettledTurn(liveStore, turn, 'in', sessionId)) {
             lock.release()
             lock.release = null
@@ -1028,6 +1028,9 @@ export async function enter<T>(
             }
             return {}
           }
+
+          if (replacingSession && liveStore)
+            clearBrowserReadingAtSignOut(liveStore)
 
           permitRef.current = {
             turn,
