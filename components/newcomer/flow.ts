@@ -453,8 +453,13 @@ export function createFlow(deps: Deps) {
   const offered = (): Offer | null => prepared ?? early
   /** The flow's own create(), for a held press that comes due. */
   let createNow: () => void = () => {}
-  /** The tap that `onceReady` does once more just now: when, and its press. */
-  let repeatedTap: { at: number; press: Press | null } | null = null
+  /** The tap that `onceReady` does once more just now: when, its press, and
+   * XLM's price then. */
+  let repeatedTap: {
+    at: number
+    press: Press | null
+    price: Promise<number | null>
+  } | null = null
   /** The tap that waits for its challenge there: the latest one, and never
    * one of a sheet that was closed since. */
   let waitingTap: object | null = null
@@ -469,7 +474,7 @@ export function createFlow(deps: Deps) {
     const ready = error instanceof NewcomerError && error.detail.ready
     if (!ready || repeated !== null) return
     const [at, here, sheet] = [now(), view, ui.shown?.()]
-    const made = press
+    const [made, price] = [press, runPrice]
     const reader = deps.sessionUser?.()
     const mine = (waitingTap = {})
     ready.then(
@@ -479,7 +484,7 @@ export function createFlow(deps: Deps) {
         // Another account, or a sign-out, in another tab since the tap.
         if (deps.sessionUser?.() !== reader) return
         if (now() - at > HELD_PRESS_MS || !activation()) return
-        repeatedTap = { at, press: made }
+        repeatedTap = { at, press: made, price }
         try {
           tap()
         } finally {
@@ -563,7 +568,12 @@ export function createFlow(deps: Deps) {
     press = repeatedTap?.press ?? { down: began ?? up, up }
     began = null
     runPress = repeatedTap?.at ?? now()
-    runPrice = services.notePress().catch(() => null)
+    // A tap that waited keeps the price of its press. Where none could be
+    // read then, it is read once more.
+    const read = () => services.notePress().catch(() => null)
+    runPrice = repeatedTap
+      ? repeatedTap.price.then((price) => price ?? read())
+      : read()
   }
   /** Whose gift this browser knew of (`giftMark`) as this start opened, or as
    * the run began, and of its own gift since. */

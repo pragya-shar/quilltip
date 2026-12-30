@@ -793,7 +793,10 @@ describe('"sign in again" of a passkey made on this page', () => {
 
   describe('tapped before its challenge is here', () => {
     /** On the sheet, with the challenge of the next prompt on its way. */
-    async function early(opts: Parameters<typeof rig>[1] = {}) {
+    async function early(
+      opts: Parameters<typeof rig>[1] = {},
+      over: Parameters<typeof rig>[0] = {}
+    ) {
       let come!: () => void
       let fail!: (error: Error) => void
       const ready = new Promise<void>((ok, no) => {
@@ -811,6 +814,7 @@ describe('"sign in again" of a passkey made on this page', () => {
         {
           grantGift: answers(wantsSignIn, { ok: true }),
           signInWithPasskey,
+          ...over,
         },
         opts
       )
@@ -858,6 +862,26 @@ describe('"sign in again" of a passkey made on this page', () => {
         tip: 'ready',
         waited: 0,
         gifts: 2,
+      })
+    })
+
+    it.each([
+      ['the price of the tap, also where it changes in the wait', 0.2, 0.2],
+      ['a price read once more, where the tap found none', null, 0.3],
+    ])('its tip carries %s', async (_, atTap, carried) => {
+      // The first press, then the tap, then all that comes after it.
+      const prices = [0.1, atTap]
+      const r = await early(
+        {},
+        {
+          notePress: vi.fn(async () => (prices.length ? prices.shift()! : 0.3)),
+        }
+      )
+      await vi.advanceTimersByTimeAsync(3_000)
+      await r.come()
+      expect(firstTip.get()).toMatchObject({
+        phase: 'ready',
+        priceUsd: carried,
       })
     })
 
