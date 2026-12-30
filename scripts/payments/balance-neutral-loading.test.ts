@@ -79,6 +79,7 @@ const answers = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: recent,
     onChain: true,
   })
@@ -281,7 +282,7 @@ async function pressWhileOtherTabHoldsIt() {
   vi.spyOn(crypto, 'randomUUID').mockReturnValue(
     'pressed-1' as `${string}-${string}-${string}-${string}-${string}`
   )
-  otherTabHolds('pressed-1')
+  otherTabHolds('none-pressed-1')
   paymentsActions.register('control', { target: LINE, meta })
   await mountEngine()
   await vi.waitFor(() => expect(control()?.ready).toBe(true), {
@@ -311,18 +312,21 @@ const DAY = TIP_IDS_MAX_AGE_MS
  * before the prepare and on the rename, signs, is accepted, and its own
  * check removes the entry. With `writeRecords` false the writes failed. */
 function otherTabRunsWhileFrozen(writeRecords = true) {
-  if (writeRecords) writeTipIds(fake.user, ['pressed-1'])
+  if (writeRecords) writeTipIds(fake.user, ['none-pressed-1'])
   const o = createOutbox()
-  o.update('pressed-1', {
+  o.update('none-pressed-1', {
     requestId: 'renamed-1',
-    originId: 'pressed-1',
+    originId: 'none-pressed-1',
     submit: undefined,
   })
-  if (writeRecords) writeTipIds(fake.user, ['pressed-1', 'renamed-1'])
+  if (writeRecords) writeTipIds(fake.user, ['none-pressed-1', 'renamed-1'])
   o.update('renamed-1', { submit: voucherOf('renamed-1') })
   fake.answers.set('renamed-1', accepted('renamed-1'))
   fake.answers.set('prepare:prep-renamed-1', accepted('prepare:prep-renamed-1'))
-  fake.answers.set('pressed-1', { requestId: 'pressed-1', state: 'closed' })
+  fake.answers.set('none-pressed-1', {
+    requestId: 'none-pressed-1',
+    state: 'closed',
+  })
   fake.recent = ['renamed-1']
   o.remove('renamed-1')
 }
@@ -372,7 +376,7 @@ describe('the neutral end, while the activity loads', () => {
     for (let i = 0; i < 4; i++) await tick(10_000)
     expect(show().phase).toBe('checking')
     answers.page.status = 'Exhausted'
-    answers.page.results = [rowOf('pressed-1')]
+    answers.page.results = [rowOf('none-pressed-1')]
     // A render first, as the list's own update makes one; then a question.
     await act(async () => {
       window.dispatchEvent(new StorageEvent('storage', { key: KEY }))

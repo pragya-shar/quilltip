@@ -86,6 +86,7 @@ const answers = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: recent,
     onChain: true,
   })
@@ -301,9 +302,9 @@ async function pressAndLoseTheAnswer(lose = 1) {
 /** Another view sends the same voucher and it is accepted: the server
  * lists it, and answers for its id and its prepared row. */
 function acceptedElsewhere() {
-  fake.answers.set('pressed-1', accepted('pressed-1'))
+  fake.answers.set('none-pressed-1', accepted('none-pressed-1'))
   fake.answers.set('prepare:prep-pressed-1', accepted('prepare:prep-pressed-1'))
-  fake.recent = ['pressed-1']
+  fake.recent = ['none-pressed-1']
 }
 
 function setShown(state: 'visible' | 'hidden') {
@@ -353,7 +354,7 @@ describe('a view whose question about its tip was lost', () => {
   it('asks again after the time limit of the lost question, with no new listing', async () => {
     await pressAndLoseTheAnswer()
     // The server answers for the id, and its listing does not change.
-    fake.answers.set('pressed-1', accepted('pressed-1'))
+    fake.answers.set('none-pressed-1', accepted('none-pressed-1'))
     fake.answers.set(
       'prepare:prep-pressed-1',
       accepted('prepare:prep-pressed-1')
@@ -392,13 +393,13 @@ describe('a view whose question about its tip was lost', () => {
           ) as { requestId: string }[]
         ).map((e) => e.requestId)
       let removals = 0
-      let had = outboxIds().includes('pressed-1')
+      let had = outboxIds().includes('none-pressed-1')
       const write = window.localStorage.setItem.bind(window.localStorage)
       vi.spyOn(window.localStorage, 'setItem').mockImplementation(
         (key: string, value: string) => {
           write(key, value)
           if (key !== 'quilltip-balance-tips') return
-          const has = outboxIds().includes('pressed-1')
+          const has = outboxIds().includes('none-pressed-1')
           if (had && !has) removals++
           had = has
         }
@@ -416,7 +417,7 @@ describe('a view whose question about its tip was lost', () => {
       expect(show().phase).toBe('sent')
       expect(sents).toBe(1)
       expect(removals).toBe(1)
-      expect(outboxIds()).not.toContain('pressed-1')
+      expect(outboxIds()).not.toContain('none-pressed-1')
     }, 60000)
   }
 
@@ -435,7 +436,7 @@ describe('a view whose question about its tip was lost', () => {
   it('a page shown again asks at once, while the lost question is still out', async () => {
     await pressAndLoseTheAnswer()
     // The server answers for the id; its listing does not change.
-    fake.answers.set('pressed-1', accepted('pressed-1'))
+    fake.answers.set('none-pressed-1', accepted('none-pressed-1'))
     fake.answers.set(
       'prepare:prep-pressed-1',
       accepted('prepare:prep-pressed-1')
@@ -448,7 +449,7 @@ describe('a view whose question about its tip was lost', () => {
     expect(fake.checks.length).toBe(before + 1)
     await tick(500)
     expect(show().phase).toBe('sent')
-    expect(storedIds()).not.toContain('pressed-1')
+    expect(storedIds()).not.toContain('none-pressed-1')
     await act(async () => setShown('visible'))
   }, 60000)
 
@@ -462,8 +463,8 @@ describe('a view whose question about its tip was lost', () => {
       (key: string, value: string) => {
         if (
           key === 'quilltip-balance-tips' &&
-          storedIds().includes('pressed-1') &&
-          !value.includes('"pressed-1"')
+          storedIds().includes('none-pressed-1') &&
+          !value.includes('"none-pressed-1"')
         ) {
           refused++
           throw new Error('storage refuses the write')
@@ -471,7 +472,7 @@ describe('a view whose question about its tip was lost', () => {
         write(key, value)
       }
     )
-    fake.answers.set('pressed-1', accepted('pressed-1'))
+    fake.answers.set('none-pressed-1', accepted('none-pressed-1'))
     fake.answers.set(
       'prepare:prep-pressed-1',
       accepted('prepare:prep-pressed-1')
@@ -481,13 +482,13 @@ describe('a view whose question about its tip was lost', () => {
     // still kept, and it is not sent again as a new tip.
     expect(refused).toBeGreaterThan(0)
     expect(show().phase).toBe('checking')
-    expect(storedIds()).toContain('pressed-1')
+    expect(storedIds()).toContain('none-pressed-1')
     expect(fake.saves).toBe(1)
     // Storage takes the removal again: the next question ends it.
     vi.mocked(window.localStorage.setItem).mockRestore()
     for (let i = 0; i < 40; i++) await tick(1_000)
     expect(show().phase).toBe('sent')
-    expect(storedIds()).not.toContain('pressed-1')
+    expect(storedIds()).not.toContain('none-pressed-1')
     expect(fake.saves).toBe(1)
   }, 60000)
 })

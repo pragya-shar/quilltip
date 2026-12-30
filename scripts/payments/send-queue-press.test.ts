@@ -55,7 +55,7 @@ const later = <T>() => {
 const run = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
 
 let compares: boolean
-let told: ToldTip[][]
+let told: ToldTip[]
 let rule: ReturnType<typeof createPressRule>
 let queue: SendQueue
 let outbox: ReturnType<typeof createOutbox>
@@ -155,7 +155,7 @@ beforeEach(async () => {
   rule = createPressRule({
     pair: ME,
     comparesTips: () => compares,
-    told: (tips) => told.push(tips),
+    told: (tip) => told.push(tip) > 0,
   })
   const data = new Map<string, string>()
   outbox = createOutbox({
@@ -281,7 +281,7 @@ describe('a tip that was accepted before', () => {
     expect(left()).toMatchObject({ requestId: tip.requestId })
     late.answer(before('from-another-tab'))
     await run()
-    expect(told).toMatchObject([[{ choice: CHOICE, ids: [tip.requestId] }]])
+    expect(told).toMatchObject([{ choice: CHOICE, ids: [tip.requestId] }])
     expect(left()).toBeNull()
     // Nothing is open that could be closed.
     expect(calls.release).toEqual([])
@@ -545,6 +545,38 @@ describe('what a press leaves', () => {
       )
     }
   )
+
+  it('stands from before its release is answered, also where the press waits for that', async () => {
+    const close = later<ReleaseAnswer>()
+    device = () => ({ kind: 'stop', reason: 'key_missing' })
+    server.release = () => close.promise
+    const tip = press()
+    await run()
+    expect(calls.release).toHaveLength(1)
+    // The page can end now: the next one still goes on with this tip.
+    expect(last(tip)).toBeUndefined()
+    expect(left()).toMatchObject({ names: [tip.press.id] })
+    close.answer(true)
+    expect(await done(tip)).toMatchObject({ status: 'failed' })
+    expect(left()).toBeNull()
+  })
+
+  it('is as old as its newest id: that is when its prepare was asked for', async () => {
+    const first = later<PrepareAnswer>()
+    server.prepare = (_, count) => {
+      if (count === 1) return first.promise
+      throw refusal('TAB_ANOTHER_PRESS')
+    }
+    const tip = press()
+    const began = Date.now()
+    await run(10_000)
+    first.lose(refusal('TAB_OLD_ID', { tipRevision: at(1) }))
+    expect(await done(tip)).toEqual(NOT_SENT_END)
+    expect(left()).toMatchObject({
+      replaces: tip.requestId,
+      madeAt: { wall: began + 10_000 },
+    })
+  })
 
   it('goes when the server says that it is closed, under each id until it says so', async () => {
     server.prepare = () => {

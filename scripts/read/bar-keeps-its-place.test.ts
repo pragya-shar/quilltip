@@ -91,7 +91,12 @@ const server = vi.hoisted(() => ({
   /** What the reader can spend, in cents. */
   cents: 2000,
   /** Each tip the signer was given: the one place a send is counted. */
-  sends: [] as { requestId: string; cents: number; passage: unknown }[],
+  sends: [] as {
+    requestId: string
+    pressId: string | undefined
+    cents: number
+    passage: unknown
+  }[],
   /** The sends that wait for the server's answer: each takes it once. */
   waiting: [] as ((answer?: unknown) => void)[],
   /** The requests the server accepted: its reads list them from then on. */
@@ -138,6 +143,7 @@ const reads = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: accepted,
     onChain: true,
   })
@@ -207,8 +213,8 @@ vi.mock('@/lib/payments/live/signer', () => ({
     deviceState: async () => ({ state: 'ready', keyId: 1, view: 'ready' }),
     retireAfterBind: async () => [],
     send: async (entry: OutboxEntry) => {
-      const { requestId, amountCents, passage } = entry
-      server.sends.push({ requestId, cents: amountCents, passage })
+      const { requestId, amountCents: cents, passage } = entry
+      server.sends.push({ requestId, pressId: entry.press?.id, cents, passage })
       return new Promise((done) =>
         server.waiting.push((answer) => {
           if (!answer) server.accepted = [...server.accepted, requestId]
@@ -3247,9 +3253,11 @@ describe('a refusal with a button that only leaves it, and the tip button that c
               expect(server.accepted).toEqual([])
             })
 
-    // The same by the requests that left: a second one would carry an id of
-    // its own, and the stand-in accepts it.
+    // The same by the requests that left: a second one would be of a press of
+    // its own, and the stand-in accepts it. It asks for the same tip under the
+    // same id, so the server cannot take both.
     const ids = () => new Set(server.sends.map((sent) => sent.requestId)).size
+    const by = () => new Set(server.sends.map((sent) => sent.pressId)).size
     for (const [code, words] of [...BACK, LEAVES[3]])
       for (const how of ['finger', 'Space'] as const) {
         for (const after of [100, 200, 399, 600, 950])
@@ -3261,11 +3269,11 @@ describe('a refusal with a button that only leaves it, and the tip button that c
             await tick(after)
             await presses(how)
             expect(await sendsInAll()).toBe(1)
-            expect(ids()).toBe(1)
+            expect(by()).toBe(1)
             expect(server.accepted).toEqual([])
           })
 
-        it(`${code}, "${words}" left 1,100 ms after the result by ${how}, pressed again 1,105 ms later: exactly one more request, with its own id, accepted`, async () => {
+        it(`${code}, "${words}" left 1,100 ms after the result by ${how}, pressed again 1,105 ms later: exactly one more request, of its own press and under the same id, accepted`, async () => {
           await refusedWith(code, words)
           await tick(1_100)
           await presses(how)
@@ -3273,7 +3281,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
           await tick(1_105)
           await presses(how)
           expect(await sendsInAll()).toBe(2)
-          expect(ids()).toBe(2)
+          expect([ids(), by()]).toEqual([1, 2])
           expect(server.accepted).toEqual([server.sends[1]?.requestId])
         })
       }

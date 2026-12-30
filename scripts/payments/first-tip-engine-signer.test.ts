@@ -43,6 +43,7 @@ import {
 import { tokenNames } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
+import { noOtherTips } from './otherTips'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -65,7 +66,7 @@ const world = vi.hoisted(() => ({
       amount: bigint
       writer: string
       articleId: string
-    }) => unknown
+    }) => object
     submit: (args: unknown) => unknown
     prepareAgain: (prepareId: string) => { prepareId: string }
     accepted: Map<string, unknown>
@@ -129,6 +130,7 @@ const session = () => ({
       validUntilLedger: 1_000_000,
     },
   ],
+  comparesTips: true,
   recentRequestIds: [],
   onChain: true,
 })
@@ -143,8 +145,9 @@ const stable = vi.hoisted(() => ({
   /** The server's read of this reader's recent tips. */
   recent: undefined as unknown,
 }))
-vi.mock('convex/react', async () =>
-  (await import('../write/query-answers')).withSteadyReads({
+vi.mock('convex/react', async () => {
+  const { noOtherTips, numberNow } = await import('./otherTips')
+  return (await import('../write/query-answers')).withSteadyReads({
     useConvexAuth: () => stable.auth,
     useQuery: (fn: unknown, args: unknown) => {
       if (args === 'skip') return undefined
@@ -165,6 +168,7 @@ vi.mock('convex/react', async () =>
           expectedReader: unknown
           requestId: string
           replacesRequestId?: string
+          pressId?: string
         }) => {
           world.calls.prepare += 1
           world.readers.push(args.expectedReader)
@@ -174,24 +178,32 @@ vi.mock('convex/react', async () =>
           )
           if (world.ended.has(requestId))
             throw Object.assign(new Error('TAB_PREPARE_EXPIRED'), {
-              data: { code: 'TAB_PREPARE_EXPIRED', message: 'Expired.' },
+              data: {
+                code: 'TAB_PREPARE_EXPIRED',
+                message: 'Expired.',
+                tipRevision: numberNow(),
+              },
             })
+          const others = noOtherTips(args)
           const made = world.made.get(requestId)
-          if (made) return world.server.prepareAgain(made)
+          if (made) return { ...world.server.prepareAgain(made), ...others }
           if (replacesRequestId) world.ended.add(replacesRequestId)
           // The server prices the tip at its price now.
-          return world.server.prepare({
+          const prepared = world.server.prepare({
             keyId: args.keyId,
             amount: centsToBaseUnits(args.amountCents, world.priceNow),
             writer: world.writer,
             articleId: world.article,
           })
+          return { ...prepared, ...others }
         }
       if (name === 'tabs:releasePrepare')
         return async (args: { requestId: string; prepareId: string }) => {
           world.releases.push(args)
           // As the server closes one that was not accepted, signed or not.
-          return !world.server.accepted.has(args.prepareId)
+          if (world.server.accepted.has(args.prepareId)) return false
+          world.ended.add(args.requestId)
+          return true
         }
       if (name === 'tabs:submitTip')
         return async (args: unknown) => {
@@ -210,7 +222,7 @@ vi.mock('convex/react', async () =>
       }
     },
   })
-)
+})
 
 const line: TipTarget = {
   kind: 'passage',
@@ -256,6 +268,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   forgetEngineMemory()
+  leftTips.clear()
   freshWebLocks()
   await act(async () => root?.unmount())
   root = null
@@ -313,6 +326,8 @@ async function handFirstTip(
 
 const phaseOf = () => paymentsStore.get().tips.control?.state
 
+/** The press whose gift ask it was. */
+const PRESS = 'the-first-press'
 /** The gift ask's request for this tip, prepared by the server now. */
 const askedFor =
   (over: Partial<FirstTipRequest> = {}, prepare = true) =>
@@ -324,15 +339,19 @@ const askedFor =
       amountCents: tip.amount!.cents,
       highlight: line.kind === 'passage' ? line.passage : null,
       madeAt: clocksNow(),
+      press: { id: PRESS, names: [] },
       ...over,
       ...(prepare
         ? {
-            prepared: world.server.prepare({
-              keyId: 1,
-              amount: centsToBaseUnits(cents, world.priceNow),
-              writer: world.writer,
-              articleId: world.article,
-            }) as never,
+            prepared: {
+              ...world.server.prepare({
+                keyId: 1,
+                amount: centsToBaseUnits(cents, world.priceNow),
+                writer: world.writer,
+                articleId: world.article,
+              }),
+              ...noOtherTips({ requestId: 'first-tip-1', pressId: PRESS }),
+            } as never,
           }
         : {}),
     }
@@ -435,9 +454,9 @@ describe('a handed first tip, through the engine and the real signer', () => {
     const pair = () => `${world.user}|session-${world.user}`
     /** The page left the ask's request; the server prepared it or not. */
     const left = (prepare: boolean) => (tip: TipController) => {
-      const { prepared, ...request } = askedFor({}, prepare)(tip)
+      const { prepared, press: _, ...request } = askedFor({}, prepare)(tip)
       if (prepared) world.made.set('first-tip-1', prepared.prepareId)
-      leftTips.leave(pair(), request)
+      leftTips.leave(pair(), { ...request, names: [PRESS], first: PRESS })
     }
     /** An ordinary press of the same tip, with no first tip handed over. */
     const press = async (prepare: boolean) => {
@@ -521,17 +540,13 @@ describe('a handed first tip, through the engine and the real signer', () => {
         outcomes: [row('first-tip-1'), row('an-older-tip')],
       }
       const listed = () => paymentsStore.get().pending[ARTICLE]
-      let first: FirstTipRequest | null = null
-      // Refused before it is signed (the price moved), so nothing goes.
-      await handFirstTip(PRESSED * 3, (tip) => {
-        first = askedFor({}, false)(tip)
-        return first
-      })
+      // Refused before it is signed (the price moved), so nothing goes. The
+      // page keeps its id for the next press.
+      await handFirstTip(PRESSED * 3, askedFor({}, false))
       await vi.waitFor(() => expect(phaseOf()?.phase).toBe('failed'), {
         timeout: 5000,
       })
-      expect(listed()).toContainEqual(['first-tip-1'])
-      await act(async () => leftTips.leave(pair(), first!))
+      expect(leftTips.has(pair(), 'first-tip-1')).toBe(true)
       expect(listed()).toEqual([['an-older-tip']])
       await act(async () => leftTips.take('first-tip-1'))
       expect(listed()).toContainEqual(['first-tip-1'])
@@ -562,6 +577,7 @@ describe('a handed first tip, through the engine and the real signer', () => {
         {
           requestId: 'first-tip-1',
           prepareId: JSON.parse(world.vouchers[0]!).prepareId,
+          ...{ pressId: PRESS, leftPressId: [] },
         },
       ])
       expect(world.server.accepted.size).toBe(0)
@@ -579,6 +595,7 @@ describe('a handed first tip, through the engine and the real signer', () => {
         {
           requestId: expect.any(String),
           prepareId: JSON.parse(world.vouchers[0]!).prepareId,
+          ...{ pressId: expect.any(String), leftPressId: [] },
         },
       ])
     })
@@ -600,18 +617,26 @@ describe('a handed first tip, through the engine and the real signer', () => {
       })
       expect(phaseOf()).toMatchObject({ code: 'TAB_PREPARE_EXPIRED' })
       expect(world.vouchers).toEqual([])
+      const closed = world.releases[0]?.prepareId
       expect(world.releases).toEqual([
-        { requestId: 'first-tip-1', prepareId: expect.any(String) },
+        {
+          ...{ requestId: 'first-tip-1', prepareId: expect.any(String) },
+          ...{ pressId: PRESS, leftPressId: [] },
+        },
       ])
       await act(async () => tip.reset())
       await act(async () => paymentsStore.get().tips.control!.tip())
       await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
         timeout: 5000,
       })
-      expect((phaseOf() as { requestId?: string }).requestId).not.toBe(
-        'first-tip-1'
-      )
-      expect(new Set(world.vouchers).size).toBe(1)
+      // Under the id that was offered first, then under a new one that names it.
+      expect(world.asked).toEqual([
+        ['first-tip-1'],
+        [expect.any(String), 'first-tip-1'],
+      ])
+      const signed = world.vouchers.map((v) => JSON.parse(v).prepareId)
+      expect(new Set(signed).size).toBe(1)
+      expect(signed).not.toContain(closed)
     })
 
     it('a younger one is sent', async () => {

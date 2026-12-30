@@ -65,22 +65,25 @@ describe('what a button offers again', () => {
     expect(tipOffers.at(ME, choice())?.madeAt).toEqual({ steady: 9, wall: 9 })
   })
 
-  it('ends when one of its ids or its first press was accepted, and says so once', () => {
+  it('is found by each of its ids and by its first press, until its button has said how the tip ended', () => {
     const line = choice({ highlight: LINE })
     tipOffers.keep(ME, choice(), goesOn())
     tipOffers.keep(ME, choice(), goesOn({ requestId: 'y', replaces: 'x' }))
     tipOffers.keep(ME, choice(), goesOn({ requestId: 'z', replaces: 'y' }))
     tipOffers.keep(ME, line, goesOn({ requestId: 'q', first: 'p7' }))
     expect(tipOffers.ids(ME)).toEqual(['z', 'y', 'x', 'q'])
-    const told = () => tipOffers.accepted(ME, { ids: ['x'] })
-    expect(tipOffers.accepted(ME, { ids: ['other'] })).toEqual([])
-    expect(told()).toMatchObject([{ choice: choice(), first: 'p1' }])
-    expect(told()).toEqual([])
+    const of = (id: string) => tipOffers.of(ME, { ids: [id] })
+    expect(of('other')).toEqual([])
+    expect(tipOffers.of(null, { ids: ['x'] })).toEqual([])
+    for (const id of ['x', 'y', 'z', 'x'])
+      expect(of(id)).toMatchObject([{ choice: choice(), first: 'p1' }])
+    tipOffers.end(ME, choice())
+    expect(of('x')).toEqual([])
     expect(tipOffers.at(ME, choice())).toBeNull()
-    expect(tipOffers.accepted(ME, { ids: [], firsts: ['p7'] })).toMatchObject([
+    expect(tipOffers.of(ME, { ids: [], firsts: ['p7'] })).toMatchObject([
       { choice: line },
     ])
-    expect(tipOffers.ids(ME)).toEqual([])
+    expect(tipOffers.ids(ME)).toEqual(['q'])
   })
 })
 

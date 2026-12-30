@@ -202,15 +202,21 @@ describe('the queue never waits for a lock another tab holds', () => {
 })
 
 describe('a waiting tip’s Send', () => {
-  it('records the pair the token names at the press', () => {
+  it('records the pair the token names at the press, and when it was', () => {
     tokenNames(A)
+    const from = performance.now()
     paymentsActions.sendWaiting('w-1')
-    expect(paymentsStore.get().waitingSends).toEqual([
-      { requestId: 'w-1', pair: A },
+    const sends = paymentsStore.get().waitingSends
+    expect(sends).toEqual([
+      {
+        ...{ requestId: 'w-1', pair: A },
+        down: { steady: expect.any(Number), wall: expect.any(Number) },
+      },
     ])
-    // A second press of the same tip is one Send.
+    expect(sends[0]!.down.steady).toBeGreaterThanOrEqual(from)
+    // A second press of the same tip is one Send, from the first one on.
     paymentsActions.sendWaiting('w-1')
-    expect(paymentsStore.get().waitingSends).toHaveLength(1)
+    expect(paymentsStore.get().waitingSends).toEqual(sends)
   })
 
   it('goes with everything of a reader: sign-out, and another pair', () => {

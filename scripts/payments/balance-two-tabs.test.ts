@@ -70,8 +70,8 @@ function tab(
     outbox,
     // Pass through: each test's signer stands in for the server.
     convex: {
-      prepareTip: async () => undefined as never,
-      submitTip: async () => undefined as never,
+      prepareTip: async () => ({}) as never,
+      submitTip: async () => ({}) as never,
     },
     newRequestId: () => `${name}-fresh`,
     report: (id, job) => reports.push([id, job]),

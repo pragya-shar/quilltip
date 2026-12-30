@@ -81,6 +81,7 @@ const session = {
   pendingCents: 0,
   limits: null,
   devices: [],
+  comparesTips: true,
   recentRequestIds: [],
   onChain: false,
 }

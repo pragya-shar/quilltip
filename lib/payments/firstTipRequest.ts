@@ -28,9 +28,9 @@
  * 4. **Nothing else changes.** The signer checks the prepare as it checks
  *    any other, and `tabs.submitTip` is still the only acceptance.
  */
-import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 import type {
   Cents,
+  FirstPrepared,
   FirstTipRequest,
   PassageRef,
   RequestClocks,
@@ -64,7 +64,7 @@ export const pressTooOld = (pressedAt: number, now: number): boolean =>
   !(now >= pressedAt && now - pressedAt < FIRST_TIP_FOR_MS)
 
 /** The two clocks now, as `FirstTipRequest.madeAt` holds them. */
-export const clocksNow = (): RequestClocks => ({
+export const clocksNow = (): RequestClocks & { steady: number } => ({
   steady: performance.now(),
   wall: Date.now(),
 })
@@ -75,7 +75,10 @@ export const clocksNow = (): RequestClocks => ({
  * counts. A steady clock that ran on from another page says nothing: the
  * wall clock alone then decides, and one set back past the request is 0.
  */
-export function freshForMs(first: FirstTipRequest, now: RequestClocks): number {
+export function freshForMs(
+  first: Pick<FirstTipRequest, 'madeAt'>,
+  now: RequestClocks
+): number {
   const wall = now.wall - first.madeAt.wall
   const steady =
     first.madeAt.steady === null || now.steady === null
@@ -122,15 +125,17 @@ export function sameFirstTip(
  * from them, each for one first prepare.
  */
 export function firstPrepares() {
-  const held = new Map<string, PreparedTabTip>()
+  const held = new Map<string, FirstPrepared>()
   return {
-    /** A send goes under this gift ask's request, with its prepare if any. */
-    offer(requestId: string, prepared?: PreparedTabTip) {
-      if (prepared) held.set(requestId, prepared)
+    /** A send goes under this request, with the prepare of its gift ask if
+     * any. One that says nothing of the reader's other tips proves nothing
+     * for this press: the server is asked. */
+    offer(requestId: string, prepared?: FirstPrepared) {
+      if (prepared?.revision) held.set(requestId, prepared)
       else held.delete(requestId)
     },
     /** The prepare for this request id and key, once; null otherwise. */
-    take(args: { requestId: string; keyId: number }): PreparedTabTip | null {
+    take(args: { requestId: string; keyId: number }): FirstPrepared | null {
       const prepared = held.get(args.requestId)
       if (!prepared) return null
       held.delete(args.requestId)

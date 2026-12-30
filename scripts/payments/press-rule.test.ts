@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OtherTips } from '@/lib/payments/crossedPress'
 import { leftTips } from '@/lib/payments/leftTips'
 import type { OutboxEntry } from '@/lib/payments/outbox'
+import { pageLoad } from '@/lib/payments/pageLoad'
 import {
   createPressRule,
   releaseEach,
@@ -27,12 +28,17 @@ const CHOICE = { articleId: 'a1', amountCents: 100, highlight: null }
 const NOW = Date.UTC(2026, 11, 30, 12)
 
 let compares: boolean
-let told: ToldTip[][]
+let told: ToldTip[]
+/** Its button is on the page. */
+let shows: boolean
 const ruleOf = () =>
   createPressRule({
     pair: ME,
     comparesTips: () => compares,
-    told: (tips) => told.push(tips),
+    told: (tip) => {
+      if (shows) told.push(tip)
+      return shows
+    },
   })
 let rule: ReturnType<typeof ruleOf>
 const clocks = () => ({ steady: performance.now(), wall: Date.now() })
@@ -47,6 +53,7 @@ function press(over: { seen?: string | null; waited?: boolean } = {}) {
   const entry: OutboxEntry = {
     ...{ userId: 'user-a', articleId: 'a1', passage: null, amountCents: 100 },
     ...{ estimate: '1', createdAt: Date.now(), meta: {} as never },
+    ...{ load: pageLoad.mark() },
     ...begun,
   }
   return { entry, press: entry.press!, madeAt }
@@ -80,6 +87,7 @@ beforeEach(() => {
   tipNumber.keepOnly(null)
   compares = true
   told = []
+  shows = true
   rule = ruleOf()
   tipNumber.took(ME, at(1))
   pass(1_000)
@@ -144,10 +152,39 @@ describe('a press on a button', () => {
     })
   })
 
+  it('of a first tip goes under the ids of its gift ask, and in its name', () => {
+    const down = clocks()
+    const madeAt = { steady: 5, wall: NOW - 60_000 }
+    const ask = { requestId: 'none-p', ...CHOICE, madeAt }
+    const how = { down, seen: null, waited: true }
+    const named = { id: 'p', names: ['o'], first: 'o' }
+    expect(rule.asked({ ...ask, press: named, replaces: 'x' }, how)).toEqual({
+      ...{ requestId: 'none-p', replacesRequestId: 'x', madeAt },
+      press: { ...named, ...how, madeAt },
+    })
+    // An ask that named no press: this one is its own first press.
+    const { press: own, ...ids } = rule.asked(ask, how)
+    expect(ids).toEqual({ requestId: 'none-p', madeAt })
+    expect(own).toEqual({ id: own.id, names: [], ...how, madeAt })
+    expect(own.id).toMatch(new RegExp(`^${UUID}$`))
+  })
+
+  it('that goes on with a tip of another load takes its age from the wall clock alone', () => {
+    const one = { ...press().entry, load: 'another load' }
+    rule.offers(one)
+    pass(1_000)
+    expect(press().madeAt).toEqual({
+      steady: null,
+      wall: one.press!.madeAt.wall,
+    })
+  })
+
   it('that sends a kept tip is a press of its own on that tip', () => {
     const one = press().entry
     pass(5_000)
-    const again = rule.again(one, { down: clocks(), seen: at(3) })
+    const again = rule.again(one, {
+      ...{ down: clocks(), seen: at(3), waited: false },
+    })
     expect(again).toMatchObject({
       ...{ seen: at(3), waited: false, names: [one.press!.id] },
       ...{ first: one.press!.id, madeAt: one.press!.madeAt },
@@ -155,7 +192,10 @@ describe('a press on a button', () => {
     expect(again.id).not.toBe(one.press!.id)
     // One that an earlier release wrote: its first id stands for its press.
     const { press: _, ...old } = { ...one, originId: 'first', requestId: 'new' }
-    expect(rule.again(old, { down: clocks(), seen: null })).toMatchObject({
+    expect(
+      rule.again(old, { down: clocks(), seen: null, waited: true })
+    ).toMatchObject({
+      waited: true,
       names: [],
       first: 'first',
       madeAt: { steady: null, wall: one.createdAt },
@@ -343,7 +383,7 @@ describe('after a press has ended', () => {
     leftTips.take(two.requestId)
     rule.accepted([two.requestId], { entry: two, step: step(1, 2) })
     expect(tipNumber.after(ME, at(1))).toBe(at(2))
-    expect(told).toMatchObject([[{ choice: CHOICE }]])
+    expect(told).toMatchObject([{ choice: CHOICE }])
     expect(leftTips.has(ME, one.requestId)).toBe(false)
     // The late end of the older press does not bring it back as open.
     rule.leaves(one)
@@ -356,11 +396,72 @@ describe('after a press has ended', () => {
     const one = press().entry
     ended(one)
     rule.accepted([one.requestId])
-    expect(told).toMatchObject([[{ choice: CHOICE, ids: [one.requestId] }]])
+    expect(told).toMatchObject([{ choice: CHOICE, ids: [one.requestId] }])
     pass(1)
     expect(press().press.names).toEqual([])
     rule.accepted([one.requestId])
     expect(told).toHaveLength(1)
+  })
+
+  it('stays on offer while no button says that it was sent: the next press there still asks under its id', () => {
+    const one = press().entry
+    ended(one)
+    shows = false
+    rule.accepted([one.requestId])
+    pass(1)
+    expect(press().entry.requestId).toBe(one.requestId)
+    // Its button is back, and the balance is read again.
+    shows = true
+    rule.accepted([one.requestId])
+    expect(told).toHaveLength(1)
+    pass(1)
+    expect(press().entry.requestId).not.toBe(one.requestId)
+  })
+
+  it.each([
+    ['sent', { status: 'sent' }],
+    [
+      'found',
+      { status: 'found', receipt: { amount: {}, writerName: '' } as never },
+    ],
+  ] as const)(
+    'one that the page asked about and that was %s is no tip to go on with',
+    (_how, job) => {
+      const one = press().entry
+      ended(one)
+      const { entry: two } = press()
+      leftTips.take(two.requestId)
+      rule.concluded(two, ['an earlier id', two.requestId], job)
+      expect(told).toHaveLength(1)
+      rule.leaves(one)
+      expect(leftTips.has(ME, one.requestId)).toBe(false)
+      pass(1)
+      expect(press().press.names).toEqual([])
+    }
+  )
+
+  it.each([
+    ['EXPIRED_CONFIRMED', true],
+    ['TAB_NOT_ACCEPTED', false],
+  ])(
+    'one that the page asked about and that ended as %s is offered again: %s',
+    (code, again) => {
+      const { entry } = press()
+      rule.concluded(entry, [entry.requestId], { status: 'failed', code })
+      pass(1)
+      const next = press()
+      expect(next.entry.requestId === entry.requestId).toBe(again)
+      expect(next.press.names).toEqual(again ? [entry.press!.id] : [])
+      expect(told).toEqual([])
+    }
+  )
+
+  it('one that nobody can say the end of is neither offered nor sent', () => {
+    const { entry } = press()
+    rule.concluded(entry, [entry.requestId], { status: 'unconfirmed' })
+    pass(1)
+    expect(press().entry.requestId).not.toBe(entry.requestId)
+    expect(told).toEqual([])
   })
 })
 

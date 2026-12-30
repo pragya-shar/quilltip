@@ -111,6 +111,7 @@ const answers = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: [],
     onChain: true,
   })
@@ -251,6 +252,8 @@ afterEach(async () => {
   release()
   release = () => {}
   forgetEngineMemory()
+  // Its ids are the same in every case.
+  leftTips.clear()
   // A new browser for the next test: no lock left held by a send that
   // never ends.
   freshWebLocks()

@@ -46,6 +46,7 @@ const answers = vi.hoisted(() => {
     prices: [{ token: 'xlm', usd: 0.127328, at }],
     ledger: { sequence: 100, closedAt: at },
     settlement: { enabled: true, expectedWithinMs: 75_000 },
+    comparesTips: true,
     recentRequestIds: [] as string[],
     pendingCents: 0,
   }

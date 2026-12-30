@@ -642,6 +642,32 @@ describe('optimistic balance and reconciliation', () => {
     expect(view(session(), entries).pending!.cents).toBe(100)
   })
 
+  it('a signed submit stays with the press that signed it: a later press of that tip starts with none', () => {
+    const data = new Map<string, string>()
+    const outbox = createOutbox(
+      {
+        getItem: (k) => data.get(k) ?? null,
+        setItem: (k, v) => void data.set(k, v),
+      },
+      () => NOW
+    )
+    const at = { steady: null, wall: NOW }
+    const by = (id: string) => ({
+      ...outboxEntry('r1', 100),
+      press: {
+        ...{ id, seen: null, waited: false, down: at },
+        ...{ names: [], madeAt: at },
+      },
+    })
+    const submit = { prepareId: 'p1' } as unknown as OutboxEntry['submit']
+    outbox.put(by('one'))
+    outbox.update('r1', { submit })
+    outbox.put(by('one'))
+    expect(outbox.list('u1')).toMatchObject([{ submit }])
+    outbox.put(by('two'))
+    expect(outbox.list('u1')).toEqual([by('two')])
+  })
+
   it('offers ladder amounts within every limit, never the raw ceiling', () => {
     expect(view(session()).amounts.map((m) => m.cents)).toEqual([
       100, 200, 300, 500,

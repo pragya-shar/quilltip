@@ -57,6 +57,7 @@ const server = vi.hoisted(() => {
     pendingCents: 0,
     limits: null,
     devices: keyIds.map(device),
+    comparesTips: true,
     recentRequestIds: [],
     onChain: true,
   })

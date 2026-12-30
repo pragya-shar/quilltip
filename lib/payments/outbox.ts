@@ -424,14 +424,16 @@ export function createOutbox(
         ),
       ].filter((e) => e.userId === userId)
     },
-    // One entry per request id; putting it again keeps its signed submit.
+    // One entry per request id; putting it again keeps its signed submit. A
+    // later press on the same tip signs for itself: the server takes no
+    // voucher in the name of a press that has not prepared it.
     put: (entry, requireStorage) =>
       change(
         KEY,
         (entries) => {
           const was = entries.find((e) => e.requestId === entry.requestId)
           const next =
-            was?.submit && !entry.submit
+            was?.submit && !entry.submit && was.press?.id === entry.press?.id
               ? { ...entry, submit: was.submit }
               : entry
           return [

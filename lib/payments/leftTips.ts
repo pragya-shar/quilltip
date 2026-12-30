@@ -56,7 +56,10 @@ type Held = {
   first?: string
 }
 
-type Left = Omit<FirstTipRequest, 'madeAt' | 'prepared'> &
+type Left = Pick<
+  FirstTipRequest,
+  'requestId' | 'articleId' | 'amountCents' | 'highlight'
+> &
   Held & {
     /** The session that asked, as the page's store names it: the server gives
      * a prepare to its own session only. */
@@ -70,7 +73,7 @@ type Left = Omit<FirstTipRequest, 'madeAt' | 'prepared'> &
   }
 
 /** What a press leaves here. */
-export type LeftRequest = FirstTipRequest & Held
+export type LeftRequest = Omit<FirstTipRequest, 'press' | 'prepared'> & Held
 /** What the next press goes on with. */
 export type LeftTip = LeftRequest & { names: readonly string[]; first: string }
 

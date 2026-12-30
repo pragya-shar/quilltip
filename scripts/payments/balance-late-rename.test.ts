@@ -77,6 +77,7 @@ const answers = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: recent,
     onChain: true,
   })
@@ -278,7 +279,7 @@ async function pressWhileOtherTabHoldsIt() {
   vi.spyOn(crypto, 'randomUUID').mockReturnValue(
     'pressed-1' as `${string}-${string}-${string}-${string}-${string}`
   )
-  otherTabHolds('pressed-1')
+  otherTabHolds('none-pressed-1')
   paymentsActions.register('control', { target: LINE, meta })
   await mountEngine()
   await vi.waitFor(() => expect(control()?.ready).toBe(true), {
@@ -312,16 +313,19 @@ describe('a renamed id accepted late', () => {
     // fail, and it removes the entry.
     const o = createOutbox()
     await act(async () => {
-      o.update('pressed-1', {
+      o.update('none-pressed-1', {
         requestId: 'renamed-1',
-        originId: 'pressed-1',
+        originId: 'none-pressed-1',
         submit: undefined,
       })
       window.dispatchEvent(new StorageEvent('storage', { key: KEY }))
       await Promise.resolve()
     })
     await tick(100)
-    fake.answers.set('pressed-1', { requestId: 'pressed-1', state: 'closed' })
+    fake.answers.set('none-pressed-1', {
+      requestId: 'none-pressed-1',
+      state: 'closed',
+    })
     fake.answers.set('renamed-1', { requestId: 'renamed-1', state: 'open' })
     await act(async () => {
       o.update('renamed-1', { submit: voucherOf('renamed-1') })

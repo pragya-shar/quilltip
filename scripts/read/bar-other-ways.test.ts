@@ -102,6 +102,7 @@ const reads = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: [...server.accepted],
     onChain: true,
   })

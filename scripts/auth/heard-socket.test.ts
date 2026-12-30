@@ -360,7 +360,7 @@ describe('a tip under way on a page that is put away and comes back', () => {
   const call = (path: string, args: Record<string, unknown>) =>
     client.mutation(makeFunctionReference<'mutation'>(path), args)
   const tip = (path: TipCall, args: Record<string, unknown>) =>
-    sentOnce(path, 'one', () => call(path, args))
+    sentOnce(path, 'one', undefined, () => call(path, args))
   const connection = () => client.connectionState()
   /** The browser ends the connection of a page it keeps. */
   const putAway = () => {

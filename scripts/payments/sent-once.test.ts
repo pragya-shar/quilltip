@@ -39,12 +39,17 @@ function call(path: string, args: Record<string, unknown>, number = 7) {
     args: [args],
   })
 }
-function open(path: 'tabs:prepareTip' | 'tabs:submitTip', id: string) {
+function open(
+  path: 'tabs:prepareTip' | 'tabs:submitTip',
+  id: string,
+  press?: string
+) {
   let end!: (value: string) => void
   let fail!: (error: Error) => void
   const result = once.sentOnce(
     path,
     id,
+    press,
     () =>
       new Promise<string>((resolve, reject) => {
         end = resolve
@@ -104,6 +109,25 @@ describe('a call made before the page was put away', () => {
       once.answerOnDevice(call('tabs:prepareTip', { requestId: 'r1' }))
     ).toBeNull()
   })
+
+  it.each([
+    ['tabs:prepareTip', 'requestId'],
+    ['tabs:submitTip', 'prepareId'],
+  ] as const)(
+    '%s of an earlier press is refused, also while the next press of the same tip asks on this load',
+    (path, by) => {
+      open(path, 'r1', 'one')
+      away()
+      back()
+      open(path, 'r1', 'two')
+      const said = (pressId?: string) =>
+        once.answerOnDevice(call(path, { [by]: 'r1', pressId }))
+      expect(said('one')).not.toBeNull()
+      expect(said('two')).toBeNull()
+      // A call that nobody here made leaves as it is.
+      expect(said()).toBeNull()
+    }
+  )
 
   it.each([['answered'], ['refused']])(
     'is forgotten once it is %s',

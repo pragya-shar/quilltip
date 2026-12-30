@@ -10,6 +10,7 @@ import type { RefillAsk } from '@/lib/pocket/practiceRefill'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { BackupClosedState } from '@/lib/passkey/backupAnswers'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
+import type { OtherTips } from './crossedPress'
 import type { AmountAsset } from '@/lib/tokens/exact'
 
 /** Integer US cents (running figures may carry 1/10,000 of a cent). */
@@ -68,8 +69,18 @@ export type FirstTipRequest = {
    * sent.
    */
   madeAt: RequestClocks
-  prepared?: PreparedTabTip
+  /** The press that asked (lib/payments/pressRule.ts): its id, the presses
+   * whose tip it may take over, and the first press of the tip that it goes
+   * on with. As private as the request id. */
+  press?: { id: string; names: readonly string[]; first?: string }
+  /** The other id of the same tip, which went with this one. */
+  replaces?: string
+  prepared?: FirstPrepared
 }
+
+/** A prepare that a gift ask brought. `receivedAt`: both clocks as it came. */
+export type FirstPrepared = PreparedTabTip &
+  OtherTips & { receivedAt?: RequestClocks }
 
 /** From a string id: `tipTargetOf` in `target.ts`, which checks it. */
 export type TipTarget =

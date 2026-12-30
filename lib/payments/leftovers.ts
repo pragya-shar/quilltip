@@ -153,7 +153,7 @@ export type LeftoverDeps = {
   ask(keys: string[]): Promise<Map<string, RequestAnswer> | null>
   /** Closes a prepared tip. True: it can no longer be accepted. False: the
    * server would not. Null: no answer. */
-  close(row: OpenRow): Promise<boolean | null>
+  close(row: OpenRow, entry: OutboxEntry): Promise<boolean | null>
   /** The page is on screen's side and its session names this reader. */
   mayAsk(): boolean
   report(ids: string[], job: JobStatus, entry: OutboxEntry): void
@@ -259,7 +259,7 @@ export function createLeftovers(deps: LeftoverDeps): Leftovers {
       }
       if (!ours) return
       for (const row of step.rows) {
-        const closed = await deps.close(row)
+        const closed = await deps.close(row, entry)
         if (closed === null || !live()) return
         const rowKeys = [
           row.requestId,

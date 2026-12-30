@@ -93,6 +93,7 @@ const answers = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: [],
     onChain: true,
   })
@@ -503,8 +504,9 @@ describe('PaymentsEngine tip()', () => {
       timeout: 3000,
     })
     expect(await settle()).toHaveLength(1)
+    // The id of the press, as long as no number is known here.
     expect(fake.sends[0]).toEqual({
-      requestId: pressed.requestId,
+      requestId: `none-${pressed.requestId}`,
       articleId: ARTICLE,
       amountCents: 100,
       passage: lineA.kind === 'passage' ? lineA.passage : null,
@@ -631,7 +633,7 @@ describe('a control id kept across a remount', () => {
       timeout: 3000,
     })
     expect(await settle()).toHaveLength(1)
-    expect(fake.sends[0]!.requestId).toBe(pressed.requestId)
+    expect(fake.sends[0]!.requestId).toBe(`none-${pressed.requestId}`)
     act(() => control.unmount())
   })
 

@@ -44,7 +44,8 @@ type Offer = GoesOn & {
   until: number | null
 }
 
-const keyOf = ({ articleId, amountCents, highlight }: LeftChoice) =>
+/** The same tip in the reader's eyes: equal texts for equal choices. */
+export const choiceKey = ({ articleId, amountCents, highlight }: LeftChoice) =>
   JSON.stringify([
     articleId,
     amountCents,
@@ -72,7 +73,7 @@ export const tipOffers = {
     at = performance.now()
   ) {
     tipOffers.keepOnly(pair)
-    const key = keyOf(choice)
+    const key = choiceKey(choice)
     const { list } = offers.get(key) ?? { list: [] }
     const last = list.at(-1)
     const was = last?.until === null ? last : undefined
@@ -97,7 +98,7 @@ export const tipOffers = {
     choice: LeftChoice,
     moment = Infinity
   ): GoesOn | null {
-    const list = mine(pair)?.get(keyOf(choice))?.list ?? []
+    const list = mine(pair)?.get(choiceKey(choice))?.list ?? []
     const offer = list.findLast(
       ({ since, until }) =>
         since < moment && (until === null || until >= moment)
@@ -115,7 +116,7 @@ export const tipOffers = {
   /** The button has said how that tip ended, or a press on it is a tip. */
   end(pair: string | null, choice: LeftChoice, at = performance.now()) {
     const all = mine(pair)
-    const key = keyOf(choice)
+    const key = choiceKey(choice)
     const last = all?.get(key)?.list.at(-1)
     if (!all || !last || last.until !== null) return
     const { list } = all.get(key)!
@@ -124,31 +125,23 @@ export const tipOffers = {
       list: [...list.slice(0, -1), { ...last, until: at }],
     })
   },
-  /**
-   * The tips with these ids or first presses were accepted. Each button that
-   * still offers one of them says so, and offers it no more. Answers which.
-   */
-  accepted(
+  /** The tips with these ids or first presses that a button here still
+   * offers. */
+  of(
     pair: string | null,
-    {
-      ids,
-      firsts = [],
-    }: { ids: readonly string[]; firsts?: readonly string[] },
-    at = performance.now()
+    { ids, firsts = [] }: { ids: readonly string[]; firsts?: readonly string[] }
   ): { choice: LeftChoice; ids: readonly string[]; first: string }[] {
-    const told = []
+    const held = []
     for (const { choice, list } of mine(pair)?.values() ?? []) {
       const last = list.at(-1)
       if (!last || last.until !== null) continue
       if (
-        !firsts.includes(last.first) &&
-        !last.ids.some((id) => ids.includes(id))
+        firsts.includes(last.first) ||
+        last.ids.some((id) => ids.includes(id))
       )
-        continue
-      told.push({ choice, ids: last.ids, first: last.first })
+        held.push({ choice, ids: last.ids, first: last.first })
     }
-    for (const { choice } of told) tipOffers.end(pair, choice, at)
-    return told
+    return held
   },
   /** Every id that a button here still offers: the read of the number is
    * compared with them. */

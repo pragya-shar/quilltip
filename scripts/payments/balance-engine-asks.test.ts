@@ -100,6 +100,7 @@ const answers = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: [...recent],
     onChain: true,
   })
@@ -729,8 +730,10 @@ describe('the engine’s own wiring', () => {
     await tick(100)
     await tick(100)
     expect(
-      window.localStorage.getItem(`quilltip-tip-ids:${fake.user}:pressed-w`)
-    ).toContain('pressed-w')
+      window.localStorage.getItem(
+        `quilltip-tip-ids:${fake.user}:none-pressed-w`
+      )
+    ).toContain('none-pressed-w')
     vi.restoreAllMocks()
   })
 

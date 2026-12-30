@@ -79,6 +79,11 @@ export const tipNumber = {
     it.read = revision
     settle(it, at)
   },
+  /** The page looks at its session again: it knows no number until the read
+   * is back. Its own steps stay, for a press that waits through it. */
+  unread(at = performance.now()) {
+    if (known) tipNumber.took(known.pair, null, at)
+  },
   /** A tip of this page load was prepared or accepted. */
   stepped(pair: string, step: RevisionStep, at = performance.now()) {
     const it = of(pair)

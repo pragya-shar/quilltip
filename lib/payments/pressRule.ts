@@ -28,11 +28,13 @@ import {
   type LeftRequest,
   type LeftTip,
 } from './leftTips'
-import type { OutboxEntry, TipPress } from './outbox'
+import { pressedOn, type OutboxEntry, type TipPress } from './outbox'
+import { pageLoad } from './pageLoad'
 import { goesOnAfter, pressUnder } from './pressUnder'
+import type { JobStatus } from './tip-machine'
 import { tipNumber } from './tipNumber'
 import { tipOffers, type GoesOn } from './tipOffers'
-import type { RequestClocks } from './types'
+import type { FirstTipRequest, RequestClocks } from './types'
 
 /** What a prepare says of its press. */
 export type PressFields = {
@@ -63,7 +65,7 @@ export type Release = (args: {
   leftPressId?: string[]
 }) => Promise<ReleaseAnswer>
 
-/** A button that offered a tip which was accepted meanwhile. */
+/** A tip that a button offers once more, and that was accepted meanwhile. */
 export type ToldTip = { choice: LeftChoice; ids: readonly string[] }
 
 /** Both ids of one tip, the newest first: each is closed only after the answer
@@ -97,7 +99,10 @@ const goesOnFrom = (entry: OutboxEntry): GoesOn | null => {
           leftPressId: press.names,
           firstPressId: press.first,
         },
-        press.madeAt
+        // Another load's steady clock says nothing here.
+        pressedOn(entry, pageLoad.mark())
+          ? press.madeAt
+          : { steady: null, wall: press.madeAt.wall }
       )
     : null
 }
@@ -113,14 +118,23 @@ export const leftRequestOf = (entry: OutboxEntry): LeftRequest => ({
 })
 
 export type PressRule = ReturnType<typeof createPressRule>
+/** The ids that a press asks under, and what it carries. */
+export type Begun = Pick<OutboxEntry, 'requestId' | 'replacesRequestId'> & {
+  press: TipPress
+  /** When its tip was first asked for. Null: this press is the first, and no
+   * server can have prepared it before. */
+  madeAt: RequestClocks | null
+}
 
 export function createPressRule(o: {
   /** `<userId>|<sessionId>`. */
   pair: string
   /** The server says that it compares tips. */
   comparesTips(): boolean
-  /** These buttons still offered a tip that is accepted now. */
-  told?(tips: ToldTip[]): void
+  /** Says on its button that this tip was sent. False: no button shows it now.
+   * The tip then stays on offer, and the next press there hears of it from the
+   * server, never as a second one. */
+  told?(tip: ToldTip): boolean
 }) {
   const { pair } = o
   /** The step in the answer that decided each press. For this page load only:
@@ -137,24 +151,24 @@ export function createPressRule(o: {
     return true
   }
 
-  return {
+  const rule = {
     /**
      * A press on a button: the ids it asks under, and what it carries. `down`:
      * both clocks as the finger went down; `seen`: the number that the page knew
-     * then. `madeAt` is null for a tip of its own, which no server can have
-     * prepared before.
+     * then. `id`: of a press that was given one before this code was here.
      */
     begin(
       choice: LeftChoice,
-      { down, seen, waited }: Pick<Press, 'down' | 'seen' | 'waited'>
-    ): Pick<OutboxEntry, 'requestId' | 'replacesRequestId'> & {
-      press: TipPress
-      madeAt: RequestClocks | null
-    } {
+      {
+        down,
+        seen,
+        waited,
+        id = crypto.randomUUID(),
+      }: Pick<Press, 'down' | 'seen' | 'waited'> & { id?: string }
+    ): Begun {
       const offered = tipOffers.at(pair, choice, down.steady ?? -Infinity)
       const left = leftTips.find(pair, choice, down)
       const goesOn = offered ?? left
-      const id = crypto.randomUUID()
       const under = pressUnder({
         press: id,
         goesOn,
@@ -179,10 +193,29 @@ export function createPressRule(o: {
       }
     },
 
+    /** The press of a first tip: its gift ask went out before, under these ids
+     * and in this name. */
+    asked(
+      first: FirstTipRequest,
+      { down, seen, waited }: Pick<Press, 'down' | 'seen' | 'waited'>
+    ): Begun {
+      const { requestId, replaces, madeAt, press } = first
+      return {
+        requestId,
+        ...(replaces === undefined ? {} : { replacesRequestId: replaces }),
+        madeAt,
+        press: {
+          // An ask of an earlier release named no press.
+          ...(press ?? { id: crypto.randomUUID(), names: [] }),
+          ...{ seen, waited, down, madeAt },
+        },
+      }
+    },
+
     /** A new press on a tip that this page kept for its reader. */
     again(
       entry: OutboxEntry,
-      { down, seen }: Pick<Press, 'down' | 'seen'>
+      { down, seen, waited }: Pick<Press, 'down' | 'seen' | 'waited'>
     ): TipPress {
       const goesOn = goesOnFrom(entry) ?? {
         names: [],
@@ -190,7 +223,7 @@ export function createPressRule(o: {
         madeAt: { steady: null, wall: entry.createdAt },
       }
       return {
-        ...{ id: crypto.randomUUID(), seen, waited: false, down },
+        ...{ id: crypto.randomUUID(), seen, waited, down },
         ...{ names: goesOn.names, first: goesOn.first },
         madeAt: goesOn.madeAt,
       }
@@ -305,8 +338,8 @@ export function createPressRule(o: {
     ) {
       if (step) tipNumber.stepped(pair, step)
       const press = entry?.press
-      const own = entry ? [entry.requestId, entry.replacesRequestId] : []
-      const all = [...ids, ...own].filter((id) => id !== undefined)
+      const asked = entry ? [entry.requestId, entry.replacesRequestId] : []
+      const all = [...ids, ...asked].filter((id) => id !== undefined)
       const firsts = leftTips.mark(
         all,
         press ? [press.first ?? press.id] : [],
@@ -315,8 +348,18 @@ export function createPressRule(o: {
           ? { session: pair, tip: leftRequestOf(entry) }
           : undefined
       )
-      const told = tipOffers.accepted(pair, { ids: all, firsts })
-      if (told.length) o.told?.(told)
+      for (const tip of tipOffers.of(pair, { ids: all, firsts }))
+        if (o.told?.(tip)) tipOffers.end(pair, tip.choice)
+    },
+    /** The server said how a tip ended that this page asked about, under all
+     * the ids it has had. */
+    concluded(entry: OutboxEntry, ids: readonly string[], job: JobStatus) {
+      if (job.status === 'sent' || job.status === 'found')
+        rule.accepted(ids, { entry })
+      else if (job.status !== 'failed') return
+      else if (job.code === 'TAB_NOT_ACCEPTED') rule.ends(entry)
+      else rule.offers(entry)
     },
   }
+  return rule
 }

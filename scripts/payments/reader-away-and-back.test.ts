@@ -69,6 +69,8 @@ const server = vi.hoisted(() => ({
   status: 'open',
   rows: new Map<string, Row>(),
   calls: [] as string[],
+  /** The prepares that the browser's key signed. */
+  signed: new Set<string>(),
   /** How long an answer is on its way, and how long this browser signs. */
   late: { prepare: 0, sign: 0, submit: 0 },
   /** The same for the question how the tips of this browser ended. */
@@ -95,6 +97,7 @@ const refusal = (code: string, more: object = {}) =>
 const OPEN_MS = 360_000
 
 vi.mock('convex/react', async () => {
+  const { noOtherTips, numberNow } = await import('./otherTips')
   const session = () => {
     const [userId, sessionId] = server.told.pair.split('|')
     const at = Date.now()
@@ -138,6 +141,7 @@ vi.mock('convex/react', async () => {
           revoked: false,
         },
       ],
+      comparesTips: true,
       recentRequestIds: server.told.ids,
       onChain: true,
     }
@@ -175,6 +179,7 @@ vi.mock('convex/react', async () => {
         amountCents?: number
         highlight?: unknown
         replacesRequestId?: string
+        pressId?: string
       }) => {
         server.calls.push(name)
         if (!server.takesToken) throw refusal('UNAUTHENTICATED')
@@ -210,12 +215,14 @@ vi.mock('convex/react', async () => {
           }
           server.rows.set(args.requestId, row)
           await after(server.late.prepare, null)
-          if (row.state === 'closed') throw refusal('TAB_PREPARE_EXPIRED')
+          if (row.state === 'closed')
+            throw refusal('TAB_PREPARE_EXPIRED', { tipRevision: numberNow() })
           return {
             prepareId: row.prepareId,
             keyId: 1,
             writer: 'GWRITER',
             expiresAt: row.at + 300_000,
+            ...noOtherTips(args),
           }
         }
         if (name === 'tabs:submitTip') {
@@ -334,6 +341,7 @@ vi.mock('@/lib/payments/live/signer', () => ({
           const base = { keyId, writer: 'GWRITER', cumulative: '0', expiresAt }
           if (!deps.noteSignBase?.(base)) throw refusal('NOT_SENT')
           server.calls.push('sign')
+          server.signed.add(prepareId)
           await after(server.late.sign, null)
           const submit = { prepareId, receipt: {}, signature: 'signed' }
           return { kind: 'signed', submit } as never
@@ -527,6 +535,7 @@ beforeEach(() => {
   server.lateEnds = 0
   server.rows.clear()
   server.calls = []
+  server.signed.clear()
   server.late = { prepare: 100, sign: 0, submit: 100 }
   server.answers.clear()
   writeToken(A)
@@ -632,11 +641,15 @@ describe.each(Object.entries(pages))('%s', (_name, page) => {
         const [waits] = stored()
         await act(async () => paymentsActions.sendWaiting(waits!.requestId))
         await runs(3_000)
-        expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+        // "Send" is a press of its own: the server is asked again first, and
+        // the key signs the same prepare once more.
+        expect(books()).toMatchObject({ signed: 2, accepted: 1, stored: [] })
       }
-      const { accepted } = books()
+      const { accepted, signed } = books()
+      // One prepare signed for each tip.
+      expect(server.signed.size).toBe(accepted)
       await runs(400_000, 1_000)
-      expect(books()).toMatchObject({ signed: accepted, accepted, stored: [] })
+      expect(books()).toMatchObject({ signed, accepted, stored: [] })
     }
   )
 
@@ -1263,7 +1276,9 @@ describe('a reader who asks to withdraw, and cancels it', () => {
     })
     await send()
     await runs(3_000)
-    expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+    // The same prepare, signed by the press that sent it.
+    expect(books()).toMatchObject({ signed: 2, accepted: 1, stored: [] })
+    expect(server.signed.size).toBe(1)
   })
 
   it('a kept tip whose "Send" waits in line behind another one ends too', async () => {
