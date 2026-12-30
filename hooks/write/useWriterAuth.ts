@@ -1,17 +1,20 @@
 'use client'
 
-import { useVisibleAuth } from '@/lib/auth/privateView'
-import { useEffect } from 'react'
+import { AuthSessionContext, useVisibleAuth } from '@/lib/auth/privateView'
+import { useContext, useEffect } from 'react'
 import { api } from '@/lib/convex/api'
 import { useSteadyQuery } from '@/lib/convex/useSteadyQuery'
 import { setCurrentWriter } from '@/lib/drafts/currentWriter'
 
 /**
  * Who is writing: settled once the session token is checked and, when
- * signed in, the account has answered. `userId` is null signed out.
+ * signed in, the account has answered. `userId` is null signed out, and
+ * also while `confirming`: a sign-in made in this browser has no answer yet.
  */
 export function useWriterAuth() {
   const { isLoading, isAuthenticated } = useVisibleAuth()
+  const confirming =
+    useContext(AuthSessionContext)?.awaitingConfirmation ?? false
   const user = useSteadyQuery(
     api.users.getCurrentUser,
     isAuthenticated ? {} : 'skip'
@@ -27,5 +30,6 @@ export function useWriterAuth() {
     loading,
     userId,
     user: isAuthenticated ? (user ?? null) : null,
+    confirming,
   }
 }

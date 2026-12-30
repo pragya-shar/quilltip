@@ -13,6 +13,11 @@
  * 4. Publish before and after dispatch while covered: unsent Publish holds
  *    until the same writer is confirmed; in-flight Publish delivers its result
  *    once the cover lifts.
+ * 5. A draft without an owner: covered from a sign-in in another tab until this
+ *    page knows the account, in one piece; a guest who stays signed out is
+ *    never covered.
+ * 6. Another person's draft: a check brings none of its words into the page.
+ * 7. The Publish sheet stays covered until it has left the page.
  */
 import { randomBytes } from 'crypto'
 import {
@@ -194,6 +199,70 @@ async function wakePastTokenExpiry(page: Page) {
     w.__clockOffsetMs = (w.__clockOffsetMs ?? 0) + 2 * 60 * 60 * 1_000
     document.dispatchEvent(new Event('visibilitychange'))
   })
+}
+
+/** Tells the test, frame by frame and over reloads, where `secret` stands in
+ * the page (fields too) with no cover over it, from the first cover on. With
+ * `anywhere`, also under a cover. */
+async function watchFor(
+  page: Page,
+  secret: string,
+  { anywhere = false, from = 'cover' as 'cover' | 'start' } = {}
+): Promise<string[]> {
+  const seen: string[] = []
+  await page.exposeFunction('__seen', (where: string) => {
+    seen.push(where)
+  })
+  await page.addInitScript(
+    ([secret, anywhere, from]) => {
+      let armed = from === 'start'
+      const holds = (el: Element) =>
+        (el.textContent ?? '').includes(secret) ||
+        [...el.querySelectorAll('input, textarea')].some((field) =>
+          (field as HTMLInputElement).value.includes(secret)
+        )
+      const look = () => {
+        armed ||= !!document.querySelector('[data-write-cover]')
+        if (armed)
+          for (const body of document.querySelectorAll(
+            anywhere ? 'body' : '.qt-write__covered-body:not([data-covered])'
+          ))
+            if (holds(body))
+              void (
+                window as unknown as { __seen: (where: string) => void }
+              ).__seen(body.closest('dialog') ? 'sheet' : 'page')
+        requestAnimationFrame(look)
+      }
+      requestAnimationFrame(look)
+    },
+    [secret, anywhere, from] as const
+  )
+  return seen
+}
+
+/** Every change of the editor's cover, as drawn: true covered. */
+async function watchCover(page: Page): Promise<boolean[]> {
+  const drawn: boolean[] = []
+  await page.exposeFunction('__drawn', (covered: boolean) => {
+    if (drawn.at(-1) !== covered) drawn.push(covered)
+  })
+  await page.addInitScript(() => {
+    let last: boolean | null = null
+    const look = () => {
+      const body = document.querySelector(
+        '.qt-write > .qt-write__cover-wrap > .qt-write__covered-body'
+      )
+      const now = body ? body.hasAttribute('data-covered') : null
+      if (now !== null && now !== last)
+        void (
+          window as unknown as { __drawn: (covered: boolean) => void }
+        ).__drawn(now)
+      last = now
+      requestAnimationFrame(look)
+    }
+    requestAnimationFrame(look)
+  })
+  return drawn
 }
 
 test.describe('R75 editor cover on sign-in re-check', () => {
@@ -526,7 +595,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
       const refreshGate = await holdNextRefresh(p1)
 
       let holdSave = false
-      let releaseSave: (() => void) | null = null
+      let releaseSave = null as (() => void) | null
       let saveHit!: () => void
       const saveReached = new Promise<void>((r) => (saveHit = r))
       let publishCount = 0
@@ -609,7 +678,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
 
       let publishHit!: () => void
       const publishReached = new Promise<void>((r) => (publishHit = r))
-      let releasePublish: (() => void) | null = null
+      let releasePublish = null as (() => void) | null
       let publishCount = 0
       await p2.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
         const server = ws.connectToServer()
@@ -674,4 +743,172 @@ test.describe('R75 editor cover on sign-in re-check', () => {
       await ctx2.close()
     }
   })
+
+  test('a draft without an owner is covered from a sign-in in another tab until this page knows the account, and never for a guest who stays', async ({
+    context,
+    page,
+  }) => {
+    const tokens = await sessionOf(await newAccount('Guest Then Writer'))
+    const drawn = await watchCover(page)
+    let hold = false
+    const late: (() => void)[] = []
+    await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+      const server = ws.connectToServer()
+      ws.onMessage((message) => server.send(message))
+      server.onMessage((message) => {
+        if (hold) late.push(() => ws.send(message))
+        else ws.send(message)
+      })
+    })
+
+    await page.goto('/write/new')
+    const body = page.getByRole('textbox', { name: 'Article' })
+    await expect(body).toBeVisible({ timeout: 15_000 })
+    await body.click()
+    await page.keyboard.type('A guest wrote this.')
+    await expect(page.locator('.qt-write__status-text')).toHaveText(
+      'On this device',
+      { timeout: 15_000 }
+    )
+
+    // A guest who stays: away and back, and a load of the draft's own page.
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event('visibilitychange'))
+    )
+    await page.reload()
+    await expect(body).toContainText('A guest wrote this.', {
+      timeout: 15_000,
+    })
+    await page.waitForTimeout(500)
+    expect(drawn).toEqual([false])
+
+    // Another tab signs in; the server's answer to this page is held back.
+    hold = true
+    await storeFromAnotherPage(context, tokens)
+    const covered = page.locator(
+      '.qt-write > .qt-write__cover-wrap > .qt-write__covered-body[data-covered]'
+    )
+    await expect(covered).toHaveAttribute('inert', '', { timeout: 10_000 })
+    await expect(covered).toHaveCSS('visibility', 'hidden')
+    await expect(
+      page.locator('.qt-write [data-write-cover] [role="status"]')
+    ).toContainText(
+      'Your words are stored on this device. They come back when your sign-in is confirmed.',
+      { timeout: 4_000 }
+    )
+
+    hold = false
+    for (const send of late.splice(0)) send()
+    await expect(page.locator('[data-write-cover]')).toHaveCount(0, {
+      timeout: 15_000,
+    })
+    await expect(body).toContainText('A guest wrote this.')
+    await page.waitForTimeout(500)
+    // One cover, from the sign-in to the account: no frame open in between.
+    expect(drawn).toEqual([false, true, false])
+
+    // It goes on where it was, and the account was sent nothing.
+    await body.click()
+    await page.keyboard.press('End')
+    await page.keyboard.type(' And this after.')
+    await expect(body).toContainText('And this after.')
+    await page.waitForTimeout(1_500)
+    expect(await draftTitles(tokens)).toEqual([])
+  })
+
+  test('a check brings none of another person’s draft into the page', async ({
+    context,
+    page,
+  }) => {
+    const mine = await sessionOf(await newAccount('Writer Gamma'))
+    const theirs = await sessionOf(await newAccount('Reader Delta'))
+    await installClockOffset(context)
+    await seedTokens(page, mine)
+    await page.goto('/write/new')
+    await page.getByLabel('Title').fill('Gamma Secret Title')
+    await page.getByRole('textbox', { name: 'Article' }).click()
+    await page.keyboard.type('Gamma secret words.')
+    await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+      timeout: 15_000,
+    })
+    const address = new URL(page.url()).pathname
+    await page.goto('about:blank')
+    await storeFromAnotherPage(context, theirs)
+
+    const other = await context.newPage()
+    const seen = await watchFor(other, 'Gamma', {
+      anywhere: true,
+      from: 'start',
+    })
+    const gate = await holdNextRefresh(other)
+    await other.goto(address)
+    const notHere = other.getByText('This draft is not here.')
+    await expect(notHere).toBeVisible({ timeout: 15_000 })
+    await gate.waitForFreshToken()
+    gate.arm()
+    await wakePastTokenExpiry(other)
+    await gate.reached
+    await other.waitForTimeout(1_500)
+    await expect(notHere).toBeVisible()
+    await gate.release()
+    await other.waitForTimeout(1_000)
+    await expect(notHere).toBeVisible()
+    expect(seen).toEqual([])
+  })
+
+  for (const [motion, reducedMotion] of [
+    ['usual motion', 'no-preference'],
+    ['reduced motion', 'reduce'],
+  ] as const)
+    for (const [ending, next] of [
+      ['signed out', null],
+      ['another account', 'Writer Zeta'],
+    ] as const)
+      test(`the Publish sheet stays covered until it has left the page: ${ending}, ${motion}`, async ({
+        browser,
+      }) => {
+        const mine = await sessionOf(await newAccount('Writer Epsilon'))
+        const theirs = next ? await sessionOf(await newAccount(next)) : null
+        const context = await browser.newContext({ reducedMotion })
+        try {
+          await installClockOffset(context)
+          const page = await context.newPage()
+          await seedTokens(page, mine)
+          const seen = await watchFor(page, 'Epsilon Secret')
+          const gate = await holdNextRefresh(page)
+          await page.goto('/write/new')
+          await page.getByLabel('Title').fill('Epsilon Secret Title')
+          await page.getByRole('textbox', { name: 'Article' }).click()
+          await page.keyboard.type('Epsilon Secret words.')
+          await expect(page.locator('.qt-write__status-text')).toHaveText(
+            'Saved',
+            { timeout: 15_000 }
+          )
+          await page.getByRole('button', { name: 'Publish' }).click()
+          await expect(
+            page.locator('dialog[open] .qt-write-publish')
+          ).toBeVisible({ timeout: 10_000 })
+          await gate.waitForFreshToken()
+          gate.arm()
+          await wakePastTokenExpiry(page)
+          await gate.reached
+          await expect(
+            page.locator('dialog[open] .qt-write__covered-body[data-covered]')
+          ).toHaveCount(1)
+
+          if (theirs) await storeFromAnotherPage(context, theirs)
+          else await signOutFromAnotherPage(context)
+          await gate.release()
+          await expect(
+            page.getByText(
+              theirs ? 'This draft is not here.' : 'You are signed out'
+            )
+          ).toBeVisible({ timeout: 15_000 })
+          await expect(page.locator('dialog[open]')).toHaveCount(0)
+          await page.waitForTimeout(500)
+          expect(seen).toEqual([])
+        } finally {
+          await context.close()
+        }
+      })
 })

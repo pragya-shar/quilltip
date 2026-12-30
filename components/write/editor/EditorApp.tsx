@@ -383,7 +383,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const reopened = useRef<string | null>(null)
   useEffect(() => {
     if (!resumed || !resumedWithOrigin || !session || session.loading) return
-    if (auth.loading || !auth.userId) return
+    // Covered, the press would be lost (openPublish): it waits.
+    if (auth.loading || !auth.userId || covered) return
     if (resumedWithOrigin.account !== auth.userId) return
     const ids = [session.localId, session.serverId]
     if (!ids.includes(resumed.draftId)) return
@@ -396,6 +397,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     session,
     auth.loading,
     auth.userId,
+    covered,
     openPublish,
   ])
 

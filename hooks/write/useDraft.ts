@@ -78,12 +78,18 @@ export function draftPath(session: {
   return `/write/${session.serverId ?? session.localId}`
 }
 
-type Auth = { loading: boolean; userId: string | null }
+type Auth = {
+  loading: boolean
+  userId: string | null
+  /** A sign-in made in this browser waits for its answer. */
+  confirming?: boolean
+}
 
-/** Whether an open draft must stay covered pending sign-in re-confirmation.
- * Single source of truth shared by `useDraft` (editor + LinkSheet) and
- * `usePublish` (PublishSheet). Unowned drafts (`ownerId === null`) stay
- * uncovered here. */
+/** Whether an account's draft must stay covered pending sign-in
+ * re-confirmation. Shared by `useDraft` (editor + LinkSheet) and `usePublish`
+ * (PublishSheet). A draft without an owner has its own rule for the editor
+ * (`isGuestDraftCovered`); its Publish sheet stays, because it is where a
+ * guest signs up. */
 export function isDraftCovered(
   session: Pick<DraftSession, 'record' | 'ownerSignedOut' | 'foreign'> | null,
   auth: Auth,
@@ -100,13 +106,30 @@ export function isDraftCovered(
   )
 }
 
+/** Whether a draft without an owner must stay covered: from a sign-in made
+ * in this browser, here or in another tab, until this draft knows the account
+ * it led to. No letter falls between the two. A guest who stays signed out is
+ * never covered. */
+function isGuestDraftCovered(
+  session: DraftSession | null,
+  auth: Auth,
+  holding: boolean
+): boolean {
+  return (
+    !!session &&
+    session.record.ownerId === null &&
+    !holding &&
+    (auth.loading || !!auth.confirming || session.signedInAs !== auth.userId)
+  )
+}
+
 export type DraftHandle = {
   session: DraftSession | null
   /** Rises whenever the session changes what the screen shows. */
   version: number
-  /** True while an open owned draft must be covered pending sign-in
-   * re-confirmation (e.g. an expired session offline, or across the single
-   * render before signed-out or another-account state settles on the session). */
+  /** True while an open draft must be covered pending sign-in
+   * confirmation (e.g. an expired session offline, a sign-in in another tab,
+   * or across the single render before the new state settles on the session). */
   checking: boolean
   /** True when the latest draft words are confirmed stored on this device. */
   stored: boolean
@@ -189,6 +212,7 @@ export function screenKey(session: DraftSession | null): string {
     session.localId,
     session.serverId,
     session.record.ownerId,
+    session.signedInAs,
     session.refusedForAnother,
     session.record.shareLine?.text ?? null,
     session.record.shareLine?.startOffset ?? null,
@@ -307,11 +331,14 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   useEffect(() => {
     if (!session) return
     if (auth.loading) {
-      if (session.record?.ownerId != null) {
+      // Its writer's still, with no account to send to. Not a draft that is
+      // not shown now (another person's, or its writer signed out): a check
+      // is no reason to bring its words into the page. One without an owner
+      // is only stored.
+      if (session.record.ownerId !== null && !session.foreign)
         session.setAccount(session.record.ownerId, null)
-        session.pageHidden()
-        void session.flushDevice()
-      }
+      session.pageHidden()
+      void session.flushDevice()
       return
     }
     if (!auth.userId) void session.flushDevice()
@@ -582,7 +609,9 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   )
 
   const holding = holdingTyping || holdingRef.current
-  const checking = isDraftCovered(session, auth, holding)
+  const checking =
+    isDraftCovered(session, auth, holding) ||
+    isGuestDraftCovered(session, auth, holding)
   const stalled = saveStalled && !!session?.needsLeaveGuard
   const stored =
     !stalled &&

@@ -97,7 +97,12 @@ export function EditorCover({
       el.inert = false
       el.removeAttribute('inert')
       wasCovered.current = false
-      const target = savedFocus.current
+      // Not when the writer moved the focus meanwhile (Close, a sheet).
+      const now = document.activeElement
+      const target =
+        !now || now === document.body || now.contains(savedFocus.current)
+          ? savedFocus.current
+          : null
       const range = savedSelection.current
       savedFocus.current = null
       savedSelection.current = null

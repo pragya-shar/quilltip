@@ -17,10 +17,14 @@
  *    covered inside; holds unsent Publish until confirmed (or `not-saved` after
  *    `PUBLISH_WAIT_MS`) and delivers already-dispatched Publish results +
  *    `session.forget()` after the cover lifts.
- * 7. Never covers a valid offline session, a normal token renewal, or an
- *    unowned signed-out draft.
+ * 7. Never covers a valid offline session, a normal token renewal, or the
+ *    unowned draft of someone who is signed out and stays signed out.
+ * 8. Another person's draft never comes into the page for a check, and the
+ *    Publish sheet stays covered until it has left the page.
+ * 9. A draft without an owner is covered while nobody can say who writes it,
+ *    until the editor itself works for the account that was confirmed.
  */
-import { act, createElement, useRef } from 'react'
+import { act, createElement, useRef, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ConvexProvider } from 'convex/react'
 import type { JSONContent } from '@tiptap/core'
@@ -38,6 +42,8 @@ import {
 import { LinkSheet } from '@/components/write/editor/LinkSheet'
 import { sheetStack } from '@/shell/sheetStack'
 import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
+
+const SOURCES = { storageOrigin: 'https://quiet-river-123.convex.cloud' }
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -54,7 +60,17 @@ const hoisted = vi.hoisted(() => ({
       name?: string
       username?: string
     } | null,
+  } as {
+    loading: boolean
+    userId: string | null
+    user: { _id: string; name?: string; username?: string } | null
+    confirming?: boolean
   },
+  resumed: null as {
+    intent: { kind: 'publish'; draftId: string }
+    created: boolean
+    account: string
+  } | null,
   onBodyChange: null as ((next: JSONContent) => void) | null,
   onImageFile: null as ((file: File) => void) | null,
   uploadSpy: vi.fn(),
@@ -76,6 +92,10 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('convex/react', async (original) => ({
   ...(await original<typeof import('convex/react')>()),
+  useConvexAuth: () => ({
+    isLoading: hoisted.auth.loading,
+    isAuthenticated: !!hoisted.auth.userId,
+  }),
   useMutation: (fn: unknown) => {
     const name = (fn as Record<symbol, string>)[Symbol.for('functionName')]
     if (name === 'write:publish') return hoisted.publishMutation
@@ -124,7 +144,7 @@ vi.mock('@/hooks/write/passkeyTips', () => ({
 }))
 
 vi.mock('@/hooks/auth/useResumedIntent', () => ({
-  useResumedIntentWithOrigin: () => null,
+  useResumedIntentWithOrigin: () => hoisted.resumed,
 }))
 
 vi.mock('@/hooks/write/useBodyImageUpload', () => ({
@@ -217,6 +237,9 @@ const fakeConvex = {
 let root: Root | null = null
 let container: HTMLDivElement | null = null
 
+/** An article's id, in the form the account gives (a store takes no other). */
+const articleId = (n: number) => `${n}`.padStart(32, 'k')
+
 async function seedOwnedDraft(
   localId: string,
   ownerId: string | null,
@@ -240,6 +263,10 @@ async function seedOwnedDraft(
   }
   await hoisted.store!.write(record, null)
 }
+
+/** Holds the page's clock; the store's own steps (`setImmediate`) go on. */
+const pageClock = () =>
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
 
 async function flush(ms = 20) {
   await act(async () => {
@@ -299,6 +326,7 @@ beforeEach(async () => {
     userId: 'user-b',
     user: { _id: 'user-b', name: 'Writer B', username: 'writerb' },
   }
+  hoisted.resumed = null
   hoisted.onBodyChange = null
   hoisted.onImageFile = null
   hoisted.uploadSpy.mockReset()
@@ -314,8 +342,9 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  sheetStack.close('write-publish')
+  // The page's clock first: a sheet leaves the stack by a timer.
   vi.useRealTimers()
+  sheetStack.close('write-publish')
   if (root) {
     await act(async () => {
       root!.unmount()
@@ -324,6 +353,7 @@ afterEach(async () => {
   container?.remove()
   root = null
   container = null
+  await vi.waitFor(() => expect(sheetStack.get()).toHaveLength(0))
 })
 
 describe('R75 editor cover during sign-in re-check', () => {
@@ -462,7 +492,8 @@ describe('R75 editor cover during sign-in re-check', () => {
     // Block device store writes so latest edit cannot be confirmed stored.
     hoisted.store!.write = vi.fn(async () => ({
       ok: false as const,
-      reason: 'unavailable' as const,
+      reason: 'failed' as const,
+      error: new Error('no room'),
     }))
     hoisted.storage!.setItem = () => {
       throw new Error('QuotaExceeded')
@@ -537,13 +568,14 @@ describe('R75 editor cover during sign-in re-check', () => {
     expect(JSON.stringify((stored ?? inSlot)?.doc)).toContain(
       'Typed right before cover + IME'
     )
+    // Only read: with an account it would send the words as it closes.
     const reopened = await DraftSession.open(
       {
         store: hoisted.store!,
         userId: 'user-b',
-        account: hoisted.account!,
+        account: null,
         storage: hoisted.storage!,
-        sources: [],
+        sources: SOURCES,
         onChange: () => {},
       },
       { kind: 'local', localId }
@@ -697,7 +729,7 @@ describe('R75 editor cover during sign-in re-check', () => {
   it('PublishSheet holds an unsent Publish during checking and delivers an already-dispatched Publish result after the cover lifts', async () => {
     const localId = newLocalId()
     await seedOwnedDraft(localId, 'user-b', 'Ready Draft', 'Body words', {
-      serverId: 'art-1',
+      serverId: articleId(1),
       baseUpdatedAt: 1000,
       syncedRev: 1,
     })
@@ -707,7 +739,7 @@ describe('R75 editor cover during sign-in re-check', () => {
         userId: 'user-b',
         account: hoisted.account!,
         storage: hoisted.storage!,
-        sources: [],
+        sources: SOURCES,
         onChange: () => {},
       },
       { kind: 'local', localId }
@@ -723,7 +755,6 @@ describe('R75 editor cover during sign-in re-check', () => {
             ConvexProvider,
             { client: fakeConvex },
             createElement(PublishSheet, {
-              id: 'write-publish',
               open: true,
               close: () => sheetStack.close('write-publish'),
               props: { session, shareLineLost: false },
@@ -785,10 +816,10 @@ describe('R75 editor cover during sign-in re-check', () => {
     await session.close()
 
     // Case 2: Unsent Publish held when checking exceeds PUBLISH_WAIT_MS -> never sent, shows not-saved.
-    vi.useFakeTimers()
+    pageClock()
     const localId2 = newLocalId()
     await seedOwnedDraft(localId2, 'user-b', 'Second Draft', 'Words two', {
-      serverId: 'art-2',
+      serverId: articleId(2),
       baseUpdatedAt: 2000,
       syncedRev: 1,
     })
@@ -798,7 +829,7 @@ describe('R75 editor cover during sign-in re-check', () => {
         userId: 'user-b',
         account: hoisted.account!,
         storage: hoisted.storage!,
-        sources: [],
+        sources: SOURCES,
         onChange: () => {},
       },
       { kind: 'local', localId: localId2 }
@@ -816,7 +847,6 @@ describe('R75 editor cover during sign-in re-check', () => {
             { client: fakeConvex },
             createElement(PublishSheet, {
               key: 'second',
-              id: 'write-publish',
               open: true,
               close: () => sheetStack.close('write-publish'),
               props: { session: session2, shareLineLost: false },
@@ -868,7 +898,7 @@ describe('R75 editor cover during sign-in re-check', () => {
     // within PUBLISH_WAIT_MS -> sends once after confirmation and publishes.
     const localId3 = newLocalId()
     await seedOwnedDraft(localId3, 'user-b', 'Third Draft', 'Words three', {
-      serverId: 'art-3',
+      serverId: articleId(3),
       baseUpdatedAt: 3000,
       syncedRev: 1,
     })
@@ -878,7 +908,7 @@ describe('R75 editor cover during sign-in re-check', () => {
         userId: 'user-b',
         account: hoisted.account!,
         storage: hoisted.storage!,
-        sources: [],
+        sources: SOURCES,
         onChange: () => {},
       },
       { kind: 'local', localId: localId3 }
@@ -897,7 +927,6 @@ describe('R75 editor cover during sign-in re-check', () => {
             { client: fakeConvex },
             createElement(PublishSheet, {
               key: 'third',
-              id: 'write-publish',
               open: true,
               close: () => sheetStack.close('write-publish'),
               props: { session: session3, shareLineLost: false },
@@ -938,9 +967,12 @@ describe('R75 editor cover during sign-in re-check', () => {
     }
     session3.setAccount('user-b', hoisted.account!)
     await renderPublish3()
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(50)
-    })
+    // The answer, and the draft's own copy leaving the store.
+    for (let i = 0; i < 20; i++)
+      await act(async () => {
+        await new Promise((done) => setImmediate(done))
+        await vi.advanceTimersByTimeAsync(5)
+      })
     expect(hoisted.publishMutation).toHaveBeenCalledTimes(1)
     expect(container!.textContent).toContain('Published')
     await session3.close()
@@ -1032,7 +1064,7 @@ describe('R75 editor cover during sign-in re-check', () => {
         ?.hasAttribute('data-covered')
     ).toBe(false)
 
-    // 2. Signed-out unowned draft: never covered by this owned-draft cover.
+    // 2. The unowned draft of someone who is signed out: never covered.
     const unownedId = newLocalId()
     await seedOwnedDraft(unownedId, null, 'Guest Draft', 'Guest words')
     window.history.replaceState(null, '', `/write/${unownedId}`)
@@ -1052,7 +1084,8 @@ describe('R75 editor cover during sign-in re-check', () => {
     })
     await flush()
 
-    hoisted.auth = { loading: true, userId: null, user: null }
+    // Drawn again while they stay signed out: nobody is being confirmed.
+    hoisted.auth = { loading: false, userId: null, user: null }
     await act(async () => {
       root!.render(
         createElement(
@@ -1073,5 +1106,310 @@ describe('R75 editor cover during sign-in re-check', () => {
         .querySelector('.qt-write__covered-body')
         ?.hasAttribute('data-covered')
     ).toBe(false)
+  })
+
+  const WRITER = { _id: 'user-b', name: 'Writer B', username: 'writerb' }
+  const OTHER = { _id: 'user-other', name: 'Other', username: 'other' }
+  const CHECKING = { loading: true, userId: null, user: null }
+  const as = (user: typeof WRITER | null) => ({
+    loading: false,
+    userId: user ? user._id : null,
+    user,
+  })
+  /** The editor's page and its sheets, drawn as the shell draws them: a
+   * sheet that closes keeps its body until it has left the stack. */
+  async function open(localId: string) {
+    window.history.replaceState(null, '', `/write/${localId}`)
+    const { default: EditorApp } =
+      await import('@/components/write/editor/EditorApp')
+    const { default: PublishSheet } =
+      await import('@/components/write/sheets/PublishSheet')
+    const Sheets = () =>
+      createElement(
+        'div',
+        { id: 'sheets' },
+        useSyncExternalStore(sheetStack.subscribe, sheetStack.get).map((e) =>
+          createElement(PublishSheet, {
+            key: e.key,
+            open: e.open,
+            close: () => sheetStack.close('write-publish'),
+            props: e.props as never,
+          })
+        )
+      )
+    const render = () =>
+      act(async () => {
+        root!.render(
+          createElement(
+            ConvexProvider,
+            { client: fakeConvex },
+            createElement(EditorApp, { address: { kind: 'local', localId } }),
+            createElement(Sheets)
+          )
+        )
+      })
+    await render()
+    await flush()
+    return render
+  }
+  const main = () => container!.querySelector<HTMLElement>('.qt-write')!
+  const sheets = () => container!.querySelector<HTMLElement>('#sheets')!
+  const covered = (part: HTMLElement) =>
+    part
+      .querySelector('.qt-write__covered-body')
+      ?.hasAttribute('data-covered') ?? null
+  const pressPublish = async () => {
+    const button = Array.from(main().querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Publish'
+    )!
+    await act(async () => button.click())
+    for (let i = 0; i < 40 && !/Publish/.test(sheets().textContent!); i++)
+      await flush(25)
+  }
+  /** Everything the page holds, drawn or not, fields too. */
+  const held = () =>
+    container!.innerHTML +
+    Array.from(container!.querySelectorAll('input, textarea'))
+      .map((field) => (field as HTMLInputElement).value)
+      .join('\n')
+
+  it.each([
+    ['another account', OTHER, 'This draft is not here.'],
+    ['no one', null, 'You are signed out'],
+  ])(
+    'a draft of someone else, open while %s is signed in: a check brings none of it into the page',
+    async (_name, viewer, sentence) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Keep hidden')
+      hoisted.auth = as(viewer)
+      const render = await open(localId)
+      expect(container!.textContent).toContain(sentence)
+
+      hoisted.auth = CHECKING
+      await render()
+      await flush(CHECK_NOTICE_DELAY_MS + 60)
+      expect(held()).not.toContain('Private Title')
+      expect(held()).not.toContain('Keep hidden')
+      expect(container!.textContent).toContain(sentence)
+      expect(container!.textContent).not.toContain(CHECK_COVER_STORED)
+
+      hoisted.auth = as(viewer)
+      await render()
+      await flush()
+      expect(held()).not.toContain('Private Title')
+      expect(container!.textContent).toContain(sentence)
+
+      // The writer comes back: their draft opens, uncovered.
+      hoisted.auth = as(WRITER)
+      await render()
+      await flush()
+      expect(held()).toContain('Private Title')
+      expect(covered(main())).toBe(false)
+    }
+  )
+
+  it.each([
+    ['another account', OTHER, false],
+    ['no one', null, false],
+    [
+      'another account, the sheet closed by the writer just before',
+      OTHER,
+      true,
+    ],
+  ])(
+    'the Publish sheet when the check ends on %s: covered until it has left the page',
+    async (_name, viewer, closing) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Keep hidden.')
+      hoisted.account = new FakeAccount('user-b')
+      const render = await open(localId)
+      await pressPublish()
+      expect(sheets().textContent).toContain('Private Title')
+      expect(covered(sheets())).toBe(false)
+
+      hoisted.auth = CHECKING
+      await render()
+      expect(covered(sheets())).toBe(true)
+      if (closing)
+        await act(async () => {
+          sheetStack.close('write-publish')
+        })
+      hoisted.auth = as(viewer)
+      await render()
+      let looks = 0
+      while (sheets().firstChild) {
+        expect(covered(sheets())).toBe(true)
+        looks += 1
+        await flush(10)
+      }
+      expect(looks).toBeGreaterThan(5)
+      expect(held()).not.toContain('Private Title')
+    }
+  )
+
+  it('leaves the focus where the writer moved it during a check', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Words')
+    const render = await open(localId)
+    const surface = main().querySelector<HTMLElement>(
+      '[data-testid="writing-surface"]'
+    )!
+    surface.focus()
+    hoisted.auth = CHECKING
+    await render()
+    const close = main().querySelector<HTMLElement>(
+      '[aria-label="Close the editor"]'
+    )!
+    close.focus()
+    hoisted.auth = as(WRITER)
+    await render()
+    expect(covered(main())).toBe(false)
+    expect(document.activeElement).toBe(close)
+  })
+
+  it.each([
+    ['a sign-in made in this browser waits for its answer', true],
+    ['the account behind the sign-in is not known yet', false],
+  ])(
+    'a draft without an owner is covered while %s, and a late letter stays on this device',
+    async (_name, confirming) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+      hoisted.auth = as(null)
+      const render = await open(localId)
+      expect(covered(main())).toBe(false)
+      const calls = hoisted.account!.calls.length
+
+      hoisted.auth = confirming ? { ...as(null), confirming: true } : CHECKING
+      await render()
+      expect(covered(main())).toBe(true)
+      await act(async () => {
+        hoisted.onBodyChange!(doc('Guest words and a late letter'))
+      })
+      // Stored in the same moment: the page may end here.
+      const slot = emergencyCopies(hoisted.storage!).find(
+        (r) => r.localId === localId
+      )
+      expect(JSON.stringify(slot?.doc)).toContain('a late letter')
+      expect(slot?.ownerId).toBeNull()
+      await flush(CHECK_NOTICE_DELAY_MS + 60)
+      expect(main().textContent).toContain(CHECK_COVER_STORED)
+      expect(hoisted.account!.calls).toHaveLength(calls)
+
+      // The editor hears the confirmed account while still covered.
+      const heard: (boolean | null)[] = []
+      const setAccount = vi
+        .spyOn(DraftSession.prototype, 'setAccount')
+        .mockImplementationOnce(function (this: DraftSession, id, account) {
+          heard.push(covered(main()))
+          return this.setAccount(id, account)
+        })
+      hoisted.auth = as(WRITER)
+      await render()
+      setAccount.mockRestore()
+      expect(heard).toEqual([true])
+      expect(covered(main())).toBe(false)
+      const stored = await hoisted.store!.get(localId)
+      expect(stored?.ownerId).toBeNull()
+      expect(JSON.stringify(stored?.doc)).toContain('a late letter')
+      expect(hoisted.account!.calls).toHaveLength(calls)
+    }
+  )
+
+  it('uncovers a draft without an owner when the sign-in is not taken', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+    hoisted.auth = as(null)
+    const render = await open(localId)
+    hoisted.auth = { ...as(null), confirming: true }
+    await render()
+    expect(covered(main())).toBe(true)
+    hoisted.auth = as(null)
+    await render()
+    expect(covered(main())).toBe(false)
+  })
+
+  it('a Publish that comes back from signing in waits for the cover, then opens its sheet', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words.')
+    hoisted.account = new FakeAccount('user-b')
+    hoisted.auth = as(null)
+    const render = await open(localId)
+    hoisted.auth = { ...as(null), confirming: true }
+    await render()
+    expect(covered(main())).toBe(true)
+    // The account and the kept press arrive in one pass.
+    hoisted.resumed = {
+      intent: { kind: 'publish', draftId: localId },
+      created: false,
+      account: 'user-b',
+    }
+    hoisted.auth = as(WRITER)
+    await render()
+    await flush(100)
+    expect(covered(main())).toBe(false)
+    expect(sheetStack.isOpen('write-publish')).toBe(true)
+    expect(hoisted.account!.creates).toBe(1)
+  })
+
+  it('gives the words their full time after a slow name and link', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Slow Line', 'Words.', {
+      serverId: articleId(9),
+      baseUpdatedAt: 1000,
+      syncedRev: 1,
+    })
+    const session = await DraftSession.open(
+      {
+        store: hoisted.store!,
+        userId: 'user-b',
+        account: hoisted.account!,
+        storage: hoisted.storage!,
+        sources: SOURCES,
+        onChange: () => {},
+      },
+      { kind: 'local', localId }
+    )
+    sheetStack.open('write-publish', { session, shareLineLost: false })
+    pageClock()
+    const { usePublish } = await import('@/hooks/write/usePublish')
+    let sheet!: ReturnType<typeof usePublish>
+    const Probe = () => {
+      sheet = usePublish({ session, shareLineLost: false })
+      return null
+    }
+    await act(async () => {
+      root!.render(
+        createElement(
+          ConvexProvider,
+          { client: fakeConvex },
+          createElement(Probe)
+        )
+      )
+    })
+    const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+    hoisted.updateProfileMutation.mockResolvedValue(null)
+    hoisted.publishMutation.mockResolvedValue({ slug: 'slow-line' })
+    vi.spyOn(session, 'saveNow').mockImplementation(() => wait(6_000))
+    let done = false
+    await act(async () => {
+      void sheet
+        .publish({
+          name: 'Writer B',
+          saveHandle: async () => {
+            await wait(PUBLISH_WAIT_MS - 1_000)
+            return { username: 'writerb' }
+          },
+        })
+        .then(() => (done = true))
+      await vi.advanceTimersByTimeAsync(PUBLISH_WAIT_MS + 6_000)
+      // Published: the copy on this device goes, in the store's own turns.
+      for (let i = 0; i < 200 && !done; i++)
+        await new Promise((r) => setImmediate(r))
+    })
+    expect(done).toBe(true)
+    expect(sheet.failure).toBeNull()
+    expect(hoisted.publishMutation).toHaveBeenCalledTimes(1)
+    await session.close()
   })
 })

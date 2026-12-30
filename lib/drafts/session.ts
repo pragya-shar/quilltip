@@ -671,6 +671,11 @@ export class DraftSession {
     return this.record.ownerId !== null && this.record.ownerId !== this.userId
   }
 
+  /** Who the draft was last told is signed in (`setAccount`). */
+  get signedInAs(): string | null {
+    return this.userId
+  }
+
   /** Whether the draft belongs to someone other than who is signed in
    * (or to an account while no one is): it is not shown. */
   get foreign(): boolean {

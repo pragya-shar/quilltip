@@ -48,6 +48,7 @@ import {
   PUBLISH_WAIT_MS,
   publishWhenSaved,
   retryBase,
+  type PublishOutcome,
 } from '@/lib/drafts/publishWhenSaved'
 import type { DraftSession } from '@/lib/drafts/session'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
@@ -344,7 +345,7 @@ export function usePublish(props: PublishProps) {
       setFailure(null)
       setWrongAccount(false)
       try {
-        const deadline = Date.now() + PUBLISH_WAIT_MS
+        let deadline = Date.now() + PUBLISH_WAIT_MS
         // Capture the intended account once on the press so both the first
         // publish attempt and any waited retry carry the first press's account.
         const targetAccount =
@@ -387,6 +388,8 @@ export function usePublish(props: PublishProps) {
             return
           }
           username = saved.username
+          // The name and link took their own time; the words get all of theirs.
+          deadline = Date.now() + PUBLISH_WAIT_MS
         }
         const gateBeforeSave = await waitUntilConfirmed(targetAccount, deadline)
         if (gateBeforeSave === 'left' || gateBeforeSave === 'signed-out') return
@@ -409,9 +412,7 @@ export function usePublish(props: PublishProps) {
         // few seconds; and the writer must still be here. If sign-in re-check
         // starts mid-save (pausing sync), wait within the same deadline and
         // try once more only if the same writer is confirmed in time.
-        let outcome!: Awaited<
-          ReturnType<typeof publishWhenSaved<{ slug: string }>>
-        >
+        let outcome!: PublishOutcome<Awaited<ReturnType<typeof publishDraft>>>
         while (true) {
           outcome = await publishWhenSaved({
             session,
@@ -630,7 +631,9 @@ export function usePublish(props: PublishProps) {
 
   return {
     loading,
-    covered,
+    // Also when the check ended on someone else: the sheet still holds the
+    // writer's words while it slides away.
+    covered: covered || session.foreign,
     stored,
     signedOut,
     keepFirstProfile,
