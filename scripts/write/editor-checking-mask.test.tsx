@@ -30,8 +30,16 @@
  *    browser holds no sign-in of the writer's, nothing lifts it: not a letter
  *    that is still composed, not words that are still to be stored.
  * 11. A key or a tap meant for the covered draft shows the notice at once.
+ * 12. The draw that says who is here now already covers the writer's words:
+ *    the draft itself hears of it only after that draw.
  */
-import { act, createElement, useRef, useSyncExternalStore } from 'react'
+import {
+  act,
+  createElement,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ConvexProvider } from 'convex/react'
 import type { JSONContent } from '@tiptap/core'
@@ -1151,6 +1159,14 @@ describe('R75 editor cover during sign-in re-check', () => {
     userId: user ? user._id : null,
     user,
   })
+  /** Looks at the page in the very draw, before anything the draw starts. */
+  let atDraw: (() => void) | null = null
+  const AtDraw = () => {
+    useLayoutEffect(() => {
+      atDraw?.()
+    })
+    return null
+  }
   /** The editor's page and its sheets, drawn as the shell draws them: a
    * sheet that closes keeps its body until it has left the stack. */
   async function open(localId: string) {
@@ -1179,7 +1195,8 @@ describe('R75 editor cover during sign-in re-check', () => {
             ConvexProvider,
             { client: fakeConvex },
             createElement(EditorApp, { address: { kind: 'local', localId } }),
-            createElement(Sheets)
+            createElement(Sheets),
+            createElement(AtDraw)
           )
         )
       })
@@ -1916,6 +1933,46 @@ describe('R75 editor cover during sign-in re-check', () => {
     ])
   })
 
+  it('the answer is the same writer while they type on in the open draft: nothing is lost', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
+    const render = await open(localId)
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    await flush(CHECK_ANSWER_MS)
+    await type('One')
+    hoisted.auth = { ...as(WRITER), holds: 'user-b' }
+    await render()
+    expect(openToKeys()).toBe(true)
+    await type('One two')
+    await flush(5_000)
+    expect(openToKeys()).toBe(true)
+    expect((await kept())[0]!.words).toBe('One two')
+  })
+
+  it('the answer is another account while somebody types on in the open draft: covered, the words stay the first writer’s, nothing sent', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
+    const render = await open(localId)
+    await flush(2_500)
+    const calls = hoisted.account!.calls.length
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    await flush(CHECK_ANSWER_MS)
+    await type('Typed with no answer')
+    hoisted.auth = { ...as(OTHER), holds: 'user-other' }
+    await render()
+    expect(openToKeys()).toBe(false)
+    await flush(5_000)
+    expect(openToKeys()).toBe(false)
+    expect(hoisted.account!.calls).toHaveLength(calls)
+    expect((await kept())[0]).toEqual({
+      private: false,
+      ownerId: 'user-b',
+      words: 'Typed with no answer',
+    })
+  })
+
   it('Publish and a picture during a check with the draft open: refused with the reason, nothing sent, no sign-up sheet', async () => {
     const localId = newLocalId()
     await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Words.')
@@ -1951,6 +2008,59 @@ describe('R75 editor cover during sign-in re-check', () => {
     expect(sheetStack.get()).toHaveLength(0)
     expect(hoisted.uploadSpy).not.toHaveBeenCalled()
     expect(hoisted.account!.calls).toHaveLength(calls)
+  })
+
+  it.each([
+    ['another account', OTHER, 0],
+    ['no one', null, 0],
+    ['another account, after ten seconds with no answer', OTHER, 1],
+    ['no one, after ten seconds with no answer', null, 1],
+  ])(
+    'the check ends on %s: draft and Publish sheet are covered in the very draw that says so',
+    async (_name, viewer, waits) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Keep hidden.')
+      const render = await open(localId)
+      await pressPublish()
+      hoisted.auth = CHECKING
+      await render()
+      if (waits) await flush(CHECK_ANSWER_MS)
+      expect([openToKeys(), covered(sheets())]).toEqual([!!waits, !waits])
+
+      const looks: unknown[] = []
+      atDraw = () => looks.push([openToKeys(), covered(sheets())])
+      hoisted.auth = as(viewer)
+      await render()
+      atDraw = null
+      expect(looks).toEqual([[false, true]])
+    }
+  )
+
+  it('a Publish pressed in the sheet while no answer comes waits for it, and goes out once', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Words.', {
+      serverId: articleId(5),
+      baseUpdatedAt: 1000,
+      syncedRev: 1,
+    })
+    hoisted.publishMutation.mockResolvedValue({ slug: 'private-title' })
+    const render = await open(localId)
+    await pressPublish()
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    await flush(CHECK_ANSWER_MS)
+    expect(covered(sheets())).toBe(false)
+    const press = Array.from(sheets().querySelectorAll('button')).find((b) =>
+      /^Publish/.test(b.textContent!.trim())
+    )!
+    await act(async () => press.click())
+    await flush(1_000)
+    expect(hoisted.publishMutation).not.toHaveBeenCalled()
+
+    hoisted.auth = { ...as(WRITER), holds: 'user-b' }
+    await render()
+    await flush(1_000)
+    expect(hoisted.publishMutation).toHaveBeenCalledTimes(1)
   })
 
   it('the Publish sheet stays open to its writer offline, and its Publish sends nothing before the answer', async () => {
