@@ -247,6 +247,25 @@ test.describe('with script', () => {
     ).toBe(true)
   })
 
+  // The notice has the focus as the form over it goes. In large text the form
+  // is taller than the screen: the thanks would end above it.
+  test('a late success in large text brings the thanks into view', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    const { form, study } = await signUp(page, 'slow@example.test')
+    await page.addStyleTag({ content: 'html { font-size: 200% !important }' })
+    await page.clock.fastForward(16_000)
+    const notice = study.getByRole('status')
+    await expect(notice).toContainText('Still saving.')
+    await expect(notice).toBeFocused()
+    await page.clock.fastForward(5_000)
+    const thanks = page.getByText(/Thanks for volunteering/)
+    await expect(thanks).toBeFocused()
+    await expect(form).toHaveCount(0)
+    await expect(thanks).toBeInViewport({ ratio: 1 })
+  })
+
   test('a refusal with its own words keeps the address a link', async ({
     page,
   }) => {

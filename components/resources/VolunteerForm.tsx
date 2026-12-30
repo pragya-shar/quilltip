@@ -67,7 +67,11 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
       at.contains(words) ||
       form.current?.contains(at) ||
       words?.contains(at)
-    if (here) words?.focus()
+    if (!here) return
+    words?.focus()
+    // Words that have the focus already are not brought into view by it, and
+    // the form that stood over them is gone.
+    words?.scrollIntoView({ block: 'nearest' })
   }, [done, error, slow])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
