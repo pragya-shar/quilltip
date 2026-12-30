@@ -29,6 +29,9 @@ const LIVE_AT = WITH_PAGE_MS + 200
 const ANSWER_AT = LIVE_AT + 1_800
 /** How long a second check lasts. */
 const CHECK_MS = 1_500
+/** A second check that lasts longer than a press may wait, and long enough
+ * after that for a tap made a second and a half later to be sent in time. */
+const LONG_CHECK_MS = EARLY_PRESS_LIMIT_MS + 3_000
 /** After a wait has ended: past the longest a kept press can still be sent. */
 const PAST_EVERY_WAIT = EARLY_PRESS_LIMIT_MS + 1_000
 /** How long after a change in the bar a tap lands. */
@@ -145,6 +148,25 @@ async function sent(page: Page) {
   }
   return accepted.map(({ cents }) => cents)
 }
+/** When the button first said that nothing was sent, on the page's clock. */
+async function saidNothingSentAt(page: Page) {
+  const said = async () =>
+    (await places(page)).find(({ boxes }) =>
+      boxes.some(({ name }) => name.startsWith('Nothing sent'))
+    )?.at
+  await expect.poll(said, { timeout: 10_000 }).toBeDefined()
+  return (await said())!
+}
+/** What is left to spend changes by itself, as when an earlier tip takes
+ * its money: other amounts come to stand beside the button. */
+const leavesToSpend = (page: Page, cents: number) =>
+  page.evaluate(
+    (cents) =>
+      (
+        window as unknown as { __leavesToSpend(cents: number): void }
+      ).__leavesToSpend(cents),
+    cents
+  )
 const askAgain = (page: Page, ms = CHECK_MS) =>
   page.evaluate(
     (ms) =>
@@ -313,6 +335,75 @@ for (const size of SIZES) {
       await page.waitForTimeout(CHECK_MS + PAST_EVERY_WAIT)
       expect(await sent(page)).toEqual([])
     })
+
+    for (const how of ['mouse', 'finger'] as const)
+      test(`a ${how} that goes down on "$2" and comes up after the amounts changed by themselves sends nothing; a press on the button after that is one tip of the amount it states`, async ({
+        page,
+        browserName,
+      }) => {
+        // A finger that stays down: only Chromium can hold one here.
+        test.skip(how === 'finger' && browserName !== 'chromium')
+        const { two } = await settledOnALine(page, size)
+        const { x, y } = middle(two)
+        const finger =
+          how === 'finger' ? await page.context().newCDPSession(page) : null
+        if (finger)
+          await finger.send('Input.dispatchTouchEvent', {
+            type: 'touchStart',
+            touchPoints: [{ x, y }],
+          })
+        else {
+          await page.mouse.move(x, y)
+          await page.mouse.down()
+        }
+        // 40 cents are left: "$0.10" and "$0.25" stand where three stood.
+        await leavesToSpend(page, 40)
+        await page.waitForTimeout(300)
+        if (finger)
+          await finger.send('Input.dispatchTouchEvent', {
+            type: 'touchEnd',
+            touchPoints: [],
+          })
+        else await page.mouse.up()
+        await page.waitForTimeout(PAST_EVERY_WAIT)
+        expect(await sent(page)).toEqual([])
+        const button = page.locator('.qt-read__dock button.qt-tip__button')
+        const stated = /\$(\d+(?:\.\d+)?)/.exec(await button.innerText())
+        expect(stated, await button.innerText()).not.toBeNull()
+        const box = (await button.boundingBox())!
+        await page.touchscreen.tap(
+          box.x + box.width / 2,
+          box.y + box.height / 2
+        )
+        await expect
+          .poll(() => sent(page), { timeout: 10_000 })
+          .toEqual([Math.round(Number(stated![1]) * 100)])
+      })
+
+    for (const [after, tips] of [
+      [0, []],
+      [300, []],
+      [600, []],
+      [1_500, [100]],
+    ] as const)
+      test(`a press on the button waits too long: a tap where "$2" stood, ${after} ms after the button says that nothing was sent, sends ${tips.length ? 'one tip of $1, which the button states' : 'nothing'}`, async ({
+        page,
+      }) => {
+        const { two, button } = await settledOnALine(page, size)
+        await askAgain(page, LONG_CHECK_MS)
+        await page.waitForTimeout(300)
+        const on = middle(button)
+        await page.touchscreen.tap(on.x, on.y)
+        const said = await saidNothingSentAt(page)
+        await page.waitForFunction(
+          (at) => performance.now() >= at,
+          said + after
+        )
+        const { x, y } = middle(two)
+        await page.touchscreen.tap(x, y)
+        await page.waitForTimeout(LONG_CHECK_MS + PAST_EVERY_WAIT)
+        expect(await sent(page)).toEqual([...tips])
+      })
 
     for (const key of ['Enter', 'Space'])
       test(`${key} with the focus on an amount, during the check, sends nothing`, async ({
