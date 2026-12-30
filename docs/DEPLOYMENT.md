@@ -524,6 +524,28 @@ To see that it holds, press one tip from a balance that nobody gave before: it
 is refused, and no tip is prepared. A release from before this setting ignores
 it, so check again after a step back.
 
+### Renew the tip numbers
+
+An open page keeps the number that its next tip is compared with. An older
+release changes no number when it takes a tip, so after one ran for a while, an
+open page can hold a number that hides a tip. Renew the numbers once the newer
+release runs again, and only then let new tips go on:
+
+1. Hold back new tips, as above, from before the older release runs until the
+   last step here.
+2. Run `tabs:renewNumbers` with `{"apply": true}`, and again until it answers
+   `"complete": true`. Wait for that word and for no clock. While a tip can
+   still be accepted it writes nothing: `open` says how many there are, and
+   `lastEndsAt` when the last of them ends. `more` means that a list was too
+   long to read to its end; run it again a few minutes later.
+3. End the pause.
+
+Without `apply` it gives the same answer and never writes. A run after it is
+complete changes nothing. Without the pause it is refused with `TIPS_ARE_ON`.
+Afterwards a page that stood open takes its new number by itself; a press from
+before is refused once and not charged. A page of an earlier release sends no
+new tip until it is loaded again.
+
 ## Soroban contracts
 
 Contract deployment is a separate operation from deploying the web app/backend.

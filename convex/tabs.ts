@@ -44,6 +44,8 @@ import {
   insertTabAccount,
   listedKeys,
   listedPairs,
+  newTipsPaused,
+  openPrepares,
   pairOutstanding,
   prepareTabTip,
   preparedInSession,
@@ -51,6 +53,7 @@ import {
   releaseTabPrepare,
   tipRowByRequest,
   requireFreshPrice,
+  renewalStands,
   requireTabChain,
   reservedOf,
   readerSpendable,
@@ -493,20 +496,36 @@ export const checkTipRequests = mutation({
 })
 
 /**
- * After an older release ran for a while and this one runs again, before tips
- * go on: every number and every request id of an open page is an old one from
- * here on, so each press from before is refused once (`tipRevision.ts`). Run
- * by the operator, with tips off for ten minutes before. Without `apply`
- * nothing is written. After the database was put back to a copy it is not
- * this one: `renewRevisions` with `restored` then belongs to that step.
+ * After an older release ran for a while and this one runs again, before new
+ * tips go on (docs/DEPLOYMENT.md, "Renew the tip numbers"): every number and
+ * every request id of an open page is an old one from here on, so each press
+ * from before is refused once (`tipRevision.ts`). Run by the operator while
+ * new tips are held back.
+ *
+ * `complete` is the answer to wait for. It writes nothing while a tip can
+ * still be accepted: a page of an earlier release would call that one not
+ * charged. A run after it is complete changes nothing. Without `apply` nothing
+ * is written at all. After the database was put back to a copy it is not this
+ * one: `renewRevisions` with `restored` then belongs to that step.
  */
 export const renewNumbers = internalMutation({
   args: { apply: v.optional(v.boolean()) },
   handler: async (ctx, { apply }) => {
-    if (process.env.SETTLEMENT_ENABLED?.trim() === 'true')
-      tabError('TIPS_ARE_ON', 'Set tips off first, ten minutes before this.')
-    if (apply) await renewRevisions(ctx, { now: Date.now(), restored: false })
-    return { applied: apply === true }
+    const now = Date.now()
+    if (!newTipsPaused())
+      tabError('TIPS_ARE_ON', 'Hold back new tips first (TAB_NEW_TIPS_PAUSED).')
+    const { open, more, lastEndsAt } = await openPrepares(ctx, now)
+    const ended = open === 0 && !more
+    const stands = ended && (await renewalStands(ctx))
+    const renews = apply === true && ended && !stands
+    if (renews) await renewRevisions(ctx, { now, restored: false })
+    return {
+      complete: stands || renews,
+      renewed: renews,
+      open,
+      more,
+      lastEndsAt: lastEndsAt && new Date(lastEndsAt).toISOString(),
+    }
   },
 })
 

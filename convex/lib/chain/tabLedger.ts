@@ -64,6 +64,7 @@ import {
   presentRevision,
   pressOfId,
   pressRowOf,
+  renewalOf,
   standingOf,
   textOfPrepare,
   type PresentRevision,
@@ -259,6 +260,65 @@ function positiveCents(env: EnvLike, name: string, fallback: number): number {
     tabError('TAB_CONFIG_INVALID', `${name} must be a positive whole cents.`)
   }
   return Number(raw)
+}
+
+/** The most tips of one kind that a renewal of the numbers reads at once. */
+export const MOST_RENEWAL_TIPS = 200
+
+/**
+ * The tips from a balance, of every reader, that may still be accepted: by
+ * their time alone, the margin of a submit on its way included. `more`: a
+ * list was too long to read to its end, so there may be others.
+ */
+export async function openPrepares(
+  ctx: QueryCtx,
+  now: number
+): Promise<{ open: number; more: boolean; lastEndsAt: number | null }> {
+  const lives = TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS
+  const found = { open: 0, more: false, lastEndsAt: null as number | null }
+  for (const table of ['tips', 'highlightTips'] as const) {
+    const rows: TipRow[] = await ctx.db
+      .query(table)
+      .withIndex('by_status_created', (q) =>
+        q.eq('status', 'PREPARED').gte('createdAt', now - lives)
+      )
+      .order('desc')
+      .take(MOST_RENEWAL_TIPS + 1)
+    if (rows.length > MOST_RENEWAL_TIPS) found.more = true
+    for (const row of rows.slice(0, MOST_RENEWAL_TIPS)) {
+      // A wallet tip waits here too, and has no number.
+      if (row.channel !== 'tab') continue
+      found.open += 1
+      found.lastEndsAt = Math.max(found.lastEndsAt ?? 0, row.createdAt + lives)
+    }
+  }
+  return found
+}
+
+/**
+ * Whether the numbers were renewed and no older release took a tip since. That
+ * one changes no number and keeps nothing of a press: a tip it prepared has no
+ * row in `tipPresses`, and one it accepted has no acceptance there. False also
+ * where the tips since then are too many to read.
+ */
+export async function renewalStands(ctx: QueryCtx): Promise<boolean> {
+  const renewal = await renewalOf(ctx)
+  if (!renewal) return false
+  for (const table of ['tips', 'highlightTips'] as const) {
+    const rows: TipRow[] = await ctx.db
+      .query(table)
+      .withIndex('by_creation_time', (q) =>
+        q.gte('_creationTime', renewal.renewedAt)
+      )
+      .take(MOST_RENEWAL_TIPS + 1)
+    if (rows.length > MOST_RENEWAL_TIPS) return false
+    for (const row of rows) {
+      if (row.channel !== 'tab') continue
+      const press = await pressRowOf(ctx, row._id)
+      if (!press || (wasAccepted(row) && !press.acceptance)) return false
+    }
+  }
+  return true
 }
 
 /**
