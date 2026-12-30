@@ -176,8 +176,15 @@ const kept: {
     /** When each tip's neutral end was first due, for the activity wait. */
     dueSince: Map<string, number>
   }
+  /** The queue that sends now. It stops when another one takes its place, and
+   * goes on through a second look at the session of the same reader. */
+  sends: SendQueue | null
   live: {
     context: QueueContext
+    /** The reader's balance takes no tips now: a withdrawal was asked for. */
+    closed: boolean
+    /** The jobs that wait to know who is here (`onAway`). */
+    looks: Set<() => void>
     mutations: {
       prepareTip: ReactMutation<typeof api.tabs.prepareTip>
       releasePrepare: ReactMutation<typeof api.tabs.releasePrepare>
@@ -199,8 +206,11 @@ const kept: {
     firstAsked: new Map(),
     dueSince: new Map(),
   },
+  sends: null,
   live: {
     context: { binding: null, signer: null, keyId: null },
+    closed: false,
+    looks: new Set(),
     mutations: null,
     onJobs: null,
   },
@@ -228,6 +238,8 @@ export function engineMemoryForTest(): typeof kept {
 export function forgetEngineMemory(): void {
   kept.queue?.queue.dispose()
   kept.queue = null
+  kept.sends?.dispose()
+  kept.sends = null
   kept.jobs = { key: '', jobs: {} }
   kept.tips = { pair: null, all: {} }
   kept.seen = {
@@ -583,7 +595,12 @@ export function PaymentsEngine() {
       if (kept.live.onJobs === setJobStateHere) kept.live.onJobs = null
     }
   }, [])
-  const jobs = jobState.key === bindingKey ? jobState.jobs : NO_JOBS
+  // Those of a balance that has just stopped taking tips end too, and say so.
+  const jobsKey =
+    userId && session?.accountAddress
+      ? `${userId}|${session.accountAddress}`
+      : ''
+  const jobs = jobState.key === jobsKey ? jobState.jobs : NO_JOBS
 
   // A tip this device's key could not sign (`stopClassOf` 'device'): the
   // device is read again, so the control offers set-up, not a retry.
@@ -603,6 +620,7 @@ export function PaymentsEngine() {
     signer,
     keyId: reading?.state === 'ready' ? reading.keyId : null,
   }
+  kept.live.closed = !!session && session.status !== 'open'
   kept.live.mutations = { prepareTip, releasePrepare, submitTip }
   const releaseMutation = useRef(releasePrepare)
   releaseMutation.current = releasePrepare
@@ -638,6 +656,22 @@ export function PaymentsEngine() {
       // Read when each job starts: the token is read again, so a send
       // queued behind one in flight never starts under another pair.
       mayStart: () => paymentsActions.bound(pair),
+      // The page looks at its session again after a sleep, with the same
+      // token: whoever it names then is the answer, not the wait for it.
+      away: () => {
+        const here = paymentsActions.bound(pair)
+        const { auth, session } = paymentsStore.get()
+        if (auth === 'signed-out' || session !== pair) return 'gone'
+        return here && kept.live.closed ? 'closed' : 'asking'
+      },
+      onAway: (look) => {
+        kept.live.looks.add(look)
+        const stop = paymentsStore.subscribe(look)
+        return () => {
+          kept.live.looks.delete(look)
+          stop()
+        }
+      },
       mine: (entry) => pressedOn(entry, pageLoad.mark()),
       outbox,
       convex: {
@@ -677,16 +711,20 @@ export function PaymentsEngine() {
     kept.queue = { key: queueKey, queue: made }
     return made
   }, [bindingKey, pair]) // eslint-disable-line react-hooks/exhaustive-deps
-  // A new reader gets a new queue; the old one stops. (Not on effect
-  // cleanup: a development remount must keep the queue it made.)
-  const lastQueue = useRef<SendQueue | null>(null)
+  // Who is here, or this browser's key, was read again: the jobs that wait
+  // for it look.
   useEffect(() => {
-    if (lastQueue.current && lastQueue.current !== queue)
-      lastQueue.current.dispose()
-    lastQueue.current = queue
-    // A render with no reader yet (the first after a remount) keeps what
-    // is kept: only another reader starts empty.
-    if (!bindingKey) return
+    for (const look of [...kept.live.looks]) look()
+  }, [binding, signer, session?.status])
+  // A new reader or session gets a new queue; the old one stops. (Not on
+  // effect cleanup: a development remount must keep the queue it made.) A
+  // render with no reader stops nothing and keeps what is kept: the page may
+  // only look at the session again (`away` says who is here), and the same
+  // reader then goes on with the same queue.
+  useEffect(() => {
+    if (!queue) return
+    if (kept.sends !== queue) kept.sends?.dispose()
+    kept.sends = queue
     setJobState((state) =>
       state.key === bindingKey ? state : { key: bindingKey, jobs: {} }
     )
@@ -968,17 +1006,26 @@ export function PaymentsEngine() {
 
   // An account switch away: the last pair's unsigned tips are kept, but
   // never sent by themselves again. They wait for their reader, who sees
-  // them in Balance and sends one with a press (sendWaiting).
+  // them in Balance and sends one with a press (sendWaiting). Their queue
+  // stops for good, also when the same session comes back: a prepare still
+  // out then must not send a tip this page put aside.
   const lastPairForOutbox = useRef(pair)
+  // Not while the page looks at the session again: nobody left.
+  const looking = !pair && (isLoading || isAuthenticated)
   useEffect(() => {
+    if (looking) return
     const last = lastPairForOutbox.current
     lastPairForOutbox.current = pair
     if (!last || last === pair) return
+    if (!pair) {
+      kept.sends?.dispose()
+      kept.queue = null
+    }
     const lastUser = last.split('|')[0]!
     for (const entry of outbox.list(lastUser))
       if (!entry.submit && !entry.waiting && pressedOn(entry, pageLoad.mark()))
         outbox.update(entry.requestId, { waiting: true })
-  }, [pair, outbox])
+  }, [pair, looking, outbox])
 
   // A press on Send for a waiting tip: sent once, now, for its reader.
   const waitingSends = useStoreValue((s) => s.waitingSends)
@@ -1620,12 +1667,19 @@ export function PaymentsEngine() {
   // prepare's answer, so the pause is current when the refusal comes.
   const pricePaused = pausedUntil !== null
   useEffect(() => {
+    // A tip put aside for its reader's own press never left: its control
+    // says that it was not sent, and takes the next press.
+    const aside = new Set(entries.filter((e) => e.waiting).flatMap(idsOf))
     setTipState((all) => {
       let changed = false
       const next = { ...all }
       for (const [id, t] of Object.entries(all)) {
         if (!awaitsJob(t.phase)) continue
-        const moved = onJob(t.phase, jobs[t.phase.requestId], pricePaused)
+        const { requestId } = t.phase
+        const job = aside.has(requestId)
+          ? ({ status: 'failed', code: 'NOT_SENT' } as const)
+          : jobs[requestId]
+        const moved = onJob(t.phase, job, pricePaused)
         if (moved !== t.phase) {
           next[id] = { ...t, phase: moved }
           changed = true
@@ -1633,7 +1687,7 @@ export function PaymentsEngine() {
       }
       return changed ? next : all
     })
-  }, [jobs, pair, pricePaused, setTipState])
+  }, [jobs, entries, pair, pricePaused, setTipState])
 
   const sendRef = useRef(send)
   sendRef.current = send

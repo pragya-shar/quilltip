@@ -1,0 +1,777 @@
+// @vitest-environment happy-dom
+/**
+ * A page that looks at its reader's session again, on one load: the phone
+ * slept past the end of the session's token, say. Or a reader who asks to
+ * withdraw and cancels it. The next press is one tip. A tip that was on its
+ * way goes out once, under its own request, or ends as not sent with its
+ * prepare closed. Nothing of it goes out for anybody else, or in another
+ * session, and the button never stays on "Sending". The real shell, engine,
+ * queue and tip flow, over a stand-in server that keeps the prepares and
+ * accepts each of them once.
+ */
+import { act, createElement as h, useState } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { getFunctionName } from 'convex/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
+import { PaymentsShell } from '../../components/payments/PaymentsShell'
+import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
+import { TipBar } from '../../components/read/TipBar'
+import {
+  PrivateView,
+  VisiblePair,
+  type Visibility,
+} from '../../lib/auth/privateView'
+import { refreshKey } from '../../lib/auth/rejectedToken'
+import { pressTooOld } from '../../lib/payments/firstTipRequest'
+import type { OutboxEntry } from '../../lib/payments/outbox'
+import { pageLoad } from '../../lib/payments/pageLoad'
+import { PREPARE_KEY } from '../../lib/payments/reconcile'
+import type { QueueSigner } from '../../lib/payments/send-queue'
+import { paymentsStore, requestEngine } from '../../lib/payments/store'
+import { paymentsActions } from '../../lib/payments/storeActions'
+import { OUTBOX_KEY } from '../../lib/payments/storedTips'
+import { sendBalanceTip } from '../../lib/payments/tip'
+import type { TipTarget } from '../../lib/payments/types'
+import { lineActsFirst, noKeep } from '../read/lineActsFirst'
+import { freshWebLocks } from './freshLocks'
+import { A, A_AGAIN, B, writeToken } from './sessionToken'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+type Row = {
+  prepareId: string
+  pair: string
+  at: number
+  state: 'open' | 'accepted' | 'closed'
+  /** From when the balance lists it, for an accepted one. */
+  listed?: number
+}
+const server = vi.hoisted(() => ({
+  /** Whose session the page's token names. */
+  pair: '',
+  status: 'open',
+  rows: new Map<string, Row>(),
+  calls: [] as string[],
+  /** How long an answer is on its way, and how long this browser signs. */
+  late: { prepare: 0, sign: 0, submit: 0 },
+  /** What the page was last told: it changes at a draw, never within one. */
+  told: { pair: '', status: 'open', ids: [] as string[] },
+  answers: new Map<string, unknown>(),
+}))
+const ARTICLE = 'jh7777s11fpgcd26ntb8fzy45s8k1jkb'
+const OTHER = 'jh8888s11fpgcd26ntb8fzy45s8k1jkb'
+const after = <T>(ms: number, value: T) =>
+  new Promise<T>((resolve) => setTimeout(() => resolve(value), ms))
+const accepted = () =>
+  [...server.rows].filter(([, row]) => row.state === 'accepted')
+/** A refusal, as the server's errors carry one. */
+const refusal = (code: string) =>
+  Object.assign(new Error(code), { data: { code, message: code } })
+
+vi.mock('convex/react', async () => {
+  const session = () => {
+    const [userId, sessionId] = server.told.pair.split('|')
+    const at = Date.now()
+    const units = '200000000'
+    return {
+      userId,
+      sessionId,
+      accountAddress: `G${userId}`,
+      network: 'testnet',
+      wallet: { address: `G${userId}`, verifiedAt: 1 },
+      prices: [{ token: 'xlm', usd: 0.127328, at }],
+      ledger: { sequence: 100, closedAt: at },
+      settlement: { enabled: true, expectedWithinMs: 75_000 },
+      status: server.told.status,
+      tokens: [
+        {
+          token: 'xlm',
+          contractId: 'C',
+          confirmed: units,
+          outstanding: '0',
+          available: units,
+          availableCents: 254,
+        },
+      ],
+      availableCents: 254,
+      pendingCents: 0,
+      limits: {
+        perTipCents: 500,
+        dailyCents: 500,
+        acceptedDay: new Date(at).toISOString().slice(0, 10),
+        acceptedTodayCents: 0,
+        minTipCents: 10,
+        quickTipMaxCents: 500,
+        defaultTipCents: 100,
+      },
+      devices: [
+        {
+          keyId: 1,
+          publicKey: 'PUBLIC',
+          validUntilLedger: 1_000_000,
+          revoked: false,
+        },
+      ],
+      recentRequestIds: server.told.ids,
+      onChain: true,
+    }
+  }
+  const page = { results: [], status: 'Exhausted', loadMore: () => {} }
+  const read = (name: string): unknown =>
+    name === 'balance:session'
+      ? session()
+      : name === 'balance:acceptedRequests'
+        ? server.told.ids
+        : name === 'balance:tipContext'
+          ? { tippable: true, reason: null, ownArticle: false }
+          : undefined
+  return (await import('../write/query-answers')).withSteadyReads({
+    useConvexAuth: () => ({ isAuthenticated: true, isLoading: false }),
+    useQuery: (fn: unknown, args: unknown) => {
+      if (args === 'skip') return undefined
+      const name = getFunctionName(fn as never)
+      // The same answer until something changes at the server.
+      const key = `${name}|${JSON.stringify(server.told)}`
+      if (!server.answers.has(key)) server.answers.set(key, read(name))
+      return server.answers.get(key)
+    },
+    usePaginatedQuery: () => page,
+    useMutation: (fn: unknown) => {
+      const name = getFunctionName(fn as never)
+      return async (args: {
+        requestId: string
+        prepareId: string
+        requestIds: string[]
+        prepareIds?: string[]
+      }) => {
+        server.calls.push(name)
+        const byId = (id: string) =>
+          [...server.rows.values()].find(({ prepareId }) => prepareId === id)
+        if (name === 'tabs:prepareTip') {
+          const row = server.rows.get(args.requestId) ?? {
+            prepareId: `prepare-${server.rows.size + 1}`,
+            pair: server.pair,
+            at: Date.now(),
+            state: 'open' as const,
+          }
+          server.rows.set(args.requestId, row)
+          await after(server.late.prepare, null)
+          if (row.state === 'closed') throw refusal('TAB_PREPARE_EXPIRED')
+          return {
+            prepareId: row.prepareId,
+            keyId: 1,
+            writer: 'GWRITER',
+            expiresAt: row.at + 300_000,
+          }
+        }
+        if (name === 'tabs:submitTip') {
+          const row = byId(args.prepareId)
+          if (row?.state !== 'accepted') {
+            if (row?.state !== 'open' || row.pair !== server.pair)
+              throw refusal('TAB_PREPARE_EXPIRED')
+            if (server.status !== 'open') throw refusal('TAB_CLOSING')
+          }
+          const alreadyAccepted = row.state === 'accepted'
+          row.state = 'accepted'
+          // The balance lists it as its answer comes, and does so too when
+          // that answer is lost.
+          row.listed ??= Date.now() + Math.min(server.late.submit, 10_000)
+          return after(server.late.submit, {
+            receiptId: `receipt-${row.prepareId}`,
+            receipt: { amount: '7853700' },
+            voucher: { writer: 'GWRITER' },
+            alreadyAccepted,
+          })
+        }
+        if (name === 'tabs:releasePrepare') {
+          const row = server.rows.get(args.requestId)
+          if (!row || row.state === 'accepted') return false
+          if (row.state === 'open' && row.pair !== server.pair) return false
+          row.state = 'closed'
+          return true
+        }
+        if (name === 'tabs:checkTipRequests') {
+          const now = Date.now()
+          const answer = (requestId: string, row?: Row) => {
+            if (row?.state === 'open' && now - row.at > 360_000)
+              row.state = 'closed'
+            const state = row?.state ?? 'none'
+            return state === 'accepted'
+              ? {
+                  requestId,
+                  state,
+                  receipt: {
+                    articleId: ARTICLE,
+                    amountCents: 100,
+                    passage: null,
+                    receiptId: 'receipt',
+                    writerName: null,
+                    articleTitle: null,
+                  },
+                }
+              : state === 'none'
+                ? { requestId, state, checkedAt: now }
+                : { requestId, state }
+          }
+          return [
+            ...args.requestIds.map((id) => answer(id, server.rows.get(id))),
+            ...(args.prepareIds ?? []).map((id) =>
+              answer(PREPARE_KEY + id, byId(id))
+            ),
+          ]
+        }
+        throw new Error(`never called here: ${name}`)
+      }
+    },
+  })
+})
+lineActsFirst()
+vi.mock('next/navigation', () => ({
+  usePathname: () => '/tomas/ledger',
+  useRouter: () => ({ push: () => {} }),
+}))
+vi.mock('next/dynamic', () => ({ default: () => () => null }))
+vi.mock('@/components/read/pageShown', () => ({
+  cameWithPage: () => false,
+  showingArticle: () => {},
+}))
+vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/components/newcomer/newcomer.css', () => ({}))
+vi.mock('@/shell/Dock', () => ({
+  Dock: ({ children }: { children: unknown }) => children,
+}))
+vi.mock('@/shell/balance', () => {
+  const reading = { auth: 'signed-in', available: null, status: 'ready' }
+  return { useBalanceReading: () => reading }
+})
+vi.mock('@/hooks/payments/usePracticeAsk', () => {
+  const ask = Object.assign(async () => ({ ok: false, code: null }), {
+    warm: () => () => {},
+  })
+  return { usePracticeAsk: () => ask }
+})
+vi.mock('@/hooks/profile/useProfile', () => {
+  const saved = { username: 'reader', name: 'Reader', bio: '', avatar: null }
+  const profile = { status: 'ready', saved, profile: saved }
+  return { useProfile: () => ({ ...profile, passkeyAccount: true }) }
+})
+vi.mock('@/lib/payments/live/signer', () => ({
+  createSigner: (readerAddress: string) => ({
+    scope: { tabContractId: 'CTAB', readerAddress },
+    deviceState: async () => ({ state: 'ready', keyId: 1, view: 'ready' }),
+    heldKeyIds: async () => [],
+    retireAfterBind: async () => [],
+    send: ((entry, keyId, deps) =>
+      sendBalanceTip(entry, keyId, {
+        ...deps,
+        // As the browser's key signs: never for a press too old by then,
+        // and only once what bounds it is saved.
+        sign: async ({ prepareId, expiresAt }) => {
+          if (pressTooOld(entry.pressedAt ?? entry.createdAt, Date.now()))
+            return { kind: 'press_old' as const }
+          const base = { keyId, writer: 'GWRITER', cumulative: '0', expiresAt }
+          if (!deps.noteSignBase?.(base)) throw refusal('NOT_SENT')
+          server.calls.push('sign')
+          await after(server.late.sign, null)
+          const submit = { prepareId, receipt: {}, signature: 'signed' }
+          return { kind: 'signed', submit } as never
+        },
+        commit: async () => {},
+      })) as QueueSigner['send'],
+  }),
+}))
+
+const of = (articleId: string) =>
+  ({ kind: 'article', articleId }) as unknown as TipTarget
+const meta = { articleTitle: 'An article', writerName: 'A writer', href: null }
+
+let root: Root
+let host: HTMLElement
+/** Whether the page has its bar: an article page. */
+let withBar = false
+const article = {
+  id: ARTICLE,
+  slug: 'ledger',
+  title: 'The ledger',
+  href: '/tomas/ledger',
+  writer: { name: 'Tomás Reyes', firstName: 'Tomás', username: 'tomas' },
+  tippable: true,
+  version: {},
+} as never
+const dollar = { cents: 100, display: '$1.00' }
+const barProps = {
+  article,
+  firstPaint: {
+    control: true,
+    known: true,
+    offer: { amount: dollar, short: { ...dollar, display: '$1' } },
+  },
+  passage: null,
+  keep: noKeep,
+  onLockChange: () => {},
+  onSent: () => {},
+}
+function Bar() {
+  const [live, setLive] = useState<LiveTipValue | null>(null)
+  return [
+    h(LiveTip, { key: 'live', article, passage: null, onLive: setLive }),
+    h(TipBar, { key: 'bar', ...barProps, live } as never),
+  ]
+}
+/** What the page shows of its session (`lib/auth/privateView`). */
+let view: Visibility = 'current'
+const draw = () =>
+  act(async () => {
+    server.told = {
+      pair: server.pair,
+      status: server.status,
+      ids: accepted()
+        .filter(([, row]) => row.listed! <= Date.now())
+        .map(([requestId]) => requestId),
+    }
+    root.render(
+      h(
+        VisiblePair.Provider,
+        { value: view === 'signed-out' ? null : server.pair },
+        h(
+          PrivateView.Provider,
+          { value: view },
+          h(PaymentsShell),
+          withBar ? h(Bar) : null
+        )
+      )
+    )
+  })
+/** In small steps, with a new draw at each, as a server's answers make them. */
+async function runs(ms: number, step = 100) {
+  for (let gone = 0; gone < ms; gone += step) {
+    await act(async () => void (await vi.advanceTimersByTimeAsync(step)))
+    await draw()
+  }
+}
+const control = (id = 'control') => paymentsStore.get().tips[id]
+const phase = (id = 'control') => control(id)?.state.phase
+const stored = (): OutboxEntry[] =>
+  JSON.parse(localStorage.getItem(OUTBOX_KEY) ?? '[]')
+async function usable() {
+  for (let step = 0; step < 100 && !control()?.ready; step++) await runs(50, 50)
+  expect(control()).toMatchObject({ ready: true, unavailable: null })
+}
+const press = (id = 'control') => act(async () => void control(id)!.tip())
+const button = () =>
+  host.querySelector<HTMLElement>('[data-when="held"] .qt-tip__button')
+const tap = () =>
+  act(async () => {
+    for (const type of ['pointerdown', 'pointerup'])
+      button()!.dispatchEvent(new PointerEvent(type, { bubbles: true }))
+    button()!.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, detail: 1 })
+    )
+  })
+const said = () =>
+  [...host.querySelectorAll('[role=status]')].map((e) => e.textContent).join()
+const shows = async (next: Visibility, pair: string | null = server.pair) => {
+  view = next
+  if (pair !== null) server.pair = pair
+  writeToken(next === 'signed-out' ? null : server.pair)
+  await draw()
+}
+const has = (status: string) => {
+  server.status = status
+  return draw()
+}
+const count = (call: string) => server.calls.filter((c) => c === call).length
+/** What the server and this browser hold of the tips made so far. */
+const books = () => ({
+  signed: count('sign'),
+  accepted: accepted().length,
+  rows: [...server.rows.values()].map(({ state }) => state),
+  stored: stored().map(({ waiting, submit }) => [!!waiting, !!submit]),
+})
+
+/** The page looks at its session again. How it came to have its engine. */
+const pages: Record<string, () => Promise<void>> = {
+  'a page the reader opened signed in': async () => {
+    await draw()
+    await act(async () => registers())
+  },
+  'a page whose button was pressed before its engine came': async () => {
+    await draw()
+    await act(async () => registers())
+    await act(async () => requestEngine())
+  },
+  'a page the reader opened signed out': async () => {
+    await shows('signed-out')
+    await act(async () => registers())
+    await runs(1_000)
+    await shows('current')
+  },
+}
+const registers = () => {
+  paymentsActions.register('control', { target: of(ARTICLE), meta })
+  paymentsActions.register('other', { target: of(OTHER), meta })
+}
+const opens = async (page = pages['a page the reader opened signed in']!) => {
+  await page()
+  await usable()
+}
+/** The session is looked at again for `ms`, with this answer. */
+async function looksAgain(ms = 600) {
+  await shows('checking')
+  await runs(ms)
+  await shows('current')
+}
+/** The next press is one tip, and the button says so. What `beside` it is
+ * put aside for its own reader stays as it is. */
+async function nextIsOneTip(beside = 0) {
+  server.late = { prepare: 100, sign: 0, submit: 100 }
+  const before = accepted().length
+  await usable()
+  // "Sent" stands for a moment; then the button is one again.
+  if (phase() === 'sent') await act(async () => control()!.reset())
+  await press()
+  await runs(3_000)
+  expect(accepted()).toHaveLength(before + 1)
+  expect(phase()).toBe('sent')
+  expect(stored()).toHaveLength(beside)
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  freshWebLocks()
+  view = 'current'
+  server.pair = A
+  server.status = 'open'
+  server.rows.clear()
+  server.calls = []
+  server.late = { prepare: 100, sign: 0, submit: 100 }
+  server.answers.clear()
+  writeToken(A)
+  withBar = false
+  host = document.createElement('div')
+  document.body.replaceChildren(host)
+  root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  pageLoad.renew()
+  forgetEngineMemory()
+  for (const id of Object.keys(paymentsStore.get().registrations))
+    paymentsActions.unregister(id)
+  paymentsStore.setAuth('loading')
+  paymentsStore.setSession(null)
+  localStorage.clear()
+  vi.useRealTimers()
+})
+
+describe.each(Object.entries(pages))('%s', (_name, page) => {
+  it('the next press after a second look at the session is one tip', async () => {
+    await opens(page)
+    await looksAgain()
+    await nextIsOneTip()
+  })
+
+  it.each([
+    ['its prepare is answered during the look', { prepare: 400 }],
+    ['its prepare is answered once the reader is back', { prepare: 1_500 }],
+    ['its prepare is answered long after', { prepare: 6_000 }],
+    ['the look begins as it is signed', { prepare: 50, sign: 400 }],
+    ['its acceptance is answered during the look', { submit: 500 }],
+    ['its acceptance is answered once the reader is back', { submit: 1_500 }],
+  ])('a tip on its way: %s: one tip, signed once', async (_when, late) => {
+    await opens(page)
+    server.late = { prepare: 50, sign: 0, submit: 100, ...late }
+    await press()
+    await runs(200)
+    await looksAgain()
+    await runs(15_000)
+    expect(phase()).toBe('sent')
+    expect(books()).toEqual({
+      signed: 1,
+      accepted: 1,
+      rows: ['accepted'],
+      stored: [],
+    })
+    await nextIsOneTip()
+  })
+
+  // No sign-out: the server refused the page's token twice, and a later one
+  // of the same session was good.
+  it.each([
+    ['its prepare is answered while nobody is here', { prepare: 500 }],
+    ['its prepare is answered once the reader is back', { prepare: 3_000 }],
+    ['it is being signed', { sign: 500 }],
+  ])(
+    'a tip on its way as the page says that nobody is here, and then the same session again: sent once, or not sent: %s',
+    async (_when, late) => {
+      await opens(page)
+      server.late = { prepare: 50, sign: 0, submit: 100, ...late }
+      await press()
+      await runs(200)
+      localStorage.setItem(refreshKey()!, 'refresh')
+      view = 'signed-out'
+      await draw()
+      await runs(1_000)
+      expect(count('sign')).toBe('sign' in late ? 1 : 0)
+      expect(count('tabs:submitTip')).toBe(0)
+      await shows('current')
+      await runs(25_000)
+      const { accepted, signed } = books()
+      expect(signed).toBeLessThan(2)
+      expect(control()!.state).toMatchObject(
+        accepted ? { phase: 'sent' } : { phase: 'failed', code: 'NOT_SENT' }
+      )
+      expect(accepted).toBeLessThan(2)
+      // What was not sent waits for its reader's own press on "Send".
+      await nextIsOneTip(1 - accepted)
+      await runs(400_000, 1_000)
+      expect(books().accepted).toBe(accepted + 1)
+    }
+  )
+
+  it.each([600, 2_000])(
+    'a press on the bar during the look, %s ms before its end, is one tip',
+    async (ms) => {
+      withBar = true
+      await opens(page)
+      await runs(2_000)
+      await shows('checking')
+      await runs(700)
+      await tap()
+      await runs(ms)
+      expect(books()).toMatchObject({ signed: 0, rows: [] })
+      await shows('current')
+      await runs(1_500)
+      expect(button()!.textContent).toContain('Sent $1')
+      expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+    }
+  )
+
+  it('a press on the bar more than 3 seconds before the end of the look sends nothing, and the bar says so', async () => {
+    withBar = true
+    await opens(page)
+    await runs(2_000)
+    await shows('checking')
+    await runs(700)
+    await tap()
+    await runs(3_500)
+    expect(said()).toContain('Nothing was sent. Tap to tip again.')
+    await shows('current')
+    await runs(20_000)
+    expect(books()).toMatchObject({ signed: 0, rows: [], stored: [] })
+    await tap()
+    await runs(1_500)
+    expect(button()!.textContent).toContain('Sent $1')
+    expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+  })
+})
+
+describe('a tip on its way as the session is looked at again', () => {
+  const begins = async (late: Partial<typeof server.late>) => {
+    await opens(pages['a page the reader opened signed out'])
+    server.late = { prepare: 50, sign: 0, submit: 100, ...late }
+    await press()
+    await runs(200)
+    await shows('checking')
+  }
+
+  it('is not signed before the page knows who is here', async () => {
+    await begins({ prepare: 400 })
+    await runs(5_000)
+    expect(books()).toMatchObject({ signed: 0, rows: ['open'] })
+    expect(stored()[0]!.waiting).toBeUndefined()
+    await shows('current')
+    await runs(3_000)
+    expect(phase()).toBe('sent')
+    expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+  })
+
+  it('takes no second press of its button, and another button is a tip of its own', async () => {
+    await begins({ prepare: 400 })
+    await shows('current')
+    await usable()
+    await press()
+    await press('other')
+    await runs(6_000)
+    expect([phase(), phase('other')]).toEqual(['sent', 'sent'])
+    expect(books()).toEqual({
+      signed: 2,
+      accepted: 2,
+      rows: ['accepted', 'accepted'],
+      stored: [],
+    })
+  })
+
+  it('goes out with the one behind it, each once', async () => {
+    await opens(pages['a page the reader opened signed out'])
+    server.late = { prepare: 400, sign: 0, submit: 100 }
+    await press()
+    await press('other')
+    await runs(200)
+    await looksAgain()
+    await runs(6_000)
+    expect([phase(), phase('other')]).toEqual(['sent', 'sent'])
+    expect(books()).toMatchObject({ signed: 2, accepted: 2, stored: [] })
+  })
+
+  it.each([
+    ['unsigned', { prepare: 400 }, 0],
+    ['signed, and never left', { sign: 400 }, 1],
+  ])(
+    'ends as not sent, and closes its prepare, when the look lasts longer than the press may: %s',
+    async (_what, late, signed) => {
+      for (const minutes of [4, 4.4, 5.5, 20]) {
+        server.rows.clear()
+        server.calls = []
+        await opens(pages['a page the reader opened signed out'])
+        server.late = { prepare: 50, sign: 0, submit: 100, ...late }
+        await press()
+        await runs(200)
+        await shows('checking')
+        await runs(minutes * 60_000, 1_000)
+        await shows('current')
+        await runs(2_000)
+        expect(control()!.state).toMatchObject({
+          phase: 'failed',
+          code: 'TAB_PREPARE_EXPIRED',
+        })
+        expect(books()).toEqual({
+          signed,
+          accepted: 0,
+          rows: ['closed'],
+          stored: [],
+        })
+        await nextIsOneTip()
+        await act(async () => control()!.reset())
+      }
+    }
+  )
+
+  describe.each([
+    ['nobody, then the same person signed in again', 'signed-out', A_AGAIN],
+    ['the same person in another session', 'current', A_AGAIN],
+    ['somebody else', 'current', B],
+  ] as const)('and names %s', (_who, then, pair) => {
+    it.each([
+      ['its prepare is still out', { prepare: 400 }, 0],
+      ['its prepare is answered once they are here', { prepare: 4_000 }, 0],
+      ['it is being signed', { sign: 400 }, 1],
+    ])('sends nothing of it: %s', async (_when, late, signed) => {
+      await begins(late)
+      await runs(600)
+      if (then === 'signed-out') {
+        await shows('signed-out')
+        await runs(2_000)
+      }
+      await shows('current', pair)
+      await usable()
+      await runs(25_000)
+      // Another person's page says nothing of it, now or later. After a
+      // sign-out the server is asked how it ended, until its time is up.
+      if (pair === B) expect(phase()).toBe('idle')
+      await runs(400_000, 1_000)
+      expect(pair === B ? ['idle'] : ['idle', 'failed']).toContain(phase())
+      expect(books()).toMatchObject({ signed, accepted: 0 })
+      expect(count('tabs:submitTip')).toBe(0)
+      await nextIsOneTip(pair === B ? 1 : 0)
+    })
+  })
+
+  it('goes out once, however often the session is looked at', async () => {
+    await begins({ prepare: 3_000 })
+    for (let look = 0; look < 3; look++) {
+      await runs(300)
+      await shows('current')
+      await runs(300)
+      await shows('checking')
+    }
+    await runs(3_000)
+    await shows('current')
+    await runs(3_000)
+    expect(phase()).toBe('sent')
+    expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+    await nextIsOneTip()
+  })
+
+  it('is never sent by the page once the browser had put it away', async () => {
+    await begins({ prepare: 400 })
+    await runs(600)
+    await act(async () => pageLoad.renew())
+    await shows('current')
+    await runs(400_000, 1_000)
+    expect(books()).toMatchObject({ signed: 0, accepted: 0, stored: [] })
+    expect(phase()).not.toBe('sending')
+    await nextIsOneTip()
+  })
+
+  it('with no answer to its submit is asked about, never signed again', async () => {
+    await begins({ submit: 60_000 })
+    await runs(20_000)
+    await shows('current')
+    await runs(10_000)
+    expect(phase()).toBe('sent')
+    expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+  })
+})
+
+describe('a reader who asks to withdraw, and cancels it', () => {
+  it('the next press is one tip', async () => {
+    await opens()
+    await has('closing')
+    await runs(600)
+    await has('open')
+    await nextIsOneTip()
+  })
+
+  it.each([
+    ['its prepare is still out', { prepare: 400 }, 0],
+    ['it is being signed', { sign: 400 }, 1],
+  ])(
+    'a tip on its way ends as not sent, at once: %s',
+    async (_when, late, signed) => {
+      await opens()
+      server.late = { prepare: 50, sign: 0, submit: 100, ...late }
+      await press()
+      await runs(200)
+      await has('closing')
+      await runs(1_000)
+      expect(control()!.state).toMatchObject({
+        phase: 'failed',
+        code: 'NOT_SENT',
+      })
+      expect(books()).toEqual({
+        signed,
+        accepted: 0,
+        rows: ['closed'],
+        stored: [],
+      })
+      await has('open')
+      await nextIsOneTip()
+    }
+  )
+
+  it('a tip behind it ends too, and nothing is asked for it', async () => {
+    await opens()
+    server.late = { prepare: 400, sign: 0, submit: 100 }
+    await press()
+    await press('other')
+    await runs(200)
+    await has('closing')
+    await runs(1_000)
+    expect([phase(), phase('other')]).toEqual(['failed', 'failed'])
+    expect(books()).toMatchObject({ accepted: 0, rows: ['closed'], stored: [] })
+  })
+
+  it('a tip whose voucher has left ends as the server says', async () => {
+    await opens()
+    server.late = { prepare: 50, sign: 0, submit: 500 }
+    await press()
+    await runs(200)
+    await has('closing')
+    await runs(3_000)
+    expect(phase()).toBe('sent')
+    expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+  })
+})

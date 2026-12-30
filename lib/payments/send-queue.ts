@@ -59,6 +59,15 @@
  *    the reader's next press for the same choice for minutes. When that
  *    late answer comes, the queue drops what it prepared. A press that
  *    arrives first waits for the drop and asks once more.
+ * 8. **A second look at the session is no change of account.** While the page
+ *    asks whether its session still holds (`away` says `asking`: the token's
+ *    end passed as the phone slept, say), a job waits before its next step,
+ *    the signature among them, and goes on for the same reader. Nothing is
+ *    marked, and nothing of the tip is given up. An answer that names
+ *    somebody else, another session or nobody ends the job as rule 4 says.
+ *    A tip whose voucher never left ends here, as not sent and with its
+ *    prepare closed, when the press is too old by then (`pressTooOld`) or
+ *    when the reader's balance takes no tips any more (`closed`).
  */
 import { convexErrorCode, type TabTipOutcome } from '@/lib/tab-ui/tip-flow'
 import { tipOutcome } from '@/system/money/tipOutcome'
@@ -74,6 +83,7 @@ import {
   type Outbox,
   type OutboxEntry,
 } from './outbox'
+import { pressTooOld } from './firstTipRequest'
 import { NOT_THIS_LOAD } from './sentOnce'
 import { NOT_SENT, type BalanceTipDeps } from './tip'
 import type { JobStatus } from './tip-machine'
@@ -97,6 +107,16 @@ export type QueueContext = {
   keyId: number | null
 }
 
+/**
+ * Why no call may be made for a queue's reader now:
+ * - `asking`: the page looks at its session again, or has the answer and
+ *   reads the reader's balance and key again. Nobody else is named.
+ * - `closed`: the reader is here, and their balance takes no tips: they asked
+ *   to withdraw it.
+ * - `gone`: signed out, another account, or another session of this one.
+ */
+export type Away = 'asking' | 'closed' | 'gone'
+
 export type SendQueueDeps = {
   context(): QueueContext
   outbox: Pick<Outbox, 'list' | 'update' | 'remove'>
@@ -110,6 +130,10 @@ export type SendQueueDeps = {
    * False leaves the entry in the outbox for its own reader's next resume.
    */
   mayStart?(): boolean
+  /** Asked only while no call may be made (rule 8). Left out: `gone`. */
+  away?(): Away
+  /** Calls `look` whenever `away` may have changed; returns the stop. */
+  onAway?(look: () => void): () => void
   /** Whether this load of this page may still send the entry
    * (`pressedOn`, lib/payments/outbox.ts), read at each step. */
   mine?(entry: OutboxEntry): boolean
@@ -203,6 +227,34 @@ export function createSendQueue(
     <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
     (...args: A): Promise<R> =>
       bound() ? call(...args) : Promise.reject(NOT_THIS_READER)
+  /** Rule 8: why no call may be made now, or null while one may. */
+  const away = (): Away | null =>
+    bound() ? null : disposed ? 'gone' : (deps.away?.() ?? 'gone')
+  /** The jobs that wait for `known`, to look again when the queue stops. */
+  const looks = new Set<() => void>()
+  /** Resolves once the page knows who is here: at once when it does. */
+  const known = async (): Promise<void> => {
+    if (away() !== 'asking') return
+    await new Promise<void>((resolve) => {
+      let stop = () => {}
+      const look = () => {
+        if (away() === 'asking') return
+        looks.delete(look)
+        stop()
+        resolve()
+      }
+      looks.add(look)
+      stop = deps.onAway?.(look) ?? stop
+    })
+  }
+  /** This queue's reader hears how a tip ended, also once their balance
+   * takes no more. Never anybody else. */
+  const hears = () => !!sameReader() || away() === 'closed'
+  /** A tip stopped here before its voucher left, shaped as a refusal. */
+  const stoppedHere = (code: string) =>
+    Object.assign(new Error('stopped before it left'), {
+      data: { code, message: 'The tip was not sent.' },
+    })
   /** Thrown when the tip is not this page load's to send any more (rule 6):
    * the call is not made. Its code is no confirmed refusal, so a tip whose
    * voucher may have left stays not known. */
@@ -231,9 +283,20 @@ export function createSendQueue(
     ((name: string, fn: () => Promise<void>) =>
       withCrossTabLock(name, fn, { ifAvailable: true }))
 
+  /** The balance stopped taking tips before this one's turn came: nothing
+   * was asked for it. A signed one waits for the server's answer. */
+  function closedFirst(entry: OutboxEntry) {
+    if (away() !== 'closed') return
+    const fresh = find(entry.requestId)
+    if (fresh && mine(fresh) && !fresh.submit)
+      if (deps.outbox.remove(fresh.requestId))
+        deps.report(fresh.requestId, { status: 'failed', code: NOT_SENT })
+  }
+
   /** One tip, run only by the tab that holds its lock (rule 5). */
   async function job(entry: OutboxEntry): Promise<void> {
-    if (!bound()) return
+    await known()
+    if (!bound()) return closedFirst(entry)
     const held = await lock(tipLockName(entry), () => run(entry))
     if (held.ran) return
     // 'held': another tab owns this tip, not a failure; this tab says it is
@@ -261,6 +324,7 @@ export function createSendQueue(
   }
 
   async function run(entry: OutboxEntry): Promise<void> {
+    await known()
     const c = bound()
     if (!c || c.keyId === null) return
     // Read again under the lock: another tab may have ended or renamed it.
@@ -327,8 +391,30 @@ export function createSendQueue(
       if (current !== fresh.requestId) deps.report(current, job)
     }
     const prepareTip = guardOurs(deps.convex.prepareTip)
+    // Its reader closes it, also once their balance takes no more tips.
+    const close = deps.convex.releasePrepare
     const releasePrepare =
-      deps.convex.releasePrepare && guard(deps.convex.releasePrepare)
+      close &&
+      (async (args: Parameters<typeof close>[0]) => {
+        await known()
+        if (away() === 'gone') throw NOT_THIS_READER
+        return close(args)
+      })
+    /** Whether this job stopped as the reader's balance takes no more. */
+    let closedHere = false
+    const closed = () => {
+      closedHere = true
+      return stoppedHere('TAB_CLOSING')
+    }
+    /** Rule 8: why a tip whose voucher has not left goes no further. */
+    const stops = () => {
+      const why = away()
+      if (left || why === 'gone' || !ours(current)) return null
+      if (why === 'closed') return closed()
+      return pressTooOld(fresh.pressedAt ?? fresh.createdAt, Date.now())
+        ? stoppedHere('TAB_PREPARE_EXPIRED')
+        : null
+    }
     /** Asks for a prepare. One refused for a prepare this queue gave up on
      * asks once more when that one is dropped (rule 7), unless it was given
      * up on itself by then. */
@@ -345,6 +431,8 @@ export function createSendQueue(
     // A persisted entry can resume after a reload. Only offer a new tip once
     // the original has been discarded; otherwise keep its existing request.
     const finishRefusal = (code: string) => {
+      // The reader may cancel the withdrawal: then only this is still true.
+      if (closedHere) code = NOT_SENT
       const removed = deps.outbox.remove(current)
       // A tip that stays keeps its prepare too: its resume continues it.
       if (removed) dropLate()
@@ -364,10 +452,11 @@ export function createSendQueue(
     try {
       outcome = await c.signer!.send(fresh, c.keyId, {
         // Each call checks the session again when it is made.
-        prepareTip: (args) => {
+        prepareTip: async (args) => {
           const { requestId } = args
           let asked: ReturnType<typeof prepare>
-          return timed(
+          await known()
+          const prepared = await timed(
             () => (asked = prepare(args)),
             () => {
               dropLate = () =>
@@ -381,10 +470,23 @@ export function createSendQueue(
                 )
             }
           )
+          // Nothing is signed while the page does not know who is here.
+          await known()
+          if (bound()) return prepared
+          if (away() === 'gone') throw NOT_THIS_READER
+          const { prepareId } = prepared
+          if (releasePrepare)
+            await timed(() => releasePrepare({ requestId, prepareId })).catch(
+              () => {}
+            )
+          throw closed()
         },
         releasePrepare:
           releasePrepare && ((args) => timed(() => releasePrepare(args))),
-        submitTip: (args) => {
+        submitTip: async (args) => {
+          await known()
+          const why = stops()
+          if (why) throw why
           if (bound() && ours(current)) left = true
           // Its voucher may be accepted: not known, said at once.
           return timed(
@@ -404,7 +506,9 @@ export function createSendQueue(
         // Saved before the press's first signature: every later signature
         // for this press, on any resume, is bounded by it.
         noteSignBase: (base) =>
-          ours(current) && deps.outbox.update(current, { signBase: base }),
+          away() !== 'gone' &&
+          ours(current) &&
+          deps.outbox.update(current, { signBase: base }),
         renameRequest: (from, to) => {
           if (!ours(from)) throw notThisLoad
           // The old voucher belongs to the old request: never resent
@@ -439,7 +543,8 @@ export function createSendQueue(
       const n = (errors.get(fresh.requestId) ?? 0) + 1
       errors.set(fresh.requestId, n)
       if (current !== fresh.requestId) errors.set(current, n)
-      if (!sameReader()) return
+      await known()
+      if (!hears()) return
       if (givenUp()) {
         report({ status: 'checking' })
         return
@@ -460,7 +565,8 @@ export function createSendQueue(
     // The end goes to this queue's reader even while the engine briefly
     // lets no call start (a reconnect reloading the session); never to
     // another reader.
-    if (!sameReader()) return
+    await known()
+    if (!hears()) return
     if (outcome.kind === 'accepted') {
       report({ status: 'sent' })
       return
@@ -521,6 +627,7 @@ export function createSendQueue(
     idle: () => tail,
     dispose() {
       disposed = true
+      for (const look of [...looks]) look()
     },
   }
 }
