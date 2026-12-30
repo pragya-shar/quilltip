@@ -1421,8 +1421,16 @@ test('a copy an earlier version left under an account draft, with words written 
   // this device, which reaches the account only when added.
   await page.goto('/write')
   await expect(page.getByText(title)).toBeVisible({ timeout: 15_000 })
-  await expect(page.getByText(left)).toBeVisible()
   await expect(page.getByText('1 draft on this device')).toBeVisible()
+  // The notice names the copy, and nothing else, beside its button.
+  const waiting = page.locator('.qt-write-desk__choose')
+  await expect(waiting.getByRole('listitem')).toHaveCount(1)
+  await expect(waiting).toContainText(left)
+  // The copy was written last: it is the draft to go on with, and says
+  // where it stands.
+  await expect(
+    page.getByRole('article', { name: left }).getByRole('link')
+  ).toContainText('Written signed out')
   const titles = await draftTitles(await sessionOf(X))
   expect(titles.filter((t) => t === title)).toEqual([title])
   expect(titles).not.toContain(left)
