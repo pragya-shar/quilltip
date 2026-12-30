@@ -25,7 +25,8 @@ import { pageLoad } from '@/lib/payments/pageLoad'
 import { leftTips } from '@/lib/payments/leftTips'
 import { earlierEnds } from '@/lib/payments/earlierEnds'
 import { targetKey } from '@/lib/payments/target'
-import { paymentsStore, requestEngine } from '@/lib/payments/store'
+import { mayBecomeTip } from '@/lib/payments/pressAfterResult'
+import { paymentsStore, readerOf, requestEngine } from '@/lib/payments/store'
 import { useFirstTip } from '@/shell/firstTipState'
 import { labelAmount } from '@/system/money/tip'
 import { useProfile } from '@/hooks/profile/useProfile'
@@ -88,6 +89,14 @@ import { PassageHeatSlot } from './PassageHeatSlot'
 export type LiveTipValue = {
   tip: TipController
   balance: BalanceView
+  /**
+   * Whether a press of the reader here, begun at `at` (the wall clock), may
+   * still become a tip (lib/payments/pressAfterResult.ts): not while an
+   * earlier tip of theirs has no result, and not when it got its result
+   * after the press began. The bar asks for a press it keeps, at the press
+   * and again when it hands it over.
+   */
+  mayTip?: (at: number) => boolean
   /** A button's amount in the layer's short form: "$1", "$0.50". */
   short: (amount: Money) => Money
   /**
@@ -221,6 +230,12 @@ const short = (amount: Money): Money => ({
   ...amount,
   display: formatMoney(amount.cents, { short: true }),
 })
+
+/** `LiveTipValue.mayTip`, for the reader this browser holds now. */
+const mayTip = (at: number) => {
+  const reader = readerOf(paymentsStore.get().session)
+  return reader === null || mayBecomeTip(reader, at)
+}
 
 /**
  * The tip bar's money layer: `useTip` and `useBalance` for the article or
@@ -474,6 +489,7 @@ export function LiveTip({
       tip,
       balance,
       short,
+      mayTip,
       outcome,
       refusal:
         tip.state.phase === 'failed' && outcome === 'refused'
