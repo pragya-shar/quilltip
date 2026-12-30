@@ -125,6 +125,10 @@ const LINE: ChosenLine = {
 } as ChosenLine
 const READER = 'reader-1'
 const PRESS_USD = 0.1234
+/** What the bar's send gets after the key step: the price of the press,
+ * with no time on the page's clock and no number of the reader's tips
+ * (the step's press has neither; its `at` is asked in each case). */
+const KEY_STEP = { pressPriceUsd: PRESS_USD, steady: null, seenRevision: null }
 
 function controller(over: Partial<TipController> = {}): TipController {
   return {
@@ -398,7 +402,7 @@ describe('the set-up button of a passkey account whose practice money covers the
       asks: 1,
       // With the time of the press, not of the key's answer: the signature
       // asks how old it is.
-      tips: [[{ pressPriceUsd: PRESS_USD, at: pressedAt }]],
+      tips: [[{ ...KEY_STEP, at: pressedAt }]],
     })
   })
 
@@ -425,7 +429,7 @@ describe('the set-up button of a passkey account whose practice money covers the
       await flush()
       expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
         asks: 1,
-        tips: [[{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }]],
+        tips: [[{ ...KEY_STEP, at: expect.any(Number) }]],
       })
     }
   )
@@ -442,7 +446,7 @@ describe('the set-up button of a passkey account whose practice money covers the
     await answerKey({ ok: true })
     await deviceReady(tip)
     expect(vi.mocked(tip.tip).mock.calls).toEqual([
-      [{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }],
+      [{ ...KEY_STEP, at: expect.any(Number) }],
     ])
   })
 
@@ -803,7 +807,7 @@ describe('a press that waited sends only what its button stated', () => {
   const ONE_TIP_OF_ONE = {
     words: 'Nothing sent. Tap to tip $1',
     asks: 1,
-    tips: [{ pressPriceUsd: PRESS_USD, at: true }],
+    tips: [{ ...KEY_STEP, at: true }],
     amount: 100,
   }
 
@@ -1854,7 +1858,7 @@ describe('a press held on it while a tip of its reader gets its result in anothe
     await deviceReady(tip)
     expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
       asks: 1,
-      tips: [[{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }]],
+      tips: [[{ ...KEY_STEP, at: expect.any(Number) }]],
     })
   }
   beforeEach(() => {
@@ -1887,7 +1891,7 @@ describe('a press held on it while a tip of its reader gets its result in anothe
       expect(Date.now()).toBe(wentDown + 300)
       expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
         asks: 1,
-        tips: [[{ pressPriceUsd: PRESS_USD, at: wentDown }]],
+        tips: [[{ ...KEY_STEP, at: wentDown }]],
       })
     })
 

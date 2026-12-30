@@ -514,11 +514,23 @@ export type TipController = {
    * `at`: when the press began, on the wall clock. A busy page handles a
    * press late, and one made before an earlier tip had its result is no tip
    * (lib/payments/pressAfterResult.ts); a first tip's press can be minutes
-   * old, and an old press signs nothing (`pressTooOld`). Left out: now. */
+   * old, and an old press signs nothing (`pressTooOld`).
+   * `steady`: that same moment on the page's clock (`performance.now()`),
+   * null where this page has none. The wall clock can be set back and the
+   * page's can stand still while the computer sleeps, so a press is as old
+   * as the older of the two says.
+   * `seenRevision`: the reader's tip number as the page knew it when the
+   * press began, null when it was not read then.
+   * `waited`: the surface kept the press and sends it later.
+   * The tip bar gives the first three with every press. Left out: a
+   * press of now, with no number. */
   tip(options?: {
     pressPriceUsd?: number
     first?: FirstTipRequest
     at?: number
+    steady?: number | null
+    seenRevision?: string | null
+    waited?: boolean
   }): Promise<void>
   /** After a tip that could not be confirmed here, the reader's separate,
    * deliberate choice to tip again: the control leaves that state, and the

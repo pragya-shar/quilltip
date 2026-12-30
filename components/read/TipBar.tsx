@@ -736,12 +736,18 @@ export function TipBar({
   // press starts a new tip: until it has an id, no earlier one stands in.
   const lastRequest = useRef<string | null>(null)
   /** Sends through the controller, for the line captured at the press.
-   * `at`: when that press began (`TipController.tip`). */
+   * `at` and `steady`: when that press began, on the wall clock and on the
+   * page's. `seenRevision`: the reader's tip number as the page knew it
+   * then. `kept`: the bar kept the press and sends it now
+   * (`TipController.tip`). */
   const send = (
     line: ChosenLine | null,
     pressPriceUsd?: number,
     first?: FirstTipRequest,
-    at?: number
+    at = Date.now(),
+    steady: number | null = null,
+    seenRevision: string | null = null,
+    kept?: boolean
   ) => {
     if (newTipsOff) return
     pressed.current = { passage: line, at: Date.now() }
@@ -751,39 +757,57 @@ export function TipBar({
     setReceipt(null)
     setAccepted(null)
     Receipt.preload()
-    void tip.tip(
-      pressPriceUsd === undefined && first === undefined && at === undefined
-        ? undefined
-        : {
-            ...(pressPriceUsd !== undefined ? { pressPriceUsd } : {}),
-            ...(first ? { first } : {}),
-            ...(at !== undefined ? { at } : {}),
-          }
-    )
+    void tip.tip({
+      ...(pressPriceUsd !== undefined ? { pressPriceUsd } : {}),
+      ...(first ? { first } : {}),
+      at,
+      steady,
+      seenRevision,
+      ...(kept ? { waited: true } : {}),
+    })
   }
   // When the click now being handled was made, on the page's clock (the
   // bar's capture, below): a busy page can get to a click late.
   const madeAt = useRef<number | null>(null)
   // When a kept press was made, on the page's clock.
   const keptMadeAt = useRef<number | null>(null)
+  // When a kept press began, on the page's clock, and the reader's tip
+  // number as the page knew it then.
+  const keptDown = useRef<{ steady: number | null; seen: string | null }>({
+    steady: null,
+    seen: null,
+  })
   // When the finger or the key of the click now being handled went down, on
   // the page's clock: a press is as old as its beginning.
   const downAt = useRef<number | null>(null)
-  // A finger's or a key's beginning: when, on what, and what the reader
-  // could not know of yet as it went down: the tips with no answer
-  // (`tipsStood`) and the session.
+  // The reader's tip number as this page knows it now; null when it was
+  // not read yet (`LiveTipValue.revision`).
+  const seenNow = () => live?.revision?.() ?? null
+  // A finger's or a key's beginning: when, on both clocks (the page's can
+  // stand still while the computer sleeps, the wall clock can be set
+  // back), on what, and what the reader could not know of yet as it went
+  // down: the tips with no answer (`tipsStood`), the session, and the
+  // reader's tip number (`seen`). A press is sent with the number of its
+  // beginning, never with a later one.
   type Began = {
     at: number
+    wall: number
     on: EventTarget
     stood: string | null
     pair: string | null
+    seen: string | null
   }
-  const begins = (event: React.SyntheticEvent): Began => ({
-    at: pressedAt(event),
-    on: event.target,
-    stood: tipsStood(),
-    pair: pairNow(),
-  })
+  const begins = (event: React.SyntheticEvent): Began => {
+    const at = pressedAt(event)
+    return {
+      at,
+      wall: Date.now() - (performance.now() - at),
+      on: event.target,
+      stood: tipsStood(),
+      pair: pairNow(),
+      seen: seenNow(),
+    }
+  }
   const pointerDown = useRef<Began | null>(null)
   const keyDown = useRef<Began | null>(null)
   // The beginning of the click now being handled, where the bar saw one.
@@ -820,15 +844,25 @@ export function TipBar({
     const now = Date.now()
     const made = madeAt.current ?? performance.now()
     madeAt.current = null
-    // When the finger or the key went down for it, on the wall clock.
-    const down = now - Math.max(0, performance.now() - (downAt.current ?? made))
+    const start = began.current
+    began.current = null
+    // How long ago the finger or the key went down for it: the larger of
+    // what the two clocks say (`Began`), and that one moment on each.
+    const page = performance.now()
+    const age = Math.max(
+      0,
+      page - (downAt.current ?? made),
+      now - (start?.wall ?? now)
+    )
+    const down = now - age
+    const steady = page - age
     downAt.current = null
     // The tips with no answer at both ends of the press, each as it was
     // read: as the finger or the key went down, and now. One read for both
     // where the bar saw no beginning (an assistive press).
-    const start = began.current
-    began.current = null
     const stood = tipsStood()
+    // The number of the beginning; of now where the bar saw none.
+    const seen = start ? start.seen : seenNow()
     const kept = {
       at: down,
       line: passage,
@@ -841,11 +875,13 @@ export function TipBar({
     // Another reader, or another session, since it went down: the press
     // was made for the first one.
     const moved = !!start && start.pair !== kept.pair
-    return { now, made, down, stood, kept, moved }
+    return { now, made, down, steady, seen, stood, kept, moved }
   }
   /** A press on the tip button, with the amount the button stated. */
   const press = (stated: { cents: number }) => {
-    const { now, made, down, stood, kept, moved } = ends(stated.cents)
+    const { now, made, down, steady, seen, stood, kept, moved } = ends(
+      stated.cents
+    )
     lastPress.current = null
     // A press already taken waits; a second one does nothing.
     if (early.pending) return
@@ -880,6 +916,7 @@ export function TipBar({
         pressed.current = { passage, at: now }
         keptMadeAt.current = made
         keptEdition.current = edition
+        keptDown.current = { steady, seen }
       }
       return
     }
@@ -900,7 +937,7 @@ export function TipBar({
       return
     }
     early.clearMissed()
-    send(passage, undefined, undefined, down)
+    send(passage, undefined, undefined, down, steady, seen)
   }
 
   // The line each request was sent for, kept from its first "sending": a
@@ -1954,6 +1991,7 @@ export function TipBar({
           // kept what stood then, and when, on both clocks
           // (shell/earlyTip.ts). The earlier of the two counts: the wall
           // clock's time is put on the page's clock, as far back from now.
+          // The reader's tip number was not read then.
           const early = takeEarlyDown(
             (event.target as Element).closest('button'),
             !!event.detail
@@ -1967,9 +2005,11 @@ export function TipBar({
                   ? made
                   : performance.now() - (Date.now() - early.at)
               ),
+              wall: early.at ?? Infinity,
               on: event.target,
               stood: early.stood,
               pair: pairNow(),
+              seen: null,
             }
         }
         const down = Math.min(made, start?.at ?? made)
@@ -2089,7 +2129,17 @@ export function TipBar({
       return
     }
     setHandedOver(true)
-    send(recorded.line)
+    // With the time and the number of its beginning, and as a press that
+    // waited: a tip of this reader since then is the server's to find.
+    send(
+      recorded.line,
+      undefined,
+      undefined,
+      recorded.at,
+      keptDown.current.steady,
+      keptDown.current.seen,
+      true
+    )
     waited.current = true
     // Once per readiness; `send` reads the current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2157,6 +2207,7 @@ export function TipBar({
       lastPress.current = held.at
       keptMadeAt.current = held.made
       keptEdition.current = edition
+      keptDown.current = { steady: held.steady, seen: null }
     }
     // Once, on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -46,6 +46,8 @@ import {
  *   clock can stand still while the computer sleeps, and the wall clock can
  *   be set back, so whoever asks how old the press is takes the larger age.
  *   A click with no beginning that the script saw has its own two times.
+ *   An event's time may lie any length before its handling; the script sets
+ *   no limit. A press that looks older is the safe side: it sends less.
  * - A beginning says whether a finger or a key made it: a pointer's click
  *   (`detail` above 0) takes a finger's, a click with no pointer takes a
  *   key's. So a click with neither (a screen reader's) is not judged by a
