@@ -5721,6 +5721,8 @@ test.describe('turning tips on after publishing', () => {
     context,
     page,
   }) => {
+    // Long enough to be read: a look comes up to a second after the last one.
+    await control('/__chain?confirmMs=5000')
     const sheet = await publishAs(context, page)
     await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
     const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
@@ -5891,7 +5893,7 @@ test.describe('turning tips on after publishing', () => {
       context,
       page,
     }) => {
-      await control(`/__chain?outcome=${outcome}&confirmMs=1500`)
+      await control(`/__chain?outcome=${outcome}&confirmMs=5000`)
       const sheet = await publishAs(context, page)
       await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
       await chooseFreighter(page)
