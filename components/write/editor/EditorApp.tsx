@@ -28,8 +28,15 @@ import { provideRegistrar } from '../sheets/tips/registrar'
 // the editor's own code: the Publish sheet's code does not name it.
 provideRegistrar(() => import('../sheets/tips/registerTips'))
 import { useBodyImageUpload } from '@/hooks/write/useBodyImageUpload'
+import { offline } from '@/hooks/write/useCheckCover'
 import { useDraft, type DraftAddress } from '@/hooks/write/useDraft'
 import type { AccountRow } from '@/lib/drafts/accountErrors'
+import {
+  CHECKING_FOR_PICTURES,
+  CHECKING_FOR_PUBLISH,
+  OFFLINE_FOR_PICTURES,
+  OFFLINE_WORDS,
+} from '@/lib/drafts/checkWords'
 import { needsAdding } from '@/lib/drafts/record'
 import { SETTLE_DOC_MS } from '@/hooks/write/useSettledDoc'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
@@ -77,6 +84,14 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const covered = draft.checking
   const coveredRef = useRef(covered)
   coveredRef.current = covered
+  /** Why no picture can be added now, or null. */
+  const noPictures = auth.userId
+    ? null
+    : auth.loading
+      ? offline()
+        ? OFFLINE_FOR_PICTURES
+        : CHECKING_FOR_PICTURES
+      : SIGN_IN_FOR_PICTURES
   // Keep PublishSheet mounted and covered while sign-in is being re-checked,
   // and close it immediately if the check settles signed out or on another
   // account (when the editor unmounts before the cover lifts).
@@ -263,9 +278,9 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     (parsed: JSONContent) => session?.editorParsed(parsed),
     [session]
   )
-  const picture = useRef({ signedIn: false, upload })
+  const picture = useRef({ blocked: noPictures, upload })
   useEffect(() => {
-    picture.current = { signedIn: !!auth.userId, upload }
+    picture.current = { blocked: noPictures, upload }
   })
   // Upload where a pasted picture was not added: the line goes, the caret
   // goes to its place, and the picture chosen is put there.
@@ -274,8 +289,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     if (coveredRef.current) return
     const current = editorRef.current
     if (!current) return
-    if (!picture.current.signedIn) {
-      picture.current.upload.refuse(SIGN_IN_FOR_PICTURES)
+    if (picture.current.blocked) {
+      picture.current.upload.refuse(picture.current.blocked)
       return
     }
     current.view.dispatch(
@@ -291,9 +306,9 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
 
   const onImageFile = useCallback((file: File) => {
     if (coveredRef.current) return
-    const { signedIn, upload: current } = picture.current
-    if (signedIn) void current.upload(file)
-    else current.refuse(SIGN_IN_FOR_PICTURES)
+    const { blocked, upload: current } = picture.current
+    if (blocked) current.refuse(blocked)
+    else void current.upload(file)
   }, [])
 
   /** Publish: signed out, sign in first (the draft waits here); signed in,
@@ -303,6 +318,13 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const openPublish = useCallback(
     async (kept?: { name: string; handle: string }, forAccount?: string) => {
       if (!session || coveredRef.current) return
+      if (auth.loading) {
+        showToast({
+          title: 'Not published yet',
+          description: offline() ? OFFLINE_WORDS : CHECKING_FOR_PUBLISH,
+        })
+        return
+      }
       setNotPublished(null)
       setNotAdded(null)
       // The line chosen in Read it, looked up now: typing may not have
@@ -378,7 +400,15 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         ...(forAccount !== undefined ? { forAccount } : {}),
       })
     },
-    [auth.userId, router, session, shareLineLost, shareLine, checkShareLine]
+    [
+      auth.loading,
+      auth.userId,
+      router,
+      session,
+      shareLineLost,
+      shareLine,
+      checkShareLine,
+    ]
   )
 
   /** Add to your account, on a draft that no account has. */
@@ -676,7 +706,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             onFocus={setFocus}
             onLink={openLink}
             onImage={() => fileInput.current?.click()}
-            imageBlocked={auth.userId ? null : SIGN_IN_FOR_PICTURES}
+            imageBlocked={noPictures}
           />
         )}
         <input

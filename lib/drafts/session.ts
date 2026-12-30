@@ -750,6 +750,12 @@ export class DraftSession {
     if (latest === 0 && !this.record.serverId) return { kind: 'new' }
     if (!this.syncs) {
       if (this.record.ownerId === null) return { kind: 'device' }
+      // Its writer's sign-in is being checked: the account has the draft, and
+      // hears of these words when the check ends.
+      if (!needsAdding(this.record) && this.userId === this.record.ownerId)
+        return accountHas
+          ? { kind: 'saved' }
+          : { kind: 'device-only', reason: 'waiting' }
       // The account did not take it for its size: another press meets the
       // same, so say that until the text changes.
       return this.limitOver

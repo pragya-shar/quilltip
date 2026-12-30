@@ -2377,7 +2377,10 @@ test.describe('session ends by itself and password reset return', () => {
 
   // A draft's last words, typed while this browser's store waits for another
   // page, when the session is over and the writer moves to /signin inside
-  // the app: /signin loads itself, and no question is asked first.
+  // the app: /signin loads itself, and no question is asked first. The editor
+  // is covered as the session ends, in the middle of the sentence: what it
+  // held in that moment is what comes back, letter for letter, and a key
+  // under the cover goes nowhere.
   for (const beside of ['', ', beside another draft’s unsaved words'] as const)
     test(`a draft’s last words, then to /signin inside the app while the store does not answer${beside}: kept, without a question`, async ({
       context,
@@ -2463,8 +2466,40 @@ test.describe('session ends by itself and password reset return', () => {
       )
 
       // The writer is mid-sentence while the store does not answer when the
-      // session ends on the server, finishes the sentence, and moves to
-      // /signin inside the app.
+      // session ends on the server, types on, and moves to /signin inside the
+      // app. The answer to the page's own question is held meanwhile, so the
+      // cover stands until the test has looked.
+      const sent: string[] = []
+      page.on('websocket', (socket) =>
+        socket.on('framesent', ({ payload }) => sent.push(String(payload)))
+      )
+      let answer = () => {}
+      const released = new Promise<void>((resolve) => (answer = resolve))
+      await page.route('**/api/action', async (route) => {
+        const data = route.request().postData() ?? ''
+        if (data.includes('"path":"auth:signIn"') && data.includes('refreshT'))
+          await released
+        await route.continue().catch(() => {})
+      })
+      await page.evaluate(() => {
+        const w = window as { __atCover?: string | null; __since?: number }
+        w.__atCover = null
+        w.__since = 0
+        const cover = document.querySelector(
+          '.qt-write > .qt-write__cover-wrap > .qt-write__covered-body'
+        )!
+        new MutationObserver(() => {
+          if (w.__atCover === null && cover.hasAttribute('inert'))
+            w.__atCover = cover.querySelector('.ProseMirror')!.textContent
+        }).observe(cover, { attributes: true, attributeFilter: ['inert'] })
+        window.addEventListener(
+          'input',
+          () => {
+            if (w.__atCover !== null) w.__since! += 1
+          },
+          true
+        )
+      })
       let asked = 0
       page.on('dialog', (dialog) => {
         asked += 1
@@ -2481,9 +2516,44 @@ test.describe('session ends by itself and password reset return', () => {
       )
       const http = new ConvexHttpClient(CONVEX_URL!)
       http.setAuth(jwt!)
-      await http.action(api.auth.signOut, {})
+      const ended = http.action(api.auth.signOut, {})
 
-      await page.keyboard.type('letter kept.')
+      const atCover = () =>
+        page.evaluate(() => (window as { __atCover?: string }).__atCover!)
+      let typed = 'First words. Every last '
+      let held: string | null = null
+      const until = Date.now() + 20_000
+      for (let i = 0; held === null && Date.now() < until; i++) {
+        const letter = 'letter by letter, '[i % 18]!
+        await page.keyboard.type(letter)
+        typed += letter
+        held = await atCover()
+      }
+      await ended
+      // Every key before the cover is in it. The last one may have met it.
+      expect([typed, typed.slice(0, -1)]).toContain(held)
+
+      await page.keyboard.type(' NOWHERE')
+      await expect(
+        page.getByText('Checking your sign-in', { exact: true })
+      ).toBeVisible()
+      expect(await body.evaluate((el) => el.textContent)).toBe(held)
+      expect(
+        await page.evaluate(() => (window as { __since?: number }).__since)
+      ).toBe(0)
+      const storedHere = () =>
+        page.evaluate((title) => {
+          type Node = { text?: string; content?: Node[] }
+          const text = (node: Node): string =>
+            node.text ?? (node.content ?? []).map(text).join('')
+          return Object.entries(localStorage).flatMap(([key, value]) => {
+            if (!key.startsWith('quilltip:draft-emergency')) return []
+            const record = JSON.parse(value) as { title: string; doc: Node }
+            return record.title === title ? [text(record.doc)] : []
+          })
+        }, draftTitle)
+      await expect.poll(storedHere).toEqual([held])
+
       await page.evaluate(
         ({ keys, to }) => {
           for (const key of keys) localStorage.removeItem(key)
@@ -2498,6 +2568,7 @@ test.describe('session ends by itself and password reset return', () => {
           to: `/signin?returnTo=${encodeURIComponent(draftUrl)}`,
         }
       )
+      answer()
       await page.waitForURL((url) => url.pathname === '/signin', {
         timeout: 15_000,
       })
@@ -2519,10 +2590,11 @@ test.describe('session ends by itself and password reset return', () => {
       await expect(page.getByLabel('Title')).toHaveValue(draftTitle, {
         timeout: 15_000,
       })
-      await expect(body).toHaveText('First words. Every last letter kept.', {
-        timeout: 15_000,
-      })
+      await expect
+        .poll(() => body.evaluate((el) => el.textContent), { timeout: 15_000 })
+        .toBe(held)
       expect(asked).toBe(0)
+      expect(sent.join('\n')).not.toContain('NOWHERE')
     })
 
   test('(d) unsaved draft, session ends, Stay, then client-side to /signin: draft words stay while staying, /signin is not blank, and signs in on the first press', async ({
@@ -3480,8 +3552,42 @@ test.describe('Release 72: kept press bound to its account', () => {
       // mismatched publish intent opened the Publish dialog.
       expect(await readPublishDialogs()).toBe(0)
 
+      type Kept = {
+        localId?: string
+        ownerId?: string | null
+        serverId?: string | null
+        title?: string
+        doc?: unknown
+      }
+      /** Every draft this browser's store holds. */
+      const readDrafts = () =>
+        page.evaluate(
+          () =>
+            new Promise<Kept[]>((resolve, reject) => {
+              const open = indexedDB.open('quilltip-drafts', 1)
+              open.onerror = () => reject(open.error)
+              open.onsuccess = () => {
+                const all = open.result
+                  .transaction('drafts', 'readonly')
+                  .objectStore('drafts')
+                  .getAll()
+                all.onerror = () => reject(all.error)
+                all.onsuccess = () => {
+                  open.result.close()
+                  resolve(all.result as Kept[])
+                }
+              }
+            })
+        )
+      const guestOf = (all: Kept[]) => all.find((r) => r.localId === draftId)
+      const userB = await userOf(tokensB)
+      const guestBefore = guestOf(await readDrafts())
+      expect(guestBefore?.ownerId).toBeNull()
+
       // Type one more word so IndexedDB must complete a full save cycle AFTER
-      // B's auth settled and the mismatched intent was handled. If a fault
+      // B's auth settled and the mismatched intent was handled. The words are
+      // B's then, in a version of B's own on this device; the draft that no
+      // account has stays as it was. If a fault
       // opened the Publish modal mid-click, fall through to the named
       // assertions below instead of failing on a click timeout.
       const articleBox = page.getByRole('textbox', { name: 'Article' })
@@ -3489,77 +3595,24 @@ test.describe('Release 72: kept press bound to its account', () => {
       if ((await readPublishDialogs()) === 0 && saveDraftCalls === 0) {
         await articleBox.click({ timeout: 3_000 }).catch(() => {})
         if ((await readPublishDialogs()) === 0 && saveDraftCalls === 0) {
+          await page.keyboard.press('ControlOrMeta+End')
           await page.keyboard.type(' Still unowned.')
         }
       }
 
-      const readDraftRecords = () =>
-        page.evaluate(async (id) => {
-          const openDb = () =>
-            new Promise<IDBDatabase>((resolve, reject) => {
-              const req = indexedDB.open('quilltip-drafts', 1)
-              req.onsuccess = () => resolve(req.result)
-              req.onerror = () => reject(req.error)
-            })
-          const db = await openDb()
-          try {
-            const tx = db.transaction('drafts', 'readonly')
-            const store = tx.objectStore('drafts')
-            const getAll = () =>
-              new Promise<
-                Array<{
-                  localId?: string
-                  ownerId?: string | null
-                  serverId?: string | null
-                  doc?: unknown
-                }>
-              >((resolve, reject) => {
-                const req = store.getAll()
-                req.onsuccess = () =>
-                  resolve(
-                    (req.result ?? []) as Array<{
-                      localId?: string
-                      ownerId?: string | null
-                      serverId?: string | null
-                      doc?: unknown
-                    }>
-                  )
-                req.onerror = () => reject(req.error)
-              })
-            const all = await getAll()
-            const uuid = id.replace(/^[lp]-/, '')
-            const guest = all.find((r) => r.localId === id) ?? null
-            const matching = all.filter(
-              (r) =>
-                r.localId === id ||
-                (uuid.length > 0 && r.localId === `p-${uuid}`)
-            )
-            return {
-              guest,
-              typedSaved: matching.some((r) =>
-                JSON.stringify(r.doc ?? null).includes('Still unowned.')
-              ),
-            }
-          } finally {
-            db.close()
-          }
-        }, draftId)
-
-      let idbState: Awaited<ReturnType<typeof readDraftRecords>> = {
-        guest: null,
-        typedSaved: false,
-      }
+      const ofB = (all: Kept[]) => all.filter((r) => r.ownerId === userB._id)
+      let kept: Kept[] = []
       let dialogsSeen = 0
       await expect
         .poll(
           async () => {
             dialogsSeen = await readPublishDialogs()
-            idbState = await readDraftRecords()
+            kept = await readDrafts()
             return (
               dialogsSeen > 0 ||
               saveDraftCalls > 0 ||
-              idbState.guest?.ownerId !== null ||
-              idbState.typedSaved
+              guestOf(kept)?.ownerId !== null ||
+              JSON.stringify(ofB(kept)).includes('Still unowned.')
             )
           },
           { timeout: 15_000 }
@@ -3568,9 +3621,18 @@ test.describe('Release 72: kept press bound to its account', () => {
 
       expect(dialogsSeen).toBe(0)
       expect(saveDraftCalls).toBe(0)
-      expect(idbState.guest?.ownerId).toBeNull()
-      expect(idbState.guest?.serverId).toBeNull()
-      expect(idbState.typedSaved).toBe(true)
+      const nothingOfBSent = (all: Kept[]) => {
+        expect(all).toHaveLength(2)
+        expect(guestOf(all)).toEqual(guestBefore)
+        const own = ofB(all)
+        expect(own).toHaveLength(1)
+        expect(own[0]!.serverId).toBeNull()
+        expect(own[0]!.title).toBe('Private draft belonging to A')
+        expect(JSON.stringify(own[0]!.doc)).toContain(
+          'Words that must never enter account B. Still unowned.'
+        )
+      }
+      nothingOfBSent(kept)
       await expect(page.locator('.qt-write__status-text')).toHaveText(
         'On this device',
         { timeout: 15_000 }
@@ -3581,6 +3643,9 @@ test.describe('Release 72: kept press bound to its account', () => {
         'On this device',
         { timeout: 15_000 }
       )
+      nothingOfBSent(await readDrafts())
+      expect(await readPublishDialogs()).toBe(0)
+      expect(saveDraftCalls).toBe(0)
       expect(await draftTitles(tokensB)).toEqual([])
       await page.close()
     } finally {

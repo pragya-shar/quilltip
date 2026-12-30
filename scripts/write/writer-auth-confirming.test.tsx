@@ -37,8 +37,8 @@ const { useWriterAuth } = await import('@/hooks/write/useWriterAuth')
 let root: Root
 let seen: Omit<ReturnType<typeof useWriterAuth>, 'user'>
 function Probe() {
-  const { loading, userId, confirming } = useWriterAuth()
-  seen = { loading, userId, confirming }
+  const { loading, userId, confirming, ended, holds } = useWriterAuth()
+  seen = { loading, userId, confirming, ended, holds }
   return null
 }
 const draw = () =>
@@ -46,7 +46,16 @@ const draw = () =>
     root.render(createElement(AuthSessionProvider, null, createElement(Probe)))
   )
 
-const GUEST = { loading: false, userId: null, confirming: false }
+const GUEST = {
+  loading: false,
+  userId: null,
+  confirming: false,
+  ended: false,
+  holds: null,
+}
+/** A token as this browser stores it: whose it is can be read. */
+const tokenOf = (user: string, session: string) =>
+  `h.${btoa(JSON.stringify({ sub: `${user}|${session}` }))}.s`
 
 beforeEach(() => {
   h.token = null
@@ -97,4 +106,28 @@ it('is not said of a stored token that the backend refused', async () => {
   h.auth = { isLoading: false, isAuthenticated: false }
   await draw()
   expect(seen).toEqual(GUEST)
+})
+
+it('says whose sign-in this browser holds, confirmed or not, and that the server ended it', async () => {
+  h.token = tokenOf('u1', 's1')
+  h.auth = { isLoading: true, isAuthenticated: false }
+  await draw()
+  expect(seen).toEqual({ ...GUEST, loading: true, holds: 'u1' })
+  h.auth = { isLoading: false, isAuthenticated: true }
+  h.user = { _id: 'u1' }
+  await draw()
+  expect(seen).toEqual({ ...GUEST, userId: 'u1', holds: 'u1' })
+
+  const { sessionEnds } = await import('@/lib/auth/sessionEnd')
+  vi.spyOn(sessionEnds, 'retry').mockImplementation(() => {})
+  await act(async () => sessionEnds.report('u1|s1'))
+  expect(seen).toMatchObject({ loading: true, ended: true, holds: 'u1' })
+
+  h.token = tokenOf('u2', 's2')
+  h.auth = { isLoading: true, isAuthenticated: false }
+  await draw()
+  expect(seen).toMatchObject({ loading: true, ended: false, holds: 'u2' })
+  h.token = null
+  await draw()
+  expect(seen).toMatchObject({ holds: null })
 })
