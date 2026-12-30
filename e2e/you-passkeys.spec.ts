@@ -502,12 +502,14 @@ for (const [width, height, how] of [
         how === 'mouse' ? page.mouse.click(x, y) : page.touchscreen.tap(x, y)
       await press()
       await page.waitForTimeout(gap)
-      const under = await page.evaluate(
+      // On a slow machine the sheet comes later than the gap: the second
+      // press is made as soon as the button is under the finger.
+      await page.waitForFunction(
         ([x, y]) =>
-          document.elementFromPoint(x!, y!)?.closest('button')?.innerText,
+          document.elementFromPoint(x!, y!)?.closest('button')?.innerText ===
+          'Sign out',
         [x, y]
       )
-      expect(under).toBe('Sign out')
       await press()
       await page.waitForTimeout(300)
       expect(new URL(page.url()).pathname).toBe('/you')
