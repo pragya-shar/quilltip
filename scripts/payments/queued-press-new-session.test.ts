@@ -9,7 +9,7 @@
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Id } from '../../convex/_generated/dataModel'
 import {
   PaymentsEngine,
@@ -85,7 +85,7 @@ const answers = vi.hoisted(() => {
     tokens: [
       {
         token: 'xlm',
-        contractId: 'C',
+        contractId: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
         confirmed: '200000000',
         outstanding: '0',
         available: '200000000',
@@ -662,6 +662,8 @@ describe('what must stay as it is', () => {
 })
 
 describe('a first tip that is ready while its reader gets a new session', () => {
+  beforeEach(() => void vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'TESTNET'))
+  afterEach(() => void vi.unstubAllEnvs())
   /** The price at its press: not the session's price now. */
   const PRESS_USD = 0.125
   /** The page draws the button as it was, for a session that is over, when
