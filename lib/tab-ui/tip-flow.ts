@@ -7,6 +7,7 @@
  *    with a new `requestId`. On `stop`, do not sign. A first id that was
  *    named to the server before this press (`tooOld`) may bring a prepare
  *    that has ended or is about to: it is replaced the same way, unsigned.
+ *    So is an id from before the server's data was renewed (`TAB_OLD_ID`).
  *    A press that is old by the time the key would sign (`press_old`) signs
  *    nothing: its prepare is closed, and it ends as a tip that took too long.
  * 3. `tabs.submitTip`. A lost response (a network error) resubmits the same
@@ -69,7 +70,7 @@ type PrepareArgs = TabTipInput & {
 export type ReleasePrepare = (args: {
   requestId: string
   prepareId: string
-}) => Promise<boolean>
+}) => Promise<boolean | 'another-press'>
 export type TabTipDeps = {
   releasePrepare?: ReleasePrepare
   prepareTip(args: PrepareArgs): Promise<PreparedTabTip>
@@ -91,9 +92,13 @@ export const RESEND_BACKOFF_MS = [1_000, 2_000, 4_000] as const
 export const PREPARE_RESENDS = 2
 
 /** The `code` of a `ConvexError` (its `data`), or null for other errors. */
-export function convexErrorCode(
-  error: unknown
-): { code: string; message: string | null; earlierRequestId?: string } | null {
+export function convexErrorCode(error: unknown): {
+  code: string
+  message: string | null
+  earlierRequestId?: string
+  /** The reader's present number (lib/payments/tipNumber.ts). */
+  tipRevision?: string
+} | null {
   if (typeof error !== 'object' || error === null) return null
   let data = (error as { data?: unknown }).data
   if (typeof data === 'string') {
@@ -104,7 +109,10 @@ export function convexErrorCode(
     }
   }
   if (typeof data !== 'object' || data === null) return null
-  const { code, message, earlierRequestId } = data as Record<string, unknown>
+  const { code, message, earlierRequestId, tipRevision } = data as Record<
+    string,
+    unknown
+  >
   if (typeof code !== 'string') return null
   return {
     code,
@@ -112,6 +120,7 @@ export function convexErrorCode(
     ...(code === 'TAB_TIP_PENDING' && typeof earlierRequestId === 'string'
       ? { earlierRequestId }
       : {}),
+    ...(typeof tipRevision === 'string' ? { tipRevision } : {}),
   }
 }
 
@@ -152,6 +161,22 @@ async function release(
   }
 }
 
+/** Closes what this press prepared, then ends as `end`. Where a newer press
+ * has it now, nothing is closed, and nothing of this one can be accepted any
+ * more. Without the server's word its end is not known. */
+async function closeThen(
+  closing: ReturnType<typeof release>,
+  end: TabTipOutcome
+): Promise<TabTipOutcome> {
+  const closed = await closing
+  if (closed === 'another-press')
+    return { kind: 'refused', code: ANOTHER_PRESS, message: null }
+  return closed ? end : { kind: 'unconfirmed' }
+}
+
+/** The prepare belongs to a newer press of the same tip: this one is no tip. */
+export const ANOTHER_PRESS = 'TAB_ANOTHER_PRESS'
+
 /** A refused mutation rolls back its writes. Close the original prepare
  * separately, even on a replay. A competing acceptance wins over a refusal. */
 export async function afterSubmitRefusal(
@@ -163,13 +188,28 @@ export async function afterSubmitRefusal(
   const { code } = refusal
   if (code === 'TAB_TIP_PENDING' || code === 'TAB_FIRST_TIP_HELD')
     return { kind: 'unconfirmed' }
+  const end = { kind: 'refused' as const, ...refusal }
+  // A newer press has the prepare: it is not this one's to close.
   if (
-    code !== 'TAB_NOT_ACCEPTED' &&
-    tipOutcome(code) === 'refused' &&
-    !(await release(close, requestId, prepareId))
+    code === ANOTHER_PRESS ||
+    code === 'TAB_NOT_ACCEPTED' ||
+    tipOutcome(code) !== 'refused'
   )
-    return { kind: 'unconfirmed' }
-  return { kind: 'refused', ...refusal }
+    return end
+  return closeThen(release(close, requestId, prepareId), end)
+}
+
+/** Whether the first id of a press is replaced once, before anything is signed:
+ * the server's data was renewed since it was made, or the tip that a request
+ * from before this press may have prepared has ended, or is about to. */
+function asksAgain(
+  prepared: PreparedTabTip | TabTipOutcome,
+  { tooOld }: TabTipDeps
+): boolean {
+  if (!isOutcome(prepared)) return prepared.existing && !!tooOld?.()
+  if (prepared.kind !== 'refused') return false
+  const { code } = prepared
+  return code === 'TAB_OLD_ID' || (!!tooOld && code === 'TAB_PREPARE_EXPIRED')
 }
 
 export async function runTabTip(
@@ -193,44 +233,43 @@ export async function runTabTip(
     )
     // Nothing is signed under this id yet, so replacing it closes the old
     // prepare and makes the new one in one step on the server.
-    if (
-      deps.tooOld &&
-      !replacesRequestId &&
-      (isOutcome(prepared)
-        ? prepared.kind === 'refused' && prepared.code === 'TAB_PREPARE_EXPIRED'
-        : prepared.existing && deps.tooOld())
-    ) {
+    if (!replacesRequestId && asksAgain(prepared, deps)) {
       replacesRequestId = requestId
       continue
     }
     if (isOutcome(prepared)) return prepared
 
-    const close = () =>
-      release(deps.releasePrepare, requestId, prepared.prepareId)
+    const closeThenEnd = (end: TabTipOutcome) =>
+      closeThen(
+        release(deps.releasePrepare, requestId, prepared.prepareId),
+        end
+      )
     deps.onStep?.('signing')
     const signed = await deps.sign(prepared)
     if (signed.kind === 'retry_prepare') {
       // This can follow key.sign. Another tab may already be submitting.
       if (signed.reason === 'concurrent_update') return { kind: 'unconfirmed' }
-      if (replacesRequestId) {
-        if (!(await close())) return { kind: 'unconfirmed' }
-        return {
+      if (replacesRequestId)
+        return closeThenEnd({
           kind: 'refused',
           code: 'TAB_RETRY_EXHAUSTED',
           message: null,
-        }
-      }
+        })
       replacesRequestId = requestId
       continue
     }
-    if (signed.kind === 'press_old') {
-      if (!(await close())) return { kind: 'unconfirmed' }
-      return { kind: 'refused', code: 'TAB_PREPARE_EXPIRED', message: null }
-    }
-    if (signed.kind === 'stop') {
-      if (!(await close())) return { kind: 'unconfirmed' }
-      return { kind: 'stopped', reason: signed.reason, message: signed.message }
-    }
+    if (signed.kind === 'press_old')
+      return closeThenEnd({
+        kind: 'refused',
+        code: 'TAB_PREPARE_EXPIRED',
+        message: null,
+      })
+    if (signed.kind === 'stop')
+      return closeThenEnd({
+        kind: 'stopped',
+        reason: signed.reason,
+        message: signed.message,
+      })
 
     deps.onStep?.('sending')
     let accepted: SubmittedTabTip | null = null

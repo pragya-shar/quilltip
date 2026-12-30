@@ -104,10 +104,12 @@ const goesOnFrom = (entry: OutboxEntry): GoesOn | null => {
 
 /** The entry for `leftTips` of a tip that this browser never sent. */
 export const leftRequestOf = (entry: OutboxEntry): LeftRequest => ({
-  requestId: entry.requestId,
   ...choiceOf(entry),
-  // An earlier release wrote only when the tip was pressed.
-  ...(goesOnFrom(entry) ?? { madeAt: { steady: null, wall: entry.createdAt } }),
+  ...(goesOnFrom(entry) ?? {
+    requestId: entry.requestId,
+    // An earlier release wrote only when the tip was pressed.
+    madeAt: { steady: null, wall: entry.createdAt },
+  }),
 })
 
 export type PressRule = ReturnType<typeof createPressRule>
@@ -275,6 +277,10 @@ export function createPressRule(o: {
     },
     /** The server says that what this press had is closed. */
     closed({ requestId, press }: OutboxEntry) {
+      leftTips.closed(pair, requestId, press?.id)
+    },
+    /** Its entry stays in the outbox after all, so it is no left one. */
+    stays({ requestId, press }: OutboxEntry) {
       leftTips.closed(pair, requestId, press?.id)
     },
     /** Its button says that no tip was sent, and offers it again. */
