@@ -702,6 +702,18 @@ export function createCeremony(
       })
   }
 
+  function nextTapTurn(): PressTurn | null {
+    if (kind === 'add') return null
+    const store = readableStorage()
+    if (!store) return null
+    try {
+      return allocatePressTurn(store)
+    } catch {
+      // Storage blocked: `enter()` refuses with `SignInStorageUnavailable`.
+      return null
+    }
+  }
+
   /**
    * Call from the tap. Returns null, and starts nothing, while a run is
    * going or when no usable challenge is held (one is then fetched; the
@@ -725,7 +737,7 @@ export function createCeremony(
       const a = lost.answer
       if (a && earliestEndOf(a.p) - now() > RESEND_MARGIN_MS) {
         lost.answer = null
-        return send(a, true)
+        return send({ ...a, turn: nextTapTurn() }, true)
       }
       return Promise.resolve(lostResult(lost.credentialId))
     }
@@ -752,7 +764,7 @@ export function createCeremony(
           })
         }
         clearRetry()
-        return send(a, true)
+        return send({ ...a, turn: nextTapTurn() }, true)
       }
       clearRetry()
     }
@@ -777,17 +789,7 @@ export function createCeremony(
     held = null
     // Allocate the press turn synchronously at the tap, before the OS sheet
     // opens, so a press in another tab during the OS prompt wins cleanly.
-    let tapTurn: PressTurn | null = null
-    if (kind !== 'add') {
-      const store = readableStorage()
-      if (store) {
-        try {
-          tapTurn = allocatePressTurn(store)
-        } catch {
-          // Storage blocked: `enter()` refuses with `SignInStorageUnavailable`.
-        }
-      }
-    }
+    const tapTurn = nextTapTurn()
     // WebAuthn starts here, inside the tap.
     running = true
     let cancelled = false

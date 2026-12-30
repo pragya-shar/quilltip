@@ -2544,4 +2544,78 @@ describe('reusing the passkey already on the device after PASSKEY_FAILED', () =>
     expect(signIn).toHaveBeenCalledTimes(1)
     c.dispose()
   })
+
+  it('allocates a fresh press turn on resend taps (lost answer and PASSKEY_FAILED retry) and marks startedEmpty false when a session is stored', async () => {
+    const { takeParamsTurn, recordSignOutTurn } =
+      await import('../../lib/auth/pressTurn')
+    const bag = new Map<string, string>()
+    const fakeStorage = {
+      get length() {
+        return bag.size
+      },
+      key: (i: number) => Array.from(bag.keys())[i] ?? null,
+      getItem: (k: string) => bag.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        bag.set(k, String(v))
+      },
+      removeItem: (k: string) => {
+        bag.delete(k)
+      },
+    }
+    vi.stubGlobal('window', {
+      ...(globalThis.window as object),
+      localStorage: fakeStorage,
+    })
+
+    // 1. PASSKEY_FAILED retry tap allocates a fresh turn higher than an intervening sign-out.
+    const turns: Array<ReturnType<typeof takeParamsTurn>> = []
+    signIn.mockImplementation(
+      async (_provider: string, params?: Record<string, unknown>) => {
+        turns.push(takeParamsTurn(params))
+        if (turns.length === 1) throw coded('PASSKEY_FAILED')
+        return { signingIn: true }
+      }
+    )
+    const c1 = createCeremony('register', { begin, signIn, now: () => now })
+    await c1.prepare()
+    startRegistration.mockResolvedValueOnce({
+      id: 'cred-retry-turn-1',
+      rawId: 'cred-retry-turn-1',
+    })
+    await c1.run()!
+    recordSignOutTurn(fakeStorage)
+    await c1.run()!
+    expect(turns).toHaveLength(2)
+    expect(turns[0]?.startedEmpty).toBe(true)
+    expect(turns[1]?.startedEmpty).toBe(true)
+    expect(turns[1]!.seq).toBeGreaterThan(turns[0]!.seq)
+    expect(turns[1]!.seq).toBeGreaterThan(2)
+    c1.dispose()
+
+    // 2. Lost-answer resend tap while another account is already stored allocates a
+    //    fresh turn with startedEmpty: false so it never pushes out that account.
+    bag.clear()
+    const lostTurns: Array<ReturnType<typeof takeParamsTurn>> = []
+    signIn.mockImplementation(
+      async (_provider: string, params?: Record<string, unknown>) => {
+        lostTurns.push(takeParamsTurn(params))
+        if (lostTurns.length === 1) throw new Error('network dropped')
+        return { signingIn: true }
+      }
+    )
+    const c2 = createCeremony('register', { begin, signIn, now: () => now })
+    await c2.prepare()
+    startRegistration.mockResolvedValueOnce({
+      id: 'cred-lost-turn-2',
+      rawId: 'cred-lost-turn-2',
+    })
+    await c2.run()!
+    bag.set('__convexAuthJWT_local', 'h.eyJzdWIiOiJ1c2VyQXxzQTEifQ.s')
+    await c2.run()!
+    expect(lostTurns).toHaveLength(2)
+    expect(lostTurns[0]?.startedEmpty).toBe(true)
+    expect(lostTurns[1]?.startedEmpty).toBe(false)
+    expect(lostTurns[1]!.seq).toBeGreaterThan(lostTurns[0]!.seq)
+    c2.dispose()
+  })
 })
