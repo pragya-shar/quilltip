@@ -86,7 +86,7 @@ const receiptValidator = v.object({
   seq: v.number(),
 })
 
-const MAX_PENDING_KEYS = 8
+export const MAX_PENDING_KEYS = 8
 
 async function requireCaller(ctx: QueryCtx) {
   const identity = await liveIdentity(ctx)

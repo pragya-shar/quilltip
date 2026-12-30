@@ -12,7 +12,13 @@ import {
   MAX_SETTLE_TIPS,
 } from '../../convex/lib/chain/settler'
 import { MAX_WAITING_TIPS } from '../../convex/lib/chain/tabLedger'
-import { limited, manyTips } from './many-tips-kit'
+import schema from '../../convex/schema'
+import {
+  LARGEST_TIP,
+  largestEarnings,
+  limited,
+  manyTips,
+} from './many-tips-kit'
 import {
   LEDGER,
   SETTLER,
@@ -64,11 +70,11 @@ describe('tips of one pair that wait', { timeout: 60_000 }, () => {
     )
   }
 
-  it('the 99th and the 100th are accepted, the 101st is not', async () => {
+  it('the 59th and the 60th are accepted, the 61st is not', async () => {
     const t = limited()
-    const { s, total } = await manyTips(t, 1, 98)
+    const { s, total } = await manyTips(t, 1, 58)
     await tip(t, s, { cents: 1 })
-    expect(await waiting(t)).toBe(99)
+    expect(await waiting(t)).toBe(59)
     await tip(t, s, { cents: 1 })
     expect(await waiting(t)).toBe(MAX_WAITING_TIPS)
     await refused(t, s)
@@ -77,7 +83,7 @@ describe('tips of one pair that wait', { timeout: 60_000 }, () => {
     await tip(t, s, { cents: 1, articleId: s.otherArticleId })
 
     // One paid tip makes room for one more, and only one.
-    await pay(t, total, 98, 1)
+    await pay(t, total, 58, 1)
     await tip(t, s, { cents: 1 })
     await refused(t, s)
   })
@@ -95,7 +101,7 @@ describe('tips of one pair that wait', { timeout: 60_000 }, () => {
 
   it('a tip that is prepared before another fills the pair is not accepted', async () => {
     const t = limited()
-    const { s } = await manyTips(t, 1, 99)
+    const { s } = await manyTips(t, 1, 59)
     const late = await prepare(t, s, { cents: 1 })
     await tip(t, s, { cents: 2 })
     const before = await account(t)
@@ -106,7 +112,7 @@ describe('tips of one pair that wait', { timeout: 60_000 }, () => {
 
   it('an accepted tip is still told as accepted while the pair is full', async () => {
     const t = limited()
-    const { s } = await manyTips(t, 1, 99)
+    const { s } = await manyTips(t, 1, 59)
     const p = await prepare(t, s, { cents: 1, requestId: 'the-last-one' })
     const first = await submit(t, s, p)
     await refused(t, s)
@@ -119,6 +125,35 @@ describe('tips of one pair that wait', { timeout: 60_000 }, () => {
   })
 })
 
+/** Texts and lists of `LARGEST_TIP`'s tables that never hold more than an id. */
+const SHORT = {
+  highlightTips: `
+    amountUsdSuspicionReason chainArticleKey chainContentHash chainEpoch
+    chainEventId chainHighlightKey clientRef contractTipId
+    earningsSkipReason endContainerPath expectedAmountStroops
+    expectedArticleSymbol expectedAuthorAddress expectedContractId
+    expectedDestinationAccount expectedFunction expectedHighlightId
+    expectedMaxTime expectedMinTime expectedSourceAccount
+    expectedTipperAddress failureReason feeBaseUnits grossBaseUnits
+    highlightId message mismatchReason netBaseUnits onChainArticleKey
+    onChainAuthorAddress onChainClientRef onChainGrossBaseUnits
+    onChainHighlightKey onChainTipperAddress onChainTokenContractId
+    quoteSource replacedByRequestId requestId reviewNote startContainerPath
+    status stellarAmountXlm stellarDestinationAccount stellarFeeCharged
+    stellarMemo stellarNetwork stellarSourceAccount stellarTxId tabPrepare
+    tabReceiptId tokenContractId`,
+  // By token contract, and a rebuild that runs once.
+  authorEarnings: `
+    collectedBaseUnits earnedBaseUnits lifetimeRebuild pendingBaseUnits
+    tabAheadBaseUnits tabCollectedAppliedBaseUnits tabCollectedCentsByToken
+    tabEarnedCentsByToken tabMatchedBaseUnits tabSettledBaseUnits
+    v1ShareStroops walletEarnedBaseUnits`,
+}
+type Kind = { kind: string; members?: Kind[] }
+const canGrow = ({ kind, members }: Kind): boolean =>
+  ['string', 'array', 'record', 'object', 'any'].includes(kind) ||
+  (members?.some(canGrow) ?? false)
+
 describe('a full settlement fits in one mutation', { timeout: 60_000 }, () => {
   const HASH = 'ab'.repeat(32)
 
@@ -126,22 +161,35 @@ describe('a full settlement fits in one mutation', { timeout: 60_000 }, () => {
    * One settlement of every pair, as the settler records it and as the index
    * stores it: each in one mutation. Then the index alone, for a payment that
    * no settler recorded first. `paidOf` says how many tips of a pair an
-   * earlier settlement paid.
+   * earlier settlement paid. `make` sets the limits they must fit in.
    */
   async function settles(
     pairs: number,
     tips: number,
-    paidOf: (pair: number) => number = () => 0
+    paidOf: (pair: number) => number = () => 0,
+    { largest = false, make = limited } = {}
   ) {
     for (const recorded of [true, false]) {
-      const t = limited()
-      const { readers, total } = await manyTips(t, pairs, tips)
-      const paid = (i: number) => (total / BigInt(tips)) * BigInt(paidOf(i))
+      const t = make()
+      const { readers, total } = await manyTips(t, pairs, tips, { largest })
+      const one = total / BigInt(tips)
+      const paid = (i: number) => one * BigInt(paidOf(i))
       for (const [i, reader] of readers.entries()) {
-        const before = paid(i)
-        if (before === BigInt(0)) continue
-        const all = { cumulative: before, paidAfter: before, gross: before }
-        await ingest(t, ev.tabSettled({ reader, ...all }))
+        // In steps, as settlements within the limits paid them.
+        for (let from = 0; from < paidOf(i); from += MAX_SETTLE_TIPS) {
+          const count = Math.min(MAX_SETTLE_TIPS, paidOf(i) - from)
+          const after = one * BigInt(from + count)
+          const gross = one * BigInt(count)
+          await ingest(
+            t,
+            ev.tabSettled({
+              reader,
+              cumulative: after,
+              paidAfter: after,
+              gross,
+            })
+          )
+        }
       }
       const at = { ledger: LEDGER + 5, txHash: HASH }
       const gross = (reader: string) => total - paid(readers.indexOf(reader))
@@ -193,17 +241,51 @@ describe('a full settlement fits in one mutation', { timeout: 60_000 }, () => {
     }
   }
 
-  it('the largest one: 32 pairs with 800 tips, of which 150 wait', async () => {
-    const paidOf = (pair: number) => (pair < 10 ? 21 : 20)
-    const waits = Array.from({ length: 32 }, (_, i) => 25 - paidOf(i))
-    expect(waits.length).toBe(MAX_SETTLE_BATCH)
+  // Both limits at once, with the largest rows, and with room to spare.
+  const roomy = () => limited(0.85)
+
+  it('the largest one: 31 pairs with 496 tips, of which 60 wait', async () => {
+    const paidOf = (pair: number) => (pair < 29 ? 14 : 15)
+    const waits = Array.from({ length: 31 }, (_, i) => 16 - paidOf(i))
+    expect(waits.length).toBe(MAX_SETTLE_BATCH - 1)
     expect(waits.reduce((a, b) => a + b)).toBe(MAX_SETTLE_TIPS)
-    expect(32 * 25).toBe(MAX_SETTLE_HISTORY)
-    await settles(32, 25, paidOf)
+    expect(MAX_SETTLE_HISTORY - 31 * 16).toBeLessThan(16)
+    await settles(31, 16, paidOf, { largest: true, make: roomy })
   })
 
-  it('one pair with 230 waiting tips, from before there was a limit', () =>
-    settles(1, 230))
+  it('two long pairs with 500 tips, of which 60 wait', () =>
+    settles(2, MAX_SETTLE_HISTORY / 2, () => 220, {
+      largest: true,
+      make: roomy,
+    }))
+
+  it('one full pair, of which 60 tips wait', () =>
+    settles(1, 256, () => 256 - MAX_WAITING_TIPS, {
+      largest: true,
+      make: roomy,
+    }))
+
+  // Pairs from before there was a limit go alone, up to what fits at all.
+  it('one full pair with 80 waiting tips and the largest rows', () =>
+    settles(1, 256, () => 176, { largest: true }))
+
+  it('one pair with 239 waiting tips and small rows', () => settles(1, 239))
+
+  it('the largest rows hold every long text and list there is', () => {
+    const long: Record<string, object> = {
+      highlightTips: LARGEST_TIP,
+      authorEarnings: largestEarnings('' as Seeded['articleId']),
+    }
+    for (const [table, short] of Object.entries(SHORT)) {
+      const { fields } = schema.tables[table as 'highlightTips'].validator
+      const sized = Object.entries(fields)
+        .filter(([, value]) => canGrow(value))
+        .map(([name]) => name)
+      const named = [...short.trim().split(/\s+/), ...Object.keys(long[table]!)]
+      // A new field: how long can it be? Add it to the largest rows or here.
+      expect(sized.sort()).toEqual(named.sort())
+    }
+  })
 })
 
 describe('countWaitingTips', { timeout: 60_000 }, () => {

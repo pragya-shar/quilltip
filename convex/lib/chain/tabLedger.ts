@@ -164,11 +164,12 @@ export function newDebitBudget(): DebitBudget {
 
 /**
  * Tips of one pair that can wait for their settlement at one time. The event
- * that pays a pair marks each of them in one mutation: 100 take about 1,720
- * look-ups of the 4,096 that Convex allows, and 240 do not fit at all. Paid
- * tips do not count (`MAX_RECEIPTS_PER_PAIR` counts them all).
+ * that pays a pair marks each of them in one mutation, and that mutation can
+ * read 16 MiB. With the largest rows the app can store, 60 beside 196 paid
+ * tips read about 12, and 83 do not fit. Paid tips do not count
+ * (`MAX_RECEIPTS_PER_PAIR` counts them all).
  */
-export const MAX_WAITING_TIPS = 100
+export const MAX_WAITING_TIPS = 60
 
 /** Covered debit rows deleted per absolute balance (`pruneBalanceDebits`). */
 export const DEBIT_PRUNE_BATCH = 500

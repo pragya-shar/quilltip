@@ -918,20 +918,20 @@ describe('due rules and ordering', () => {
     return tips
   }
 
-  it('a settlement pays at most 150 tips, and the next run takes the rest', async () => {
+  it('a settlement pays at most 60 tips, and the next run takes the rest', async () => {
     const t = convexTest(schema, modules)
-    const tips = await pairsOf(t, Array(32).fill(5))
-    expect(await batches(t, tips)).toEqual([Array(30).fill(5), [5, 5]])
+    const tips = await pairsOf(t, Array(32).fill(2))
+    expect(await batches(t, tips)).toEqual([Array(30).fill(2), [2, 2]])
   })
 
   it('a pair goes alone when it alone is over the limit, and no pair is passed over', async () => {
     const t = convexTest(schema, modules)
-    const tips = await pairsOf(t, [160, 100, 40, 20, 1, 100, 50, 1])
+    const tips = await pairsOf(t, [70, 40, 20, 5, 1, 40, 14, 1])
     expect(await batches(t, tips)).toEqual([
-      [160],
-      [100, 40],
-      [20, 1, 100],
-      [50, 1],
+      [70],
+      [40, 20],
+      [5, 1, 40, 14],
+      [1],
     ])
   })
 
@@ -942,7 +942,7 @@ describe('due rules and ordering', () => {
       const v = (await db.query('tabVouchers').collect()).find(
         (row) => row.seq === 120
       )!
-      await db.patch(v._id, { paidOnChain: String(100_000 * 100) })
+      await db.patch(v._id, { paidOnChain: String(100_000 * 91) })
     })
     const fake = new FakeTab()
     expect(await runSettlementCycle(depsFor(t, fake))).toMatchObject({
@@ -972,9 +972,9 @@ describe('due rules and ordering', () => {
     )
   })
 
-  it('a settlement holds pairs of at most 800 tips, the paid ones too', async () => {
+  it('a settlement holds pairs of at most 500 tips, the paid ones too', async () => {
     const t = convexTest(schema, modules)
-    const tips = await pairsOf(t, [250, 250, 250, 50, 1, 250])
+    const tips = await pairsOf(t, [250, 200, 50, 1, 250])
     await run(t, async ({ db }) => {
       for (const v of await db.query('tabVouchers').collect()) {
         const paidOnChain = String(100_000 * (v.seq - 1))
@@ -982,7 +982,7 @@ describe('due rules and ordering', () => {
       }
     })
     expect(await batches(t, tips)).toEqual([
-      [250, 250, 250, 50],
+      [250, 200, 50],
       [1, 250],
     ])
   })

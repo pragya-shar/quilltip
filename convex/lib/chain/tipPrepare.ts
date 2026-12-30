@@ -134,7 +134,7 @@ export const PREPARE_RATE_WINDOW_MS = 60_000
 export const RECORD_RATE_LIMIT = 30
 export const RECORD_RATE_WINDOW_MS = 60_000
 export const MAX_MESSAGE_LENGTH = 500
-const MAX_HIGHLIGHT_TEXT = 5_000
+export const MAX_HIGHLIGHT_TEXT = 5_000
 const STROOPS_PER_XLM = 10_000_000
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,100}$/
 

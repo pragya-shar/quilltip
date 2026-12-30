@@ -1463,7 +1463,7 @@ a backfill or a replay, and after the contract leaves the list.
 ### Settler
 
 After the cycle of `TAB_CONTRACT_ID`, each other contract gets a short one, with
-at most one transaction of 32 pairs, 150 waiting tips and 800 tips with the paid
+at most one transaction of 32 pairs, 60 waiting tips and 500 tips with the paid
 ones. `TAB_SETTLE_DUE_AGE_MS` is the rule for every contract; `TAB_SETTLE_DUE_AMOUNT` is for `TAB_CONTRACT_ID` alone. "Last
 settler run" is of `TAB_CONTRACT_ID` alone.
 

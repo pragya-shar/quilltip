@@ -5,16 +5,41 @@
  * reader go through `prepareTip` and `submitTip`; the other readers get a
  * copy of all their rows, which takes a fraction of the time. A pair can get
  * more than `MAX_WAITING_TIPS` here, as pairs from before that limit have.
+ * With `largest` the tips are of passages, and their rows and the writer's
+ * are as large as the app can store them (`LARGEST_TIP`).
  */
 import { convexTest } from 'convex-test'
 import { Keypair } from '@stellar/stellar-sdk'
+import { TOP_ARTICLE_LIMIT } from '../../convex/lib/authorEarnings'
 import { MAX_WAITING_TIPS } from '../../convex/lib/chain/tabLedger'
+import { MAX_HIGHLIGHT_TEXT } from '../../convex/lib/chain/tipPrepare'
+import { TITLE_MAX_LENGTH } from '../../convex/lib/write/document'
 import schema from '../../convex/schema'
-import { READER, modules, seed, tip, type T } from './tab-kit'
+import { MAX_PENDING_KEYS } from '../../convex/tabs'
+import {
+  PROFILE_AVATAR_MAX_LENGTH,
+  PROFILE_NAME_MAX_LENGTH,
+} from '../../lib/profile/profileRules'
+import {
+  HIGHLIGHT,
+  READER,
+  modules,
+  seed,
+  tip,
+  type Seeded,
+  type T,
+} from './tab-kit'
 
-/** With Convex's own limits: a transaction past one of them fails. */
-export const limited = (): T =>
-  convexTest({ schema, modules, transactionLimits: true })
+/**
+ * With Convex's own limits: a transaction past one of them fails. `part`
+ * lowers the 16 MiB that one can read.
+ */
+export const limited = (part = 1): T =>
+  convexTest({
+    schema,
+    modules,
+    transactionLimits: { bytesRead: part * 16 * 1024 * 1024 },
+  })
 export const unlimited = (): T =>
   convexTest({ schema, modules, transactionLimits: false })
 
@@ -35,6 +60,72 @@ const readerAt = (i: number) =>
 /** Rows that a reader's rows name but do not own. */
 const SHARED = ['articles', 'chainArticles', 'chainConfig', 'chainEvents']
 
+/** The most bytes that `length` letters take. */
+const longest = (length: number) => '\u0915'.repeat(length)
+
+/**
+ * What makes the rows large that a settlement reads for each waiting tip.
+ * The tip's row, read five times: the passage, the article's title and
+ * address, both names, both pictures. The writer's earnings row, read seven
+ * times: the titles of the best articles, one entry for each month, the last
+ * error of a rebuild. Every other text in them is short (`SHORT` in
+ * `waiting-tips.test.ts`), and so are the other rows it reads: the pair's
+ * leaf hashes (64 bytes a tip), the receipts, the reader's account with the
+ * keys it announced. It reads no article and no user.
+ */
+export const LARGEST_TIP = {
+  highlightText: longest(MAX_HIGHLIGHT_TEXT),
+  articleTitle: longest(TITLE_MAX_LENGTH),
+  articleSlug: 'x'.repeat(TITLE_MAX_LENGTH),
+  tipperName: longest(PROFILE_NAME_MAX_LENGTH),
+  authorName: longest(PROFILE_NAME_MAX_LENGTH),
+  tipperAvatar: 'x'.repeat(PROFILE_AVATAR_MAX_LENGTH),
+  authorAvatar: 'x'.repeat(PROFILE_AVATAR_MAX_LENGTH),
+}
+export const largestEarnings = (articleId: Seeded['articleId']) => ({
+  topArticles: Array.from({ length: TOP_ARTICLE_LIMIT }, () => ({
+    articleId,
+    title: longest(TITLE_MAX_LENGTH),
+    earnings: 1e6,
+    tipCount: 1,
+  })),
+  // Five years of months.
+  monthlyEarnings: Object.fromEntries(
+    Array.from({ length: 60 }, (_, i) => [
+      `${2020 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`,
+      123.456789012345,
+    ])
+  ),
+  lifetimeRebuildError: 'x'.repeat(500),
+})
+
+async function makeLargest(t: T, s: Seeded) {
+  await t.run(async ({ db }) => {
+    for (const row of await db.query('highlightTips').collect())
+      await db.patch(row._id, LARGEST_TIP)
+    const earnings = (await db.query('authorEarnings').collect()).find(
+      (row) => row.userId === s.authorId
+    )!
+    await db.patch(earnings._id, largestEarnings(s.articleId))
+    const account = (await db.query('tabAccounts').collect()).find(
+      (row) => row.readerAddress === READER
+    )!
+    const pendingKeys = Array.from({ length: MAX_PENDING_KEYS }, (_, i) => ({
+      publicKey: String(i).repeat(64),
+      extractable: false,
+      declaredAt: 0,
+    }))
+    await db.patch(account._id, { pendingKeys })
+    // One read of an article for each tip would now pass the limit.
+    const text = 'y'.repeat(300_000)
+    const content = {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+    }
+    await db.patch(s.articleId, { content })
+  })
+}
+
 /** Hides one waiting tip from the limit on them, and shows it again. */
 const readAsPaid = (t: T, seq: number, hide: boolean) =>
   t.run(async (ctx) => {
@@ -44,16 +135,25 @@ const readAsPaid = (t: T, seq: number, hide: boolean) =>
     await ctx.db.patch(row._id, { cumulativeAfter })
   })
 
-export async function manyTips(t: T, pairs: number, tips: number) {
+export async function manyTips(
+  t: T,
+  pairs: number,
+  tips: number,
+  { largest = false } = {}
+) {
   const s = await seed(t)
   let last: Awaited<ReturnType<typeof tip>> | undefined
   for (let i = 1; i <= tips; i++) {
     const past = i - MAX_WAITING_TIPS
     if (past > 0) await readAsPaid(t, past, true)
-    last = await tip(t, s, { cents: 1 })
+    last = await tip(t, s, {
+      cents: 1,
+      ...(largest ? { highlight: HIGHLIGHT } : {}),
+    })
     if (past > 0) await readAsPaid(t, past, false)
   }
   const total = BigInt(last!.receipt.cumulativeAfter)
+  if (largest) await makeLargest(t, s)
 
   const all = (await t.run(async (ctx) => {
     const rows: [string, Row][] = []

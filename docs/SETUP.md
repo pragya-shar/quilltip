@@ -401,7 +401,7 @@ the settler's balance and records that the settler still runs, and it starts
 `settleDue` if something waits. No setting is needed.
 
 A run holds the `settler` lease and submits at most one `Tab.settle` of up to
-32 vouchers, 150 waiting tips and 800 tips with the paid ones (the first voucher
+32 vouchers, 60 waiting tips and 500 tips with the paid ones (the first voucher
 always goes), in this order: closing tabs first, then the soonest key window
 end, then the oldest receipt. It verifies each voucher with the shared
 encoder, simulates, and splits a failing batch until the failing voucher is
