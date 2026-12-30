@@ -224,10 +224,27 @@ lag alert.
    otherwise it stops, because the ledgers in between would be marked as
    indexed without being read.
 
+   The tool does not write a chunk in parts. If Convex refuses one for its
+   size ("in a single function execution (limit"), run the same command again
+   with a smaller `--chunk`, down to 1.
+
 5. Reconcile, then set `CHAIN_V2_ENABLED=true`. Records that no source can
    resolve stay flagged for manual review. A tab settlement whose
    `TabSettled` no source has keeps its reserve; correct it with
    [Stale settlement reserves](#stale-settlement-reserves).
+
+### Events that do not fit in one mutation
+
+One settled pair can mark many tips, so a chunk of events can pass one of
+Convex's limits for a mutation. The indexer then stores the chunk in two
+parts, and each part again if it must. It cuts between two transactions, and
+inside a transaction only between two vouchers of a settlement. The position
+moves with the last part only.
+
+| Log line                                                     | Meaning and next step                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHAIN_INDEXER_CHUNK_SPLIT`                                  | A chunk was stored in parts, with the number of events of each. There is nothing to do.                                                                                                                                                                                                                     |
+| `CHAIN_INDEXER_RUN_FAILED` with "do not fit in one mutation" | What is left cannot be cut: one event alone is too large, or a deposit and its gift. The line names the event and its transaction. The position stays before it and every run tries it again. Do not move the position past it: its tips would stay open. The code must first need less for that one event. |
 
 ## Read-only operations on the live deployment
 
