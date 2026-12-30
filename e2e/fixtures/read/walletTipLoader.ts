@@ -16,7 +16,8 @@
  * `window.__walletTip.next`: approve (default) or decline, the wallet's
  * answer to the one approval it is asked for; or fee, a network fee far
  * above normal (33.5 XLM), which stops the tip before the wallet is asked,
- * as the live services do (lib/walletTip/live.ts). `window.__walletTip.held`:
+ * as the live services do (lib/walletTip/live.ts); or a cause in `STOPS`,
+ * said in the live words (lib/walletTip/stopped.ts). `window.__walletTip.held`:
  * the wallet waits for its person until a case sets it false.
  *
  * The server's check of a sent tip is held until the spec verifies it:
@@ -29,8 +30,14 @@
 import type { ConvexReactClient } from 'convex/react'
 import type { WalletOption } from '../../../lib/stellar/v2/wallet'
 import { walletConnectProjectId } from '../../../lib/stellar/v2/walletconnect-gate'
+import { WalletError } from '../../../lib/stellar/v2/wallet-errors'
+import {
+  viewFromTxOutcome,
+  type TxOutcomeLike,
+} from '../../../lib/payments/failures'
 import { highFeeWords } from '../../../lib/payments/highFee'
 import { walletRowsOf } from '../../../lib/walletTip/rows'
+import { stoppedWords } from '../../../lib/walletTip/stopped'
 import type {
   PayInput,
   PayResult,
@@ -42,7 +49,7 @@ import { SUBMISSION, receiptOf } from './walletTipServer'
 declare global {
   interface Window {
     __walletTip: {
-      next: 'approve' | 'decline' | 'fee'
+      next: 'approve' | 'decline' | 'fee' | keyof typeof STOPS
       /** Every request the wallet was asked to approve. */
       approvals: number
       connects: number
@@ -50,6 +57,19 @@ declare global {
     }
   }
 }
+
+/** What stops a tip before it is sent, as the network and the wallet say it. */
+const STOPS = {
+  'low-balance': {
+    status: 'simulation_failed',
+    error: { code: 10, name: 'BalanceError', contract: 'token', message: '' },
+    detail: '',
+  },
+  'popup-blocked': {
+    status: 'wallet_failed',
+    error: new WalletError('popup-blocked', ''),
+  },
+} satisfies Record<string, TxOutcomeLike>
 
 const ADDRESS = 'GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSWXYZ'
 const params = new URLSearchParams(location.search)
@@ -148,6 +168,19 @@ const services: WalletTipServices = {
         submissionId: id,
         message: highFeeWords('this tip', '334912345'),
         way: 'leave',
+      }
+    }
+    const { next } = window.__walletTip
+    if (next in STOPS) {
+      window.__walletTip.next = 'approve'
+      keep(null, true)
+      return {
+        kind: 'not-sent',
+        submissionId: id,
+        ...stoppedWords(viewFromTxOutcome(STOPS[next as keyof typeof STOPS]), {
+          moved: false,
+          missing: false,
+        }),
       }
     }
     input.onSigning()

@@ -79,14 +79,15 @@ const wallet = (page: Page) =>
       connects: steer?.connects ?? 0,
     }
   })
-const declineNext = (page: Page) =>
-  page.evaluate(() => {
+const next = (page: Page, answer: string) =>
+  page.evaluate((answer) => {
     ;(window as unknown as { __walletTip: Steer }).__walletTip = {
-      next: 'decline',
+      next: answer,
       approvals: 0,
       connects: 0,
     }
-  })
+  }, answer)
+const declineNext = (page: Page) => next(page, 'decline')
 /** The server verifies the sent payment on testnet. */
 const verify = (page: Page) =>
   page.evaluate(() => localStorage.setItem('fixture.walletTip.verified', '1'))
@@ -621,6 +622,48 @@ test('a declined approval says why, keeps the line and tries again', async ({
   expect((await wallet(page)).approvals).toBe(2)
 })
 
+/** The bar after a stop: its sentence whole, nothing off the screen, the
+ * button in reach, and the bar under half of the screen. */
+async function stoppedWhole(page: Page, height: number) {
+  const shown = await reason(page).evaluate((el) => {
+    const span = el.querySelector('span')!
+    const words = document.createRange()
+    words.selectNodeContents(span)
+    const text = words.getBoundingClientRect()
+    const bar = el.closest('.qt-read__dock')!.getBoundingClientRect()
+    const button = el
+      .closest('.qt-read__wallet-tip')!
+      .querySelector('[data-wallet-tip-action]')!
+      .getBoundingClientRect()
+    const box = el.getBoundingClientRect()
+    return {
+      // Every word inside the bar, above the button, on the screen.
+      whole:
+        span.scrollWidth <= span.clientWidth + 1 &&
+        text.top >= bar.top - 0.5 &&
+        text.bottom <= button.top + 0.5 &&
+        text.left >= -0.5 &&
+        text.right <= document.documentElement.clientWidth + 0.5,
+      sideways:
+        document.documentElement.scrollWidth >
+        document.documentElement.clientWidth,
+      top: box.top,
+      bottom: box.bottom,
+    }
+  })
+  expect(shown.whole).toBe(true)
+  expect(shown.sideways).toBe(false)
+  await fitsWidth(dock(page))
+  const button = (await action(page).boundingBox())!
+  expect(button.height).toBeGreaterThanOrEqual(44)
+  expect(button.y).toBeGreaterThanOrEqual(0)
+  expect(button.y + button.height).toBeLessThanOrEqual(height + 0.5)
+  // Where the bar is after the press: in the page's flow or pinned.
+  const after = (await dock(page).boundingBox())!
+  expect(after.height).toBeLessThan(height / 2)
+  return { shown, after }
+}
+
 const HIGH_FEE =
   'The Stellar testnet fee for this tip is 33.5 XLM right now, far above normal. Nothing was sent. Try again later.'
 
@@ -656,13 +699,7 @@ for (const { width, height, text, wide } of [
       const pressed = await stillBox(page, dock(page))
       const chosen = page.locator('.qt-read__tick[data-kind="chosen"]')
       const chosenAt = line ? await stillBox(page, chosen) : null
-      await page.evaluate(() => {
-        ;(window as unknown as { __walletTip: Steer }).__walletTip = {
-          next: 'fee',
-          approvals: 0,
-          connects: 0,
-        }
-      })
+      await next(page, 'fee')
       await tap(page, action(page))
       await stands(page, 'failed')
       await expect(reason(page)).toHaveText(HIGH_FEE)
@@ -674,46 +711,9 @@ for (const { width, height, text, wide } of [
         dock(page).locator('.qt-read__wallet [role="status"]')
       ).toHaveText('')
 
-      // The sentence is whole, nothing runs off the screen, and the button
-      // is in reach.
-      const shown = await reason(page).evaluate((el) => {
-        const span = el.querySelector('span')!
-        const words = document.createRange()
-        words.selectNodeContents(span)
-        const text = words.getBoundingClientRect()
-        const bar = el.closest('.qt-read__dock')!.getBoundingClientRect()
-        const button = el
-          .closest('.qt-read__wallet-tip')!
-          .querySelector('[data-wallet-tip-action]')!
-          .getBoundingClientRect()
-        const box = el.getBoundingClientRect()
-        return {
-          // Every word inside the bar, above the button, on the screen.
-          whole:
-            span.scrollWidth <= span.clientWidth + 1 &&
-            text.top >= bar.top - 0.5 &&
-            text.bottom <= button.top + 0.5 &&
-            text.left >= -0.5 &&
-            text.right <= document.documentElement.clientWidth + 0.5,
-          sideways:
-            document.documentElement.scrollWidth >
-            document.documentElement.clientWidth,
-          top: box.top,
-          bottom: box.bottom,
-        }
-      })
-      expect(shown.whole).toBe(true)
-      expect(shown.sideways).toBe(false)
-      await fitsWidth(dock(page))
-      const button = (await action(page).boundingBox())!
-      expect(button.height).toBeGreaterThanOrEqual(44)
-      expect(button.y).toBeGreaterThanOrEqual(0)
-      expect(button.y + button.height).toBeLessThanOrEqual(height + 0.5)
-      // Where the bar is after the press: in the page's flow or pinned.
-      const after = (await dock(page).boundingBox())!
+      const { shown, after } = await stoppedWhole(page, height)
       const inFlow = (await dock(page).getAttribute('data-in-flow')) !== null
-      // The bar stays under half of the screen, and the chosen line whole
-      // above it, in a wide font too: the page may move the line up by as
+      // The chosen line stays whole above the bar, in a wide font too: the page may move the line up by as
       // much as the bar grew, never more.
       const chosenStopped = line ? await stillBox(page, chosen) : null
       info.annotations.push({
@@ -732,7 +732,6 @@ for (const { width, height, text, wide } of [
           lineStopped: chosenStopped,
         }),
       })
-      expect(after.height).toBeLessThan(height / 2)
       if (chosenAt && chosenStopped) {
         expect(chosenStopped.height).toBe(chosenAt.height)
         expect(chosenStopped.y + chosenStopped.height).toBeLessThanOrEqual(
@@ -773,6 +772,151 @@ for (const { width, height, text, wide } of [
       await stands(page, 'sending')
       expect((await wallet(page)).approvals).toBe(1)
     })
+
+// Other stops before a send say their own cause (lib/walletTip/stopped.ts):
+// the longest sentence, and the one with the longer button.
+const LOW_BALANCE =
+  'Your wallet does not have enough testnet XLM for this tip. Nothing was sent.'
+for (const { width, height, text, wide } of [
+  { width: 390, height: 844, text: 100, wide: false },
+  { width: 320, height: 568, text: 200, wide: false },
+  { width: 320, height: 568, text: 200, wide: true },
+  { width: 375, height: 553, text: 200, wide: true },
+])
+  for (const [stop, words, way] of [
+    [
+      'popup-blocked',
+      'Your browser blocked the wallet’s window. Allow pop-ups for this site, then try again. Nothing was sent.',
+      'Try again',
+    ],
+    ['low-balance', LOW_BALANCE, 'Choose another wallet'],
+  ] as const)
+    test(`a wallet tip stopped (${stop}), a line, ${width} by ${height} at ${text}% text${wide ? ' in a wide font' : ''}: the cause and the way on are whole`, async ({
+      page,
+    }, info) => {
+      test.skip(
+        info.project.name === 'chromium-320',
+        'chromium-390 sets the same sizes'
+      )
+      await page.setViewportSize({ width, height })
+      if (wide) await wideFromTheStart(page)
+      await open(page, '&wallet=connected')
+      if (wide) await setInAWideFont(page)
+      await page.evaluate((text) => {
+        document.documentElement.style.fontSize = `${text}%`
+      }, text)
+      await tapLine(page, LINES.pesos)
+      const pressed = await stillBox(page, dock(page))
+      const chosen = page.locator('.qt-read__tick[data-kind="chosen"]')
+      const chosenAt = await stillBox(page, chosen)
+      await next(page, stop)
+      await tap(page, action(page))
+      await stands(page, 'failed')
+      await expect(reason(page)).toHaveText(words)
+      await expect(reason(page)).toBeFocused()
+      await expect(action(page)).toHaveText(way)
+      expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+      const { after } = await stoppedWhole(page, height)
+      const stopped = await stillBox(page, chosen)
+      info.annotations.push({
+        type: 'bar',
+        description: JSON.stringify({ before: pressed, after, stopped }),
+      })
+      expect(stopped.height).toBe(chosenAt.height)
+      expect(stopped.y + stopped.height).toBeLessThanOrEqual(after.y + 0.5)
+      expect(chosenAt.y - stopped.y).toBeLessThanOrEqual(
+        Math.max(0, pressed.y - after.y) + 0.5
+      )
+    })
+
+/** Every tip the emulated server was asked to prepare. */
+const prepared = (page: Page) =>
+  page.evaluate(
+    () =>
+      Object.keys(localStorage).filter((key) =>
+        key.startsWith('fixture.walletTip.submission.')
+      ).length
+  )
+
+test('too little in the wallet: the way on opens the list, and a wallet from it sends one tip', async ({
+  page,
+}) => {
+  await open(page, '&wallet=connected')
+  await tapLine(page, LINES.pesos)
+  await next(page, 'low-balance')
+  await tap(page, action(page))
+  await expect(reason(page)).toHaveText(LOW_BALANCE)
+  await tap(page, action(page))
+  await expect(sheet(page)).toBeVisible()
+  expect(await prepared(page)).toBe(1)
+  expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+  await tapWallet(page, sheet(page).getByRole('button', { name: /Varial/ }))
+  await stands(page, 'sending')
+  await verify(page)
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+  expect(await prepared(page)).toBe(2)
+  expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
+})
+
+// At these sizes a wallet of the list comes right under the finger.
+for (const { width, height } of [
+  { width: 320, height: 568 },
+  { width: 844, height: 390 },
+])
+  for (const ms of [120, 300, 600])
+    test(`too little in the wallet, ${width} by ${height}: a second tap ${ms} ms after the way on asks no wallet and starts no tip`, async ({
+      page,
+    }, info) => {
+      test.skip(
+        info.project.name === 'chromium-320',
+        'chromium-390 sets the same sizes'
+      )
+      await page.setViewportSize({ width, height })
+      await open(page, '&wallet=connected&wallets=phone')
+      await tapLine(page, LINES.pesos)
+      await next(page, 'low-balance')
+      await tap(page, action(page))
+      await expect(reason(page)).toHaveText(LOW_BALANCE)
+      const box = await stillBox(page, action(page))
+      const at = [box.x + box.width / 2, box.y + box.height / 2] as const
+      await page.touchscreen.tap(...at)
+      await page.waitForTimeout(ms)
+      await page.touchscreen.tap(...at)
+      await page.waitForTimeout(1_000)
+      expect(await prepared(page)).toBe(1)
+      expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+      // The list is there, and a wallet stands where the finger was.
+      await expect(sheet(page)).toBeVisible()
+      expect(
+        await page.evaluate(
+          ([x, y]) =>
+            !!document.elementFromPoint(x, y)?.closest('.qt-add__wallet'),
+          at
+        )
+      ).toBe(true)
+    })
+
+for (const key of ['Enter', ' '])
+  test(`too little in the wallet: a held ${key === ' ' ? 'Space' : key} on the way on asks no wallet and starts no tip`, async ({
+    page,
+  }) => {
+    await open(page, '&wallet=connected')
+    await tapLine(page, LINES.pesos)
+    await next(page, 'low-balance')
+    await tap(page, action(page))
+    await expect(reason(page)).toHaveText(LOW_BALANCE)
+    await action(page).focus()
+    // Held: the system repeats it.
+    for (let i = 0; i < 30; i += 1) {
+      await page.keyboard.down(key)
+      await page.waitForTimeout(40)
+    }
+    await expect(sheet(page)).toHaveCount(key === ' ' ? 0 : 1)
+    await page.keyboard.up(key)
+    await page.waitForTimeout(500)
+    expect(await prepared(page)).toBe(1)
+    expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+  })
 
 // The balance tip's longest reason, and the bar whose code did not load, on
 // the smallest phone at 200% text: the bar stays under half of the screen, and

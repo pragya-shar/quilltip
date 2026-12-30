@@ -20,6 +20,7 @@ import { highFeeWords } from '@/lib/payments/highFee'
 import { runTip } from '@/lib/stellar/v2/tip-actions'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
+import { payerOnNetwork } from './payerOnNetwork'
 import { tabStore } from './pending'
 import { walletRowsOf } from './rows'
 import type {
@@ -27,6 +28,7 @@ import type {
   WalletTipReceiptView,
   WalletTipServices,
 } from './services'
+import { STOPPED, stoppedWords } from './stopped'
 import { WORDS } from './words'
 
 export function createLiveWalletTipServices(
@@ -60,9 +62,10 @@ export function createLiveWalletTipServices(
       let serverNow = Date.now()
       // The prepared payee must be the address the page was given.
       let payeeDiffers = false
+      const payer = payerOnNetwork(runtime)
       const result = await runTip({
         config: runtime.config,
-        server: runtime.server,
+        server: payer.server,
         request: [
           {
             articleId: request.articleId,
@@ -131,8 +134,7 @@ export function createLiveWalletTipServices(
           return {
             kind: 'not-sent',
             submissionId,
-            message:
-              'Your wallet changed account before signing. Nothing was sent.',
+            message: STOPPED.moved,
           }
         case 'tracking':
           return {
@@ -164,7 +166,15 @@ export function createLiveWalletTipServices(
           const show = result.view.show
           if (show.kind === 'cancelled' || show.kind === 'declined')
             return { kind: 'cancelled', submissionId }
-          return { kind: 'not-sent', submissionId, message: WORDS.failed }
+          const now = wallet.getConnection()?.address
+          return {
+            kind: 'not-sent',
+            submissionId,
+            ...stoppedWords(result.view, {
+              moved: !!now && now !== input.address,
+              missing: await payer.missing(),
+            }),
+          }
         }
       }
     },
