@@ -22,39 +22,50 @@
  *   in when the press was taken, the answer is dropped so that account stays.
  */
 import { SignInStorageUnavailable } from './moved'
+import {
+  PRESS_SEQ_KEY,
+  SETTLED_TURN_KEY,
+  formatSettledTurn,
+  parseSeq,
+  parseSettledTurn,
+  randomTurnId,
+  readSettledTurn,
+  recordSignOutTurn,
+  setLocalSignOutListener,
+  type SettledKind,
+  type SettledTurn,
+  type SignOutTurnStorage,
+  type TurnOrder,
+} from './signOutTurn'
 
-export const PRESS_SEQ_KEY = 'quilltip:auth-press-seq'
-export const SETTLED_TURN_KEY = 'quilltip:auth-settled-seq'
+export {
+  PRESS_SEQ_KEY,
+  SETTLED_TURN_KEY,
+  formatSettledTurn,
+  parseSettledTurn,
+  readSettledTurn,
+  recordSignOutTurn,
+  setLocalSignOutListener,
+  type SettledKind,
+  type SettledTurn,
+  type TurnOrder,
+}
+
 export const REDIRECT_TURN_KEY = 'quilltip:auth-redirect-turn'
 export const AUTH_STORAGE_LOCK = 'quilltip:auth-storage'
 
 const AUTH_STORAGE_LOCK_WAIT_MS = 5_000
 const DROP_SESSION_TIMEOUT_MS = 5_000
 
-export type TurnOrder = {
-  readonly seq: number
-  readonly id: string
-}
-
 export type PressTurn = TurnOrder & {
   /** True only when no session token was stored when this turn was taken. */
   readonly startedEmpty: boolean
 }
 
-export type SettledKind = 'in' | 'out'
-
-export type SettledTurn = TurnOrder & {
-  readonly kind: SettledKind
-  /** Session id written by this settled `'in'` step, or null (`'out'` or legacy record). */
-  readonly sessionId: string | null
-}
-
-type ReadWriteStorage = Pick<Storage, 'getItem' | 'setItem'> &
-  Partial<Pick<Storage, 'length' | 'key'>>
+type ReadWriteStorage = SignOutTurnStorage
 type ReadStorage = Pick<Storage, 'getItem'>
 
 const TURN_PATTERN = /^([1-9]\d*):([0-9a-f]{16})(?::([01]))?$/
-const SETTLED_PATTERN = /^([1-9]\d*):([0-9a-f]{16}):(in|out)(?::([^\s:]+))?$/
 const JWT_PREFIX = '__convexAuthJWT'
 
 function hasStoredSessionToken(store: ReadWriteStorage): boolean {
@@ -77,18 +88,6 @@ function hasStoredSessionToken(store: ReadWriteStorage): boolean {
   }
 }
 
-function parseSeq(raw: string | null): number {
-  if (!raw || !/^[1-9]\d*$/.test(raw)) return 0
-  const n = Number(raw)
-  return Number.isSafeInteger(n) && n > 0 ? n : 0
-}
-
-function randomTurnId(): string {
-  const bytes = new Uint8Array(8)
-  crypto.getRandomValues(bytes)
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-}
-
 export function formatPressTurn(turn: PressTurn): string {
   return `${turn.seq}:${turn.id}:${turn.startedEmpty ? '1' : '0'}`
 }
@@ -102,40 +101,10 @@ export function parsePressTurn(raw: string | null): PressTurn | null {
   return { seq, id: match[2]!, startedEmpty: match[3] === '1' }
 }
 
-export function formatSettledTurn(turn: SettledTurn): string {
-  if (turn.kind === 'in' && turn.sessionId)
-    return `${turn.seq}:${turn.id}:in:${turn.sessionId}`
-  return `${turn.seq}:${turn.id}:${turn.kind}`
-}
-
-export function parseSettledTurn(raw: string | null): SettledTurn | null {
-  if (!raw) return null
-  const match = SETTLED_PATTERN.exec(raw)
-  if (!match) return null
-  const seq = Number(match[1])
-  if (!Number.isSafeInteger(seq) || seq <= 0) return null
-  const kind = match[3] as SettledKind
-  return {
-    seq,
-    id: match[2]!,
-    kind,
-    sessionId: kind === 'in' && match[4] ? match[4] : null,
-  }
-}
-
 /** Deterministic total order on turns (higher wins). No clock. */
 export function compareTurns(a: TurnOrder, b: TurnOrder): number {
   if (a.seq !== b.seq) return a.seq - b.seq
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-}
-
-export function readSettledTurn(store: ReadStorage | null): SettledTurn | null {
-  if (!store) return null
-  try {
-    return parseSettledTurn(store.getItem(SETTLED_TURN_KEY))
-  } catch {
-    return null
-  }
 }
 
 /**
@@ -244,45 +213,6 @@ export function writeSettledTurn(
     return after !== null && compareTurns(after, turn) === 0
   } catch {
     return false
-  }
-}
-
-let localSignOutListener: ((turn: SettledTurn) => void) | null = null
-
-/** Registers a page-level observer notified when this tab records a sign-out
- * turn so `accountMove.ts` can defend `:out` against a lagged overwrite. */
-export function setLocalSignOutListener(
-  listener: ((turn: SettledTurn) => void) | null
-): void {
-  localSignOutListener = listener
-}
-
-/**
- * Called synchronously at a sign-out press before any `await`: allocates a
- * fresh turn and settles it immediately as `'out'`, so any earlier in-flight
- * sign-in in another tab sees the sign-out and drops its answer. Never clears
- * `SETTLED_TURN_KEY` and never throws.
- */
-export function recordSignOutTurn(
-  store: ReadWriteStorage | null
-): SettledTurn | null {
-  if (!store) return null
-  try {
-    const pressSeq = parseSeq(store.getItem(PRESS_SEQ_KEY))
-    const settledSeq = readSettledTurn(store)?.seq ?? 0
-    const nextSeq = Math.max(pressSeq, settledSeq, 0) + 1
-    store.setItem(PRESS_SEQ_KEY, String(nextSeq))
-    const settled: SettledTurn = {
-      seq: nextSeq,
-      id: randomTurnId(),
-      kind: 'out',
-      sessionId: null,
-    }
-    store.setItem(SETTLED_TURN_KEY, formatSettledTurn(settled))
-    localSignOutListener?.(settled)
-    return settled
-  } catch {
-    return null
   }
 }
 

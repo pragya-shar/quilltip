@@ -7,7 +7,7 @@
  */
 
 import { clearIntent } from '@/lib/auth/intent'
-import { recordSignOutTurn } from '@/lib/auth/pressTurn'
+import { recordSignOutTurn } from '@/lib/auth/signOutTurn'
 import { removeSessionKeyRaw } from '@/lib/auth/rawSessionRemove'
 import { tokenSubject } from '@/lib/auth/tokenSubject'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
