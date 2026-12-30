@@ -643,8 +643,12 @@ function balanceView(s: typeof state): BalanceView {
   }
 }
 
-let cached: { key: unknown; target: TipTarget; value: TipController } | null =
-  null
+let cached: {
+  key: unknown
+  target: TipTarget
+  waits: boolean
+  value: TipController
+} | null = null
 let cachedBalance: { key: unknown; value: BalanceView } | null = null
 
 const newKey = withNewKey
@@ -688,14 +692,27 @@ export const fakeRuntime: PaymentsRuntime = {
   useEarnings: () => base.earnings,
   useBalance() {
     const s = useSyncExternalStore(subscribe, () => state)
+    const waits = useSyncExternalStore(subscribe, layerWaits)
+    if (waits) return WAITING_BALANCE
     if (cachedBalance?.key !== s)
       cachedBalance = { key: s, value: balanceView(s) }
     return cachedBalance.value
   },
   useTip(target) {
     const s = useSyncExternalStore(subscribe, () => state)
-    if (!cached || cached.key !== s || cached.target !== target)
-      cached = { key: s, target, value: controller(target) }
+    const waits = useSyncExternalStore(subscribe, layerWaits)
+    if (
+      !cached ||
+      cached.key !== s ||
+      cached.target !== target ||
+      cached.waits !== waits
+    )
+      cached = {
+        key: s,
+        target,
+        waits,
+        value: waits ? waitingController(target) : controller(target),
+      }
     return cached.value
   },
   ...(newKey && {
@@ -717,6 +734,48 @@ if (!authAnswered)
     authAnswered = true
     emit()
   }, authDelay)
+
+/**
+ * `?wait=live`: while the session has no answer the layer says what the
+ * app's own says then (lib/payments/runtime.ts, `shellController`): not
+ * ready, no amounts to choose, "$1" on the button, a balance still loading.
+ * Without it the fixture's controller is ready through the wait.
+ * `window.__askAgain(ms)`: the page asks again who is here, for that long,
+ * as for a session it has to check a second time.
+ */
+const liveWait = params.get('wait') === 'live'
+const layerWaits = () => liveWait && !authAnswered
+const WAITING_BALANCE = fakePayments('loading').balance
+function waitingController(target: TipTarget): TipController {
+  return {
+    target,
+    state: { phase: 'idle' },
+    amount: money(100),
+    blocked: null,
+    amounts: [],
+    setAmount: () => {},
+    // The app's own keeps such a press for its engine. The bar never calls
+    // it: a press on a controller that is not ready is the bar's to keep.
+    tip: async () => {},
+    reset: () => {},
+    ready: false,
+    warming: false,
+    queued: false,
+    missed: false,
+    unavailable: null,
+    signedOut: null,
+  }
+}
+;(window as unknown as { __askAgain: (ms: number) => void }).__askAgain = (
+  ms
+) => {
+  authAnswered = false
+  emit()
+  setTimeout(() => {
+    authAnswered = true
+    emit()
+  }, ms)
+}
 
 /**
  * A signed-out page signed in from another tab: `window.__signInElsewhere()`
