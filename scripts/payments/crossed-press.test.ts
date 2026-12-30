@@ -8,8 +8,10 @@ import {
   clocksAt,
   crossed,
   seenAfter,
+  stillLeft,
   type OtherTips,
   type Press,
+  type PressEnd,
   type RevisionStep,
 } from '../../lib/payments/crossedPress'
 
@@ -174,6 +176,8 @@ describe('when a press went down', () => {
 
 /** A prepare that nobody signed can be accepted for so long. */
 const LIFE = 5 * 60_000
+/** And for so much longer the same tip is refused under another id. */
+const MARGIN = 60_000
 
 /**
  * What the server must do with the number, in one mutation each.
@@ -189,7 +193,11 @@ const LIFE = 5 * 60_000
  *   press under it names that one (`left`), is compared, changes the number
  *   like any new one, and has the row from then on. A press that does not name
  *   the row's own press never gets it: a prepare of the earlier press can
- *   arrive late, with no number to compare.
+ *   arrive late, with no number to compare. It may name more than one: when
+ *   no answer came, its page cannot know which of them has the row.
+ * - The same tip (article, line and amount) is refused under any other id
+ *   while a prepare of it is open. So an id that the page loses costs the next
+ *   presses too, not only one.
  * - The prepare that a press takes over is no other tip: nobody can send it any
  *   more. If nothing else has changed the number, it does not stop the press.
  * - What an answer says of other tips is what stood at this press's step, in a
@@ -201,6 +209,7 @@ const LIFE = 5 * 60_000
 function server(now: () => number) {
   type Row = RevisionStep & {
     press: string
+    tip: string
     is: 'open' | 'closed' | 'replaced' | 'accepted' | 'stranded'
     made: number
     stepped: number
@@ -236,12 +245,19 @@ function server(now: () => number) {
       id: string,
       press: string,
       seen: string | null,
-      { replaces = '', left = '' } = {}
-    ): OtherTips | 'crossed' | 'another press' | 'accepted' | 'ended' {
+      { replaces = '', left = '' as string | readonly string[], tip = id } = {}
+    ):
+      | OtherTips
+      | 'crossed'
+      | 'another press'
+      | 'accepted'
+      | 'ended'
+      | 'the same tip' {
       const old = rows.get(id)
       const own = old ?? rows.get(replaces)
       const again = own?.press === press
-      if (own && !again && own.press !== left) return 'another press'
+      if (own && !again && ![left].flat().includes(own.press))
+        return 'another press'
       // Its press went on under another id, which this caller does not name.
       if (!old && own?.is === 'replaced') return 'another press'
       if (own?.is === 'accepted') return 'accepted'
@@ -251,6 +267,12 @@ function server(now: () => number) {
       if (!again && seen !== null && seen !== revision())
         if (!only || seen !== own.from) return 'crossed'
       if (old && !open(old)) return 'ended'
+      const stands = (each: Row) =>
+        each.is === 'open' && now() - each.made <= LIFE + MARGIN
+      if (
+        [...rows.values()].some((e) => e !== own && e.tip === tip && stands(e))
+      )
+        return 'the same tip'
       // The moment is read before the change, and kept with the row: a tip
       // made after this prepare was compared with it.
       const before = again || only ? own!.before : changedAt
@@ -259,7 +281,7 @@ function server(now: () => number) {
       const made = old ? old.made : now()
       const stepped = again ? own!.stepped : now()
       if (own) own.is = 'replaced'
-      rows.set(id, { ...step, press, is: 'open', made, stepped, before })
+      rows.set(id, { ...step, press, tip, is: 'open', made, stepped, before })
       return {
         revision: step,
         otherChangeAgoMs: before === null ? null : now() - before,
@@ -325,36 +347,57 @@ const KINDS: Kind[] = ['ready', 'kept', 'sheet']
  * prepared a tip and never signed it. Both pages have that list as it was then,
  * and never hear that an id was used again. `old` is one of a session that has
  * ended since. `lost`: the presses whose first answer is lost; they ask again.
+ * `same`: both press the same tip, and see one list at once. A press stands on
+ * it from its first call to its acceptance, so the other one names it while it
+ * is still going.
  */
 function play(
   order: string[],
   kinds: Record<Id, Kind>,
   left: string[],
-  lost: string[]
+  lost: string[],
+  same = false
 ) {
   let time = 1_000
   const clocks = () => at(time)
   const backend = server(() => time)
   const earlier = (id: string) => `an earlier press of ${id}`
-  for (const id of left) backend.prepare(id, earlier(id), null)
+  const tipOf = (id: string) => (same ? 'tip' : id)
+  for (const id of left)
+    backend.prepare(id, earlier(id), null, { tip: tipOf(id) })
   if (left.includes('old')) backend.endSession('old')
   time += 60_000
+  let list = left.map((id) => ({ id, presses: [earlier(id)] }))
+  /** The id a press goes under, and whom it names: read once, at its first
+   * call. A repeat says the same. */
+  const goes = {} as Record<Id, { id: string; left: string[]; tip: string }>
+  const enter = (id: Id) => {
+    const found = same ? list[0] : list.find((each) => each.id === id)
+    if (same)
+      list = [{ id: found?.id ?? id, presses: [id, ...(found?.presses ?? [])] }]
+    return {
+      id: found?.id ?? id,
+      left: found?.presses ?? [],
+      tip: tipOf(id),
+    }
+  }
   const presses = {} as Record<Id, Press>
   const answers = {} as Record<Id, ReturnType<typeof backend.prepare>>
   /** The request each press goes under now. */
-  const under: Record<Id, string> = { p: 'p', q: 'q' }
+  const under = {} as Record<Id, string>
   const signs = new Set<Id>()
   const sent: string[] = []
   const ask = (id: Id) => {
     const { seen } = presses[id]
-    const named = left.includes(id) ? earlier(id) : ''
-    if (under[id] === id)
-      answers[id] = backend.prepare(id, id, seen, { left: named })
-    if (under[id] === id && answers[id] !== 'ended') return
+    const said = (goes[id] ??= enter(id))
+    under[id] ??= said.id
+    if (under[id] === said.id)
+      answers[id] = backend.prepare(said.id, id, seen, said)
+    if (under[id] === said.id && answers[id] !== 'ended') return
     under[id] = `${id} fresh`
     answers[id] = backend.prepare(under[id], id, seen, {
-      replaces: id,
-      left: named,
+      ...said,
+      replaces: said.id,
     })
   }
   /** What the page does with each answer. An id it may leave out is closed
@@ -367,6 +410,7 @@ function play(
       crossed(presses[id], { ...answer, otherOpen }, clocks())
     const open = answer.otherOpen!
     const stays = (other: string) =>
+      same ||
       !left.includes(other) ||
       backend.release(other, earlier(other)) !== 'closed'
     if (no([]) || no(open.filter(stays))) backend.release(under[id], id)
@@ -396,12 +440,15 @@ function play(
       const replaces = under[id]
       under[id] = `${id} renewed`
       answers[id] = backend.prepare(under[id], id, presses[id].seen, {
+        ...goes[id],
         replaces,
       })
       read(id)
     }
-    if (what === 'accept' && signs.has(id) && backend.accept(under[id], id))
+    if (what === 'accept' && signs.has(id) && backend.accept(under[id], id)) {
       sent.push(id)
+      if (same) list = []
+    }
   }
   return sent.sort()
 }
@@ -457,6 +504,25 @@ describe('two presses of one reader in two browsers, in every order', () => {
       }
     expect(two).toBeGreaterThan(0)
   })
+
+  it.each(pairs)(
+    '$p and $q on the same tip, each naming the other while it is still going: exactly one from one crossing',
+    (kinds) => {
+      for (const left of [[], ['x']])
+        for (const lost of losts)
+          for (const order of all) {
+            const sent = play(order, kinds, left, lost, true)
+            const when = (event: string) => order.indexOf(event)
+            const apart =
+              when('q down') > when('p accept') ||
+              when('p down') > when('q accept')
+            expect(
+              sent,
+              `${order.join(', ')}; left: ${left.join(' ')}; lost: ${lost.join(' ')}`
+            ).toHaveLength(apart ? 2 : 1)
+          }
+    }
+  )
 })
 
 describe('tips of one page, one after the other', () => {
@@ -805,6 +871,152 @@ describe('a press that waited asks again after its first answer was lost', () =>
       const answer = told(backend.prepare('two', 'two', seen))
       expect(answer).toEqual({ ...first, otherChangeAgoMs: 120_500 + asked })
       expect(crossed(press, answer, at(time))).toBe(true)
+    }
+  )
+})
+
+describe('the ids that a browser left', () => {
+  const tip = 'the tip'
+
+  it('the same tip under another id: refused while a prepare of it is open, for six minutes', () => {
+    let time = 0
+    const backend = server(() => time)
+    backend.prepare('one', 'one', null, { tip })
+    const next = () =>
+      backend.prepare('two', 'two', backend.revision(), { tip })
+    expect(next()).toBe('the same tip')
+    time = LIFE + MARGIN
+    expect(next()).toBe('the same tip')
+    time += 1
+    expect(next()).toHaveProperty('revision')
+  })
+
+  /** What becomes of a call: `late`, it arrives with the next press. */
+  const CALLS = ['answered', 'no answer', 'late', 'never'] as const
+  type Call = (typeof CALLS)[number]
+  type Turn = { prepare: Call; release: Call; crossed: boolean }
+
+  /**
+   * One browser and one tip. Each press goes under the id that its list has,
+   * and ends with nothing signed; what it leaves decides the next one. Then a
+   * last press, whose calls are all answered: `late` calls arrive before its
+   * finger goes down, under the finger, or after its prepare. `wait`: how long
+   * after the others it is made. Gives how many presses it took.
+   */
+  function presses(
+    turns: Turn[],
+    late: 'before' | 'under' | 'after',
+    wait: number
+  ) {
+    let time = 1_000
+    const backend = server(() => time)
+    let list: { id: string; presses: readonly string[] } | null = null
+    let arrive: (() => void)[] = []
+    const lateOnes = () => {
+      const all = arrive
+      arrive = []
+      for (const call of all) call()
+    }
+    let others = 0
+    const otherTip = () => {
+      const id = `other ${++others}`
+      backend.prepare(id, id, null)
+      backend.accept(id, id)
+    }
+    /** `null`: no answer. */
+    const call = <T>(how: Call, run: () => T): T | null => {
+      if (how === 'late') arrive.push(run)
+      if (how === 'late' || how === 'never') return null
+      const answer = run()
+      return how === 'answered' ? answer : null
+    }
+    const take = (press: string) => {
+      const found = list
+      list = null
+      return { id: found?.id ?? press, named: found?.presses ?? [] }
+    }
+    turns.forEach(({ prepare, release, crossed: other }, i) => {
+      const press = `press ${i}`
+      const seen = backend.revision()
+      time += 100
+      if (i > 0) lateOnes()
+      if (other) otherTip()
+      const { id: first, named } = take(press)
+      let id = first
+      const ask = (under: string, replaces = '') =>
+        backend.prepare(under, press, seen, { left: named, replaces, tip })
+      let answer = call(prepare, () => ask(id))
+      if (answer === 'ended') {
+        const fresh = `${press} fresh`
+        answer = ask(fresh, id)
+        if (typeof answer !== 'string') id = fresh
+      }
+      const end = (): PressEnd => {
+        if (answer === 'crossed') return 'refused'
+        if (typeof answer === 'string') return 'another press'
+        const said = call(release, () => backend.release(id, press))
+        return said === 'closed' ? 'closed' : 'not known'
+      }
+      const keeps = stillLeft(press, named, end())
+      if (keeps.length) list = { id, presses: keeps }
+    })
+    time += wait
+    if (late === 'before') lateOnes()
+    for (let tries = 1; tries <= 3; tries++) {
+      const press = `last ${tries}`
+      const seen = backend.revision()
+      time += 100
+      if (late === 'under') lateOnes()
+      const { id, named } = take(press)
+      let under = id
+      const says = { left: named, tip }
+      let answer = backend.prepare(under, press, seen, says)
+      if (answer === 'ended') {
+        under = `${press} fresh`
+        answer = backend.prepare(under, press, seen, { ...says, replaces: id })
+      }
+      lateOnes()
+      if (backend.accept(under, press)) return tries
+      const keeps = stillLeft(
+        press,
+        named,
+        answer === 'crossed' ? 'refused' : 'another press'
+      )
+      if (keeps.length) list = { id, presses: keeps }
+    }
+    return Infinity
+  }
+
+  const turns = CALLS.flatMap((prepare) =>
+    CALLS.flatMap((release) =>
+      [false, true].map((crossed) => ({ prepare, release, crossed }))
+    )
+  )
+  const chains = [
+    ...turns.map((one) => [one]),
+    ...turns.flatMap((one) => turns.map((two) => [one, two])),
+    ...turns.flatMap((one) =>
+      turns.flatMap((two) => turns.map((three) => [one, two, three]))
+    ),
+  ]
+
+  it.each([0, LIFE + MARGIN / 2, LIFE + 2 * MARGIN])(
+    'up to three presses ended unsigned, their calls answered, late or lost, and %i ms later the next one: it is one tip',
+    (wait) => {
+      expect(chains).toHaveLength(33_824)
+      const bad: string[] = []
+      for (const chain of chains)
+        for (const late of ['before', 'under', 'after'] as const) {
+          // Two prepares that arrive under its finger are two steps that its
+          // page could not know of: it is refused once.
+          const calls = chain.flatMap((each) => [each.prepare, each.release])
+          const many = calls.filter((how) => how === 'late').length > 1
+          const most = late === 'under' && many ? 2 : 1
+          const tries = presses(chain, late, wait)
+          if (tries > most)
+            bad.push(`${JSON.stringify(chain)}; late: ${late}; ${tries}`)
+        }
+      expect(bad.slice(0, 3)).toEqual([])
     }
   )
 })

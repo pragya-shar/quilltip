@@ -113,3 +113,35 @@ export const seenAfter = (
   seen: TipRevision | null,
   step: RevisionStep
 ): TipRevision | null => (seen === step.from ? step.to : seen)
+
+/** How a press ended that signed nothing.
+ * - `refused`: the server compared it and changed nothing;
+ * - `closed`: the server says that its prepare is closed;
+ * - `another press`: the row is another press's, which this one did not name;
+ * - `not known`: anything else, no answer above all. */
+export type PressEnd = 'refused' | 'closed' | 'another press' | 'not known'
+
+/** No page names more: the oldest go. */
+const MOST_NAMED = 8
+
+/**
+ * The presses that may have the row of an id once a press under it has ended
+ * with nothing signed: they go back to the list (lib/payments/leftTips.ts)
+ * with that id, and the next press of the same tip names them. None: the id is
+ * not kept. An id that is lost while its row is open costs every press of that
+ * tip for six minutes.
+ *
+ * `named`: the ones this press named itself, read once as it was made. With no
+ * answer nobody can say whether the row is this press's or still one of
+ * theirs. A press that is named while it is still going loses at most its
+ * row: a row has one press at a time, and only that one can be accepted.
+ */
+export function stillLeft(
+  press: string,
+  named: readonly string[],
+  end: PressEnd
+): readonly string[] {
+  if (end === 'refused') return named
+  if (end === 'not known') return [press, ...named].slice(0, MOST_NAMED)
+  return []
+}
