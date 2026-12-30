@@ -15,7 +15,7 @@ import { openDeviceStore } from '@/lib/drafts/deviceStore'
 import { clearSyncedRecords } from '@/lib/drafts/maintenance'
 import { newLocalId, type DraftRecord } from '@/lib/drafts/record'
 
-const ANOTHER_ACCOUNT_NOW = 'This browser is signed in to another account now.'
+const BROWSER_SIGNED_IN_NOW = 'This browser is signed in now.'
 const SIGNIN_KEEP_EMAIL_KEY = 'quilltip:signin-keep-email'
 
 type SupersededSurface = 'plain' | 'tip' | 'publish' | 'follow' | 'keep'
@@ -466,7 +466,7 @@ describe('open /signin tab when another account arrives', () => {
         await act(async () => {
           await vi.dynamicImportSettled()
         })
-        expect(host.textContent).toContain(ANOTHER_ACCOUNT_NOW)
+        expect(host.textContent).toContain(BROWSER_SIGNED_IN_NOW)
       })
       expect(host.textContent).not.toContain('userA')
       expect(h.send).not.toHaveBeenCalled()
@@ -531,7 +531,7 @@ describe('open /signin tab when another account arrives', () => {
       expect(h.send).not.toHaveBeenCalled()
       expect(pwInput.value).toBe('')
       await vi.waitFor(() =>
-        expect(host.textContent).toContain(ANOTHER_ACCOUNT_NOW)
+        expect(host.textContent).toContain(BROWSER_SIGNED_IN_NOW)
       )
 
       // Press "Sign out first": ends A's session on server, keeps email in

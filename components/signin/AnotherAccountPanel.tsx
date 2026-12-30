@@ -5,7 +5,10 @@ import { useAuthActions } from '@convex-dev/auth/react'
 import { useConvex } from 'convex/react'
 import type { GatedConvexClient } from '@/components/providers/AuthSessionProvider'
 import { endDroppedSession } from '@/lib/auth/pressTurn'
-import { ANOTHER_ACCOUNT_NOW, keepSignInEmail } from '@/lib/auth/supersededCopy'
+import {
+  BROWSER_SIGNED_IN_NOW,
+  keepSignInEmail,
+} from '@/lib/auth/supersededCopy'
 import { tokenAccount } from '@/lib/auth/tokenSubject'
 import { SignOutControl } from '@/shell/signOut/SignOutControl'
 import { SignOutViewerContext, useSignOutViewer } from '@/shell/signOut/viewer'
@@ -67,7 +70,7 @@ export default function AnotherAccountPanel({
     <div className="qt-signin" data-another-account="">
       <div ref={noticeRef} tabIndex={-1} className="qt-signin__notice">
         <Notice tone="info" live>
-          {ANOTHER_ACCOUNT_NOW}
+          {BROWSER_SIGNED_IN_NOW}
         </Notice>
       </div>
       <Button

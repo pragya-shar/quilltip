@@ -669,9 +669,9 @@ test('a sign-in form left open while another tab signs in as X: shows the anothe
   named(await storedAccount(page), 'X')
 
   // A reacts immediately with the explicit choice without naming X or silently navigating.
-  await expect(
-    a.getByText('This browser is signed in to another account now.')
-  ).toBeVisible({ timeout: 15_000 })
+  await expect(a.getByText('This browser is signed in now.')).toBeVisible({
+    timeout: 15_000,
+  })
   await expect(a.getByLabel('Email')).toHaveCount(0)
   await expect(
     a.getByRole('button', { name: 'Sign out first', exact: true })
@@ -4151,7 +4151,7 @@ test.describe('Release 72: kept press bound to its account', () => {
         )
 
         await expect(
-          tab1.getByText('This browser is signed in to another account now.')
+          tab1.getByText('This browser is signed in now.')
         ).toBeVisible({ timeout: 15_000 })
         await tab1
           .getByRole('button', { name: 'Sign out first', exact: true })

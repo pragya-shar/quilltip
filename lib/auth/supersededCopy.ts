@@ -10,7 +10,11 @@ import type { SupersededReason } from './moved'
 
 export type SupersededSurface = 'plain' | 'tip' | 'publish' | 'follow' | 'keep'
 
-/** Shown on an open /signin tab when another account signs in in another tab. */
+/** Shown on an open /signin tab once this browser is signed in (whether the
+ * same person or someone else signed in from another tab). */
+export const BROWSER_SIGNED_IN_NOW = 'This browser is signed in now.'
+
+/** Shown when an in-flight sign-in is dropped because another account signed in. */
 export const ANOTHER_ACCOUNT_NOW =
   'This browser is signed in to another account now.'
 
