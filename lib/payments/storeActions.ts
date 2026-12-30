@@ -47,6 +47,9 @@ const tapTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const maySend = ({ pair, at }: QueuedTap) =>
   mayBecomeTip(readerOf(pair) ?? '', at)
 
+/** What a control says of a tap that was not sent (`missedTaps`). */
+const missedFor = (tap: QueuedTap) => maySend(tap) || 'earlier'
+
 /** Drops a queued tap that may not be sent any more (it waited past
  * `TAP_WAIT_MS`, say), and marks it missed. */
 function dropLate(id: string, requestId: string) {
@@ -57,7 +60,7 @@ function dropLate(id: string, requestId: string) {
   const { [id]: _late, ...queuedTaps } = current.queuedTaps
   paymentsStore.set({
     queuedTaps,
-    missedTaps: { ...current.missedTaps, [id]: true },
+    missedTaps: { ...current.missedTaps, [id]: missedFor(tap) },
   })
 }
 
@@ -132,7 +135,7 @@ export const paymentsActions = {
     const current = paymentsStore.get()
     if (id in current.queuedTaps) return
     if (!maySend(tap)) {
-      paymentsActions.missTap(id)
+      paymentsActions.missTap(id, tap)
       requestEngine()
       return
     }
@@ -182,11 +185,13 @@ export const paymentsActions = {
     paymentsStore.set({ queuedTaps: rest })
     return tap
   },
-  /** A taken tap was not sent (its amount is not offered): the control
-   * says nothing was sent until its next press. */
-  missTap(id: string) {
+  /** A tap was not kept, or taken and not sent (its amount is not offered):
+   * the control says so until its next press. */
+  missTap(id: string, tap: QueuedTap) {
     const current = paymentsStore.get()
-    paymentsStore.set({ missedTaps: { ...current.missedTaps, [id]: true } })
+    paymentsStore.set({
+      missedTaps: { ...current.missedTaps, [id]: missedFor(tap) },
+    })
   },
   /** The reader pressed Send on a tip kept waiting through an account
    * switch: the engine sends it once, if the session still names them. */
