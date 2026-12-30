@@ -30,6 +30,7 @@ import { randomBytes } from 'crypto'
 import {
   expect,
   type BrowserContext,
+  type Locator,
   type Page,
   type Route,
 } from '@playwright/test'
@@ -228,6 +229,23 @@ async function wakePastTokenExpiry(page: Page) {
     w.__clockOffsetMs = (w.__clockOffsetMs ?? 0) + 2 * 60 * 60 * 1_000
     document.dispatchEvent(new Event('visibilitychange'))
   })
+}
+
+/** A deliberate press on a button of a sheet that has just come. The sheet
+ * takes no pointer's press for 400 ms, so that a second tap on the button
+ * that opened it does nothing: the press comes after its first frame and
+ * that time. */
+async function pressWhenSettled(target: Locator) {
+  const page = target.page()
+  await expect(target).toBeVisible({ timeout: 10_000 })
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => setTimeout(done, 0))
+      )
+  )
+  await page.waitForTimeout(450)
+  await target.click()
 }
 
 /** Offline, and the page knows it. */
@@ -1046,8 +1064,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
       const sheetPublish = p2
         .locator('dialog[open]')
         .getByRole('button', { name: 'Publish', exact: true })
-      await expect(sheetPublish).toBeVisible({ timeout: 10_000 })
-      await sheetPublish.click()
+      await pressWhenSettled(sheetPublish)
       await publishReached
       expect(publishCount).toBe(1)
 
