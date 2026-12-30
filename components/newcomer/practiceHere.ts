@@ -12,6 +12,7 @@ import type {
 } from './services'
 import { words } from './words'
 import { MAX_KEY_DAYS } from '@/convex/lib/practiceKeyDays'
+import { pressTooOld } from '@/lib/payments/firstTipRequest'
 import { RENEW_AHEAD_MS } from './renewAhead'
 
 /**
@@ -235,6 +236,8 @@ export async function tipFromPracticeHere(
     id: string
     /** The signed-in reader who pressed: the bar sends only from them. */
     user?: string | null
+    /** When they pressed, by the wall clock; else now. */
+    at?: number
     clock?: Clock
   }
 ): Promise<void> {
@@ -244,6 +247,11 @@ export async function tipFromPracticeHere(
     options.user === undefined ? services.account() : options.user
   )
   const start = clock.now()
+  const pressedAt = options.at ?? start
+  // A phone that slept in one of the waits hears its answer as it wakes, and
+  // the reader has moved on: an old press sends nothing.
+  const old = () => pressTooOld(pressedAt, clock.now())
+  if (old()) return firstTip.endedOff(id)
   // XLM's price at the press, read before the key is asked for: the bar
   // hands this tip only at it, and with none known it is not sent.
   const pressPrice = (services.notePress?.() ?? Promise.resolve(null)).catch(
@@ -272,6 +280,8 @@ export async function tipFromPracticeHere(
   const now = firstTip.get()
   if (now.phase !== 'opening' || now.id !== id) return
   if (answer.ok === true) {
+    // The key is here for the next press all the same.
+    if (old()) return firstTip.endedOff(id)
     firstTipWriter.set({
       phase: 'ready',
       id,
@@ -280,6 +290,7 @@ export async function tipFromPracticeHere(
       amount: intent.amount,
       account: options.user ?? null,
       ...(priceUsd ? { priceUsd } : {}),
+      pressedAt,
       // This phone's first key came with this press: said once, with Sent.
       ...(first ? { note: words.practiceReady } : {}),
     })

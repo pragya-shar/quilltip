@@ -119,8 +119,11 @@ export type FirstTipBar = {
      * reader at the press (the signed-in pair then); `toSignIn` answers when
      * the code does not load, or another reader is signed in by the time
      * the step would start, or the page is not on the `load` of the tap any
-     * more (lib/payments/pageLoad.ts; none: nothing is sent). */
-    signedIn?: boolean | { pair: string | null; load: string | undefined },
+     * more (lib/payments/pageLoad.ts; none: nothing is sent). `at`: when it
+     * was pressed, by the wall clock: an old press sends nothing. */
+    signedIn?:
+      | boolean
+      | { pair: string | null; load: string | undefined; at: number },
     asked?: Parameters<typeof prepareReadSignIn>[0]
   ) => boolean
   /** What the bar says of a press that has ended, for its line. */

@@ -282,6 +282,8 @@ type Stated = {
   made: number | null
   /** The load of the page it was made on (`LiveTipValue.load`). */
   load: string | undefined
+  /** When it was made, by the clock that runs on while the phone sleeps. */
+  at: number
 }
 
 /** Whether a press came with the page (pageShown.ts), by the time it was
@@ -909,7 +911,7 @@ export function TipBar({
      * key for it (`LiveTip`'s `devicePress`): this amount, exactly,
      * through the key step, on the load of the page it was pressed on;
      * `unasked` answers if its code does not load. */
-    here?: { amount: Money; load: string | undefined },
+    here?: { amount: Money; load: string | undefined; at: number },
     /** For a reader who has an account: sign-in, with this tip kept. */
     hasAccount = false,
     /** When the button was pressed (`pressedAt`). */
@@ -957,7 +959,7 @@ export function TipBar({
           firstTip || null,
           passage,
           release,
-          here ? { pair, load: here.load } : !!unasked
+          here ? { pair, load: here.load, at: here.at } : !!unasked
         ),
       () => {
         // The sign-in code did not load: the press is not left pressed, and
@@ -1012,6 +1014,7 @@ export function TipBar({
       signInWith('tip', article.href, opener, () => early.miss(), {
         amount: amount!,
         load: stated.load,
+        at: stated.at,
       })
     } else if (typeof way != 'string')
       ways?.openQuickTips(amount, live?.setUp?.verb)
@@ -1302,7 +1305,7 @@ export function TipBar({
       line: linePassage,
     }
   ) => {
-    const tap = { ...stated, made, load: live?.load?.() }
+    const tap = { ...stated, made, load: live?.load?.(), at: Date.now() }
     if (keyHold === 'checking' && !(deviceWay === true && withPage(made)))
       waitForKey(tap)
     else if (keyHold === 'no') openNoKeyChoices()

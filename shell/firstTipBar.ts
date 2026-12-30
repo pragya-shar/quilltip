@@ -193,7 +193,9 @@ let practiceRuns = 0
 export function tipFromPracticeHere(
   intent: SignInIntent | null | undefined,
   /** The reader who pressed, as the bar read it at the tap; else read now. */
-  reader?: string
+  reader?: string,
+  /** When they pressed, by the wall clock; else now. */
+  at = Date.now()
 ): boolean {
   if (!firstTip.enabled() || !intent || intent.kind !== 'tip') return false
   // A first tip under way is never replaced: this press sends nothing.
@@ -222,7 +224,9 @@ export function tipFromPracticeHere(
     .then(([here, services]) =>
       services
         .newcomerServices()
-        .then((live) => here.tipFromPracticeHere(intent, live, { id, user }))
+        .then((live) =>
+          here.tipFromPracticeHere(intent, live, { id, user, at })
+        )
     )
     .catch(refuse)
   return true

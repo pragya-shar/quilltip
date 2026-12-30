@@ -12,10 +12,17 @@
  * 2. **Saved once.** Every call carries the press's request id. The same id
  *    is the same tip on the server, so a lost answer is asked again with it.
  *    Nothing is saved before the signature is there.
- * 3. **Noted for a sign-out.** From just before the first ask, this browser
+ * 3. **Never by an old press.** From `FIRST_TIP_FOR_MS` after the press, by the
+ *    wall clock (a phone may have slept in any wait here), nothing more is
+ *    asked, signed or sent: before each save, before the signature, and before
+ *    each time the signature leaves. A tip that was fixed and never signed is
+ *    dropped; one whose signature may have arrived is only not known. An answer
+ *    that says "saved" stands, whenever it is heard.
+ * 4. **Noted for a sign-out.** From just before the first ask, this browser
  *    keeps the id, so that a sign-out the server never hears of drops the tip
  *    all the same (shell/signOut/savedTipNote.ts).
  */
+import { pressTooOld } from '@/lib/payments/firstTipRequest'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import {
   buildTokenContractId,
@@ -118,11 +125,17 @@ export async function saveFirstTip(
     devicePublicKey: string
     extractable: boolean
     priceUsd: number | null
+    /** When the reader pressed, by the wall clock. */
+    pressedAt: number
     payTo: string | null
     mine: () => boolean
   }
 ): Promise<SaveResult> {
   const { tip, mine } = input
+  const now = deps.now ?? Date.now
+  const old = () => pressTooOld(input.pressedAt, now())
+  /** Another ask after a lost answer: only while the press is good. */
+  const still = () => mine() && !old()
   // This browser's bounds first: a tip it would not sign is not asked for.
   const token = buildTokenContractId()
   if (!token) return no('save-closed')
@@ -139,7 +152,7 @@ export async function saveFirstTip(
     },
     { tokenContractId: token },
     readPriceMemory(scope.readerAddress),
-    (deps.now ?? Date.now)()
+    now()
   )
   if ('refused' in bounds) return no('price')
   let article: string
@@ -165,6 +178,17 @@ export async function saveFirstTip(
     forgetSavedTip(tip.requestId)
     return result
   }
+  /** The press is old by now, and nothing signed here has left. With no ask
+   * of it before this one, its tip was never saved. */
+  const tooOld = (): SaveResult =>
+    first ? over({ ok: 'old' }) : { ok: 'unknown' }
+  /** And what the server fixed for it goes now, not when its minutes are
+   * over. */
+  const dropped = (): SaveResult => {
+    if (first) void deps.drop({ requestId: tip.requestId }).catch(() => {})
+    return tooOld()
+  }
+  if (old()) return tooOld()
   try {
     fixed = (await twice(
       () =>
@@ -178,11 +202,12 @@ export async function saveFirstTip(
             highlight: tip.highlight,
           },
         }),
-      mine
+      still
     )) as TipToSave
   } catch (error) {
     const code = codeOf(error)
-    return code === null ? { ok: 'unknown' } : never(refusalOf(code))
+    if (code !== null) return never(refusalOf(code))
+    return mine() && old() ? dropped() : { ok: 'unknown' }
   }
   // An earlier ask of this press, whose answer was lost.
   if (fixed.status === 'saved') return { ok: true, endsAt: fixed.endsAt }
@@ -194,6 +219,7 @@ export async function saveFirstTip(
         : { ok: 'lapsed' }
     )
   if (!mine()) return { ok: 'unknown' }
+  if (old()) return dropped()
 
   const notSigned = (reason: SaveNo): SaveResult => {
     // Fixed and never signed: it was never saved, and goes now rather than
@@ -253,21 +279,28 @@ export async function saveFirstTip(
   }
 
   const { signature } = signed.submit
-  /** Never saved, for certain: its leaf, written ahead, goes too. */
-  const notSaved = async (reason: SaveNo): Promise<SaveResult> => {
-    await deps.ledger
+  const forgetLeaf = () =>
+    deps.ledger
       .forgetPending(scope, 0, fixed.writer, fixed.requestId, {
         seq: 1,
         leafHash,
       })
       .catch(() => {})
+  /** Never saved, for certain: its leaf, written ahead, goes too. */
+  const notSaved = async (reason: SaveNo): Promise<SaveResult> => {
+    await forgetLeaf()
     return no(reason)
+  }
+  // Signed in time, and it has not left: it does not leave now.
+  if (old()) {
+    if (first) await forgetLeaf()
+    return dropped()
   }
   let answer: SignedTip
   try {
     answer = (await twice(
       () => deps.sign({ requestId: fixed.requestId, signature }),
-      mine
+      still
     )) as SignedTip
   } catch (error) {
     const code = codeOf(error)

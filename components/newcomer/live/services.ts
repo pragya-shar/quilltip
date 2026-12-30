@@ -1119,6 +1119,7 @@ export function liveServices(): NewcomerServices {
       devicePublicKey,
       extractable,
       priceUsd,
+      pressedAt,
       payTo,
       signal,
       reader: runReader,
@@ -1165,6 +1166,7 @@ export function liveServices(): NewcomerServices {
           devicePublicKey,
           extractable,
           priceUsd: await priceUsd.catch(() => null),
+          pressedAt,
           payTo,
           mine,
         }

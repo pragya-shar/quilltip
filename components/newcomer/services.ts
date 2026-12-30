@@ -160,6 +160,9 @@ export type SaveResult =
   | { ok: 'over'; ended?: string }
   /** Never signed in its minutes: a new request starts afresh. */
   | { ok: 'lapsed' }
+  /** The press was too old before anything was signed (`pressTooOld`): not
+   * saved, and nothing of it waits. */
+  | { ok: 'old' }
   /** No answer: it may be saved. The same request finds out. */
   | { ok: 'unknown' }
 
@@ -406,6 +409,9 @@ export interface NewcomerServices extends PracticeKeyServices {
     extractable: boolean
     /** The press's price: the signing bound. */
     priceUsd: Promise<number | null>
+    /** When the reader pressed, by the wall clock: an old press fixes and
+     * signs nothing (`pressTooOld`). */
+    pressedAt: number
     /** The payout address the article page was rendered with. */
     payTo: string | null
     /** Aborted when the run that asked ends: nothing is sent after it. */

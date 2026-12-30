@@ -8,6 +8,7 @@ import {
 } from './firstTipState'
 import { figureHold } from './figureHold'
 import { leftTips, type LeftChoice } from '@/lib/payments/leftTips'
+import { pressTooOld } from '@/lib/payments/firstTipRequest'
 import { pageLoad } from '@/lib/payments/pageLoad'
 import { paymentsStore } from '@/lib/payments/store'
 import type { FirstTipRequest } from '@/lib/payments/types'
@@ -1168,8 +1169,6 @@ async function askHeld(
 let handedTimer: ReturnType<typeof setTimeout> | null = null
 /** Ends a `ready` no bar takes, and an `opening` past its backstop. */
 let untakenTimer: ReturnType<typeof setTimeout> | null = null
-/** When the tip that waits for a bar became ready, by the wall clock. */
-let readyAt = 0
 function set(next: FirstTipState) {
   keepEnd(next)
   firstTipState.write(next)
@@ -1243,9 +1242,9 @@ export const firstTip = {
   handed(id: string): boolean {
     const state = firstTipState.get()
     if (state.phase !== 'ready' || state.id !== id || isLeft(id)) return false
-    // The wait for a bar may have ended in a sleep that its timer slept
-    // through as well.
-    if (Date.now() - readyAt > READY_WAIT_MS) {
+    // An old press sends nothing: the timers of its waits may have slept
+    // with the phone.
+    if (pressTooOld(state.pressedAt, Date.now())) {
       firstTip.endedOff(id)
       return false
     }
@@ -1559,7 +1558,6 @@ function armUntaken(
 ) {
   if (untakenTimer) clearTimeout(untakenTimer)
   const { id, phase, articleId, about } = next
-  if (phase === 'ready') readyAt = Date.now()
   untakenTimer = setTimeout(
     () => {
       untakenTimer = null
