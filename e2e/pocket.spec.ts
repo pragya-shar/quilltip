@@ -10936,7 +10936,7 @@ test.describe('taking money out when the network fee is far above normal', () =>
       await page.clock.install()
       await page.goto(c.url)
       const button = buttonOf(page, c.button)
-      await expect(button).toBeVisible()
+      await expect(button).toBeEnabled()
       await expect(flowOf(page)).not.toContainText('far above normal')
       await page.evaluate((fee) => {
         window.__wallet.fee = fee
