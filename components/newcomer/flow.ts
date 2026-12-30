@@ -401,6 +401,14 @@ export function createFlow(deps: Deps) {
     signInCredential && signInCredential.user === deps.sessionUser?.()
       ? signInCredential.credentialId
       : null
+  /** "Sign in and tip" is on the sheet: the challenge of its passkey is
+   * asked for now, so the first tap opens the prompt. That passkey is the
+   * one this page made ('passkey' stands for one with no id), or the one of
+   * a signed-in start. */
+  const readyOwnSignIn = () => {
+    const own = passkey ? account?.account : ownCredential()
+    if (own && own !== 'passkey') void services.readySignIn?.(own)
+  }
   let preparedAt = 0
   /** The offer was asked for with no sheet open, for a press on the bar
    * itself (`arm`). */
@@ -1229,6 +1237,7 @@ export function createFlow(deps: Deps) {
   const signInAgain = (why: SignInWhy) => {
     barRefused()
     lock.release()
+    readyOwnSignIn()
     set({ name: 'refused', reason: 'sign-in-again', why })
     ui.open(intent!)
   }
@@ -1514,8 +1523,7 @@ export function createFlow(deps: Deps) {
       // No answer is no end: Safari fails a page's requests when a reload
       // begins, and this page may still run then.
       barRefused(answer.ok === 'unknown' && 'unanswered')
-      const own = reason === 'sign-in-again' ? ownCredential() : null
-      if (own) services.readySignIn?.(own)
+      if (reason === 'sign-in-again') readyOwnSignIn()
       set({ name: 'refused', reason })
       ui.open(intent!)
     } catch (error) {
@@ -1960,10 +1968,7 @@ export function createFlow(deps: Deps) {
       if (reason === 'not-open' && runReader)
         firstTipWriter.accountOpened?.(tipId(), runReader, undefined, true)
       barRefused((reason === 'not-open' || reason === 'unanswered') && 'again')
-      // A fresh sign-in is asked for: on a signed-in start its passkey's
-      // challenge is asked for now, so the sheet's sign-in opens in its tap.
-      const own = reason === 'sign-in-again' ? ownCredential() : null
-      if (own) services.readySignIn?.(own)
+      if (reason === 'sign-in-again') readyOwnSignIn()
       set({
         name: 'refused',
         reason,
@@ -2180,8 +2185,10 @@ export function createFlow(deps: Deps) {
         if (now && now !== accountUser) {
           dropRun(accountUser)
           view = { name: 'preparing' }
-        } else if (now === accountUser)
+        } else if (now === accountUser) {
+          readyOwnSignIn()
           set({ name: 'refused', reason: 'sign-in-again', why: 'back' })
+        }
       }
       // Refused for that moment only (this connection's limit, the day's
       // money, a pause, no price, a transaction that failed, an account that
