@@ -1633,6 +1633,7 @@ describe('the tip bar with the first tip on', () => {
       firstTipWriter.set({
         ...opening,
         phase: 'ready',
+        pressedAt: Date.now(),
         priceUsd: 0.12,
         account: 'user-new',
       })
@@ -1676,6 +1677,7 @@ describe('the tip bar with the first tip on', () => {
         ...opening,
         detail,
         phase: 'ready',
+        pressedAt: Date.now(),
         priceUsd: 0.12,
         account: 'user-new',
       })
@@ -1725,7 +1727,12 @@ describe('the tip bar with the first tip on', () => {
     reading.value = { auth: 'signed-in', available: null, status: 'loading' }
     render({ live: live(controller({ signedOut: null, ready: false })) })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', priceUsd: 0.12 })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        pressedAt: Date.now(),
+        priceUsd: 0.12,
+      })
     )
     await flush()
     const at = async (ms: number) => {
@@ -1750,7 +1757,12 @@ describe('the tip bar with the first tip on', () => {
     // Signed in, the controller not ready yet (no balance): it waits.
     render({ live: live(controller({ signedOut: null, ready: false })) })
     await act(async () =>
-      firstTipWriter.set({ ...opening, phase: 'ready', priceUsd: 0.12 })
+      firstTipWriter.set({
+        ...opening,
+        phase: 'ready',
+        pressedAt: Date.now(),
+        priceUsd: 0.12,
+      })
     )
     await flush()
     expect(dockText()).toContain('Sending')
@@ -1830,6 +1842,7 @@ describe('the tip bar with the first tip on', () => {
       firstTipWriter.set({
         ...opening,
         phase: 'ready',
+        pressedAt: Date.now(),
         priceUsd: 0.12,
         account: 'user-new',
       })
@@ -1876,6 +1889,7 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
       firstTipWriter.set({
         ...opening,
         phase: 'ready',
+        pressedAt: Date.now(),
         priceUsd: 0.12,
         account: 'user-new',
       })
@@ -1909,6 +1923,7 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
       firstTipWriter.set({
         ...opening,
         phase: 'ready',
+        pressedAt: Date.now(),
         priceUsd: 0.12,
         account: 'user-new',
       })
@@ -1960,6 +1975,7 @@ describe("a first tip is judged at its press's price", () => {
       firstTipWriter.set({
         ...opening,
         phase: 'ready',
+        pressedAt: Date.now(),
         account: 'user-new',
         priceUsd: PRESS_USD,
       })
@@ -2087,6 +2103,7 @@ describe("a first tip's receipt stays until the reader acts", () => {
       firstTipWriter.set({
         ...opening,
         phase: 'ready',
+        pressedAt: Date.now(),
         account: 'user-new',
         priceUsd: 0.123271,
       })
@@ -2395,6 +2412,7 @@ describe('a bar drawn while a first tip is under way', () => {
       firstTipWriter.set({
         ...opening,
         phase: 'ready',
+        pressedAt: Date.now(),
         priceUsd: 0.12,
         account: 'user-new',
       })
@@ -2429,6 +2447,7 @@ describe('a bar drawn while a first tip is under way', () => {
       firstTipWriter.set({
         ...opening,
         phase: 'ready',
+        pressedAt: Date.now(),
         priceUsd: 0.12,
         account: 'user-new',
       })
@@ -2464,6 +2483,7 @@ describe('a bar drawn while a first tip is under way', () => {
       firstTipWriter.set({
         ...elsewhere,
         phase: 'ready',
+        pressedAt: Date.now(),
         priceUsd: 0.12,
         account: 'user-new',
       })
@@ -2498,6 +2518,7 @@ describe('an end with no article bar to say it', () => {
       firstTipWriter.set({
         ...elsewhere,
         phase: 'ready',
+        pressedAt: Date.now(),
         priceUsd: 0.12,
         account: 'user-new',
       })

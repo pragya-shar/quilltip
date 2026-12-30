@@ -377,6 +377,7 @@ describe('a first tip that is saved', () => {
       devicePublicKey: KEY,
       extractable: false,
       priceUsd: Promise.resolve(0.12),
+      pressedAt: 1_234,
       payTo: 'GWRITER',
     }
 
@@ -389,6 +390,8 @@ describe('a first tip that is saved', () => {
           devicePublicKey: KEY,
           extractable: false,
           priceUsd: 0.12,
+          // The press's own time, not the time of this ask.
+          pressedAt: 1_234,
           payTo: 'GWRITER',
         })
         expect(input.mine()).toBe(true)
@@ -2377,6 +2380,7 @@ describe('the signed-in account, on every load', () => {
       save: await live.saveFirstTip!({
         ...press(reader),
         priceUsd: Promise.resolve(0.12),
+        pressedAt: Date.now(),
         payTo: 'GWRITER',
       }),
     })

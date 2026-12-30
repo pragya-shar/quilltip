@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
+import { FIRST_TIP_FOR_MS } from '@/lib/payments/firstTipRequest'
 import {
   OPENING_LIMIT_MS,
   READY_WAIT_MS,
@@ -312,6 +313,7 @@ describe('one tip, one account, one passkey: the edges', () => {
   it('the store ends an untaken ready at READY_WAIT_MS from its write as not sent, and a late handed() takes nothing', async () => {
     firstTipWriter.set({
       phase: 'ready',
+      pressedAt: Date.now(),
       id: 'first-tip-9',
       articleId: 'a1',
       passage: one.passage,
@@ -338,13 +340,22 @@ describe('one tip, one account, one passkey: the edges', () => {
   })
 
   it.each([
-    ['half a minute, to the last moment', READY_WAIT_MS, true, 'handed'],
-    ['longer than half a minute', READY_WAIT_MS + 1, false, 'refused'],
+    ['3 min 59 s old', 0, FIRST_TIP_FOR_MS - 1_000, true, 'handed'],
+    ['four minutes old', 0, FIRST_TIP_FOR_MS, false, 'refused'],
+    [
+      'four minutes old, and ready for only ten seconds of them',
+      FIRST_TIP_FOR_MS - 10_000,
+      10_000,
+      false,
+      'refused',
+    ],
+    ['made after the time the clock shows now', 0, -1, false, 'refused'],
   ])(
-    'a ready tip, and a phone whose timers sleep with it, asleep for %s',
-    (_name, slept, taken, phase) => {
+    'a ready tip on a phone whose timers sleep with it, the press %s',
+    (_name, before, slept, taken, phase) => {
       firstTipWriter.set({
         phase: 'ready',
+        pressedAt: Date.now() - before,
         id: 'first-tip-10',
         articleId: 'a1',
         passage: one.passage,
@@ -372,6 +383,7 @@ describe('one tip, one account, one passkey: the edges', () => {
     const atOpening = firstTip.get()
     firstTipWriter.set({
       phase: 'ready',
+      pressedAt: Date.now(),
       id: 'r1',
       articleId: 'a1',
       passage: null,

@@ -20,6 +20,10 @@ const lineTwo = { text: 'Line two.', startOffset: 20, endOffset: 29 }
 const amount = { cents: 100, display: '$1.00', short: '$1' }
 const ready = {
   phase: 'ready' as const,
+  // Pressed just now, whenever a case hands it over.
+  get pressedAt() {
+    return Date.now()
+  },
   priceUsd: 0.12,
   id: 'first-tip-1',
   articleId: 'a1',

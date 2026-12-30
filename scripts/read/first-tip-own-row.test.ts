@@ -171,6 +171,10 @@ const OPENING = {
 const READY = {
   ...OPENING,
   phase: 'ready' as const,
+  // Pressed just now, whenever a case hands it over.
+  get pressedAt() {
+    return Date.now()
+  },
   account: ME._id,
   priceUsd: 0.12,
   first: {

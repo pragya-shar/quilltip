@@ -1291,6 +1291,7 @@ describe('the waits and their races', () => {
   it('settled, dropped and handed for an old id change nothing; settled twice is harmless', () => {
     firstTipWriter.set({
       phase: 'ready',
+      pressedAt: Date.now(),
       id: 'new',
       articleId: 'a1',
       passage: null,
@@ -1317,6 +1318,7 @@ describe('the waits and their races', () => {
     firstTip.setEnabled(true)
     firstTipWriter.set({
       phase: 'ready',
+      pressedAt: Date.now(),
       id: 'first-tip-1',
       articleId: 'a1',
       passage: one.passage,

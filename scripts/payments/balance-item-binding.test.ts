@@ -193,7 +193,9 @@ describe('the bar’s balance item during a newcomer’s first tip', () => {
     expect(heldHere()).toBe(false)
     await act(async () => firstTipWriter.set(opening))
     expect(heldHere()).toBe(true)
-    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', pressedAt: Date.now() })
+    )
     expect(heldHere()).toBe(true)
     await act(async () => firstTip.handed(opening.id))
     expect(heldHere()).toBe(true)
@@ -210,7 +212,9 @@ describe('the bar’s balance item during a newcomer’s first tip', () => {
       firstTipWriter.set({ phase: 'refused', id: opening.id, articleId: 'a1' })
     )
     expect(heldHere()).toBe(false)
-    await act(async () => firstTipWriter.set({ ...opening, phase: 'ready' }))
+    await act(async () =>
+      firstTipWriter.set({ ...opening, phase: 'ready', pressedAt: Date.now() })
+    )
     await act(async () => firstTip.dropped(opening.id))
     expect(heldHere()).toBe(false)
     expect(figure()).toContain('$2.54')

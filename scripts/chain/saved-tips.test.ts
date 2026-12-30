@@ -3106,6 +3106,7 @@ describe('the page’s own part, against these functions', () => {
           devicePublicKey: key.info.publicKey,
           extractable: false,
           priceUsd: PRICE,
+          pressedAt: Date.now(),
           payTo: WRITER,
           mine: () => true,
           ...over,

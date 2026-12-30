@@ -993,6 +993,7 @@ describe('a press elsewhere, a late gift, a lost key', () => {
   it('the balance stays hidden while the bar sends, until it settles', () => {
     firstTipWriter.set({
       phase: 'ready',
+      pressedAt: Date.now(),
       id: 'x',
       articleId: 'a1',
       passage: null,
@@ -1049,7 +1050,7 @@ describe('the figures hold, phase by phase', () => {
   it.each([
     [{ phase: 'idle' as const }, false],
     [{ ...base, phase: 'opening' as const, detail: '' }, true],
-    [{ ...base, phase: 'ready' as const }, true],
+    [{ ...base, phase: 'ready' as const, pressedAt: 0 }, true],
     [{ phase: 'handed' as const, id: 'p', articleId: 'a1' }, true],
     [{ phase: 'refused' as const, id: 'p', articleId: 'a1' }, false],
   ])('%o holds: %s', (state, held) => {
@@ -1060,7 +1061,7 @@ describe('the figures hold, phase by phase', () => {
   it('a handed tip the bar never settles stops holding at its limit', () => {
     vi.useFakeTimers()
     try {
-      firstTipWriter.set({ ...base, phase: 'ready' })
+      firstTipWriter.set({ ...base, phase: 'ready', pressedAt: Date.now() })
       firstTip.handed('p')
       expect(firstTipUnderWay()).toBe(true)
       vi.advanceTimersByTime(HANDED_LIMIT_MS)
