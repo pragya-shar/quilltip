@@ -3001,7 +3001,8 @@ test('Enter held down as the list of wallets comes opens none of them; pressed a
   page,
   browserName,
 }) => {
-  await open(page, '', '/balance')
+  // With no wallet linked the list is the first thing the sheet shows.
+  await open(page, 'linked=no&balance=0', '/balance')
   await answer(page, 'connect-held')
   const enter = await enterHeld(page, browserName)
   await page.getByRole('button', { name: 'Add money' }).focus()
