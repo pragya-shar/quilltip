@@ -407,7 +407,8 @@ export function createFlow(deps: Deps) {
    * a signed-in start. */
   const readyOwnSignIn = () => {
     const own = passkey ? account?.account : ownCredential()
-    if (own && own !== 'passkey') void services.readySignIn?.(own)
+    if (typeof own === 'string' && own !== 'passkey')
+      void services.readySignIn?.(own)
   }
   let preparedAt = 0
   /** The offer was asked for with no sheet open, for a press on the bar

@@ -695,7 +695,7 @@ describe('"sign in again" of a passkey made on this page', () => {
   const answers = (...all: GiftResult[]) => {
     let n = 0
     return vi.fn(
-      async (): Promise<GiftResult> => all[Math.min(n++, all.length - 1)]
+      async (): Promise<GiftResult> => all[Math.min(n++, all.length - 1)]!
     )
   }
   const wantsSignIn: GiftResult = { ok: false, reason: 'sign-in-again' }
