@@ -687,7 +687,8 @@ test.describe('R75 editor cover on sign-in re-check', () => {
       await expect(page.locator('body')).not.toContainText(secret)
       expect(seen).toEqual([])
 
-      await storeFromAnotherPage(context, await sessionOf(account))
+      // Not while the draft's page is open: it would load itself again too.
+      await seedTokens(page, await sessionOf(account))
       await page.goto(draft)
       await expect(body).toBeVisible({ timeout: 15_000 })
       await expect
