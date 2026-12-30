@@ -4359,7 +4359,7 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
   test.describe(`${which}, while its request has no answer`, () => {
     const WAITS = 'Getting the withdrawal ready.'
     const LONG =
-      'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
+      'This is taking longer than usual. Nothing is sent yet. You can wait, or close this.'
     const content = (page: Page) =>
       page
         .getByRole('dialog', { name: 'Withdraw your balance' })
@@ -4756,6 +4756,8 @@ for (const { name, url, opens, title, confirm } of [
       page,
     }) => {
       test.slow()
+      // The two of the balance can wait for long, and then say so.
+      const waits = opens !== EARNINGS_WITHDRAW_LABEL
       const sheet = page.getByRole('dialog', { name: title, exact: true })
       const asks = sheet.getByRole('button', { name: confirm, exact: true })
       /** The sheet and its buttons, from the top of the screen. */
@@ -4808,6 +4810,10 @@ for (const { name, url, opens, title, confirm } of [
           document.documentElement.style.fontSize = `${text}%`
         }, text)
         if (wideFont) await setInAWideFont(page)
+        if (waits)
+          await page.evaluate(() => {
+            window.__chain.holdRequest = true
+          })
         await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
         await press(
           page
@@ -4831,6 +4837,15 @@ for (const { name, url, opens, title, confirm } of [
         await page.keyboard.press('Space')
         await expect(asks, where).toBeDisabled()
         await page.clock.runFor(2_000)
+        if (waits) {
+          expect(await places(), where).toEqual(was)
+          await page.clock.runFor(19_000)
+          await expect(sheet, where).toContainText('longer than usual')
+          await expect(asks, where).toBeDisabled()
+          await settled(page)
+          expect(await places(), `${where}, a long wait`).toEqual(was)
+          await page.evaluate(() => window.__chain.answerRequest())
+        }
         await expect(asks, where).toBeEnabled()
         await settled(page)
         expect(await places(), where).toEqual(was)
@@ -4838,7 +4853,7 @@ for (const { name, url, opens, title, confirm } of [
         expect(await asked(), where).toEqual([0, 0])
         // The review it became takes one press.
         await page.clock.resume()
-        await settledPress(asks)
+        await (waits ? pressAfterCheck : settledPress)(asks)
         await expect.poll(asked, where).toEqual([1, 1])
         await page.evaluate(() => {
           localStorage.clear()
@@ -4972,7 +4987,7 @@ for (const { name, url, opens, confirm, stop, words, out } of [
     confirm: null,
     stop: 'slow',
     words:
-      'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.',
+      'This is taking longer than usual. Nothing is sent yet. You can wait, or close this.',
     out: 'Not now',
   },
   {
@@ -4982,7 +4997,7 @@ for (const { name, url, opens, confirm, stop, words, out } of [
     confirm: null,
     stop: 'slow',
     words:
-      'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.',
+      'This is taking longer than usual. Nothing is sent yet. You can wait, or close this.',
     out: 'Not now',
   },
   {

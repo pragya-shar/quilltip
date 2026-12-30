@@ -376,13 +376,18 @@ it('the sentence above the button keeps the room of the longest one it had', asy
       root.render(createElement(AskingLine, { says: ASKS, waits }))
     )
   const room = () => host.querySelector('p')!.dataset.room
-  await draw(GETTING_READY)
-  expect(room()).toBe(ASKS)
-  await draw(STILL_GETTING_READY)
-  expect(room()).toBe(STILL_GETTING_READY)
+  // What the sheets say as they wait, also for long, fits in the room of the
+  // sentence that follows it.
+  for (const waits of [GETTING_READY, STILL_GETTING_READY]) {
+    await draw(waits)
+    expect(room()).toBe(ASKS)
+  }
+  const longer = `${ASKS} ${ASKS}`
+  await draw(longer)
+  expect(room()).toBe(longer)
   await draw(null)
   expect(host.textContent).toBe(ASKS)
-  expect(room()).toBe(STILL_GETTING_READY)
+  expect(room()).toBe(longer)
   act(() => root.unmount())
   host.remove()
 })
