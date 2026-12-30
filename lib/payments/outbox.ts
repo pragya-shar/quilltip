@@ -209,6 +209,25 @@ function isEntry(value: unknown): value is OutboxEntry {
   )
 }
 
+/** The entries in a stored text. One that cannot be read holds none, so it
+ * never blocks every later tip; an entry past its age is not read. */
+export function entriesIn(
+  raw: string | null,
+  now: number = Date.now()
+): OutboxEntry[] {
+  let parsed: unknown = []
+  try {
+    parsed = raw ? JSON.parse(raw) : []
+  } catch {
+    parsed = []
+  }
+  return Array.isArray(parsed)
+    ? parsed
+        .filter(isEntry)
+        .filter((e) => now - e.createdAt <= OUTBOX_MAX_AGE_MS)
+    : []
+}
+
 /**
  * What a tip's outcome needs: its ids, amount, target offsets and voucher.
  * Not the article's title, the writer's name or the line's text. The share
@@ -270,20 +289,8 @@ export function createOutbox(
       // Storage itself refuses: nothing can be saved durably.
       return null
     }
-    // A value that cannot be read is no entries, so it never blocks every
-    // later tip; the next write replaces it.
-    let parsed: unknown = []
-    try {
-      parsed = raw ? JSON.parse(raw) : []
-    } catch {
-      parsed = []
-    }
-    const now = clock()
-    return Array.isArray(parsed)
-      ? parsed
-          .filter(isEntry)
-          .filter((e) => now - e.createdAt <= OUTBOX_MAX_AGE_MS)
-      : []
+    // A value that cannot be read: the next write replaces it.
+    return entriesIn(raw, clock())
   }
   const read = (key: string) => storedEntries(key) ?? memory[key]!
   const change = (

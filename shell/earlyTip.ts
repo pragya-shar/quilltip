@@ -34,6 +34,7 @@ export {
   EARLY_TIP_LIMIT_MS,
   EARLY_TIP_MAX_CENTS,
   EARLY_TIP_PROPERTY,
+  EARLY_TIP_STORE,
   EARLY_TIP_TAKEN_ATTRIBUTE,
   type EarlyTip,
 } from './earlyTipShared'
@@ -60,8 +61,9 @@ function madeOf(value: unknown): number | null {
 }
 
 /** Whether a value is a record the script made, in this document, now.
- * Its time on the page's clock is read apart (`madeOf`). */
-function isEarlyTip(value: unknown): value is Omit<EarlyTip, 'made'> {
+ * Its time on the page's clock is read apart (`madeOf`), and so is what
+ * stood in the list of tips. */
+function isEarlyTip(value: unknown): value is Omit<EarlyTip, 'made' | 'stood'> {
   if (!value || typeof value !== 'object') return false
   const { at, cents, path } = value as Record<string, unknown>
   const pageStart =
@@ -86,7 +88,8 @@ function isEarlyTip(value: unknown): value is Omit<EarlyTip, 'made'> {
  * `data-early-tip` at once too, so from this call every press is the bar's
  * own (the bar no longer renders the attribute either). Null when there is
  * none, or when it is not a record the script made. A record with no time
- * on the page's clock is given with `made: null`: the bar sends nothing for
+ * on the page's clock is given with `made: null`, and one without the text of
+ * the tips that had no answer with `stood: null`: the bar sends nothing for
  * it and says so.
  */
 export function takeEarlyTip(
@@ -110,10 +113,12 @@ export function takeEarlyTip(
     .forEach((button) => button.removeAttribute(EARLY_TIP_ATTRIBUTE))
   if (!isEarlyTip(recorded)) return null
   const { at, cents, path } = recorded
+  const { made, stood } = recorded as { made?: unknown; stood?: unknown }
   return {
     at,
-    made: madeOf((recorded as { made?: unknown }).made),
+    made: madeOf(made),
     cents,
     path,
+    stood: typeof stood === 'string' ? stood : null,
   }
 }

@@ -26,7 +26,11 @@ import { signInAddress } from '@/shell/signInAddress'
 import { SESSION_ATTR } from '@/shell/prePaint'
 import { useBalanceReading, type BalanceReading } from '@/shell/balance'
 import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
-import { EARLY_PRESS_LIMIT_MS, useEarlyPress } from '@/hooks/read/useEarlyPress'
+import {
+  EARLY_PRESS_LIMIT_MS,
+  tipsStood,
+  useEarlyPress,
+} from '@/hooks/read/useEarlyPress'
 import { takeEarlyTip } from '@/shell/earlyTip'
 import { cameWithPage, showingArticle } from './pageShown'
 // The store only (a first load may hold it): the session a press is made in.
@@ -777,12 +781,13 @@ export function TipBar({
       const pair = pairNow()
       // An earlier tip of this reader has no result yet, or got it after
       // this press began: the press is not kept (`LiveTipValue.mayTip`).
-      if (live?.mayTip?.(down) === false) return early.miss()
+      const stood = tipsStood()
+      if (live?.mayTip?.(down, stood) === false) return early.miss()
       // With the time it was made: the hand-over judges it by that, on the
       // page's clock (`keptMadeAt`). The early-press limit has it by its
       // age, so that the two clocks are never added: the page's clock can
       // stand still while the computer sleeps, the wall clock does not.
-      if (early.record(passage, stated.cents, pair, down)) {
+      if (early.record(passage, stated.cents, pair, down, stood)) {
         pressed.current = { passage, at: now }
         keptMadeAt.current = made
         keptEdition.current = edition
@@ -1857,7 +1862,7 @@ export function TipBar({
       !sameLine(recorded.line, passage) ||
       recorded.line?.text !== passage?.text ||
       keptEdition.current !== edition ||
-      live.mayTip?.(recorded.at) === false
+      live.mayTip?.(recorded.at, recorded.stood) === false
     ) {
       early.miss()
       return
@@ -1934,7 +1939,7 @@ export function TipBar({
     }
     // The session as it is now, at the take.
     const pair = pairNow()
-    if (early.record(null, held.cents, pair, held.at)) {
+    if (early.record(null, held.cents, pair, held.at, held.stood)) {
       pressed.current = { passage: null, at: held.at }
       keptMadeAt.current = held.made
       keptEdition.current = edition
