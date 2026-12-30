@@ -312,12 +312,12 @@ export function liveServices(): NewcomerServices {
     }))
   /** One bound flow per lost passkey (its wait counts from its first
    * answer), prepared before the tap that runs it. */
-  let bound: { id: string; flow: PasskeyFlow; used?: boolean } | null = null
+  let bound: { id: string; flow: PasskeyFlow } | null = null
   /** A hidden page renews no challenge (lib/passkey/ceremony.ts). As it is
    * shown again, the sign-ins a tap may open next ask for theirs. */
   const onShown = () => {
     if (document.visibilityState === 'hidden') return
-    for (const flow of [bound?.used ? null : bound?.flow, anyPasskey])
+    for (const flow of [bound?.flow, anyPasskey])
       void flow?.prepare().catch(() => {})
   }
   const renewAsShown = () => {
@@ -325,10 +325,7 @@ export function liveServices(): NewcomerServices {
       document.addEventListener('visibilitychange', onShown)
   }
   const boundFlow = (credentialId: string) => {
-    if (bound?.id === credentialId) {
-      bound.used = false
-      return bound.flow
-    }
+    if (bound?.id === credentialId) return bound.flow
     bound?.flow.dispose()
     const flow = createPasskeyFlow('signIn', {
       convex: passkeyConvex as never,
@@ -822,7 +819,10 @@ export function liveServices(): NewcomerServices {
       if (!started) return Promise.reject(notReady(flow))
       return started.then(async (result): Promise<OpenedAccount> => {
         if (result.ok) {
-          if (bound?.flow === flow) bound.used = true
+          // Its challenge is used, and it would go on asking for the next
+          // one: a sign-in wanted later is a new flow.
+          if (bound?.flow === flow) bound = null
+          flow.dispose()
           return { account: credentialId, ...answeredFor(result) }
         }
         if (result.notYet)

@@ -2990,7 +2990,7 @@ describe('the passkey, when its answer is late', () => {
       expect(any.prepare.mock.calls.length - start).toBe(1)
     })
 
-    it('a sign-in that was used asks for none', async () => {
+    it('a sign-in that was used is let go: it asks for no more, and the next one is new', async () => {
       const m = await load()
       const c = convexWith({ grantFirst: async () => ({}) })
       m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
@@ -3002,12 +3002,18 @@ describe('the passkey, when its answer is late', () => {
       const used = bound.prepare.mock.calls.length
       show('hidden')
       show('visible')
-      expect(bound.prepare.mock.calls.length - used).toBe(0)
-      // Wanted once more: as before its use.
+      expect({
+        asks: bound.prepare.mock.calls.length - used,
+        letGo: bound.dispose.mock.calls.length,
+      }).toEqual({ asks: 0, letGo: 1 })
       await live.readySignIn!('cred-1')
-      const wanted = bound.prepare.mock.calls.length
+      const next = flows.filter((f) => f.kind === 'signIn')[1]!
+      const wanted = next.prepare.mock.calls.length
       show('visible')
-      expect(bound.prepare.mock.calls.length - wanted).toBe(1)
+      expect({
+        asks: next.prepare.mock.calls.length - wanted,
+        old: bound.prepare.mock.calls.length - used,
+      }).toEqual({ asks: 1, old: 0 })
     })
   })
 
