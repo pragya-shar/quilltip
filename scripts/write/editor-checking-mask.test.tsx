@@ -18,11 +18,18 @@
  *    `PUBLISH_WAIT_MS`) and delivers already-dispatched Publish results +
  *    `session.forget()` after the cover lifts.
  * 7. Never covers a valid offline session, a normal token renewal, or the
- *    unowned draft of someone who is signed out and stays signed out.
+ *    unowned draft of someone who is signed out and stays signed out. A check
+ *    that cannot be answered (offline, or no answer in CHECK_ANSWER_MS) covers
+ *    nothing either; nothing is sent meanwhile.
  * 8. Another person's draft never comes into the page for a check, and the
  *    Publish sheet stays covered until it has left the page.
  * 9. A draft without an owner is covered while nobody can say who writes it,
  *    until the editor itself works for the account that was confirmed.
+ * 10. The cover comes at once, also in the middle of a word. What the editor
+ *    took before stays, letter for letter. Once the session is over, or this
+ *    browser holds no sign-in of the writer's, nothing lifts it: not a letter
+ *    that is still composed, not words that are still to be stored.
+ * 11. A key or a tap meant for the covered draft shows the notice at once.
  */
 import { act, createElement, useRef, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -40,7 +47,16 @@ import {
   CHECK_NOTICE_DELAY_MS,
 } from '@/components/write/editor/EditorCover'
 import { LinkSheet } from '@/components/write/editor/LinkSheet'
+import { CHECK_ANSWER_MS } from '@/hooks/write/useCheckCover'
+import { deferReload } from '@/lib/auth/reloadHold'
+import {
+  CHECKING_FOR_PICTURES,
+  CHECKING_FOR_PUBLISH,
+  OFFLINE_FOR_PICTURES,
+  OFFLINE_WORDS,
+} from '@/lib/drafts/checkWords'
 import { sheetStack } from '@/shell/sheetStack'
+import { toastStore } from '@/system/toast'
 import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
 
 const SOURCES = { storageOrigin: 'https://quiet-river-123.convex.cloud' }
@@ -65,6 +81,8 @@ const hoisted = vi.hoisted(() => ({
     userId: string | null
     user: { _id: string; name?: string; username?: string } | null
     confirming?: boolean
+    ended?: boolean
+    holds?: string | null
   },
   resumed: null as {
     intent: { kind: 'publish'; draftId: string }
@@ -236,6 +254,7 @@ const fakeConvex = {
 } as never
 
 const CLOCK_STEP_MS = 100
+const BUBBLES = { bubbles: true }
 /** Longer than a sheet takes to leave the page. */
 const SHEET_LEAVES_MS = 300
 
@@ -373,6 +392,7 @@ afterEach(async () => {
   root = null
   container = null
   await flush(SHEET_LEAVES_MS)
+  Reflect.deleteProperty(navigator, 'onLine')
   vi.useRealTimers()
   expect(sheetStack.get()).toHaveLength(0)
 })
@@ -1555,5 +1575,408 @@ describe('R75 editor cover during sign-in re-check', () => {
     expect(sheet.failure).toBeNull()
     expect(hoisted.publishMutation).toHaveBeenCalledTimes(1)
     await session.close()
+  })
+
+  /** The words are in the page, open to keys. */
+  const openToKeys = () => {
+    const surface = main().querySelector('[data-testid="writing-surface"]')
+    return !!surface && !surface.closest('[data-covered], [inert]')
+  }
+  const type = (...words: string[]) =>
+    act(async () => hoisted.onBodyChange!(doc(...words)))
+  /** The device goes offline or comes back, as a browser says it. */
+  const network = (online: boolean) =>
+    act(async () => {
+      Object.defineProperty(navigator, 'onLine', {
+        configurable: true,
+        value: online,
+      })
+      window.dispatchEvent(new Event(online ? 'online' : 'offline'))
+    })
+  const surfaceEvent = (event: Event) =>
+    act(async () => {
+      main()
+        .querySelector('[data-testid="writing-surface"]')!
+        .dispatchEvent(event)
+    })
+  /** The session is over for this page (lib/auth/accountMove.ts): the editor
+   * is asked to let the page load again, then the page is signed out. Whether
+   * the draft was open to keys at any moment since, and the loads. */
+  async function sessionIsOver(render: () => Promise<void>) {
+    const load = vi.fn()
+    const seen: boolean[] = []
+    const held = await act(async () =>
+      deferReload(load, { anotherAccount: false })
+    )
+    seen.push(openToKeys())
+    hoisted.auth = { ...as(null), holds: null }
+    await render()
+    seen.push(openToKeys())
+    for (const ms of [100, 400, 1_000, 3_000, 10_000]) {
+      await flush(ms)
+      seen.push(openToKeys())
+    }
+    return { held, open: seen.includes(true), loads: load.mock.calls.length }
+  }
+
+  it.each([
+    [100, true],
+    [900, true],
+    [5_000, false],
+  ])(
+    'the session is over %i ms after the last letter: covered at once and for good, with every letter it took',
+    async (quiet, held) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
+      const render = await open(localId)
+      await type('The last lette')
+      expect(openToKeys()).toBe(true)
+      hoisted.auth = { ...CHECKING, ended: true, holds: 'user-b' }
+      await render()
+      expect(covered(main())).toBe(true)
+      await flush(quiet)
+      const over = await sessionIsOver(render)
+      expect(over).toEqual({ held, open: false, loads: held ? 1 : 0 })
+      expect(await kept()).toEqual([
+        { private: false, ownerId: 'user-b', words: 'The last lette' },
+      ])
+    }
+  )
+
+  it('signed out in another tab in the middle of a word: covered at once', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
+    const render = await open(localId)
+    await type('The last lette')
+    expect(await sessionIsOver(render)).toEqual({
+      held: true,
+      open: false,
+      loads: 1,
+    })
+    expect(await kept()).toEqual([
+      { private: false, ownerId: 'user-b', words: 'The last lette' },
+    ])
+  })
+
+  it('a letter still being composed: kept, and its end that never comes opens nothing and holds no load', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
+    const render = await open(localId)
+    await surfaceEvent(new CompositionEvent('compositionstart', BUBBLES))
+    await type('Caf')
+    hoisted.auth = { ...CHECKING, ended: true, holds: 'user-b' }
+    await render()
+    expect(covered(main())).toBe(true)
+    // The browser ends what was being composed as the field is covered.
+    await type('Caf\u00e9')
+    const slot = emergencyCopies(hoisted.storage!).find(
+      (r) => r.localId === localId
+    )
+    expect(JSON.stringify(slot?.doc)).toContain('Caf\u00e9')
+    await flush(5_000)
+    expect(await sessionIsOver(render)).toEqual({
+      held: true,
+      open: false,
+      loads: 1,
+    })
+    expect(await kept()).toEqual([
+      { private: false, ownerId: 'user-b', words: 'Caf\u00e9' },
+    ])
+  })
+
+  it('words that no store takes: covered, never opened again, and the page stays with its warning', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
+    const render = await open(localId)
+    vi.spyOn(hoisted.store!, 'write').mockImplementation(
+      () => new Promise(() => {})
+    )
+    hoisted.storage!.setItem = () => {
+      throw new DOMException('full', 'QuotaExceededError')
+    }
+    await type('Stored nowhere')
+    hoisted.auth = { ...CHECKING, ended: true, holds: 'user-b' }
+    await render()
+    await flush(CHECK_NOTICE_DELAY_MS + 60)
+    expect(main().textContent).toContain(CHECK_COVER_UNSTORED)
+    expect(await sessionIsOver(render)).toEqual({
+      held: true,
+      open: false,
+      loads: 0,
+    })
+    expect(main().textContent).toContain('You are signed out')
+    expect(main().textContent).toMatch(/not saved|not stored/i)
+  })
+
+  it('the Publish sheet is covered while the last words wait to be stored', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Words.')
+    const render = await open(localId)
+    await pressPublish()
+    await type('Words and more.')
+    expect(covered(sheets())).toBe(false)
+    await act(async () => deferReload(vi.fn(), { anotherAccount: false }))
+    hoisted.auth = { ...as(null), holds: null }
+    await render()
+    for (let left = 0; left < 200 && sheets().firstChild; left++) {
+      expect(covered(sheets())).toBe(true)
+      await flush(20)
+    }
+    expect(sheets().firstChild).toBeNull()
+  })
+
+  it('the same writer is confirmed: the same text, letter for letter, and they go on in it', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
+    const render = await open(localId)
+    await type('The last lette')
+    const mounts = hoisted.surfaceMounts
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    expect(covered(main())).toBe(true)
+    await flush(300)
+    hoisted.auth = { ...as(WRITER), holds: 'user-b' }
+    await render()
+    expect(openToKeys()).toBe(true)
+    expect(hoisted.surfaceMounts).toBe(mounts)
+    expect((await kept())[0]!.words).toBe('The last lette')
+    await type('The last letter kept.')
+    await flush(3_000)
+    expect((await kept())[0]!.words).toBe('The last letter kept.')
+  })
+
+  const key = (init: KeyboardEventInit) =>
+    act(async () => {
+      ;(document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent('keydown', { ...BUBBLES, ...init })
+      )
+    })
+  const says = () => main().textContent!.includes(CHECK_COVER_TITLE)
+
+  it('a key or a tap meant for the covered draft shows the notice at once, and is kept nowhere', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
+    const render = await open(localId)
+    const close = main().querySelector<HTMLElement>(
+      '[aria-label="Close the editor"]'
+    )!
+    const tap = (at: Element) =>
+      act(async () => {
+        at.dispatchEvent(new Event('pointerdown', BUBBLES))
+      })
+    const wrap = () => main().querySelector('.qt-write__cover-wrap')!
+    for (const [meant, press] of [
+      [true, () => key({ key: 'r' })],
+      [true, () => key({ key: 'Backspace' })],
+      [true, () => key({ key: 'Unidentified' })],
+      [true, () => tap(wrap())],
+      [true, () => tap(document.body)],
+      [false, () => key({ key: 'Shift' })],
+      [false, () => key({ key: 'Tab' })],
+      [false, () => key({ key: 'c', metaKey: true })],
+      [false, () => tap(close)],
+      [
+        false,
+        async () => {
+          close.focus()
+          await key({ key: 'Enter' })
+          close.blur()
+        },
+      ],
+    ] as const) {
+      hoisted.auth = { ...CHECKING, holds: 'user-b' }
+      await render()
+      expect(says()).toBe(false)
+      await press()
+      expect(says()).toBe(meant)
+      hoisted.auth = { ...as(WRITER), holds: 'user-b' }
+      await render()
+      expect(says()).toBe(false)
+      // With the draft open again, a key is the draft's.
+      await key({ key: 'r' })
+      expect(says()).toBe(false)
+    }
+    expect((await kept())[0]!.words).toBe('Start')
+  })
+
+  it('a check that starts offline covers nothing: the writer goes on, on this device only, until there is an answer', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
+    const render = await open(localId)
+    await flush(2_500)
+    // The account takes this writer's saves.
+    expect(hoisted.account!.rows.size).toBe(1)
+    const calls = hoisted.account!.calls.length
+    expect(main().textContent).toContain('Saved')
+    await network(false)
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    expect(openToKeys()).toBe(true)
+    await flush(60_000)
+    expect(openToKeys()).toBe(true)
+    await type('Written on the train')
+    await flush(3_000)
+    expect(hoisted.account!.calls).toHaveLength(calls)
+    expect(main().textContent).toContain('On this device')
+    expect(main().textContent).not.toContain('Not in your account yet')
+    expect((await kept())[0]).toEqual({
+      private: false,
+      ownerId: 'user-b',
+      words: 'Written on the train',
+    })
+
+    // Back online, the check can be answered.
+    await network(true)
+    expect(covered(main())).toBe(true)
+    await network(false)
+    expect(openToKeys()).toBe(true)
+    await network(true)
+    hoisted.auth = { ...as(WRITER), holds: 'user-b' }
+    await render()
+    expect(openToKeys()).toBe(true)
+    await flush(3_000)
+    const sent = hoisted.account!.calls.slice(calls)
+    expect(sent).toHaveLength(1)
+    expect(JSON.stringify(sent[0])).toContain('Written on the train')
+  })
+
+  it('a check with no answer in ten seconds counts as offline, from its start and from each return of the network', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
+    const render = await open(localId)
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    await flush(CHECK_ANSWER_MS - 1)
+    expect(covered(main())).toBe(true)
+    await flush(1)
+    expect(openToKeys()).toBe(true)
+    // The answer that nobody may lift comes after all.
+    await network(true)
+    await flush(CHECK_ANSWER_MS - 1)
+    expect(covered(main())).toBe(true)
+    await flush(1)
+    expect(openToKeys()).toBe(true)
+    await type('A few words more')
+    hoisted.auth = { ...CHECKING, ended: true, holds: 'user-b' }
+    await render()
+    expect(covered(main())).toBe(true)
+    await flush(CHECK_ANSWER_MS * 3)
+    expect(covered(main())).toBe(true)
+    expect((await kept())[0]!.words).toBe('A few words more')
+    // The writer signs in again in another tab: a new check, with its time.
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    await flush(CHECK_ANSWER_MS - 1)
+    expect(covered(main())).toBe(true)
+  })
+
+  it.each([
+    ['the server ended the session', { ended: true, holds: 'user-b' }],
+    ['this browser holds another account’s sign-in', { holds: 'user-other' }],
+    ['this browser holds no sign-in any more', { holds: null }],
+  ])(
+    'covered, offline too and for as long as it lasts, when %s',
+    async (_name, state) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
+      const render = await open(localId)
+      await network(false)
+      hoisted.auth = { ...CHECKING, holds: 'user-b' }
+      await render()
+      await type('Written offline')
+      expect(openToKeys()).toBe(true)
+      hoisted.auth = { ...CHECKING, ...state }
+      await render()
+      expect(covered(main())).toBe(true)
+      await flush(CHECK_ANSWER_MS * 3)
+      expect(covered(main())).toBe(true)
+      await network(true)
+      await network(false)
+      expect(covered(main())).toBe(true)
+      expect((await kept())[0]!.words).toBe('Written offline')
+    }
+  )
+
+  it('a guest’s draft with a signed-in writer in it: open offline, covered once another sign-in is here', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+    hoisted.auth = { ...as(WRITER), holds: 'user-b' }
+    const render = await open(localId)
+    await network(false)
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    expect(openToKeys()).toBe(true)
+    hoisted.auth = { ...CHECKING, holds: 'user-other' }
+    await render()
+    expect(covered(main())).toBe(true)
+    await flush(CHECK_ANSWER_MS * 2)
+    expect(covered(main())).toBe(true)
+    expect(await kept()).toEqual([
+      { private: false, ownerId: null, words: 'Guest words' },
+    ])
+  })
+
+  it('Publish and a picture during a check with the draft open: refused with the reason, nothing sent, no sign-up sheet', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Words.')
+    const render = await open(localId)
+    const calls = hoisted.account!.calls.length
+    await network(false)
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    const publish = () =>
+      act(async () => {
+        Array.from(main().querySelectorAll('button'))
+          .find((b) => b.textContent?.trim() === 'Publish')!
+          .click()
+      })
+    const picture = () =>
+      act(async () => {
+        hoisted.onImageFile!(new File(['x'], 'x.png', { type: 'image/png' }))
+      })
+    const last = () => toastStore.get().at(-1)
+    await publish()
+    expect(last()?.title).toBe('Not published yet')
+    expect(last()?.description).toBe(OFFLINE_WORDS)
+    await picture()
+    expect(hoisted.refuseSpy).toHaveBeenLastCalledWith(OFFLINE_FOR_PICTURES)
+    // The network is there and gives no answer.
+    await network(true)
+    await flush(CHECK_ANSWER_MS)
+    expect(openToKeys()).toBe(true)
+    await publish()
+    expect(last()?.description).toBe(CHECKING_FOR_PUBLISH)
+    await picture()
+    expect(hoisted.refuseSpy).toHaveBeenLastCalledWith(CHECKING_FOR_PICTURES)
+    expect(sheetStack.get()).toHaveLength(0)
+    expect(hoisted.uploadSpy).not.toHaveBeenCalled()
+    expect(hoisted.account!.calls).toHaveLength(calls)
+  })
+
+  it('the Publish sheet stays open to its writer offline, and its Publish sends nothing before the answer', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Words.', {
+      serverId: articleId(4),
+      baseUpdatedAt: 1000,
+      syncedRev: 1,
+    })
+    const render = await open(localId)
+    await pressPublish()
+    await network(false)
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    expect(covered(sheets())).toBe(false)
+    const press = Array.from(sheets().querySelectorAll('button')).find((b) =>
+      /^Publish/.test(b.textContent!.trim())
+    )!
+    await act(async () => press.click())
+    await flush(PUBLISH_WAIT_MS + 1_000)
+    expect(hoisted.publishMutation).not.toHaveBeenCalled()
+    await network(true)
+    expect(covered(sheets())).toBe(true)
+    hoisted.auth = { ...CHECKING, holds: 'user-other' }
+    await render()
+    await network(false)
+    expect(covered(sheets())).toBe(true)
   })
 })

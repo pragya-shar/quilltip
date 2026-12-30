@@ -33,6 +33,7 @@ import { registerReloadHold } from '@/lib/auth/reloadHold'
 import { watchDraftSafety } from '@/shell/draftSafety'
 import { draftStoredNow } from '@/lib/drafts/storedNow'
 import { makeAccountPort } from './accountPort'
+import { useCheckCover } from './useCheckCover'
 
 export type DraftAddress =
   | { kind: 'new' }
@@ -83,43 +84,55 @@ type Auth = {
   userId: string | null
   /** A sign-in made in this browser waits for its answer. */
   confirming?: boolean
+  /** The server said that the session is over. */
+  ended?: boolean
+  /** Whose sign-in this browser holds, confirmed or not. */
+  holds?: string | null
 }
 
-/** Whether an account's draft must stay covered pending sign-in
- * re-confirmation. Shared by `useDraft` (editor + LinkSheet) and `usePublish`
- * (PublishSheet). A draft without an owner has its own rule for the editor
- * (`isGuestDraftCovered`); its Publish sheet stays, because it is where a
- * guest signs up. */
-export function isDraftCovered(
+/** Whether an account's draft waits for its writer to be confirmed, and
+ * whether it must stay covered meanwhile. Shared by `useDraft` (editor +
+ * LinkSheet) and `usePublish` (PublishSheet). A draft without an owner has its
+ * own rule for the editor (`useGuestDraftCover`); its Publish sheet stays,
+ * because it is where a guest signs up. */
+export function useOwnDraftCover(
   session: Pick<DraftSession, 'record' | 'ownerSignedOut' | 'foreign'> | null,
-  auth: Auth,
-  holding = false
-): boolean {
+  auth: Auth
+): { waits: boolean; covered: boolean } {
   const ownerId = session?.record?.ownerId ?? null
-  return (
+  const checking = ownerId !== null && auth.loading
+  // The check has ended on someone else, and the draft has not heard yet.
+  const settling =
     ownerId !== null &&
-    !holding &&
-    (auth.loading ||
-      (auth.userId !== ownerId &&
-        !session?.ownerSignedOut &&
-        !session?.foreign))
+    !auth.loading &&
+    auth.userId !== ownerId &&
+    !session?.ownerSignedOut &&
+    !session?.foreign
+  const covers = useCheckCover(
+    checking || settling,
+    settling ||
+      !!auth.ended ||
+      (auth.holds !== undefined && auth.holds !== ownerId)
   )
+  return { waits: checking || settling, covered: covers }
 }
 
-/** Whether a draft without an owner must stay covered: from a sign-in made
- * in this browser, here or in another tab, until this draft knows the account
- * it led to. No letter falls between the two. A guest who stays signed out is
- * never covered. */
-function isGuestDraftCovered(
-  session: DraftSession | null,
-  auth: Auth,
-  holding: boolean
-): boolean {
-  return (
+/** Whether a draft without an owner must stay covered: from a sign-in made in
+ * this browser, here or in another tab, until this draft knows the account it
+ * led to. No letter falls between the two. Never for a guest who stays signed
+ * out. */
+function useGuestDraftCover(session: DraftSession | null, auth: Auth): boolean {
+  const waits =
     !!session &&
     session.record.ownerId === null &&
-    !holding &&
     (auth.loading || !!auth.confirming || session.signedInAs !== auth.userId)
+  // What a signed-in writer types here becomes theirs: never by the hands of
+  // someone whose sign-in took its place.
+  const writer = session?.signedInAs ?? null
+  return useCheckCover(
+    waits,
+    writer !== null &&
+      (!!auth.ended || (auth.holds !== undefined && auth.holds !== writer))
   )
 }
 
@@ -127,9 +140,9 @@ export type DraftHandle = {
   session: DraftSession | null
   /** Rises whenever the session changes what the screen shows. */
   version: number
-  /** True while an open draft must be covered pending sign-in
-   * confirmation (e.g. an expired session offline, a sign-in in another tab,
-   * or across the single render before the new state settles on the session). */
+  /** True while an open draft is covered: a sign-in is being checked and the
+   * check can be answered (useCheckCover), or the session is over and the page
+   * is about to load again. */
   checking: boolean
   /** True when the latest draft words are confirmed stored on this device. */
   stored: boolean
@@ -373,6 +386,11 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     let lastRev = session.record?.rev ?? 0
     let lastEditAt = 0
 
+    /** Whether a letter being composed holds the page. Not in an account's
+     * draft: it is covered by then, and the end of the letter may never come.
+     * What was composed is in the draft already. */
+    const composes = () => composing && !session.record?.ownerId
+
     const clearReloadTimer = () => {
       if (reloadTimer !== null) {
         window.clearTimeout(reloadTimer)
@@ -407,10 +425,10 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     const scheduleDeferredReload = () => {
       clearReloadTimer()
       clearFlushTimer()
-      if (!pendingReload || composing || unmounted) return
+      if (!pendingReload || composes() || unmounted) return
       reloadTimer = window.setTimeout(() => {
         reloadTimer = null
-        if (!pendingReload || composing || unmounted) return
+        if (!pendingReload || composes() || unmounted) return
         const safe = session.pageHidden()
         if (safe) {
           const proceed = pendingReload
@@ -426,7 +444,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
             seq !== flushSeq ||
             unmounted ||
             !pendingReload ||
-            composing ||
+            composes() ||
             reloadTimer !== null
           )
             return
@@ -458,6 +476,7 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
     const onCompositionStart = () => {
       composing = true
       lastEditAt = Date.now()
+      if (!composes()) return
       clearReloadTimer()
       clearFlushTimer()
     }
@@ -611,9 +630,13 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   )
 
   const holding = holdingTyping || holdingRef.current
+  const own = useOwnDraftCover(session, auth)
+  const guest = useGuestDraftCover(session, auth)
+  // `holding` only keeps the page until the last words are stored. Nobody
+  // types on in an account's draft: the writer's sign-in is over, and who is
+  // at the keyboard is not known.
   const checking =
-    isDraftCovered(session, auth, holding) ||
-    isGuestDraftCovered(session, auth, holding)
+    own.covered || guest || (holding && !!session?.record?.ownerId)
   const stalled = saveStalled && !!session?.needsLeaveGuard
   const stored =
     !stalled &&

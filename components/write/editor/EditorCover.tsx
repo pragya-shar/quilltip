@@ -9,13 +9,25 @@ import {
 } from 'react'
 import { Notice } from '@/system/components/Notice'
 
-/** Wait before showing the checking notice so a fast wake never flashes text. */
+/** Wait before showing the checking notice so a fast wake never flashes text.
+ * A key or a tap meant for the draft shows it at once. */
 export const CHECK_NOTICE_DELAY_MS = 1_000
 export const CHECK_COVER_TITLE = 'Checking your sign-in'
 export const CHECK_COVER_STORED =
   'Your words are stored on this device. They come back when your sign-in is confirmed.'
 export const CHECK_COVER_UNSTORED =
   'Your latest words are not stored on this device yet. Keep this page open. They come back when your sign-in is confirmed.'
+
+/** Keys that write or remove text, of those with a name. An input method
+ * gives the last three. */
+const TYPES = new Set([
+  'Enter',
+  'Backspace',
+  'Delete',
+  'Dead',
+  'Process',
+  'Unidentified',
+])
 
 /**
  * Covers an open editor (or a top-layer sheet opened from it) while sign-in
@@ -64,6 +76,35 @@ export function EditorCover({
       setShowNotice(false)
     }
   }, [covered, delayMs])
+
+  // What is typed or tapped here now goes nowhere: say why at once. The page
+  // keeps nothing of the key.
+  useEffect(() => {
+    if (!covered) return
+    /** Meant for what is covered, not for a button beside it. */
+    const here = (at: unknown) => {
+      const body = bodyRef.current
+      return (
+        !(at instanceof Node) ||
+        at.contains(body) ||
+        (body?.contains(at) ?? false)
+      )
+    }
+    const key = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey) return
+      if (event.key.length > 1 && !TYPES.has(event.key)) return
+      if (here(document.activeElement)) setShowNotice(true)
+    }
+    const tap = (event: PointerEvent) => {
+      if (here(event.target)) setShowNotice(true)
+    }
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('pointerdown', tap, true)
+    return () => {
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('pointerdown', tap, true)
+    }
+  }, [covered])
 
   useLayoutEffect(() => {
     const el = bodyRef.current
