@@ -1166,7 +1166,7 @@ export async function sequenceTaken(ctx: QueryCtx, row: TipRow) {
 
 /** Atomically close only a prepare that can no longer be submitted.
  * An acceptance wins the race even if its response never reached the device. */
-async function prepareOwner(ctx: MutationCtx, prepareId: TipRow['_id']) {
+async function prepareOwner(ctx: QueryCtx, prepareId: TipRow['_id']) {
   return ctx.db
     .query('tabPrepareOwners')
     .withIndex('by_prepare', (q) => q.eq('prepareId', prepareId))
@@ -2072,8 +2072,10 @@ export async function prepareTabTip(
   // were not charged.", and that is true only of a tip that nobody can send any
   // more. So one that was accepted or can still be sent, from whatever session,
   // is an earlier tip to it, and one that has ended it may renew. The same for
-  // a tip of another key. Its own tip it gets as ever, and an accepted one of
-  // this key too: its submit gets the receipt.
+  // a tip of another key. Its own open tip it gets as ever, and an accepted one
+  // under its own id with this key too: its submit gets the receipt. Asked
+  // before all that would call an accepted tip "not charged", an id from before
+  // a renewal among them.
   const isAsEver = (tip: PressedTip) =>
     tip.press?.pressId === undefined && tip.row.tabPrepare?.keyId === args.keyId
   const isRepeat =
@@ -2084,9 +2086,10 @@ export async function prepareTabTip(
     for (const tip of brought) {
       const isOpen = await submitWouldTake(ctx, tip, args.userId, now)
       const isOwn =
+        isOpen &&
         isAsEver(tip) &&
-        (!isOpen || (await preparedInSession(ctx, tip.row._id, args.sessionId)))
-      if (!isOwn && (isOpen || wasAccepted(tip.row))) earlierTip(tip.row)
+        (await preparedInSession(ctx, tip.row._id, args.sessionId))
+      if (wasAccepted(tip.row) || (isOpen && !isOwn)) earlierTip(tip.row)
     }
     const [tip] = brought
     if (

@@ -67,6 +67,7 @@ import {
   ingest,
   modules,
   tabEvent,
+  toSign,
   u32,
   withTabEnv,
   type T,
@@ -1398,7 +1399,7 @@ describe('9. expiry', () => {
       amountCents: 100,
       keyId: 0,
     })
-    expect(p.seq).toBe(1)
+    expect(toSign(p).seq).toBe(1)
   })
 
   it('accept itself fails a hold past its life, before its check', async () => {
@@ -2541,7 +2542,7 @@ describe('15. the gift’s own answers reach the hold', () => {
       amountCents: 100,
       keyId: 0,
     })
-    expect(p.seq).toBe(1)
+    expect(toSign(p).seq).toBe(1)
     // A signature after the release is refused.
     expect(
       await errorCode(
@@ -2737,7 +2738,7 @@ describe('15. the gift’s own answers reach the hold', () => {
     expect(await read()).toMatchObject([
       { state: 'uncertain', blocksForMs: 0, receipt: null },
     ])
-    expect((await press()).seq).toBe(2)
+    expect(toSign(await press()).seq).toBe(2)
   })
 
   it('a closed receipt resolves the accepted hold without another submission', async () => {
@@ -3142,7 +3143,7 @@ describe('19. the id of a hold, and what is told while a receipt may be missing'
         const w = await told(kind)
         if (how === 'not-yet') vi.stubEnv('SETTLEMENT_ENABLED', 'false')
         else {
-          await w.t.run(() => {
+          await w.t.run(async () => {
             vi.setSystemTime(Date.now() + 1000)
           })
           await renew(w.t, true)

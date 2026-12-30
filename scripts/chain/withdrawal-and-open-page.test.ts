@@ -30,7 +30,7 @@ import {
   TAB_PREPARE_TTL_MS,
 } from '../../convex/lib/chain/tabLedger'
 import { bytesToHex } from '../../convex/lib/chain/ids'
-import { START_TEXT } from '../../convex/lib/chain/tipRevision'
+import { START_TEXT, renewRevisions } from '../../convex/lib/chain/tipRevision'
 import {
   PrivateView,
   VisiblePair,
@@ -67,6 +67,7 @@ import {
   seed,
   setLedger,
   sign as signed,
+  toSign,
   withTabEnv,
   type Prepared,
 } from './tab-kit'
@@ -571,56 +572,62 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
     await nextIsOneTip()
   })
 
-  describe('a press under an id that a page of a later release left in this browser, whose press names itself', () => {
-    /** That page's own calls, in the same session. */
-    const theirs = async ({ keyId = 0, isNamed = true } = {}) => {
-      const { api } = await import('../../convex/_generated/api')
-      const secret = new Uint8Array(32).fill(77)
-      const publicKey = bytesToHex(publicKeyOf(secret))
-      const by = keyId === 1 ? ([READER, secret, publicKey] as const) : []
-      if (keyId === 1) {
-        await declareKey(t, publicKey)
-        const key = { publicKey }
-        await ingest(t, ev.keyRegistered(READER, 1, undefined, undefined, key))
-      }
-      const pressId = crypto.randomUUID()
-      const text = isNamed ? `${START_TEXT}-` : ''
-      const requestId = `${text}${crypto.randomUUID()}`
-      const choice = {
-        articleId: page.ids[1] as Id<'articles'>,
-        amountCents: 100,
-        ...(TARGETS[of] ? { highlight: HIGHLIGHT } : {}),
-        ...{ keyId, requestId },
-        ...(isNamed ? { pressId, seenRevision: null } : {}),
-      }
-      const mutate = (fn: unknown, args: object) =>
-        page.send!.mutation(fn as never, args as never)
-      const p = (await mutate(api.tabs.prepareTip, choice)) as Prepared
-      leftTips.leave(pair, {
-        requestId,
-        articleId: ARTICLE,
-        amountCents: 100,
-        highlight: TARGETS[of] ? HIGHLIGHT : null,
-        madeAt: { wall: Date.now(), steady: null },
-      } as never)
-      const { prepareId, receipt } = p
-      const signature = signed(p, ...by)
-      return {
-        submit: () =>
-          mutate(api.tabs.submitTip, {
-            ...{ prepareId, receipt, signature, pressId },
-          }),
-        release: () => mutate(api.tabs.releasePrepare, { requestId, pressId }),
-        /** Its button still offers that tip. */
-        pressesAgain: () =>
-          mutate(api.tabs.prepareTip, {
-            ...choice,
-            ...{ pressId: crypto.randomUUID(), firstPressId: pressId },
-            leftPressId: [pressId],
-          }),
-      }
+  /** The calls of another page, which left its id in this browser, in the same session. */
+  const theirs = async ({ keyId = 0, isNamed = true } = {}) => {
+    const { api } = await import('../../convex/_generated/api')
+    const secret = new Uint8Array(32).fill(77)
+    const publicKey = bytesToHex(publicKeyOf(secret))
+    const by: [string?, Uint8Array?, string?] =
+      keyId === 1 ? [READER, secret, publicKey] : []
+    if (keyId === 1) {
+      await declareKey(t, publicKey)
+      const key = { publicKey }
+      await ingest(t, ev.keyRegistered(READER, 1, undefined, undefined, key))
     }
+    const pressId = crypto.randomUUID()
+    const text = isNamed ? `${START_TEXT}-` : ''
+    const requestId = `${text}${crypto.randomUUID()}`
+    const choice = {
+      articleId: page.ids[1] as Id<'articles'>,
+      amountCents: 100,
+      ...(TARGETS[of] ? { highlight: HIGHLIGHT } : {}),
+      ...{ keyId, requestId },
+      ...(isNamed ? { pressId, seenRevision: null } : {}),
+    }
+    const mutate = (fn: unknown, args: object) =>
+      page.send!.mutation(fn as never, args as never)
+    const p = toSign(
+      (await mutate(api.tabs.prepareTip, choice)) as Parameters<
+        typeof toSign
+      >[0]
+    )
+    leftTips.leave(pair, {
+      requestId,
+      articleId: ARTICLE,
+      amountCents: 100,
+      highlight: TARGETS[of] ? HIGHLIGHT : null,
+      madeAt: { wall: Date.now(), steady: null },
+    } as never)
+    const { prepareId, receipt } = p
+    const signature = signed(p, ...by)
+    return {
+      submit: () =>
+        mutate(api.tabs.submitTip, {
+          ...{ prepareId, receipt, signature },
+          ...(isNamed ? { pressId } : {}),
+        }),
+      release: () => mutate(api.tabs.releasePrepare, { requestId, pressId }),
+      /** Its button still offers that tip. */
+      pressesAgain: () =>
+        mutate(api.tabs.prepareTip, {
+          ...choice,
+          ...{ pressId: crypto.randomUUID(), firstPressId: pressId },
+          leftPressId: [pressId],
+        }),
+    }
+  }
 
+  describe('a press under an id that a page of a later release left in this browser, whose press names itself', () => {
     it('control: one that this page asked for itself, too old to be signed now: asked once more as ever, and one tip', async () => {
       await theirs({ isNamed: false })
       await later(FIRST_TIP_FOR_MS + 1)
@@ -661,7 +668,9 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
         else expect(await it.release()).toBe(true)
         await opens()
         await tap()
-        await runs(3_000)
+        await runs(900)
+        expect(words()).toMatch(/Sent \$1/)
+        await runs(2_100)
         expect(words()).not.toMatch(NOT_CHARGED)
         expect(askedAndSigned()).toEqual([2, 1])
         expect(await accepted()).toBe(1)
@@ -736,6 +745,92 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
       expect(tipButton()).toBeUndefined()
       expect(asks()).toEqual([1, 0, 0])
     })
+  })
+
+  describe('a press under an id that a page of this release left in this browser, for a tip that names no press', () => {
+    const renewed = () =>
+      t.run((ctx) =>
+        renewRevisions(ctx as never, { now: Date.now(), restored: false })
+      )
+    const PAGE_OLD = /Tips on this article are not working\. You were not/
+    /** What this page can say of no tip that was accepted. */
+    const keepReading = () =>
+      press(buttons().find((b) => /Keep reading/.test(b.textContent!)))
+
+    it.each([
+      ['as ever', 1],
+      ['renewed', 0],
+    ])(
+      'that was sent, which it has not heard, and is too old to be signed again: checking, one debit, and never not charged; the number is %s',
+      async (number, more) => {
+        const it = await theirs({ isNamed: false })
+        await later(FIRST_TIP_FOR_MS + 1)
+        await opens()
+        asleep = true
+        await it.submit()
+        if (number === 'renewed') await renewed()
+        await tap()
+        for (const ms of [900, 5_000]) {
+          await runs(ms)
+          expect(words()).toMatch(/Checking your tip for this/)
+          expect(words()).not.toMatch(NOT_CHARGED)
+        }
+        // It hears of that tip. It waits for the reader, and calls it no end.
+        asleep = false
+        await runs(11_000, 500)
+        expect(words()).toMatch(/Checking your earlier tip for this/)
+        expect(words()).not.toMatch(NOT_CHARGED)
+        expect(asks()).toEqual([2, 0, 0])
+        expect(await accepted()).toBe(1)
+        // The next deliberate press is one of its own. With a new number this
+        // page tips no more on this article, and that press was not charged.
+        await keepReading()
+        await runs(2_000)
+        await tap()
+        await runs(5_000)
+        if (number === 'renewed') expect(words()).toMatch(PAGE_OLD)
+        else expect(words()).not.toMatch(NOT_CHARGED)
+        expect(await accepted()).toBe(1 + more)
+        await nothingGoesByItself()
+      }
+    )
+
+    it('that was sent, which it has not heard, and can be signed again: sent, and one debit, also with a new number', async () => {
+      const it = await theirs({ isNamed: false })
+      await opens()
+      asleep = true
+      await it.submit()
+      await renewed()
+      await tap()
+      await runs(900)
+      expect(words()).toMatch(/Sent \$1/)
+      await runs(5_000)
+      expect(words()).not.toMatch(NOT_CHARGED)
+      expect(asks()).toEqual([1, 1, 1])
+      expect(await accepted()).toBe(1)
+      await nothingGoesByItself()
+    })
+
+    it.each(['open', 'released', 'over its time'])(
+      'that is %s, and the number is new: this page tips no more on this article, after one call',
+      async (how) => {
+        const it = await theirs({ isNamed: false })
+        if (how === 'released') await it.release()
+        if (how === 'over its time') await later(TAB_PREPARE_TTL_MS + 1)
+        await renewed()
+        await opens()
+        await tap()
+        await runs(5_000)
+        expect(words()).toMatch(PAGE_OLD)
+        await keepReading()
+        await runs(2_000)
+        await press(tipButton())
+        await runs(5_000)
+        expect(asks()).toEqual([1, 0, 0])
+        expect(await accepted()).toBe(0)
+        await nothingGoesByItself()
+      }
+    )
   })
 
   it('signed as the page saw the withdrawal, which could not close its prepare: not sent once the balance is open again', async () => {

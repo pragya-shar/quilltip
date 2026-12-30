@@ -160,6 +160,9 @@ export function useLiveTabServices(): TabServices {
           },
           articleId: args.articleId as Id<'articles'>,
         })
+        // Said only to a press that names itself, which this page never does.
+        if ('accepted' in prepared)
+          throw new Error('That tip was accepted before.')
         return { ...prepared, prepareId: prepared.prepareId as string }
       },
       checkEarlierTip: async (requestId) => {
@@ -178,11 +181,11 @@ export function useLiveTabServices(): TabServices {
         if (answer.state === 'closed' && answer.mayRefresh) return 'open'
         return answer.state
       },
-      releasePrepare: (args) =>
-        releasePrepare({
+      releasePrepare: async (args) =>
+        (await releasePrepare({
           ...args,
           prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
-        }),
+        })) === true,
       submitTip: async (args) => {
         const accepted = await submitTip({
           ...args,

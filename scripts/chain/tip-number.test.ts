@@ -19,9 +19,9 @@ import {
   TIP_CLOSED_MARGIN_MS,
   newDebitBudget,
   noteClosingEnd,
+  type PreparedTabTip,
   type PressAnswer,
 } from '../../convex/lib/chain/tabLedger'
-import type { AcceptedAnswer } from '../../convex/lib/chain/tipRequestState'
 import {
   START_TEXT,
   isPageId,
@@ -53,6 +53,7 @@ import {
   SESSION_SEED,
   T0,
   XLM,
+  as,
   declareKey,
   errorCode,
   ev,
@@ -75,7 +76,7 @@ const START = `${START_TEXT}:0`
 const OTHER_SEED = new Uint8Array(32).fill(77)
 const OTHER_PUBLIC = bytesToHex(publicKeyOf(OTHER_SEED))
 
-type Answer = Prepared & PressAnswer
+type Answer = PreparedTabTip & PressAnswer
 type Kind = 'article' | 'line' | 'other'
 type Ask = {
   id?: string
@@ -146,7 +147,7 @@ async function world({ transactionLimits = false } = {}) {
   const ask = async (o: Ask = {}) => {
     const { press = newPress(), left = [], kind = 'article', key = 0 } = o
     const seen = o.seen === undefined ? await number() : o.seen
-    return (await me.page.mutation(api.tabs.prepareTip, {
+    return me.page.mutation(api.tabs.prepareTip, {
       requestId: o.id ?? (press === null ? newPress() : await newId()),
       ...target(kind),
       amountCents: o.cents ?? 10,
@@ -160,7 +161,7 @@ async function world({ transactionLimits = false } = {}) {
             ...(left === null ? {} : { leftPressId: left }),
             ...(o.first === undefined ? {} : { firstPressId: o.first }),
           }),
-    })) as Prepared | Answer | AcceptedAnswer
+    })
   }
   /** A prepared tip, with the names it was asked under. */
   const make = async (o: Ask = {}) => {
@@ -420,7 +421,7 @@ describe('the number', () => {
       await w.pass(SECOND)
     }
     const { answer, bytes } = await metered('tipRevision')
-    expect(answer!.revision).toBe(await w.number())
+    expect(answer).toMatchObject({ revision: await w.number() })
     expect(bytes).toBeLessThan(1000)
   })
 
@@ -1126,6 +1127,82 @@ describe('a page of an earlier release finds the id of a press that names itself
     expect(await w.tips()).toEqual([])
   })
 
+  it.each(KINDS)(
+    'brings its own accepted tip after the number was renewed: told of it under both ids, and of no other tip under either (%s)',
+    async (kind) => {
+      const w = await world()
+      const ask = { press: null, kind }
+      const p = await w.make(ask)
+      const sent = await w.send(p)
+      const [own, renewal] = plain(p.id)
+      await renew(w)
+      // Under its own id as ever, and its submit gets the receipt.
+      const again = await w.make({ ...own, kind })
+      expect(again).toMatchObject({ prepareId: p.prepareId, existing: true })
+      expect(await w.send(again)).toEqual({ ...sent, alreadyAccepted: true })
+      await w.refused('TAB_TIP_PENDING', () => w.ask({ ...renewal, kind }), {
+        earlierRequestId: p.id,
+      })
+      // A page that names no replaced id, and one that brings the id for
+      // another amount or for other words: nothing is told of that tip.
+      const others = KINDS.filter((other) => other !== kind)
+      const { articleId } = w.s
+      const reader = as(w.t, w.s.authorId)
+      for (const call of [
+        () => w.ask(ask),
+        () => w.ask({ ...renewal, kind, cents: 20 }),
+        ...others.map((other) => () => w.ask({ ...renewal, kind: other })),
+        // Nor to another reader.
+        () =>
+          reader.mutation(api.tabs.prepareTip, {
+            ...{ articleId, amountCents: 10, keyId: 0 },
+            ...{ requestId: newPress(), replacesRequestId: p.id },
+          }),
+      ]) {
+        const told = await call().then(
+          () => null,
+          (error: { data?: unknown }) => error.data
+        )
+        expect(told).toEqual({
+          code: 'TAB_CONTRACT_MISMATCH',
+          message: 'This page is of an earlier release.',
+          reason: 'page_old',
+        })
+      }
+      expect(await w.tips()).toEqual(['ACCEPTED'])
+    }
+  )
+
+  it('brings its own open tip and, as the replaced one, a tip of a press that was accepted: it hears of that one', async () => {
+    const w = await world()
+    const p = await w.make()
+    await w.send(p)
+    const q = await w.make({ press: null })
+    await w.refused(
+      'TAB_TIP_PENDING',
+      () => w.ask({ id: q.id, press: null, replaces: p.id }),
+      { earlierRequestId: p.id }
+    )
+  })
+
+  it('renewed by that page before a withdrawal, and the same call once more after it: that tip has ended, and only a new press tips', async () => {
+    const w = await world()
+    const p = await w.make()
+    expect(await w.release(p.id, p.press)).toBe(true)
+    // Its answer is lost, so the page makes the call again, with both ids.
+    const next = await w.make({ press: null, replaces: p.id })
+    await w.withdrawal()
+    const call = { id: next.id, press: null, replaces: p.id }
+    await w.refused('TAB_PREPARE_EXPIRED', () => w.ask(call))
+    // What such a page does then by itself.
+    await w.refused('TAB_STALE_PREPARE', () =>
+      w.ask({ press: null, replaces: next.id })
+    )
+    expect(await w.tips()).toEqual([])
+    await w.send(await w.make({ press: null }))
+    expect(await w.tips()).toEqual(['ACCEPTED'])
+  })
+
   it('of a session that ended: nobody can send it, and it is not renewed', async () => {
     const w = await world()
     const p = await w.make()
@@ -1321,6 +1398,11 @@ describe('a page of an earlier release finds the id of a press that names itself
     'a hold': ['HOLD_INVALID', 'PRACTICE_PAUSED'],
     'a save': ['SAVED_TIP_INVALID', 'PRACTICE_NOT_PASSKEY'],
   }
+  const PREPARES = ['its own prepare', 'the prepare of a gift']
+  const ACCEPTED = [
+    ...['accepted', 'not accepted in the end'],
+    'with a receipt that is not clear',
+  ]
 
   it.each(Object.keys(STATES))(
     'hears no word that such a page does not know: a tip that is %s',
@@ -1350,7 +1432,15 @@ describe('a page of an earlier release finds the id of a press that names itself
                   )
                   if (code === 'made') continue
                   refused++
-                  expect([...KNOWN, ...more], ask).toContain(code)
+                  // Every other word is said of a tip that was not charged.
+                  const isOfAccepted =
+                    ACCEPTED.includes(state) &&
+                    PREPARES.includes(ask) &&
+                    [requestId, replaces].includes(p.id)
+                  expect(
+                    isOfAccepted ? ['TAB_TIP_PENDING'] : [...KNOWN, ...more],
+                    `${ask}, by ${by}, since ${since}, key ${keyId}, ${replaces ? 'replaced' : 'own'}`
+                  ).toContain(code)
                 }
           expect(await w.rows()).toEqual(before)
         }

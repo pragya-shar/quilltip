@@ -34,6 +34,7 @@ import {
   HIGHLIGHT,
   ev,
   ingest,
+  toSign,
   voucherRow,
   account,
   TOKEN,
@@ -390,11 +391,11 @@ describe('reader recovery and writer evidence on another device', () => {
       ).toMatchObject([{ requestId: 'stale', state: 'none' }])
 
       const press = { ...choice, requestId: 'current', expectedReader }
-      const prepared = await reader.mutation(api.tabs.prepareTip, press)
+      const ask = async () =>
+        toSign(await reader.mutation(api.tabs.prepareTip, press))
+      const prepared = await ask()
       expect(prepared.readerAddress).toBe(READER)
-      expect(
-        (await reader.mutation(api.tabs.prepareTip, press)).prepareId
-      ).toBe(prepared.prepareId)
+      expect((await ask()).prepareId).toBe(prepared.prepareId)
       // A page opened before the change still sees this real pending tip.
       expect(
         await errorCode(
@@ -494,14 +495,16 @@ describe('reader recovery and writer evidence on another device', () => {
           articleId: s.articleId,
         }))!.outcomes
       ).toEqual([])
-      const next = await reader.mutation(api.tabs.prepareTip, {
-        requestId: 'fresh',
-        replacesRequestId: 'original',
-        articleId: s.articleId,
-        keyId: 0,
-        amountCents: 10,
-        highlight,
-      })
+      const next = toSign(
+        await reader.mutation(api.tabs.prepareTip, {
+          requestId: 'fresh',
+          replacesRequestId: 'original',
+          articleId: s.articleId,
+          keyId: 0,
+          amountCents: 10,
+          highlight,
+        })
+      )
       const waiting = followHold(stale, await read())
       expect(waiting.holder?.requestId).toBe('fresh')
       expect(heldShown(waiting, null)).toMatchObject({
@@ -617,14 +620,16 @@ describe('reader recovery and writer evidence on another device', () => {
         documents: 3,
         takes: [],
       })
-      const next = await reader.mutation(api.tabs.prepareTip, {
-        requestId: 'fresh',
-        replacesRequestId: 'original',
-        articleId: s.articleId,
-        keyId: 0,
-        amountCents: 10,
-        highlight,
-      })
+      const next = toSign(
+        await reader.mutation(api.tabs.prepareTip, {
+          requestId: 'fresh',
+          replacesRequestId: 'original',
+          articleId: s.articleId,
+          keyId: 0,
+          amountCents: 10,
+          highlight,
+        })
+      )
       expect(next.receipt.seq).toBe(2)
       await submit(t, s, next)
       expect(await check()).toEqual({
@@ -778,15 +783,17 @@ describe('reader recovery and writer evidence on another device', () => {
           requestIds: ['before-reload'],
         })
       ).toEqual([{ requestId: 'before-reload', state: 'closed' }])
-      const resume = (requestId: string, amountCents = 10) =>
-        reader.mutation(api.tabs.prepareTip, {
-          requestId,
-          replacesRequestId: 'before-reload',
-          articleId: s.articleId,
-          keyId: 0,
-          amountCents,
-          highlight,
-        })
+      const resume = async (requestId: string, amountCents = 10) =>
+        toSign(
+          await reader.mutation(api.tabs.prepareTip, {
+            requestId,
+            replacesRequestId: 'before-reload',
+            articleId: s.articleId,
+            keyId: 0,
+            amountCents,
+            highlight,
+          })
+        )
       expect(await errorCode(resume('different-choice', 20))).toBe(
         'TAB_TIP_PENDING'
       )
@@ -828,14 +835,16 @@ describe('reader recovery and writer evidence on another device', () => {
           earlierRequestId: 'original',
         }),
       })
-      const next = await reader.mutation(api.tabs.prepareTip, {
-        requestId: 'fresh',
-        replacesRequestId: 'original',
-        articleId: s.articleId,
-        amountCents: 10,
-        keyId: 0,
-        highlight,
-      })
+      const next = toSign(
+        await reader.mutation(api.tabs.prepareTip, {
+          requestId: 'fresh',
+          replacesRequestId: 'original',
+          articleId: s.articleId,
+          amountCents: 10,
+          keyId: 0,
+          highlight,
+        })
+      )
       const check = (requestIds: string[]) =>
         reader.mutation(api.tabs.checkTipRequests, { requestIds })
       const retired = {
@@ -876,13 +885,15 @@ describe('reader recovery and writer evidence on another device', () => {
       const s = await seed(t)
       const reader = as(t, s.readerId)
       await prepare(t, s, { requestId: 'before' })
-      const next = await reader.mutation(api.tabs.prepareTip, {
-        requestId: 'after',
-        replacesRequestId: 'before',
-        articleId: s.articleId,
-        amountCents: 10,
-        keyId: 0,
-      })
+      const next = toSign(
+        await reader.mutation(api.tabs.prepareTip, {
+          requestId: 'after',
+          replacesRequestId: 'before',
+          articleId: s.articleId,
+          amountCents: 10,
+          keyId: 0,
+        })
+      )
       await t.run(async ({ db }) => {
         if (condition === 'missing') return db.delete(next.prepareId)
         await db.patch(
@@ -913,18 +924,20 @@ describe('reader recovery and writer evidence on another device', () => {
     const s = await seed(t)
     const p = await prepare(t, s, { requestId: 'original' })
     const reader = as(t, s.readerId)
-    const replace = (
+    const replace = async (
       requestId: string,
       amountCents = 10,
       replacesRequestId = 'original'
     ) =>
-      reader.mutation(api.tabs.prepareTip, {
-        articleId: s.articleId,
-        requestId,
-        replacesRequestId,
-        amountCents,
-        keyId: 0,
-      })
+      toSign(
+        await reader.mutation(api.tabs.prepareTip, {
+          articleId: s.articleId,
+          requestId,
+          replacesRequestId,
+          amountCents,
+          keyId: 0,
+        })
+      )
     expect(await errorCode(replace('changed', 20))).toBe('TAB_TIP_PENDING')
     const fresh = await replace('fresh')
     const article = async () =>

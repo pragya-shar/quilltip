@@ -15,7 +15,11 @@ import type { Id } from '../../convex/_generated/dataModel'
 import { readChainEnv } from '../../convex/lib/chain/env'
 import { ingestEvents } from '../../convex/lib/chain/indexerStore'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
-import { DAY_LEDGERS } from '../../convex/lib/chain/tabLedger'
+import {
+  DAY_LEDGERS,
+  type PreparedTabTip,
+} from '../../convex/lib/chain/tabLedger'
+import type { AcceptedAnswer } from '../../convex/lib/chain/tipRequestState'
 import { PRE_GRANT_TAB_WASM } from '../../convex/chain/tabReconcile'
 import {
   networkIdOf,
@@ -515,6 +519,16 @@ export type Prepared = {
   tabContractId: string
 }
 
+/** The answer to a prepare, which has to be a tip that can be signed: one that
+ * says its tip was accepted before fails the test. */
+export function toSign(
+  answer: PreparedTabTip | AcceptedAnswer
+): PreparedTabTip {
+  if ('accepted' in answer)
+    throw new Error(`accepted before: ${answer.requestId}`)
+  return answer
+}
+
 export async function prepare(
   t: T,
   s: Seeded,
@@ -530,13 +544,15 @@ export async function prepare(
     requestId?: string
   } = {}
 ): Promise<Prepared> {
-  return (await as(t, o.userId ?? s.readerId).mutation(api.tabs.prepareTip, {
-    requestId: o.requestId ?? `req-${++requestSeq}`,
-    articleId: o.articleId ?? s.articleId,
-    amountCents: o.cents ?? 10,
-    keyId: o.keyId ?? 0,
-    ...(o.highlight ? { highlight: o.highlight } : {}),
-  })) as Prepared
+  return toSign(
+    await as(t, o.userId ?? s.readerId).mutation(api.tabs.prepareTip, {
+      requestId: o.requestId ?? `req-${++requestSeq}`,
+      articleId: o.articleId ?? s.articleId,
+      amountCents: o.cents ?? 10,
+      keyId: o.keyId ?? 0,
+      ...(o.highlight ? { highlight: o.highlight } : {}),
+    })
+  )
 }
 
 /** The client side of 5.6 step 2: new root, payload, session signature. */

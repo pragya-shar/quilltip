@@ -388,6 +388,7 @@ import {
   ingest,
   modules,
   tabEvent,
+  toSign,
   u32,
   withTabEnv,
   type ScEntry,
@@ -1307,8 +1308,9 @@ describe('saving and signing', () => {
     await refused(nextPress())
     await refused(`${START_TEXT}-${nextPress()}`, press)
     expect((await all(w)).saved).toEqual([])
-    const { revision } = await as(w, r).query(api.balance.tipRevision, {})
-    const requestId = `${revision.split(':')[0]}-${nextPress()}`
+    const present = await as(w, r).query(api.balance.tipRevision, {})
+    if (!present) throw new Error('nobody is signed in')
+    const requestId = `${present.revision.split(':')[0]}-${nextPress()}`
     expect((await save(w, r, { requestId, pressId: press })).status).toBe(
       'unsigned'
     )
@@ -1837,7 +1839,7 @@ describe('sending', () => {
       keyId: 0,
       amountCents: 50,
     })
-    expect(prepared.receipt.seq).toBe(2)
+    expect(toSign(prepared).receipt.seq).toBe(2)
   })
 })
 
@@ -2313,7 +2315,7 @@ describe('taking it back while it is being sent', () => {
       keyId: 0,
       amountCents: 50,
     })
-    expect(prepared.receipt.seq).toBe(1)
+    expect(toSign(prepared).receipt.seq).toBe(1)
   })
 
   it('once it is sent: the answer says sent, and it stays sent', async () => {
@@ -3487,13 +3489,15 @@ describe('the page’s own part, against these functions', () => {
     await gift(session)
     await settle(w, 2 * MINUTE)
     await w.t.action(internal.chain.indexer.pollEvents, {})
-    const prepared = await as(w, r, session).mutation(api.tabs.prepareTip, {
-      requestId: nextPress(),
-      articleId: w.articleId,
-      keyId: 0,
-      amountCents: 50,
-      highlight: HIGHLIGHT,
-    })
+    const prepared = toSign(
+      await as(w, r, session).mutation(api.tabs.prepareTip, {
+        requestId: nextPress(),
+        articleId: w.articleId,
+        keyId: 0,
+        amountCents: 50,
+        highlight: HIGHLIGHT,
+      })
+    )
     expect(prepared.receipt.seq).toBe(1)
     await during(b.keys.bindKeyIds(b.scope, [{ keyId: 0, publicKey: b.key }]))
     const signed = await during(
