@@ -858,13 +858,14 @@ test('too little in the wallet: the way on opens the list, and a wallet from it 
   expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
 })
 
-// At these sizes a wallet of the list comes right under the finger.
+// At these sizes a wallet of the list comes right under the finger, after a
+// stop and after the first press alike.
 for (const { width, height } of [
   { width: 320, height: 568 },
   { width: 844, height: 390 },
 ])
-  for (const ms of [120, 300, 600])
-    test(`too little in the wallet, ${width} by ${height}: a second tap ${ms} ms after the way on asks no wallet and starts no tip`, async ({
+  for (const stopped of [true, false])
+    test(`the list of wallets, ${width} by ${height}, ${stopped ? 'after a stop' : 'from the first press'}: a second tap opens no wallet, a later or another one does`, async ({
       page,
     }, info) => {
       test.skip(
@@ -872,28 +873,47 @@ for (const { width, height } of [
         'chromium-390 sets the same sizes'
       )
       await page.setViewportSize({ width, height })
-      await open(page, '&wallet=connected&wallets=phone')
-      await tapLine(page, LINES.pesos)
-      await next(page, 'low-balance')
-      await tap(page, action(page))
-      await expect(reason(page)).toHaveText(LOW_BALANCE)
-      const box = await stillBox(page, action(page))
-      const at = [box.x + box.width / 2, box.y + box.height / 2] as const
-      await page.touchscreen.tap(...at)
-      await page.waitForTimeout(ms)
-      await page.touchscreen.tap(...at)
-      await page.waitForTimeout(1_000)
-      expect(await prepared(page)).toBe(1)
-      expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
-      // The list is there, and a wallet stands where the finger was.
-      await expect(sheet(page)).toBeVisible()
-      expect(
-        await page.evaluate(
-          ([x, y]) =>
-            !!document.elementFromPoint(x, y)?.closest('.qt-add__wallet'),
-          at
+      /** Opens the list with one tap and taps again, `ms` later. */
+      const taps = async (ms: number, row?: string) => {
+        run = `${info.project.name}-${info.testId}-${Date.now()}`
+        await open(
+          page,
+          `&wallets=phone&walletconnect=${'a1'.repeat(16)}${stopped ? '&wallet=connected' : ''}`
         )
-      ).toBe(true)
+        await page.evaluate(() => {
+          localStorage.clear()
+          sessionStorage.clear()
+        })
+        await tapLine(page, LINES.pesos)
+        await next(page, stopped ? 'low-balance' : 'approve')
+        if (stopped) {
+          await tap(page, action(page))
+          await expect(reason(page)).toHaveText(LOW_BALANCE)
+        }
+        const box = await stillBox(page, action(page))
+        const at = [box.x + box.width / 2, box.y + box.height / 2] as const
+        await page.touchscreen.tap(...at)
+        await page.waitForTimeout(ms)
+        if (row) await tap(page, sheet(page).getByRole('button', { name: row }))
+        else await page.touchscreen.tap(...at)
+        await page.waitForTimeout(900)
+        return { ...(await wallet(page)), at }
+      }
+      for (const ms of [120, 300, 600, 800]) {
+        const { at, ...asked } = await taps(ms)
+        expect([ms, asked]).toEqual([ms, { approvals: 0, connects: 0 }])
+        expect(await prepared(page)).toBe(stopped ? 1 : 0)
+        // The list is there, and a wallet stands where the finger was.
+        expect(
+          await page.evaluate(
+            ([x, y]) =>
+              !!document.elementFromPoint(x, y)?.closest('.qt-add__wallet'),
+            at
+          )
+        ).toBe(true)
+      }
+      expect((await taps(1_100)).connects).toBe(1)
+      expect((await taps(500, 'xBull')).connects).toBe(1)
     })
 
 for (const key of ['Enter', ' '])
