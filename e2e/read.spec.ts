@@ -5139,6 +5139,7 @@ test('a double press or a held Enter sends one tip', async ({ page }, info) => {
   // Held Enter on a tip: the key repeats while its receipt takes focus.
   await page.keyboard.press('Escape')
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  await pastTheResult(page)
   await tipButton(page).focus()
   const cdp = await page.context().newCDPSession(page)
   const key = {
@@ -6139,9 +6140,12 @@ test('a tip this phone’s practice key cannot send after a refill is refused in
   await expect(caption).toContainText('$5.40')
   expect(await refillAsks(page)).toEqual(['offer-1'])
   // Leaving it asks for no second grant and no new key: no press for
-  // either comes back.
-  await page.waitForTimeout(600)
-  await press(page, dock.getByRole('button', { name: 'Keep reading' }))
+  // either comes back. The press is taken: its button and the note go.
+  const keep = dock.getByRole('button', { name: 'Keep reading' })
+  await pastTheResult(page)
+  await press(page, keep)
+  await expect(keep).toHaveCount(0)
+  await expect(note).toHaveCount(0)
   await expect(refillButton(page)).toHaveCount(0)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   expect(await refillAsks(page)).toEqual(['offer-1'])

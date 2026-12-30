@@ -188,9 +188,9 @@ const NOTES: Note[] = [
     query: '&pay=failed-final',
     reach: async (page) => {
       await press(page)
-      // A button that now means another action holds presses for 500 ms.
+      // The button takes no press for a second after its own tip's result.
       await expect(inBar(page, KEEP_READING)).toBeVisible()
-      await page.waitForTimeout(600)
+      await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 100)
       await tap(page, inBar(page, KEEP_READING))
     },
     says: TIP_FINAL_REFUSAL_SHORT,
