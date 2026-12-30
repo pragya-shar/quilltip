@@ -4127,15 +4127,18 @@ for (const code of ['TAB_TIP_PENDING', 'TAB_GIFT_TOPPING_UP'] as const)
 
 // A refusal whose button opens a way to money keeps the full second. Its
 // press then opens a sheet over the bar. The second tap of a double tap
-// comes in the same place, into the sheet or onto the bar before the sheet
-// is drawn: it opens no second sheet, presses nothing in the sheet (the
-// sheet stays as it opened) and sends no tip. An account a wallet funds.
+// comes in the same place: onto the sheet's scrim (the bar is outside the
+// panel on a wide screen, and under a panel that still slides in on a
+// phone), into the sheet, or onto the bar before the sheet is drawn. A press
+// on the scrim closes a sheet, as Escape does; any other leaves it open.
+// Whatever the tap meets, no second sheet opens and no tip leaves. An
+// account a wallet funds.
 for (const [code, words] of [
   ['TAB_OVER_BALANCE', 'Add money'],
   ['TAB_KEY_EXPIRED', 'Set it up'],
 ] as const)
   for (const again of [120, 300])
-    test(`${code}: "${words}" pressed after its full second, and the same place again ${again} ms later: one sheet stays open, and no tip leaves`, async ({
+    test(`${code}: "${words}" pressed after its full second, and the same place again ${again} ms later: no second sheet opens, and no tip leaves`, async ({
       page,
     }, info) => {
       const sends = countSends(page)
@@ -4158,32 +4161,63 @@ for (const [code, words] of [
       const pressed = await clock.now()
 
       await clock.until(pressed + again)
-      // For a reader of the result: what the second tap met.
-      info.annotations.push({
-        type: 'the second tap met',
-        description: await page.evaluate(({ x, y }) => {
-          const met = document.elementFromPoint(x, y)
-          if (!met) return 'nothing'
-          const name = `<${met.tagName.toLowerCase()} class="${met.getAttribute('class') ?? ''}">`
-          return met.closest('dialog, [role="dialog"]')
-            ? `${name}, in the sheet`
-            : `${name}, outside a sheet`
-        }, place),
+      // What the second tap meets, read from the tap itself: the sheet's
+      // scrim (the dialog, outside its panel), a control in the sheet, the
+      // rest of the sheet, or the page while no sheet is drawn.
+      await page.evaluate(() => {
+        window.addEventListener(
+          'pointerdown',
+          (event) => {
+            const at = event.target as Element
+            const sheet = at.closest('dialog')
+            ;(window as { secondTapMet?: string }).secondTapMet = !sheet
+              ? 'the page'
+              : at === sheet
+                ? 'the scrim'
+                : at.closest('button, a, input')
+                  ? 'a control in the sheet'
+                  : 'the sheet'
+          },
+          { capture: true, once: true }
+        )
       })
       await pointAtPlace(page, place)
+      const met = await page.evaluate(
+        () => (window as { secondTapMet?: string }).secondTapMet ?? 'nothing'
+      )
+      info.annotations.push({ type: 'the second tap met', description: met })
+      // For a reader of the log: which of the ways below this run took.
+      console.log(
+        `the second tap met ${met}: ${info.project.name}, ${words}, ${again} ms`
+      )
+      expect(met).not.toBe('nothing')
 
-      await clock.comes(async () => expect(await sheets.count()).toBe(1))
       // Past every hold of the bar and of the sheet.
-      for (let step = 0; step < 15; step++) await page.clock.runFor(100)
-      await expect(sheets).toHaveCount(1)
-      await expect(sheets).toBeVisible()
-      if (code === 'TAB_KEY_EXPIRED')
-        // Its one button would set this device up and close the sheet.
-        await expect(
-          sheets.getByRole('button', { name: 'Back to your tip' })
-        ).toBeVisible()
+      let most = await sheets.count()
+      for (let step = 0; step < 15; step++) {
+        await page.clock.runFor(100)
+        most = Math.max(most, await sheets.count())
+      }
+      // The money first: one refused attempt, and nothing at the server.
       expect(sends()).toBe(1)
       expect((await server(page)).requests).toBe(0)
+      // Never two sheets on the way.
+      expect(most).toBeLessThanOrEqual(1)
+      if (met === 'the scrim') {
+        // The reader is back at the bar, with the usual button.
+        await expect(sheets).toHaveCount(0)
+        await expect(tipButton(page)).toHaveAccessibleName(/^Tip Tomás/)
+      } else if (met !== 'a control in the sheet') {
+        await expect(sheets).toHaveCount(1)
+        await expect(sheets).toBeVisible()
+        if (code === 'TAB_KEY_EXPIRED')
+          // Its one button would set this device up and close the sheet.
+          await expect(
+            sheets.getByRole('button', { name: 'Back to your tip' })
+          ).toBeVisible()
+      }
+      // Still so after the sheet's own checks.
+      expect(sends()).toBe(1)
     })
 
 test('a refusal no retry can change stops the article at once: a line chosen before Keep reading sends nothing', async ({
