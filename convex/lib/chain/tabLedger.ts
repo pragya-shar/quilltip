@@ -132,7 +132,22 @@ function debitScanLimit(): number {
 export const DEFAULT_DEBIT_READ_BUDGET = 8000
 export const DEFAULT_DEBIT_DELETE_BUDGET = 2000
 
-export type DebitBudget = { reads: number; deletes: number }
+/**
+ * Prepares the end of a withdrawal looks at (`noteClosingEnd`): the reader's
+ * newest of each kind, and all of them in one mutation. A reader can hold
+ * thousands open, and a page that needs more look-ups than Convex allows
+ * (4,096) is not stored at all. One prepare takes up to 4, and 250 ends of a
+ * withdrawal take 3,250. An older one is refused at its submit.
+ */
+export const CLOSING_PREPARES = 25
+export const DEFAULT_CLOSING_BUDGET = 100
+
+export type DebitBudget = {
+  reads: number
+  deletes: number
+  /** Prepares looked at when a withdrawal ends. */
+  closings: number
+}
 
 /** A fresh budget for one mutation. */
 export function newDebitBudget(): DebitBudget {
@@ -143,6 +158,7 @@ export function newDebitBudget(): DebitBudget {
         ? Math.min(value, DEFAULT_DEBIT_READ_BUDGET)
         : DEFAULT_DEBIT_READ_BUDGET,
     deletes: DEFAULT_DEBIT_DELETE_BUDGET,
+    closings: DEFAULT_CLOSING_BUDGET,
   }
 }
 
@@ -1205,17 +1221,19 @@ async function pressedBeforeClosing(
 /**
  * The end of a withdrawal was read (cancelled or paid out): the reader's
  * balance was closing until that ledger closed. While it was, every submit
- * was refused. Every open prepare from a press before the end is closed
- * here, in the transaction that opens the balance again, so no page can send
- * it, also one that slept through the closing. A tip accepted before stays
- * accepted. An end read late (a backfill) closes only the prepares older
- * than its ledger.
+ * was refused. An open prepare from a press before the end can no longer be
+ * sent, also by a page that slept through the closing. The newest ones are
+ * closed here, in the transaction that opens the balance again (within
+ * `budget`), and `submitTabTip` refuses each older one. A tip accepted before
+ * stays accepted. An end read late (a backfill) closes only the prepares
+ * older than its ledger.
  */
 export async function noteClosingEnd(
   ctx: MutationCtx,
   account: Doc<'tabAccounts'>,
   ledgerCloseTime: number,
-  now: number
+  now: number,
+  budget: DebitBudget = newDebitBudget()
 ) {
   const noted = await ctx.db
     .query('tabClosings')
@@ -1230,7 +1248,10 @@ export async function noteClosingEnd(
     })
   // An older prepare has ended by its own time limit.
   for (const table of ['tips', 'highlightTips'] as const) {
-    const open: TipRow[] = await ctx.db
+    const most = Math.min(CLOSING_PREPARES, budget.closings)
+    if (most <= 0) return
+    // No filter: it would read every row the reader has.
+    const newest: TipRow[] = await ctx.db
       .query(table)
       .withIndex('by_tipper_channel_created', (q) =>
         q
@@ -1238,15 +1259,15 @@ export async function noteClosingEnd(
           .eq('channel', 'tab')
           .gte('createdAt', now - TAB_PREPARE_TTL_MS)
       )
-      .filter((q) =>
-        q.and(
-          q.eq(q.field('status'), 'PREPARED'),
-          q.eq(q.field('tabPrepare.tabAccountId'), account._id)
-        )
+      .order('desc')
+      .take(most)
+    budget.closings -= newest.length
+    for (const row of newest)
+      if (
+        row.status === 'PREPARED' &&
+        row.tabPrepare?.tabAccountId === account._id &&
+        (await pressedBeforeClosing(ctx, row, account.userId))
       )
-      .collect()
-    for (const row of open)
-      if (await pressedBeforeClosing(ctx, row, account.userId))
         await releaseTabPrepare(ctx, row)
   }
 }
@@ -1858,6 +1879,13 @@ export async function submitTabTip(
       'The prepared tip expired. Prepare it again.'
     )
   }
+  // The end of a withdrawal closes the newest prepares only, so each one is
+  // asked here too. A held or saved first tip is prepared in this mutation.
+  if (
+    row.createdAt < args.now &&
+    (await pressedBeforeClosing(ctx, row, args.userId))
+  )
+    tabError('TAB_PREPARE_NOT_FOUND', 'Prepared tip not found.')
 
   const receipt = expectedReceipt(row)
   if (!isReceiptShape(args.receipt) || !sameReceipt(args.receipt, receipt)) {

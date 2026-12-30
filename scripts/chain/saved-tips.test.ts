@@ -2534,6 +2534,31 @@ describe('a sign-out that never reached the server', () => {
     }
   })
 
+  it('a withdrawal that ended in the same second ends no saved tip', async () => {
+    const { w, r } = await highWorld()
+    const s = await saved(w, r)
+    await feesLow(w)
+    net.indexes = false
+    await pass(w, 3 * MINUTE)
+    net.indexes = true
+    await w.t.action(internal.chain.indexer.pollEvents, {})
+    await checks(w)
+    await w.t.run(async ({ db }) => {
+      const account = (await db.query('tabAccounts').collect()).find(
+        (a) => a.readerAddress === r.address
+      )!
+      await db.insert('tabClosings', {
+        tabAccountId: account._id,
+        ledgerCloseTime: Math.floor(Date.now() / 1000),
+      })
+    })
+    const tipId = (await rowOf(w, s.requestId))._id
+    expect(
+      await w.t.mutation(internal.savedTips.accept, { tipId })
+    ).toMatchObject({ status: 'sent' })
+    expect((await all(w)).receipts).toHaveLength(1)
+  })
+
   it('a sent tip is told as sent until its days are over, and then as nothing', async () => {
     const { w, r } = await highWorld()
     const s = await saved(w, r)

@@ -12,7 +12,9 @@ import schema from '../../convex/schema'
 import type { Id } from '../../convex/_generated/dataModel'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
 import {
+  CLOSING_PREPARES,
   DAY_LEDGERS,
+  DEFAULT_CLOSING_BUDGET,
   LEDGER_SECONDS,
   TAB_PREPARE_TTL_MS,
   TIP_CLOSED_MARGIN_MS,
@@ -37,9 +39,12 @@ import {
   setLedger,
   sign,
   submit,
+  tabEvent,
+  i128,
   withTabEnv,
   type Prepared,
 } from './tab-kit'
+import { seedAddress } from './fixtures'
 import { expectRedispatchChangesNothing } from './redispatch'
 
 withTabEnv()
@@ -49,8 +54,8 @@ const UNLOCK = LEDGER + 1 + 3 * DAY_LEDGERS
 /** The time of a ledger, and of whoever acts right after it. */
 const at = (step: number) => T0 + step * LEDGER_SECONDS * 1000
 
-async function world(passage: boolean) {
-  const t = convexTest(schema, modules)
+async function world(passage: boolean, transactionLimits = false) {
+  const t = convexTest({ schema, modules, transactionLimits })
   const s = await seed(t)
   const reader = as(t, s.readerId)
   /** An event of the ledger `step` after the first. */
@@ -505,3 +510,190 @@ it('a withdrawal from one balance ends no press of another reader or balance', a
   expect(noted[0]).toMatchObject({ ledgerCloseTime: at(2) / 1000 })
   expect(noted[0]!.tabAccountId).not.toBe(other)
 })
+
+describe.each(['article', 'passage'] as const)(
+  'a reader with many open prepares (%s), with the limits of a Convex transaction',
+  (target) => {
+    /** `many` open prepares, the first one made by the reader's own call. */
+    const crowded = async (
+      many: number,
+      { accepted = false, refreshed = false } = {}
+    ) => {
+      const w = await world(target === 'passage', true)
+      let oldest = await w.make('oldest')
+      if (refreshed) {
+        // Made again after the end, before the index reads it.
+        vi.setSystemTime(at(2) + 2_000)
+        oldest = await w.make('refresh', 'oldest')
+      }
+      const first = accepted ? await w.send(oldest) : null
+      await w.t.run(async ({ db }) => {
+        const { _id, _creationTime, tabReceiptId, ...row } = (await db.get(
+          oldest.prepareId as Id<'tips'>
+        ))!
+        for (let i = 1; i < many; i++)
+          await db.insert(target === 'passage' ? 'highlightTips' : 'tips', {
+            ...row,
+            status: 'PREPARED',
+            createdAt: row.createdAt + i,
+            requestId: `more-${i}`,
+            clientRef: i.toString(16).padStart(64, '0'),
+            amountCents: 100 + i,
+          } as never)
+      })
+      const statuses = () =>
+        w.t.run(async ({ db }) =>
+          (
+            await db
+              .query(target === 'passage' ? 'highlightTips' : 'tips')
+              .collect()
+          )
+            .filter((r) => r._id !== oldest.prepareId)
+            .sort((a, b) => a.createdAt - b.createdAt)
+            .map((r) => r.status)
+        )
+      return { w, oldest, first, statuses }
+    }
+
+    it.each([
+      CLOSING_PREPARES - 1,
+      CLOSING_PREPARES,
+      CLOSING_PREPARES + 1,
+      3_000,
+    ])(
+      'the end is stored beside %i, the newest are closed, and the oldest is not sent',
+      async (many) => {
+        const { w, oldest, statuses } = await crowded(many)
+        await missed(w)
+        const left = Math.max(0, many - CLOSING_PREPARES)
+        expect((await w.row(oldest))?.status).toBe(
+          left ? 'PREPARED' : 'EXPIRED'
+        )
+        const rest = await statuses()
+        expect(rest.filter((s) => s === 'PREPARED')).toHaveLength(
+          Math.max(0, left - 1)
+        )
+        expect(rest.at(-1)).toBe('EXPIRED')
+        await w.refused('TAB_PREPARE_NOT_FOUND', w.send(oldest))
+        await w.refused('TAB_PREPARE_NOT_FOUND', w.send(oldest))
+        await w.none()
+        await w.refused('TAB_STALE_PREPARE', w.make('refresh', 'oldest'))
+        await w.none()
+      }
+    )
+
+    it('one the page made again after the end belongs to its press, and is not sent', async () => {
+      const { w, oldest } = await crowded(CLOSING_PREPARES + 1, {
+        refreshed: true,
+      })
+      await missed(w)
+      expect((await w.row(oldest))?.status).toBe('PREPARED')
+      await w.refused('TAB_PREPARE_NOT_FOUND', w.send(oldest))
+      await w.none()
+    })
+
+    it('a tip accepted before keeps its receipt and its answer', async () => {
+      const { w, oldest, first } = await crowded(CLOSING_PREPARES + 2, {
+        accepted: true,
+      })
+      await missed(w)
+      expect(await w.send(oldest)).toEqual({ ...first, alreadyAccepted: true })
+      await w.one(oldest)
+    })
+
+    it('the same end read again closes no more of them', async () => {
+      const { w, oldest, statuses } = await crowded(CLOSING_PREPARES + 9)
+      await missed(w)
+      const before = await statuses()
+      expect(before.filter((s) => s === 'PREPARED')).toHaveLength(8)
+      // Newer rows give way: what the first read left would be the newest.
+      await w.t.run(async ({ db }) => {
+        for (const row of await db
+          .query(target === 'passage' ? 'highlightTips' : 'tips')
+          .collect())
+          if (row.status === 'EXPIRED') await db.delete(row._id)
+      })
+      await expectRedispatchChangesNothing(w.t)
+      expect((await w.row(oldest))?.status).toBe('PREPARED')
+      await w.refused('TAB_PREPARE_NOT_FOUND', w.send(oldest))
+      await w.none()
+    })
+  }
+)
+
+it.each(['withdrawn', 'withdraw_cancelled'])(
+  'a whole page of ends (%s) is stored beside two readers with 3,000 open prepares each',
+  async (name) => {
+    const w = await world(false, true)
+    const p = await w.make('before')
+    const others = await w.t.run(async ({ db }) => {
+      const { _id, _creationTime, ...mine } = (await db
+        .query('tabAccounts')
+        .first())!
+      const user = (await db.get(w.s.readerId))!
+      const tip = (await db.get(p.prepareId as Id<'tips'>))!
+      const out: string[] = []
+      for (const fill of [71, 72]) {
+        const readerAddress = seedAddress(fill)
+        const { _id: _u, _creationTime: _c, ...person } = user
+        const userId = await db.insert('users', {
+          ...person,
+          username: `reader-${fill}`,
+          email: `${fill}@example.test`,
+          stellarAddress: readerAddress,
+        })
+        const tabAccountId = await db.insert('tabAccounts', {
+          ...mine,
+          userId,
+          readerAddress,
+        })
+        const { _id: _t, _creationTime: _d, ...row } = tip
+        for (let i = 0; i < 3_000; i++)
+          await db.insert(i % 2 ? 'highlightTips' : 'tips', {
+            ...row,
+            ...(i % 2
+              ? {
+                  highlightId: 'h',
+                  highlightText: 'x',
+                  startOffset: 0,
+                  endOffset: 1,
+                }
+              : {}),
+            tipperId: userId,
+            tabPrepare: { ...row.tabPrepare!, tabAccountId },
+            requestId: `${fill}-${i}`,
+            clientRef: (fill * 10_000 + i).toString(16).padStart(64, '0'),
+            amountCents: 100 + i,
+          } as never)
+        out.push(readerAddress)
+      }
+      return out
+    })
+    const end = (reader: string, i: number): RawRpcEvent => ({
+      ...tabEvent(
+        name,
+        [reader],
+        [[name === 'withdrawn' ? 'amount' : 'balance', i128(TEN)]],
+        { ledger: LEDGER + 1, txHash: i.toString(16).padStart(64, '0') }
+      ),
+      // Each end is newer than the one before it.
+      ledgerClosedAt: new Date(at(1) + i * 1_000).toISOString(),
+    })
+    // The page the index stores in one mutation: 250 events, the last one of
+    // a reader with a single prepare.
+    const page = Array.from({ length: 249 }, (_, i) => end(others[i % 2]!, i))
+    await w.read(52, ...page, end(READER, 249))
+    const closed = await w.t.run(async ({ db }) => {
+      const rows = [
+        ...(await db.query('tips').collect()),
+        ...(await db.query('highlightTips').collect()),
+      ]
+      return rows.filter((r) => r.status === 'EXPIRED').length
+    })
+    expect(closed).toBe(DEFAULT_CLOSING_BUDGET)
+    // Nothing was left for this reader's own prepare. It is not sent either.
+    expect((await w.row(p))?.status).toBe('PREPARED')
+    await w.refused('TAB_PREPARE_NOT_FOUND', w.send(p))
+    await w.none()
+  }
+)

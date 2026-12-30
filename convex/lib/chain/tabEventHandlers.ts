@@ -396,7 +396,13 @@ const withdrawCancelled: ChainEventHandler = async (ctx, event) => {
     balance,
     statusChange(account, event.doc.eventId, 'OPEN', undefined)
   )
-  await noteClosingEnd(ctx, account, event.doc.ledgerCloseTime, event.now)
+  await noteClosingEnd(
+    ctx,
+    account,
+    event.doc.ledgerCloseTime,
+    event.now,
+    event.budget
+  )
   return 'done'
 }
 
@@ -420,7 +426,13 @@ const withdrawn: ChainEventHandler = async (ctx, event) => {
     ),
     { balanceFromGiftEventId: event.doc.eventId }
   )
-  await noteClosingEnd(ctx, account, event.doc.ledgerCloseTime, event.now)
+  await noteClosingEnd(
+    ctx,
+    account,
+    event.doc.ledgerCloseTime,
+    event.now,
+    event.budget
+  )
   await resolveUnpaidPairs(ctx, account._id, event.doc.ledger, event.now)
   await recordMoneyMove(ctx, account, event.doc)
   return 'done'
