@@ -2546,17 +2546,22 @@ describe('a press on a ready button, by what stood at its two ends', () => {
     await nextPressIsOneTip()
   })
 
+  // The press was made by whoever saw the first reader's bar. It is no tip
+  // of the reader who comes, also once the page has learned who that is.
   for (const how of ['finger', 'Space'] as const)
-    it(`another reader's session comes to this browser while the button is held by ${how}: the press was made for the first reader, no tip`, async () => {
+    it(`another reader's session comes to this browser while the button is held by ${how}: the press was made for the first reader, the button says that nothing was sent, no tip then or when the page learns of the new reader, and that reader's next press is one tip`, async () => {
       await settled()
       await goesDown(how)
       await tick(100)
       otherReaderComes()
       await comesUp(how)
-      await tick(400)
+      await tick(100)
       expect(tips()).toEqual([])
+      expect(button().textContent).toBe(MISSED_WORDS)
+      await answersOther()
       expect(await toTheEnd()).toEqual([])
       expect(server.accepted).toHaveLength(0)
+      await nextPressIsOneTip()
     })
 })
 
