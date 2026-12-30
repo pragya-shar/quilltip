@@ -326,7 +326,8 @@ export function createSendQueue(
   async function run(entry: OutboxEntry): Promise<void> {
     await known()
     const c = bound()
-    if (!c || c.keyId === null) return
+    if (!c) return closedFirst(entry)
+    if (c.keyId === null) return
     // Read again under the lock: another tab may have ended or renamed it.
     const fresh = find(entry.requestId)
     if (!fresh || !mine(fresh)) return
