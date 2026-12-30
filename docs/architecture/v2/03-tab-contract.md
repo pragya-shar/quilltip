@@ -346,6 +346,7 @@ hash prevents a 64-byte leaf from being read as an inner node.
 - A voucher's `receipts_root` covers all receipts of its `(reader, key_id, writer)`, from `seq` 1 to `n`.
 - `cumulative` equals receipt `n`'s `cumulative_after`.
 - At most `MAX_RECEIPTS_PER_PAIR = 256` receipts are allowed per pair. After that, the client rotates the key.
+- At most `MAX_WAITING_TIPS = 100` of them can wait for settlement at one time. Convex refuses the next tip with `TAB_NOT_READY`, before it writes anything, until older tips of the pair are paid. One settled event marks every tip it pays in one Convex mutation, and that mutation has a limit.
 - Convex stores the pair's leaf hashes on its `tabVouchers` row, so a submission reads one document.
 
 ## 3.7 Liveness and disputes

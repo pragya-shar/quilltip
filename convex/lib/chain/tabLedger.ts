@@ -162,6 +162,14 @@ export function newDebitBudget(): DebitBudget {
   }
 }
 
+/**
+ * Tips of one pair that can wait for their settlement at one time. The event
+ * that pays a pair marks each of them in one mutation: 100 take about 1,720
+ * look-ups of the 4,096 that Convex allows, and 240 do not fit at all. Paid
+ * tips do not count (`MAX_RECEIPTS_PER_PAIR` counts them all).
+ */
+export const MAX_WAITING_TIPS = 100
+
 /** Covered debit rows deleted per absolute balance (`pruneBalanceDebits`). */
 export const DEBIT_PRUNE_BATCH = 500
 /** Covered debit rows deleted with each new debit, so a backlog drains. */
@@ -804,6 +812,26 @@ export async function checkTabTip(
   const seq = (voucher?.seq ?? 0) + 1
   if (seq > MAX_RECEIPTS_PER_PAIR) {
     tabError('TAB_RECEIPT_CAP', 'Register a new session key to keep tipping.')
+  }
+  // A pair's tips are paid in their order, so the one that stands
+  // `MAX_WAITING_TIPS` before this one answers for all that wait.
+  if (voucher && seq > MAX_WAITING_TIPS) {
+    const before = await ctx.db
+      .query('tabReceipts')
+      .withIndex('by_pair_seq', (q) =>
+        q
+          .eq('tabAccountId', account._id)
+          .eq('keyId', args.keyId)
+          .eq('writerAddress', writerAddress)
+          .eq('seq', seq - MAX_WAITING_TIPS)
+      )
+      .first()
+    if (before && big(before.cumulativeAfter) > big(voucher.paidOnChain)) {
+      tabError(
+        'TAB_NOT_READY',
+        'Too many tips to this writer still wait for their settlement.'
+      )
+    }
   }
   // Two pots, as the contract settles them: a granted key spends the gift
   // only, any other key the reader's own money only. Each tip is held to its

@@ -3,10 +3,12 @@
  * (`settlement-in-parts.test.ts`, `waiting-tips.test.ts`): `pairs` readers
  * with `tips` accepted tips each, all to one writer. The tips of the first
  * reader go through `prepareTip` and `submitTip`; the other readers get a
- * copy of all their rows, which takes a fraction of the time.
+ * copy of all their rows, which takes a fraction of the time. A pair can get
+ * more than `MAX_WAITING_TIPS` here, as pairs from before that limit have.
  */
 import { convexTest } from 'convex-test'
 import { Keypair } from '@stellar/stellar-sdk'
+import { MAX_WAITING_TIPS } from '../../convex/lib/chain/tabLedger'
 import schema from '../../convex/schema'
 import { READER, modules, seed, tip, type T } from './tab-kit'
 
@@ -33,10 +35,24 @@ const readerAt = (i: number) =>
 /** Rows that a reader's rows name but do not own. */
 const SHARED = ['articles', 'chainArticles', 'chainConfig', 'chainEvents']
 
+/** Hides one waiting tip from the limit on them, and shows it again. */
+const readAsPaid = (t: T, seq: number, hide: boolean) =>
+  t.run(async (ctx) => {
+    const receipts = await ctx.db.query('tabReceipts').collect()
+    const row = receipts.find((r) => r.seq === seq)!
+    const cumulativeAfter = `${hide ? '-' : ''}${row.cumulativeAfter.replace('-', '')}`
+    await ctx.db.patch(row._id, { cumulativeAfter })
+  })
+
 export async function manyTips(t: T, pairs: number, tips: number) {
   const s = await seed(t)
   let last: Awaited<ReturnType<typeof tip>> | undefined
-  for (let i = 0; i < tips; i++) last = await tip(t, s, { cents: 1 })
+  for (let i = 1; i <= tips; i++) {
+    const past = i - MAX_WAITING_TIPS
+    if (past > 0) await readAsPaid(t, past, true)
+    last = await tip(t, s, { cents: 1 })
+    if (past > 0) await readAsPaid(t, past, false)
+  }
   const total = BigInt(last!.receipt.cumulativeAfter)
 
   const all = (await t.run(async (ctx) => {
