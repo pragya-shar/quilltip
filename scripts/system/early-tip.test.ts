@@ -47,11 +47,21 @@ beforeEach(() => {
   win[EARLY_TIP_DOWN_PROPERTY] = null
 })
 afterEach(() => {
+  Reflect.deleteProperty(document, 'visibilityState')
   vi.useRealTimers()
   vi.unstubAllGlobals()
   localStorage.clear()
   document.body.replaceChildren()
 })
+
+/** The page becomes hidden (another tab, another app), or visible again. */
+const becomes = (state: 'hidden' | 'visible') => {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state,
+  })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
 
 const restoredFromCache = () => {
   const restored = new Event('pageshow') as Event & { persisted: boolean }
@@ -238,14 +248,14 @@ describe('a tip pressed before the page scripts run', () => {
   })
 
   it('is served byte for byte as the script the browser cases of a press before the page scripts ran with', () => {
-    // SHA-256 of the 1471-character script. A change to the script sets this
+    // SHA-256 of the 1576-character script. A change to the script sets this
     // anew in the same commit, after those cases have run on the new bytes
     // in Chromium and WebKit (e2e/read.spec.ts, the cases that open the
     // page before its scripts). Nothing else may change one byte of what
     // the page serves.
-    expect(EARLY_TIP_SCRIPT).toHaveLength(1471)
+    expect(EARLY_TIP_SCRIPT).toHaveLength(1576)
     expect(createHash('sha256').update(EARLY_TIP_SCRIPT).digest('hex')).toBe(
-      '19ca04f5454496b6f3079e3e6d5aea6f66559f7fad5184ced8761e5c63fb890c'
+      '0b7cdc8ce52d2e18df7a9d371ee8783d7eaec95c305b3206b3883f339fd1b1ba'
     )
   })
 
@@ -276,6 +286,29 @@ describe('a tip pressed before the page scripts run', () => {
     restoredFromCache()
     expect(win[EARLY_TIP_PROPERTY]).toBeNull()
     expect(button.getAttribute('aria-busy')).toBeNull()
+  })
+
+  it('is forgotten when the reader goes to another tab or another app: the page becomes hidden and is not left', () => {
+    button.click()
+    expect(win[EARLY_TIP_PROPERTY]).toMatchObject({ cents: 100 })
+    becomes('hidden')
+    expect(win[EARLY_TIP_PROPERTY]).toBeNull()
+    expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(false)
+    expect(button.getAttribute('aria-busy')).toBeNull()
+    // Back on the page nothing of it is left, and a new press is held.
+    becomes('visible')
+    expect(win[EARLY_TIP_PROPERTY]).toBeNull()
+    expect(takeEarlyTip()).toBeNull()
+    button.setAttribute(EARLY_TIP_ATTRIBUTE, '100')
+    button.click()
+    expect(win[EARLY_TIP_PROPERTY]).toMatchObject({ cents: 100 })
+  })
+
+  it('stays when the page only becomes visible', () => {
+    button.click()
+    becomes('visible')
+    expect(win[EARLY_TIP_PROPERTY]).toMatchObject({ cents: 100 })
+    expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(true)
   })
 })
 

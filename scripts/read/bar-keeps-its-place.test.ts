@@ -2805,3 +2805,71 @@ describe('the words of a dropped press before the payments code is here, by both
     await nextPressIsOneTip()
   })
 })
+
+// A reader presses on the server's HTML, goes to another tab, and can tip
+// there. The press here is forgotten, as the bar forgets one of its own.
+describe('a press on the server’s HTML, and the page becomes hidden before the bar is here', () => {
+  beforeAll(() => {
+    new Function(EARLY_TIP_SCRIPT)()
+  })
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: false }))
+  afterEach(() => void Reflect.deleteProperty(document, 'visibilityState'))
+  const becomes = (state: 'hidden' | 'visible') => {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      value: state,
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  /** The press on the server's button, 300 ms after the load. */
+  async function pressesTheFirstPaint() {
+    page.line = null
+    window.history.replaceState(null, '', ARTICLE.href)
+    Object.defineProperty(performance, 'timeOrigin', {
+      configurable: true,
+      value: Date.now() - 60_000,
+    })
+    host.innerHTML = '<button data-early-tip="100">Tip Tomás $1</button>'
+    await tick(300)
+    const first = host.querySelector('button')!
+    first.click()
+    expect(first.getAttribute('aria-busy')).toBe('true')
+    return first
+  }
+  /** The bar comes, then the payments code and the session's answer. */
+  async function theBarComes() {
+    host.replaceChildren()
+    await tick(200)
+    await draw({ liveCode: false })
+    await liveCodeComes()
+    await answersSame()
+    await tick(PAST_EVERY_WAIT)
+    await answers()
+    await tick(PAST_EVERY_WAIT)
+  }
+
+  it('the reader goes to another tab and comes back: the button no longer looks pressed, no tip, and the next press is one tip', async () => {
+    const first = await pressesTheFirstPaint()
+    becomes('hidden')
+    expect(first.getAttribute('aria-busy')).toBeNull()
+    await tick(200)
+    becomes('visible')
+    await theBarComes()
+    expect(tips()).toEqual([])
+    expect(server.accepted).toHaveLength(0)
+    await press()
+    await tick(400)
+    await answers()
+    await tick(PAST_EVERY_WAIT)
+    expect(tips()).toEqual([100])
+    expect(server.accepted).toHaveLength(1)
+  })
+
+  it('the page stays in front: the press is one tip', async () => {
+    await pressesTheFirstPaint()
+    becomes('visible')
+    await theBarComes()
+    expect(tips()).toEqual([100])
+    expect(server.accepted).toHaveLength(1)
+  })
+})
