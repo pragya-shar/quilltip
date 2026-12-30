@@ -444,6 +444,9 @@ export function createFlow(deps: Deps) {
   let createNow: () => void = () => {}
   /** A tap being done once more by `onceReady`. */
   let repeatedTap = false
+  /** The tap that waits for its challenge there: the latest one, and never
+   * one of a sheet that was closed since. */
+  let waitingTap: object | null = null
   /**
    * A tap on a passkey's sign-in came before the prompt's challenge: the
    * view is as it was, and the same tap opens the prompt once the challenge
@@ -454,9 +457,11 @@ export function createFlow(deps: Deps) {
     const ready = error instanceof NewcomerError && error.detail.ready
     if (!ready || repeated) return
     const [at, here, sheet] = [now(), view, ui.shown?.()]
+    const mine = (waitingTap = {})
     ready.then(
       () => {
-        if (view !== here || closed || ui.shown?.() !== sheet) return
+        if (waitingTap !== mine || view !== here) return
+        if (closed || ui.shown?.() !== sheet) return
         if (now() - at > HELD_PRESS_MS || !activation()) return
         repeatedTap = true
         try {
@@ -2169,7 +2174,7 @@ export function createFlow(deps: Deps) {
         payTo: options.payTo ?? same?.payTo ?? null,
       }
       // A new opening of the sheet never inherits a press made in another.
-      heldAt = null
+      heldAt = waitingTap = null
       repeating = false
       // The other tab let go while this sheet says "another tab": this
       // sheet offers the press again.

@@ -797,7 +797,9 @@ describe('"sign in again" of a passkey made on this page', () => {
         fail = no
       })
       let here = false
+      let closes = false
       const signInWithPasskey = vi.fn(async () => {
+        if (closes) throw new NewcomerError('cancelled')
         if (!here) throw new NewcomerError('not-ready', undefined, { ready })
         return { account: 'acct' }
       })
@@ -816,6 +818,8 @@ describe('"sign in again" of a passkey made on this page', () => {
       await flush()
       return {
         ...r,
+        /** The next prompt opens, and the reader closes it. */
+        closes: () => (closes = true),
         fail: () => fail(new Error('no answer')),
         come: async () => {
           here = true
@@ -856,6 +860,14 @@ describe('"sign in again" of a passkey made on this page', () => {
         {},
         async (r: Awaited<ReturnType<typeof early>>) => r.flow.dismiss(),
       ],
+      [
+        'the sheet was closed and opened again',
+        {},
+        async (r: Awaited<ReturnType<typeof early>>) => {
+          r.flow.dismiss()
+          r.flow.open(one)
+        },
+      ],
     ] as const)(
       '%s: no prompt by itself, and the next tap opens it',
       async (_, opts, first) => {
@@ -871,6 +883,20 @@ describe('"sign in again" of a passkey made on this page', () => {
         })
       }
     )
+
+    it('tapped again meanwhile, and that prompt was closed: no other opens by itself', async () => {
+      const r = await early()
+      r.closes()
+      r.flow.retry()
+      for (let i = 0; i < 6; i++) await flush()
+      const closed = r.prompts()
+      await r.come()
+      expect({ closed, prompts: r.prompts(), view: r.flow.get() }).toEqual({
+        closed: 2,
+        prompts: 2,
+        view: asked,
+      })
+    })
 
     it('another sheet shows by then: no prompt over it', async () => {
       let sheet: unknown = 'first tip'
