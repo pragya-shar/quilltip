@@ -3370,16 +3370,42 @@ test.describe('the editor', () => {
       document.documentElement.style.fontSize = '200%'
     })
     const said = page.getByText(refused)
-    await said.scrollIntoViewIfNeeded()
-    await expect(said).toBeInViewport({ ratio: 1 })
-    expect(
-      await said.evaluate((el) => {
-        const words = document.createRange()
-        words.selectNodeContents(el)
-        const { left, right } = words.getBoundingClientRect()
-        return left >= 0 && right <= innerWidth
+    // The page may be at the caret by now or still at its top. From both, a
+    // writer who scrolls to the sentence has all of it between the two bars,
+    // and the page leaves it there.
+    for (const from of ['the top', 'the foot']) {
+      await said.evaluate((el, from) => {
+        const edge = (bar: string, side: 'top' | 'bottom') =>
+          document.querySelector(bar)!.getBoundingClientRect()[side]
+        scrollTo(0, from === 'the top' ? 0 : document.body.scrollHeight)
+        const { top, bottom } = el.getBoundingClientRect()
+        const middle =
+          (edge('.qt-write__top', 'bottom') + edge('.qt-write__dock', 'top')) /
+          2
+        scrollBy(0, (top + bottom) / 2 - middle)
+      }, from)
+      await page.waitForTimeout(500)
+      const room = await said.evaluate((el) => {
+        const { top, bottom } = el.getBoundingClientRect()
+        const bar = document.querySelector('.qt-write__top')!
+        const tools = document.querySelector('.qt-write__dock')!
+        return {
+          underTheBar: bar.getBoundingClientRect().bottom - top,
+          underTheTools: bottom - tools.getBoundingClientRect().top,
+        }
       })
-    ).toBe(true)
+      expect(room.underTheBar, from).toBeLessThanOrEqual(0)
+      expect(room.underTheTools, from).toBeLessThanOrEqual(0)
+      await expect(said).toBeInViewport({ ratio: 1 })
+      expect(
+        await said.evaluate((el) => {
+          const words = document.createRange()
+          words.selectNodeContents(el)
+          const { left, right } = words.getBoundingClientRect()
+          return left >= 0 && right <= innerWidth
+        })
+      ).toBe(true)
+    }
     await page.evaluate(() => {
       document.documentElement.style.fontSize = ''
     })
