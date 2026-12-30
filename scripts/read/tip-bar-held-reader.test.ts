@@ -325,18 +325,18 @@ describe('Sent is said', () => {
     expect(said.textContent).toBe('Sent $1. You tipped Tomás.')
   })
 
-  it('a press here that was not sent is said again once a later Sent from elsewhere leaves', () => {
+  it('a press here that was not sent is not said again once the bar has shown a later Sent: the region is empty, the tip is offered, and one new press is one tip', () => {
     const said = () => host.querySelector('.qt-read__said')!.textContent
-    // Pressed before the money layer was ready, and dropped at its limit.
+    const button = () =>
+      host.querySelector('[data-when="held"] .qt-tip__button') as HTMLElement
+    // Pressed before the money layer was ready, and dropped at its limit:
+    // the reader is told so then.
     render({ live: null, passage: null })
-    act(() =>
-      (
-        host.querySelector('[data-when="held"] .qt-tip__button') as HTMLElement
-      ).click()
-    )
+    act(() => button().click())
     act(() => vi.advanceTimersByTime(3100))
     expect(said()).toBe('Nothing was sent. Tap to tip again.')
-    // A tip from elsewhere (another tab) is accepted, and then gives way.
+    expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
+    // A tip from elsewhere (another tab) is accepted: shown and said here.
     render({
       live: live(
         controller({
@@ -345,12 +345,23 @@ describe('Sent is said', () => {
         })
       ),
     })
+    expect(button().textContent).toBe('Sent $1')
     wait()
     expect(said()).toBe('Sent $1. You tipped Tomás.')
+    // It gives way, and its receipt goes with the next line chosen. The
+    // same words right after "Sent $1" would read as if that tip had
+    // failed, and would ask for a second one.
     render({ live: live(controller({ target: forArticle })) })
-    // Its receipt goes with the next line chosen.
-    render({ passage: L1 })
-    expect(said()).toBe('Nothing was sent. Tap to tip again.')
+    const tip = controller()
+    render({ passage: L1, live: live(tip) })
+    expect(said()).toBe('')
+    expect(button().textContent).toBe('Tip this line $1')
+    // The button came by itself: it takes a press a second later.
+    for (let ms = 0; ms < 1_100; ms += 50) act(() => vi.advanceTimersByTime(50))
+    expect(said()).toBe('')
+    act(() => button().click())
+    expect(vi.mocked(tip.tip).mock.calls).toHaveLength(1)
+    expect(said()).toBe('')
   })
 
   for (const [cents, words] of [
