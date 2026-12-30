@@ -42,18 +42,24 @@ export function readingGeneration() {
   return Math.max(counter(RESET_KEY), counter(SIGN_OUT_KEY))
 }
 
-// Only a page that began a new session here (or already reloaded for
-// it) can continue in place. Other tabs have their own copy of this value.
-let continuing = 0
-// A page that signs out must stop even when storage refuses the write.
-let endedHere = 0
+// Each article keeps the turn it opened on. Ending that turn is final:
+// a later cleanup or sign-in must not revive an old article. A change
+// made here can continue in place, but only if another tab has not
+// already ended this turn, even when its storage event is late.
+let lastSignOut: number | undefined
+let turn = 0
+function noticeSignOut() {
+  const stop = counter(SIGN_OUT_KEY)
+  if (lastSignOut !== undefined && lastSignOut !== stop) turn++
+  lastSignOut = stop
+}
+
 export function readingStopped() {
-  const here = endedHere
-  const started = counter(SIGN_OUT_KEY)
+  noticeSignOut()
+  const opened = turn
   return () => {
-    const stop = counter(SIGN_OUT_KEY)
-    if (stop && stop === continuing) return false
-    return here !== endedHere || started !== stop
+    noticeSignOut()
+    return opened !== turn
   }
 }
 
@@ -71,15 +77,18 @@ function advance(key: string, next: number) {
  * scroll positions and both cookies. The shell calls it on sign-out.
  */
 export function clearReadingPlaces(
-  reason: 'history' | 'sign-out' | 'continue' = 'history'
+  reason: 'history' | 'sign-out' | 'continue' | 'leaving' = 'history'
 ) {
-  if (reason === 'sign-out') endedHere++
+  // The press (or account change) already ended the previous session.
+  // Its delayed cleanup must not retire tabs opened since then.
+  if (reason === 'sign-out' || reason === 'leaving') turn++
+  const endOtherTabs = reason === 'sign-out' || reason === 'continue'
+  if (reason === 'continue') noticeSignOut()
   const next = readingGeneration() + 1
   const invalidate = () => {
     // Always advance the original counter too, even if storage is full.
-    const marked = reason === 'history' || advance(SIGN_OUT_KEY, next)
-    if (reason !== 'history')
-      continuing = reason === 'continue' && marked ? next : 0
+    const marked = !endOtherTabs || advance(SIGN_OUT_KEY, next)
+    if (endOtherTabs && marked) lastSignOut = next
     return advance(RESET_KEY, next) && marked
   }
   const reset = invalidate()
