@@ -534,7 +534,8 @@ function watch(gate: Gate) {
   if (watched.has(gate) || typeof window === 'undefined') return
   watched.add(gate)
   installSessionStorageGuard()
-  registerSessionObserver(tokenKey(gate), {
+  let closed = false
+  const removeObserver = registerSessionObserver(tokenKey(gate), {
     boundAccount: () => gate.bound,
     boundTurn: () => gateBoundTurn.get(gate) ?? null,
     ownsSession: (sessionId: string) => {
@@ -551,10 +552,10 @@ function watch(gate: Gate) {
     },
     isRetired: () => Boolean(gate.retired),
     onDisplaced: () => {
-      if (!gate.retired) reconcile(gate, true)
+      if (!gate.retired && !closed) reconcile(gate, true)
     },
     onNewerSameAccountSession: () => {
-      if (!gate.retired) reconcile(gate, true)
+      if (!gate.retired && !closed) reconcile(gate, true)
     },
     onOwnRenewal: ({ jwt, refreshToken, sessionId }) => {
       if (tabSettled?.kind === 'in' && tabSettled.sessionId === sessionId) {
@@ -563,6 +564,12 @@ function watch(gate: Gate) {
       }
     },
   })
+  const originalClose = gate.close.bind(gate)
+  gate.close = () => {
+    closed = true
+    if (!gate.retired) removeObserver()
+    return originalClose()
+  }
   const subject = () => (gate.retired ? null : tokenSubject(gate.handed))
   if ('watchQuery' in gate) watchPages(gate as GatedConvexClient, subject)
   if ('mutation' in gate && 'action' in gate) {

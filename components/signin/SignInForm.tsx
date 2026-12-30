@@ -286,6 +286,24 @@ export function SignInForm({
       interrupted.current = true
     }
   }, [open])
+  // If another tab clears all site storage (`event.key === null`) while a
+  // press is pending, stop waiting and clear the password. Token-key writes
+  // (`event.key !== null`) are left to `enter()` so same-account sign-ins,
+  // later-press wins, and exact `SupersededSignIn` copy settle authoritatively.
+  useEffect(() => {
+    if (!open || !pending) return
+    const cleared = (event: StorageEvent) => {
+      if (event.key !== null) return
+      interrupted.current = true
+      if (password.current) password.current.value = ''
+      setFresh('blocked')
+      setFormError(
+        'Your session changed in another tab. Load sign-in again to continue.'
+      )
+    }
+    window.addEventListener('storage', cleared)
+    return () => window.removeEventListener('storage', cleared)
+  }, [open, pending])
   // Another tab signs out, or signs another account in, while this sign-in
   // is confirmed or its steps run: said at once, never after the wait.
   useEffect(() => {

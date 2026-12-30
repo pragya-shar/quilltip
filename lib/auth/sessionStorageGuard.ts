@@ -114,7 +114,21 @@ export function registerSessionObserver(
   }
 }
 
-const installedOn = new WeakSet<object>()
+const GUARD_SLOT = Symbol.for('quilltip:sessionStorageGuard')
+
+type GuardSlot = {
+  rawSetItem: StorageProto['setItem']
+  rawGetItem: StorageProto['getItem']
+  rawRemoveItem?: StorageProto['removeItem']
+  wrappedSetItem: StorageProto['setItem']
+  wrappedRemoveItem?: StorageProto['removeItem']
+  permits: Map<string, WritePermit>
+  observers: Map<string, Set<SessionObserver>>
+}
+
+type GuardedProto = StorageProto & { [GUARD_SLOT]?: GuardSlot }
+
+const boundTargets = new WeakSet<object>()
 let capturedRawSetItem: StorageProto['setItem'] | null = null
 
 /**
@@ -129,7 +143,12 @@ export function writeSessionPairRaw(
   jwt: string,
   refreshToken: string
 ): void {
+  const slotSetter =
+    typeof Storage === 'function'
+      ? (Storage.prototype as unknown as GuardedProto)[GUARD_SLOT]?.rawSetItem
+      : undefined
   const setter =
+    slotSetter ??
     capturedRawSetItem ??
     (typeof Storage === 'function' ? Storage.prototype.setItem : null)
   if (setter) {
@@ -142,11 +161,12 @@ export function writeSessionPairRaw(
 }
 
 function activeObserversFor(
+  map: Map<string, Set<SessionObserver>>,
   jwtKey: string,
   account: string | null
 ): SessionObserver[] {
   if (!account) return []
-  const set = observers.get(jwtKey)
+  const set = map.get(jwtKey)
   if (!set || set.size === 0) return []
   const active: SessionObserver[] = []
   for (const obs of set) {
@@ -155,8 +175,11 @@ function activeObserversFor(
   return active
 }
 
-function boundOrRetiredObserversFor(jwtKey: string): SessionObserver[] {
-  const set = observers.get(jwtKey)
+function boundOrRetiredObserversFor(
+  map: Map<string, Set<SessionObserver>>,
+  jwtKey: string
+): SessionObserver[] {
+  const set = map.get(jwtKey)
   if (!set || set.size === 0) return []
   const matched: SessionObserver[] = []
   for (const obs of set) {
@@ -178,40 +201,74 @@ function blockedBySignOut(
 
 /**
  * Installs the synchronous session-key guard once on `proto` (defaults to
- * `Storage.prototype`). Idempotent per prototype object.
+ * `Storage.prototype`). Keeps a single shared slot on `proto` under
+ * `Symbol.for(...)` so reloading the module replaces the active permit and
+ * observer maps cleanly instead of stacking stale wrappers on the prototype.
  */
 export function installSessionStorageGuard(proto?: StorageProto | null): void {
-  const target =
+  const target = (
     proto === undefined
       ? typeof Storage === 'function'
-        ? (Storage.prototype as unknown as StorageProto)
+        ? (Storage.prototype as unknown as GuardedProto)
         : null
       : proto
-  if (!target || installedOn.has(target)) return
-  installedOn.add(target)
+  ) as GuardedProto | null
+  if (!target || boundTargets.has(target)) return
+  boundTargets.add(target)
 
-  const rawSetItem = target.setItem
-  const rawGetItem = target.getItem
-  const rawRemoveItem = target.removeItem
+  const existing = target[GUARD_SLOT]
+  if (existing) {
+    existing.permits = permits
+    existing.observers = observers
+    if (target.setItem !== existing.wrappedSetItem) {
+      existing.rawSetItem = target.setItem
+      target.setItem = existing.wrappedSetItem
+    }
+    if (
+      existing.wrappedRemoveItem &&
+      typeof target.removeItem === 'function' &&
+      target.removeItem !== existing.wrappedRemoveItem
+    ) {
+      existing.rawRemoveItem = target.removeItem
+      target.removeItem = existing.wrappedRemoveItem
+    }
+    if (
+      proto === undefined ||
+      (typeof Storage === 'function' &&
+        target === (Storage.prototype as unknown as GuardedProto))
+    ) {
+      capturedRawSetItem = existing.rawSetItem
+    }
+    return
+  }
+
+  const slot: GuardSlot = {
+    rawSetItem: target.setItem,
+    rawGetItem: target.getItem,
+    rawRemoveItem: target.removeItem,
+    wrappedSetItem: target.setItem,
+    permits,
+    observers,
+  }
   if (
     proto === undefined ||
     (typeof Storage === 'function' &&
-      target === (Storage.prototype as unknown as StorageProto))
+      target === (Storage.prototype as unknown as GuardedProto))
   ) {
-    capturedRawSetItem = rawSetItem
+    capturedRawSetItem = slot.rawSetItem
   }
 
-  target.setItem = function (this: unknown, key: string, value: string) {
+  slot.wrappedSetItem = function (this: unknown, key: string, value: string) {
     const k = String(key)
     const isJwt = k.startsWith(JWT_PREFIX)
     const isRefresh = !isJwt && k.startsWith(REFRESH_PREFIX)
-    if (!isJwt && !isRefresh) return rawSetItem.call(this, key, value)
+    if (!isJwt && !isRefresh) return slot.rawSetItem.call(this, key, value)
 
     const v = String(value)
     const rawStore = {
       getItem: (name: string): string | null => {
         try {
-          return rawGetItem.call(this, name)
+          return slot.rawGetItem.call(this, name)
         } catch {
           return null
         }
@@ -224,12 +281,12 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
       const nextSession = sessionIdOfJwt(v)
       if (!sub || !nextAccount || !nextSession) return
 
-      const permit = permits.get(k)
+      const permit = slot.permits.get(k)
       if (permit && permit.jwt === v) {
         if (hasNewerSettledTurn(rawStore, permit.turn)) return
         let liveJwt: string | null = null
         try {
-          liveJwt = rawGetItem.call(this, k)
+          liveJwt = slot.rawGetItem.call(this, k)
         } catch {
           return
         }
@@ -242,14 +299,14 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
             liveSession !== permit.replacingSession)
         )
           return
-        return rawSetItem.call(this, key, value)
+        return slot.rawSetItem.call(this, key, value)
       }
 
-      const active = activeObserversFor(k, nextAccount)
+      const active = activeObserversFor(slot.observers, k, nextAccount)
       if (active.length > 0) {
         let liveJwt: string | null = null
         try {
-          liveJwt = rawGetItem.call(this, k)
+          liveJwt = slot.rawGetItem.call(this, k)
         } catch {
           return
         }
@@ -266,13 +323,13 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
         }
         const settled = readSettledTurn(rawStore)
         if (blockedBySignOut(active, settled)) return
-        rawSetItem.call(this, key, value)
+        slot.rawSetItem.call(this, key, value)
         for (const obs of active)
           obs.onOwnRenewal?.({ jwt: v, sessionId: nextSession })
         return
       }
 
-      return rawSetItem.call(this, key, value)
+      return slot.rawSetItem.call(this, key, value)
     }
 
     // Refresh token write: require exact <sessionId> match with the live JWT
@@ -282,50 +339,53 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
     const jwtKey = `${JWT_PREFIX}${k.slice(REFRESH_PREFIX.length)}`
     let liveJwt: string | null = null
     try {
-      liveJwt = rawGetItem.call(this, jwtKey)
+      liveJwt = slot.rawGetItem.call(this, jwtKey)
     } catch {
       return
     }
     const liveSession = sessionIdOfJwt(liveJwt)
     if (!liveSession || liveSession !== refreshSession) return
 
-    const permit = permits.get(jwtKey)
+    const permit = slot.permits.get(jwtKey)
     if (permit && permit.refreshToken === v) {
       if (hasNewerSettledTurn(rawStore, permit.turn)) return
-      return rawSetItem.call(this, key, value)
+      return slot.rawSetItem.call(this, key, value)
     }
 
     const liveAccount = tokenAccount(liveJwt)
-    const active = activeObserversFor(jwtKey, liveAccount)
+    const active = activeObserversFor(slot.observers, jwtKey, liveAccount)
     if (active.length > 0) {
       const settled = readSettledTurn(rawStore)
       if (blockedBySignOut(active, settled)) return
-      rawSetItem.call(this, key, value)
+      slot.rawSetItem.call(this, key, value)
       for (const obs of active)
         obs.onOwnRenewal?.({ refreshToken: v, sessionId: refreshSession })
       return
     }
 
-    return rawSetItem.call(this, key, value)
+    return slot.rawSetItem.call(this, key, value)
   }
 
-  if (typeof rawRemoveItem === 'function') {
-    target.removeItem = function (this: unknown, key: string) {
-      if (isRawSessionRemove()) return rawRemoveItem.call(this, key)
+  target.setItem = slot.wrappedSetItem
+
+  if (typeof slot.rawRemoveItem === 'function') {
+    slot.wrappedRemoveItem = function (this: unknown, key: string) {
+      const rawRemove = slot.rawRemoveItem!
+      if (isRawSessionRemove()) return rawRemove.call(this, key)
       const k = String(key)
       const isJwt = k.startsWith(JWT_PREFIX)
       const isRefresh = !isJwt && k.startsWith(REFRESH_PREFIX)
-      if (!isJwt && !isRefresh) return rawRemoveItem.call(this, key)
+      if (!isJwt && !isRefresh) return rawRemove.call(this, key)
 
       const jwtKey = isJwt
         ? k
         : `${JWT_PREFIX}${k.slice(REFRESH_PREFIX.length)}`
-      const tracked = boundOrRetiredObserversFor(jwtKey)
-      if (tracked.length === 0) return rawRemoveItem.call(this, key)
+      const tracked = boundOrRetiredObserversFor(slot.observers, jwtKey)
+      if (tracked.length === 0) return rawRemove.call(this, key)
 
       let liveValue: string | null = null
       try {
-        liveValue = rawGetItem.call(this, k)
+        liveValue = slot.rawGetItem.call(this, k)
       } catch {
         return
       }
@@ -338,7 +398,7 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
         liveSession !== null &&
         tracked.some((obs) => obs.ownsSession(liveSession))
       ) {
-        return rawRemoveItem.call(this, key)
+        return rawRemove.call(this, key)
       }
 
       if (isJwt) {
@@ -359,5 +419,8 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
         }
       }
     }
+    target.removeItem = slot.wrappedRemoveItem
   }
+
+  target[GUARD_SLOT] = slot
 }
