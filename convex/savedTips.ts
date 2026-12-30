@@ -85,6 +85,7 @@ import {
   endSavedTip,
   isSavedTipId,
   isWaiting,
+  mayEndSavedTip,
   retryDelayMs,
   savedTipsEnabled,
   savedTipsOf,
@@ -756,7 +757,7 @@ export const release = mutation({
 export const signedOut = mutation({
   args: { requestId: v.string() },
   handler: async (ctx, args): Promise<'ended' | 'sent' | 'none'> => {
-    if (!isSavedTipId(args.requestId)) return 'none'
+    if (!mayEndSavedTip(args.requestId)) return 'none'
     const row = await tipOf(ctx, args.requestId)
     if (!row) return 'none'
     const now = Date.now()

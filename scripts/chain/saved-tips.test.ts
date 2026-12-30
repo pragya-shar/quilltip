@@ -664,6 +664,8 @@ async function highWorld(over: Record<string, string> = {}) {
 
 /** As the page makes it: a press's request id is a random UUID. */
 const nextPress = () => crypto.randomUUID()
+/** What a later release may write before that UUID, with a hyphen. */
+const LATER = 'k3v9q0c7x2m8b1zt'
 
 type SaveOptions = {
   requestId?: string
@@ -1243,6 +1245,15 @@ describe('saving and signing', () => {
       )
     expect((await all(w)).saved).toEqual([])
     expect((await save(w, r, { requestId: id })).status).toBe('unsigned')
+  })
+
+  it('not under an id of a later release: nothing here reads what it says', async () => {
+    const { w, r } = await highWorld()
+    for (const before of ['none-', `${LATER}-`])
+      expect(
+        await errorCode(save(w, r, { requestId: before + nextPress() }))
+      ).toBe('SAVED_TIP_INVALID')
+    expect((await all(w)).saved).toEqual([])
   })
 
   it('only this receipt, by this key, is taken', async () => {
@@ -2413,6 +2424,53 @@ describe('a sign-out that never reached the server', () => {
       const before = await all(w)
       expect(await signedOut(w, id)).toBe('none')
       expect(await all(w)).toEqual(before)
+      expect((await rowOf(w, id)).status).toBe('saved')
+    }
+  })
+
+  it.each(['none-', `${LATER}-`])(
+    'a tip that a later release saved under "%s" and its UUID: ended here, and not sent',
+    async (before) => {
+      const { w, r } = await highWorld()
+      const s = await saved(w, r)
+      const { _id } = await rowOf(w, s.requestId)
+      const id = before + s.requestId
+      await w.t.run((ctx) => ctx.db.patch(_id, { requestId: id }))
+      expect(await signedOut(w, id)).toBe('ended')
+      expect((await rowOf(w, id)).reason).toBe('signed-out')
+      await feesLow(w)
+      await pass(w)
+      await nothingSent(w)
+    }
+  )
+
+  it('no other text before the UUID is looked up, not even where a tip has it', async () => {
+    const { w, r } = await highWorld()
+    const { requestId: uuid } = await saved(w, r)
+    const { _id } = await rowOf(w, uuid)
+    for (const id of [
+      `-${uuid}`,
+      `non-${uuid}`,
+      `NONE-${uuid}`,
+      `none${uuid}`,
+      `none_${uuid}`,
+      `none-none-${uuid}`,
+      `none-${uuid}0`,
+      `none-${uuid}\n`,
+      `none-${uuid.toUpperCase()}`,
+      'none-6fa459ea-ee8a-11eb-9a03-0242ac130003',
+      `${LATER}${uuid}`,
+      `${LATER.slice(1)}-${uuid}`,
+      `${LATER}0-${uuid}`,
+      `${LATER.toUpperCase()}-${uuid}`,
+      `${LATER.slice(1)}_-${uuid}`,
+      `${LATER}-none-${uuid}`,
+      `${uuid}-${uuid}`,
+      LATER,
+      'none-',
+    ]) {
+      await w.t.run((ctx) => ctx.db.patch(_id, { requestId: id }))
+      expect([id, await signedOut(w, id)]).toEqual([id, 'none'])
       expect((await rowOf(w, id)).status).toBe('saved')
     }
   })
