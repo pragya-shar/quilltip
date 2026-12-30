@@ -550,7 +550,37 @@ read that, so it renews once more. Without the pause it is refused with
 `TIPS_ARE_ON`.
 Afterwards a page that stood open takes its new number by itself; a press from
 before is refused once and not charged. A page of an earlier release sends no
-new tip until it is loaded again.
+new tip until it is loaded again. Its reader hears what stands in the next
+section, also when the pages were not ended.
+
+### End new tips from old pages
+
+A page of a release from before the tip numbers names no number with a press,
+so nothing says whether that press is from before another tab's tip. Once few
+such pages stand open, end their new tips:
+
+1. Run `tabs:endOldPages` without arguments. It writes nothing. `lastDay`
+   counts the tips that pages prepared in the last day: `old` named no number,
+   `new` named one. `more` means that there were more than it counts.
+2. Run it with `{"ended": true}`. `since` says from when it holds. Another run
+   keeps that time.
+
+What goes on: a tip that such a page prepared, signed or saved, and one that it
+saves later.
+
+What a reader on such a page hears:
+
+- A new tip: "Tips on this article are not working. You were not charged." The
+  page asks no more until it is loaded again, and then it is a newer one.
+- The same passage or article and the same amount as a tip that was accepted
+  or can still be: "Checking your earlier tip for this." There is no time limit
+  on it: a second tip on purpose reads that too.
+- A first tip: the first practice money comes, the tip does not.
+
+`{"ended": false}` lets them tip again. That is a decision of its own, for it
+brings back presses that nothing compares. Do not clear it for a step back: an
+older release does not read it and leaves it as it is, and so does the renewal
+of the numbers. Hold back new tips for as long as that release runs.
 
 ## Soroban contracts
 

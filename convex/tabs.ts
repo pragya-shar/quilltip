@@ -49,6 +49,7 @@ import {
   pairOutstanding,
   prepareTabTip,
   preparedInSession,
+  preparesByPage,
   requireOriginatingSession,
   releaseTabPrepare,
   tipRowByRequest,
@@ -75,9 +76,11 @@ import {
 } from './lib/chain/tipArgs'
 import {
   callerOf,
+  endOldPages as setOldPages,
   pressOf,
   pressRowOf,
   renewRevisions,
+  renewalOf,
   standingOf,
   textOfPrepare,
   whyUnknown,
@@ -526,6 +529,29 @@ export const renewNumbers = internalMutation({
       open,
       more,
       lastEndsAt: lastEndsAt && new Date(lastEndsAt).toISOString(),
+    }
+  },
+})
+
+/**
+ * Ends new tips from pages of an earlier release, which name no number: their
+ * press can be one from before another tab's tip (docs/DEPLOYMENT.md, "End new
+ * tips from old pages"). What such a page prepared, signed or saved goes on.
+ * Run by the operator. Without `ended` it writes nothing and counts the tips
+ * of the last day, by the page that prepared them.
+ */
+export const endOldPages = internalMutation({
+  args: { ended: v.optional(v.boolean()) },
+  handler: async (ctx, { ended }) => {
+    const now = Date.now()
+    const isLook = ended === undefined
+    const changed = !isLook && (await setOldPages(ctx, { now, ended }))
+    const since = (await renewalOf(ctx))?.oldPagesEndedAt
+    return {
+      since: since === undefined ? null : new Date(since).toISOString(),
+      changed,
+      // A look alone: a long count never stands in the way of the switch.
+      lastDay: isLook ? await preparesByPage(ctx, now - 86_400_000) : null,
     }
   },
 })

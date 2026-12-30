@@ -1631,6 +1631,93 @@ describe('new tips are held back', () => {
   })
 })
 
+describe('pages of an earlier release make no new tip any more', () => {
+  const ended = (w: World) =>
+    w.t.mutation(internal.tabs.endOldPages, { ended: true })
+
+  it.each(['before', 'after'])(
+    'one that such a page saves is kept and sent once: saved %s that',
+    async (when) => {
+      const { w, r } = await highWorld()
+      if (when === 'after') await ended(w)
+      const s = await save(w, r)
+      if (when === 'before') await ended(w)
+      expect((await sign(w, r, s)).status).toBe('saved')
+      await feesLow(w)
+      await pass(w)
+      await pass(w)
+      expect((await mine(w, r))?.state).toBe('sent')
+      expect((await all(w)).receipts).toHaveLength(1)
+    }
+  )
+
+  const renewed = (w: World) =>
+    w.t.run((ctx) => renewRevisions(ctx, { now: Date.now(), restored: false }))
+  /** What such a page hears, and that nothing is written by it. */
+  const hears = async (w: World, ask: () => Promise<unknown>) => {
+    const before = await wholeStore(w.t)
+    const code = await errorCode(ask())
+    expect(await wholeStore(w.t)).toEqual(before)
+    return code
+  }
+
+  it.each([
+    ['their tips were ended', ended],
+    ['the numbers were renewed', renewed],
+  ])(
+    'a saved tip is named to a press for the same wish, on the article and on a line: %s',
+    async (_, begins) => {
+      for (const line of [null, HIGHLIGHT]) {
+        const { w, r } = await highWorld()
+        const s = await saved(w, r, line ? { highlight: line } : {})
+        await begins(w)
+        const tip = (amountCents: number, highlight: typeof line) =>
+          hears(w, () =>
+            as(w, r).mutation(api.tabs.prepareTip, {
+              ...{ articleId: w.articleId, amountCents, highlight, keyId: 0 },
+              requestId: nextPress(),
+            })
+          )
+        expect(await tip(100, line)).toBe('TAB_FIRST_TIP_HELD')
+        // For another wish nothing was charged, and nothing will be.
+        expect(await tip(50, line)).toBe('TAB_CONTRACT_MISMATCH')
+        expect(await tip(100, line ? null : HIGHLIGHT)).toBe(
+          'TAB_CONTRACT_MISMATCH'
+        )
+        await as(w, r).mutation(api.savedTips.drop, { requestId: s.requestId })
+        expect(await tip(100, line)).toBe('TAB_CONTRACT_MISMATCH')
+      }
+    }
+  )
+
+  it('a save under an old id hears first of the first tip that there is', async () => {
+    const { w, r } = await highWorld()
+    const s = await save(w, r)
+    await renewed(w)
+    const other = (o: SaveOptions = {}) => hears(w, () => save(w, r, o))
+    // One that another page has not signed yet, and one that waits.
+    expect(await other()).toBe('SAVED_TIP_LIVE')
+    // A press that names itself hears that its id is old, as ever.
+    const named = () => ({ requestId: nextPress(), pressId: nextPress() })
+    expect(await other(named())).toBe('TAB_OLD_ID')
+    expect((await sign(w, r, s)).status).toBe('saved')
+    expect(await other()).toBe('SAVED_TIP_LIVE')
+    await feesLow(w)
+    await pass(w)
+    expect((await all(w)).receipts).toHaveLength(1)
+    await feesHigh(w)
+    const sessionId = await signedInAgain(w, r)
+    expect(await other({ sessionId })).toBe('SAVED_TIP_NOT_FIRST')
+    expect(await other({ sessionId, ...named() })).toBe('TAB_OLD_ID')
+    // Without one it hears that its page is old, also during a pause.
+    for (const paused of ['', 'true']) {
+      vi.stubEnv('TAB_NEW_TIPS_PAUSED', paused)
+      const next = await newcomer(w)
+      expect(await hears(w, () => save(w, next))).toBe('TAB_CONTRACT_MISMATCH')
+    }
+  })
+})
+
 describe('sending', () => {
   it('nothing goes out while the fee is over the caps, for days', async () => {
     const { w, r } = await highWorld()

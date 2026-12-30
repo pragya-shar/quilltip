@@ -57,6 +57,7 @@ import {
   BY_WITHDRAWAL,
   changeRevision,
   idsOfPress,
+  isEndedPage,
   isPresentId,
   keepPress,
   noteEndedByWithdrawal,
@@ -73,7 +74,7 @@ import {
   type TipPress,
   type TipPressRow,
 } from './tipRevision'
-import { savedTipsEnabled } from './savedTip'
+import { isSavedChoice, savedTipsEnabled } from './savedTip'
 import {
   canonicalPassage,
   highlightSource,
@@ -284,6 +285,37 @@ async function balanceTips(
     if (counts) tips.push(row)
   }
   return { tips, more: false }
+}
+
+/** The most tips of one kind that a count of the last day looks at. */
+export const MOST_OF_A_DAY = 1_000
+
+/**
+ * The tips from a balance that pages prepared since then, by whether the page
+ * named a number: null counts as one. A tip with nothing kept of its press was
+ * prepared by an earlier release, for one of its pages.
+ */
+export async function preparesByPage(
+  ctx: QueryCtx,
+  since: number
+): Promise<{ old: number; new: number; more: boolean }> {
+  const found = { old: 0, new: 0, more: false }
+  for (const table of ['tips', 'highlightTips'] as const) {
+    const { tips, more } = await balanceTips(
+      ctx.db
+        .query(table)
+        .withIndex('by_creation_time', (q) => q.gte('_creationTime', since))
+        .order('desc'),
+      MOST_OF_A_DAY
+    )
+    if (more) found.more = true
+    for (const row of tips) {
+      const { seen = 'none' } = (await pressRowOf(ctx, row._id)) ?? {}
+      // The server's own, from a held or a saved tip, is no page's press.
+      if (seen !== 'server') found[seen === 'none' ? 'old' : 'new'] += 1
+    }
+  }
+  return found
 }
 
 /** The most tips of one kind that a renewal of the numbers looks at. */
@@ -1690,17 +1722,17 @@ async function hasEnded(ctx: QueryCtx, row: TipRow, now: number) {
 }
 
 /** The newest tips of one choice that a refused press asks about. */
-const PAUSED_CHOICE_ROWS = 20
+const REFUSED_CHOICE_ROWS = 20
 
 /**
- * Refuses a new tip while an operator holds them back, and writes nothing. A
- * page says "You were not charged" of `TAB_NOT_READY`, and its reader means
- * the tip, not the id: the same one may have gone out under another id that
- * this page does not know. So a tip of these words and this amount that was
- * accepted, was replaced or can still be accepted is named instead, and a
- * list too long to read to its end is not called uncharged either.
+ * Names an earlier tip in place of a refusal that a page reads as "You were
+ * not charged", and writes nothing. The reader means the tip, not the id: the
+ * same one may have gone out under another id that this page does not know. So
+ * a tip of these words and this amount that was accepted, was replaced or can
+ * still be accepted is named, and a list too long to read to its end is not
+ * called uncharged either.
  */
-async function refuseNewTip(
+async function nameEarlierTip(
   ctx: QueryCtx,
   args: {
     userId: Id<'users'>
@@ -1710,7 +1742,7 @@ async function refuseNewTip(
     replacesRequestId?: string
     now: number
   }
-): Promise<never> {
+): Promise<void> {
   const named =
     args.replacesRequestId === undefined
       ? null
@@ -1720,15 +1752,18 @@ async function refuseNewTip(
     args.userId,
     args,
     0,
-    PAUSED_CHOICE_ROWS
+    REFUSED_CHOICE_ROWS
   )
   for (const row of named?.tipperId === args.userId
     ? [named, ...newest]
     : newest)
     if (!(await hasEnded(ctx, row, args.now))) earlierTip(row)
-  if (newest.length === PAUSED_CHOICE_ROWS)
+  if (newest.length === REFUSED_CHOICE_ROWS)
     tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
-  tabError('TAB_NOT_READY', 'New tips are paused.')
+  // A saved first tip has no row here until it is sent.
+  const saved = await liveSavedTip(ctx, args.userId, args.now)
+  if (saved && isSavedChoice(saved, args))
+    tabError('TAB_FIRST_TIP_HELD', 'Your first tip is still on its way.')
 }
 
 /** A press from before the reader's withdrawal ends with it; only a new press
@@ -2288,15 +2323,19 @@ export async function prepareTabTip(
     : (press?.first ?? args.saved?.firstPressId ?? pressOfId(args.requestId))
 
   // An id from before a renewal makes no tip and takes none over: this
-  // database may have lost the tip that was sent under it. The server's own
-  // rows are not asked, and an accepted tip is answered as it always was.
-  if (
-    !signed &&
-    !(existing
-      ? wasAccepted(existing) || textOfPrepare(ownPress) === present.text
-      : isPresentId(args.requestId, present.text, press))
-  )
+  // database may have lost the tip that was sent under it. Nor does a page of
+  // an earlier release make a new one, once those have ended; what it prepared
+  // before goes on. The server's own rows are not asked, and an accepted tip is
+  // answered as it always was.
+  const isOld = existing
+    ? !wasAccepted(existing) && textOfPrepare(ownPress) !== present.text
+    : isEndedPage(present.renewal, press) ||
+      !isPresentId(args.requestId, present.text, press)
+  if (!signed && isOld) {
+    // A page of an earlier release reads that as "You were not charged".
+    if (!press) await nameEarlierTip(ctx, args)
     oldId(present, press)
+  }
 
   /** Whether the press's own tip still stands. A replacement for another key
    * does not go on under the first one's comparison. */
@@ -2360,7 +2399,10 @@ export async function prepareTabTip(
 
   // Before the price, the balance and a closing, which would say "not charged"
   // of a tip that nobody asked about yet.
-  if (!signed && newTipsPaused(args.env)) await refuseNewTip(ctx, args)
+  if (!signed && newTipsPaused(args.env)) {
+    await nameEarlierTip(ctx, args)
+    tabError('TAB_NOT_READY', 'New tips are paused.')
+  }
   const price = signed
     ? {
         priceUsd: signed.priceUsd,

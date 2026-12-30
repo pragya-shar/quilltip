@@ -86,6 +86,7 @@ import {
   SAVES_PER_DAY,
   UNSIGNED_LIFE_MS,
   endSavedTip,
+  isSavedChoice,
   isSavedTipId,
   isWaiting,
   retryDelayMs,
@@ -325,11 +326,7 @@ export const save = mutation({
       if (
         same.userId !== userId ||
         same.devicePublicKey !== device ||
-        same.articleId !== args.articleId ||
-        same.amountCents !== args.amountCents ||
-        same.highlight?.text !== args.highlight?.text ||
-        same.highlight?.startOffset !== args.highlight?.startOffset ||
-        same.highlight?.endOffset !== args.highlight?.endOffset
+        !isSavedChoice(same, args)
       )
         savedError('SAVED_TIP_INVALID', 'requestId belongs to another request.')
       if (
@@ -366,14 +363,12 @@ export const save = mutation({
       (await otherTipsOf(ctx, { ...args, userId }, caller, now, args))
     )
       savedError('SAVED_TIP_NOT_FIRST', 'This is not a first tip.')
-    if (
-      !isPresentId(
-        args.requestId,
-        present.text,
-        caller && { ...caller, seen: null }
-      )
+    const isOld = !isPresentId(
+      args.requestId,
+      present.text,
+      caller && { ...caller, seen: null }
     )
-      oldId(present, caller)
+    if (isOld && caller) oldId(present, caller)
     if (
       !Number.isInteger(args.amountCents) ||
       args.amountCents < 1 ||
@@ -404,15 +399,17 @@ export const save = mutation({
     if (await liveHoldOf(ctx, userId, now))
       savedError('TAB_FIRST_TIP_HELD', 'Your first tip is still on its way.')
     const recent = await savedTipsOf(ctx, userId)
-    // No new one is begun while an operator holds back new tips. A first tip
-    // the reader has already is named before that, so "nothing was sent" never
-    // stands beside one that waits, went out, or can still be signed on
-    // another page: this refusal drops none.
-    if (newTipsPaused()) {
+    // No new one is begun while an operator holds back new tips, or under an
+    // old id of a page that names no press. A first tip the reader has already
+    // is named before that, so "nothing was sent" never stands beside one that
+    // waits, went out, or can still be signed on another page: this refusal
+    // drops none.
+    if (isOld || newTipsPaused()) {
       if (recent.some((r) => r.status === 'unsigned' && now < r.expiresAt))
         savedError('SAVED_TIP_LIVE', 'Your first tip is saved already.')
       if (await hadFirstTip(ctx, { userId, reader, device, chain }))
         savedError('SAVED_TIP_NOT_FIRST', 'This is not a first tip.')
+      if (isOld) oldId(present, caller)
       savedError('SAVED_TIP_CLOSED', 'A first tip cannot be saved right now.')
     }
     for (const row of recent) {

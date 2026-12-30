@@ -30,6 +30,7 @@ import {
   DAY_LEDGERS,
   LEDGER_SECONDS,
   TAB_PREPARE_TTL_MS,
+  TIP_CLOSED_MARGIN_MS,
 } from '../../convex/lib/chain/tabLedger'
 import { bytesToHex } from '../../convex/lib/chain/ids'
 import { START_TEXT, renewRevisions } from '../../convex/lib/chain/tipRevision'
@@ -623,7 +624,11 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
           ...{ prepareId, receipt, signature },
           ...(isNamed ? { pressId } : {}),
         }),
-      release: () => mutate(api.tabs.releasePrepare, { requestId, pressId }),
+      release: () =>
+        mutate(api.tabs.releasePrepare, {
+          requestId,
+          ...(isNamed ? { pressId } : {}),
+        }),
       /** Its button still offers that tip. */
       pressesAgain: () =>
         mutate(api.tabs.prepareTip, {
@@ -790,13 +795,14 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
         expect(asks()).toEqual([2, 0, 0])
         expect(await accepted()).toBe(1)
         // The next deliberate press is one of its own. With a new number this
-        // page tips no more on this article, and that press was not charged.
+        // page makes no tip any more, and names the one that there is.
         await keepReading()
         await runs(2_000)
         await tap()
         await runs(5_000)
-        if (number === 'renewed') expect(words()).toMatch(PAGE_OLD)
-        else expect(words()).not.toMatch(NOT_CHARGED)
+        if (number === 'renewed')
+          expect(words()).toMatch(/Checking your earlier tip for this/)
+        expect(words()).not.toMatch(NOT_CHARGED)
         expect(await accepted()).toBe(1 + more)
         await nothingGoesByItself()
       }
@@ -818,12 +824,32 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
       await nothingGoesByItself()
     })
 
-    it.each(['open', 'released', 'over its time'])(
+    it.each([
+      ['open', 0],
+      ['only just over its time', TAB_PREPARE_TTL_MS + 1],
+    ])(
+      'that is %s, and the number is new: checking, never not charged, and no tip',
+      async (_, age) => {
+        await theirs({ isNamed: false })
+        await later(age)
+        await renewed()
+        await opens()
+        await tap()
+        await runs(5_000)
+        expect(words()).toMatch(/Checking your (earlier )?tip for this/)
+        expect(words()).not.toMatch(NOT_CHARGED)
+        await runs(TIP_CLOSED_MARGIN_MS, 500)
+        expect(await accepted()).toBe(0)
+        await nothingGoesByItself()
+      }
+    )
+
+    it.each(['released', 'over its time'])(
       'that is %s, and the number is new: this page tips no more on this article, after one call',
       async (how) => {
         const it = await theirs({ isNamed: false })
-        if (how === 'released') await it.release()
-        if (how === 'over its time') await later(TAB_PREPARE_TTL_MS + 1)
+        if (how === 'released') expect(await it.release()).toBe(true)
+        else await later(TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + 1)
         await renewed()
         await opens()
         await tap()
