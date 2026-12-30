@@ -1559,10 +1559,12 @@ describe('a press in a second tab before its payments code loads', () => {
 
     async function expectOneTip() {
       expect(tips()).toEqual([100])
-      expect(server.sends[0].passage).toEqual(inline ? null : LINE)
+      const [sent] = server.sends
+      if (!sent) throw new Error('The signer received no request')
+      expect(sent.passage).toEqual(inline ? null : LINE)
       await answers()
       await tick(PAST_EVERY_WAIT)
-      expect(server.accepted).toEqual([server.sends[0].requestId])
+      expect(server.accepted).toEqual([sent.requestId])
     }
 
     it(`${time}: drops a press made during a tip even if it ends before the code arrives, then takes one fresh press`, async () => {
