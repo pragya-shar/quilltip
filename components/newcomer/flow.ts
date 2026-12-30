@@ -442,8 +442,8 @@ export function createFlow(deps: Deps) {
   const offered = (): Offer | null => prepared ?? early
   /** The flow's own create(), for a held press that comes due. */
   let createNow: () => void = () => {}
-  /** A tap being done once more by `onceReady`. */
-  let repeatedTap = false
+  /** When the tap was made that `onceReady` does once more just now. */
+  let repeatedTap: number | null = null
   /** The tap that waits for its challenge there: the latest one, and never
    * one of a sheet that was closed since. */
   let waitingTap: object | null = null
@@ -453,9 +453,13 @@ export function createFlow(deps: Deps) {
    * is here. Only while the browser still counts it, in HELD_PRESS_MS, with
    * the same view on the same sheet, and once a tap: else the next tap does.
    */
-  const onceReady = (error: unknown, repeated: boolean, tap: () => void) => {
+  const onceReady = (
+    error: unknown,
+    repeated: number | null,
+    tap: () => void
+  ) => {
     const ready = error instanceof NewcomerError && error.detail.ready
-    if (!ready || repeated) return
+    if (!ready || repeated !== null) return
     const [at, here, sheet] = [now(), view, ui.shown?.()]
     const mine = (waitingTap = {})
     ready.then(
@@ -463,11 +467,11 @@ export function createFlow(deps: Deps) {
         if (waitingTap !== mine || view !== here) return
         if (closed || ui.shown?.() !== sheet) return
         if (now() - at > HELD_PRESS_MS || !activation()) return
-        repeatedTap = true
+        repeatedTap = at
         try {
           tap()
         } finally {
-          repeatedTap = false
+          repeatedTap = null
         }
       },
       () => {}
@@ -539,7 +543,7 @@ export function createFlow(deps: Deps) {
   let runPress = 0
   let runPrice: Promise<number | null> = Promise.resolve(null)
   const notePress = () => {
-    runPress = now()
+    runPress = repeatedTap ?? now()
     runPrice = services.notePress().catch(() => null)
   }
   let stopRefresh: (() => void) | null = null

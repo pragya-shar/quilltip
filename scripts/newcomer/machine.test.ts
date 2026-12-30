@@ -814,10 +814,12 @@ describe('"sign in again" of a passkey made on this page', () => {
       await flush()
       r.flow.create()
       for (let i = 0; i < 6; i++) await flush()
+      const tapped = Date.now()
       r.flow.retry()
       await flush()
       return {
         ...r,
+        tapped,
         /** The next prompt opens, and the reader closes it. */
         closes: () => (closes = true),
         fail: () => fail(new Error('no answer')),
@@ -834,18 +836,38 @@ describe('"sign in again" of a passkey made on this page', () => {
     it('the same tap opens the prompt as it comes, once', async () => {
       const r = await early()
       const waits = r.flow.get()
-      // A second tap meanwhile is the same press.
-      r.flow.retry()
-      await flush()
       const before = r.prompts()
-      await vi.advanceTimersByTimeAsync(400)
+      await vi.advanceTimersByTimeAsync(3_000)
       await r.come()
+      const state = firstTip.get()
       expect({
         waits,
         prompts: r.prompts() - before,
-        tip: firstTip.get().phase,
+        tip: state.phase,
+        // Its age counts from the tap, not from the prompt.
+        waited:
+          state.phase === 'ready' ? (state.pressedAt ?? 0) - r.tapped : null,
         gifts: vi.mocked(r.services.grantGift).mock.calls.length,
-      }).toEqual({ waits: asked, prompts: 1, tip: 'ready', gifts: 2 })
+      }).toEqual({
+        waits: asked,
+        prompts: 1,
+        tip: 'ready',
+        waited: 0,
+        gifts: 2,
+      })
+    })
+
+    it('tapped twice before it comes: one prompt', async () => {
+      const r = await early()
+      await vi.advanceTimersByTimeAsync(400)
+      r.flow.retry()
+      await flush()
+      const before = r.prompts()
+      await r.come()
+      expect({
+        prompts: r.prompts() - before,
+        tip: firstTip.get().phase,
+      }).toEqual({ prompts: 1, tip: 'ready' })
     })
 
     it.each([
