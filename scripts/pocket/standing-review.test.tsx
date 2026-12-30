@@ -11,10 +11,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { START_WITHDRAWAL_CONFIRM } from '@/components/pocket/copy'
 import type { StepFailure } from '@/lib/addMoney/services'
+import { REQUEST_CANCELLED } from '@/lib/pocket/askNetwork'
 import {
   GETTING_READY,
+  SENT_WITHDRAWAL_KEY,
   STILL_GETTING_READY,
 } from '@/lib/pocket/balanceWithdraw'
+import { SENT_CLAIM_KEY } from '@/lib/pocket/claim'
 import {
   act,
   buttons,
@@ -40,29 +43,39 @@ const CHECKING = 'Checking your earnings.'
 let waiting: ((failure?: StepFailure) => void)[] = []
 beforeEach(() => {
   waiting = []
+  instead = {}
 })
 async function built<T>(make: () => Promise<T>): Promise<T> {
   const failure = await new Promise<StepFailure | undefined>((answer) =>
     waiting.push(answer)
   )
-  if (failure) {
-    // The flow's own copy of the module: it knows its errors by class.
-    const { StepError } = await import('@/lib/addMoney/services')
-    throw new StepError(failure)
-  }
-  return make()
+  return failure ? fails(failure) : make()
 }
+/** From the flow's own copy of the module: it knows its errors by class. */
+async function fails(failure: StepFailure): Promise<never> {
+  const { StepError } = await import('@/lib/addMoney/services')
+  throw new StepError(failure)
+}
+/** What the wallet and the network do instead, in each sheet. */
+type Instead = { approve?: () => Promise<never>; poll?: () => Promise<never> }
+let instead: Instead = {}
 const answer = (failure?: StepFailure) =>
   act(async () => waiting.shift()!(failure))
 
-type Case = Sheet & { waits: string; says: string; confirm: string }
+type Case = Sheet & {
+  waits: string
+  says: string
+  confirm: string
+  /** The note this tab keeps of a request it sent: its key, and its kind. */
+  sent: [string, string]
+}
+const WRITER = 'GABC' + 'X'.repeat(48) + 'WXYZ'
 const claim = (loadingSaid = false): Case['element'] =>
   async function element(_, close) {
     const { createElement } = await import('react')
     const { ClaimFlow } = await import('@/components/pocket/money/ClaimFlow')
     const { claimFixture } = await import('../../e2e/fixtures/pocket/claim')
     const { fakePayments } = await import('@/lib/payments/fake')
-    const WRITER = 'GABC' + 'X'.repeat(48) + 'WXYZ'
     const emulated = claimFixture({
       address: WRITER,
       amount: '39000000',
@@ -77,6 +90,7 @@ const claim = (loadingSaid = false): Case['element'] =>
           log.asked.push(prepared.requestId)
           return emulated.approve(prepared, address)
         },
+        ...instead,
       },
       address: WRITER,
       who: 'here',
@@ -93,6 +107,7 @@ const CASES: Case[] = [
     name: 'withdraw a balance',
     search: 'connected&closing',
     confirm: 'Withdraw 4 XLM',
+    sent: [SENT_WITHDRAWAL_KEY, 'withdraw'],
     waits: GETTING_READY,
     says: ASKS,
     async element(services, close) {
@@ -106,6 +121,7 @@ const CASES: Case[] = [
     name: 'start a withdrawal',
     search: 'connected',
     confirm: START_WITHDRAWAL_CONFIRM,
+    sent: [SENT_WITHDRAWAL_KEY, 'start'],
     waits: GETTING_READY,
     says: 'Nothing leaves your balance now. Your wallet asks you to approve the start on Stellar testnet and pays a network fee for it. Quilltip never holds your wallet’s keys.',
     async element(services, close) {
@@ -119,6 +135,7 @@ const CASES: Case[] = [
     name: 'withdraw earnings',
     search: 'claim-connected',
     confirm: 'Withdraw',
+    sent: [SENT_CLAIM_KEY, 'claim'],
     waits: CHECKING,
     says: ASKS,
     element: claim(),
@@ -160,11 +177,14 @@ function listen() {
   return said
 }
 
+const show = (sheet: Case) =>
+  mount(sheet, (emulated) => ({
+    prepare: (op, address) => built(() => emulated.prepare(op, address)),
+    ...instead,
+  }))
 /** The sheet with its first request on the way. */
 async function open(sheet: Case) {
-  await mount(sheet, (emulated) => ({
-    prepare: (op, address) => built(() => emulated.prepare(op, address)),
-  }))
+  await show(sheet)
   await until(() => expect(waiting).toHaveLength(1))
 }
 const comesReady = (sheet: Case) =>
@@ -256,6 +276,54 @@ for (const sheet of CASES)
       await comesReady(sheet)
       expect(document.activeElement).toBe(focus)
       expect(said.at(-1)).toEqual([sheet.says])
+      expect(log.asked).toEqual([])
+    })
+
+    it('a request the reader did not approve: the review says so, and that line alone is read out', async () => {
+      instead.approve = () => fails({ kind: 'cancelled' })
+      await open(sheet)
+      await answer()
+      await comesReady(sheet)
+      await click(named(sheet.confirm))
+      await until(() => {
+        expect(ready(sheet.confirm)).toBeDefined()
+        expect(words()).toContain(REQUEST_CANCELLED)
+      })
+      expect(words()).toContain(sheet.says)
+      expect(heard(one('[role="status"], [role="alert"]'))).toContain(
+        REQUEST_CANCELLED
+      )
+    })
+
+    it('a request this tab already sent is followed, and no review is drawn first', async () => {
+      const [key, kind] = sheet.sent
+      const { ADDRESS } = await import('../../e2e/fixtures/add-money/emulated')
+      sessionStorage.setItem(
+        key,
+        JSON.stringify({
+          kind,
+          address: kind === 'claim' ? WRITER : ADDRESS,
+          hash: 'tx-earlier',
+          maxTime: Math.floor(Date.now() / 1000) + 300,
+        })
+      )
+      instead.poll = () => new Promise(() => {})
+      // Also what stood for one drawing only.
+      const drawn: string[] = []
+      new MutationObserver((records) => {
+        for (const { addedNodes, removedNodes } of records)
+          for (const node of [...addedNodes, ...removedNodes])
+            if (node instanceof Element)
+              for (const part of [node, ...node.querySelectorAll('*')])
+                if (part.tagName === 'BUTTON') drawn.push(part.textContent!)
+      }).observe(document.body, { subtree: true, childList: true })
+      await show(sheet)
+      await until(() =>
+        expect(words()).toContain('Waiting for Stellar testnet to confirm.')
+      )
+      expect(drawn).toContain('Close')
+      expect(drawn).not.toContain(sheet.confirm)
+      expect(waiting).toHaveLength(0)
       expect(log.asked).toEqual([])
     })
 
