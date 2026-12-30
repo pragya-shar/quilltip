@@ -1877,11 +1877,13 @@ test('X leaves an article above the end that a link led to and signs out in anot
   )
   /** What this tab keeps of its visits to articles. */
   const visits = () =>
-    page.evaluate(
-      () =>
-        JSON.parse(
-          sessionStorage.getItem('quilltip:reading-visits:v1') ?? '[]'
-        ) as { put?: number; place?: object; alone?: true }[]
+    acrossALoad(page, () =>
+      page.evaluate(
+        () =>
+          JSON.parse(
+            sessionStorage.getItem('quilltip:reading-visits:v1') ?? '[]'
+          ) as { put?: number; place?: object; alone?: true }[]
+      )
     )
 
   // A new visit: the link opens in a page of its own.
