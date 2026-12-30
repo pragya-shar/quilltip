@@ -45,6 +45,8 @@ export type WritePermit = {
   readonly jwt: string
   readonly refreshToken: string
   readonly sessionId: string
+  /** Exact session id of another account this permit is allowed to replace, or null. */
+  readonly replacingSession: string | null
 }
 
 export type SessionObserver = {
@@ -232,7 +234,14 @@ export function installSessionStorageGuard(proto?: StorageProto | null): void {
           return
         }
         const liveAccount = tokenAccount(liveJwt)
-        if (liveAccount !== null && liveAccount !== nextAccount) return
+        const liveSession = sessionIdOfJwt(liveJwt)
+        if (
+          liveAccount !== null &&
+          liveAccount !== nextAccount &&
+          (permit.replacingSession === null ||
+            liveSession !== permit.replacingSession)
+        )
+          return
         return rawSetItem.call(this, key, value)
       }
 

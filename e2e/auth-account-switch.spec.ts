@@ -3927,6 +3927,62 @@ test.describe('Release 72: kept press bound to its account', () => {
       }
     }
 
+    // Part 1b: Earlier press finishes FIRST, later press answers SECOND -> later press wins and Tab 1 reloads onto it.
+    {
+      const ctx = await browser.newContext()
+      let release1: (() => void) | null = null
+      let release2: (() => void) | null = null
+      try {
+        const tab1 = await ctx.newPage()
+        const held1 = await holdSignInResponse(tab1)
+        release1 = held1.release
+        await tab1.goto('/signin?returnTo=%2Fyou')
+        await signInWithShownForm(tab1, accA)
+        await expect.poll(() => held1.seen(), { timeout: 15_000 }).toBe(true)
+
+        const tab2 = await ctx.newPage()
+        const held2 = await holdSignInResponse(tab2)
+        release2 = held2.release
+        await tab2.goto('/signin?returnTo=%2Fyou')
+        await signInWithShownForm(tab2, accB)
+        await expect.poll(() => held2.seen(), { timeout: 15_000 }).toBe(true)
+
+        // Release earlier press A first: Tab 1 settles as A.
+        held1.release()
+        await tab1.waitForURL((url) => url.pathname === '/you', {
+          timeout: 20_000,
+        })
+        expect(await storedAccount(tab1)).toBe(idA)
+        const tokenA = await tab1.evaluate(
+          (key) => localStorage.getItem(key),
+          tokenKey()
+        )
+        let tab1Loads = 0
+        tab1.on('load', () => (tab1Loads += 1))
+
+        // Release later press B second: B wins, Tab 1 reloads onto B, and A's finished session is not retired on the server.
+        held2.release()
+        await tab2.waitForURL((url) => url.pathname === '/you', {
+          timeout: 20_000,
+        })
+        await expect
+          .poll(() => tab1Loads, { timeout: 15_000 })
+          .toBeGreaterThanOrEqual(1)
+        expect(await storedAccount(tab2)).toBe(idB)
+        expect(await storedAccount(tab1)).toBe(idB)
+        const tokenB = await tab2.evaluate(
+          (key) => localStorage.getItem(key),
+          tokenKey()
+        )
+        expect(await sessionAlive(tokenB!)).toBe(true)
+        expect(await sessionAlive(tokenA!)).toBe(true)
+      } finally {
+        release1?.()
+        release2?.()
+        await ctx.close()
+      }
+    }
+
     // Part 2: Wrong password in Tab 2 never settles and never drops Tab 1's valid sign-in.
     {
       const ctx = await browser.newContext()

@@ -14,6 +14,7 @@ const SETTLED_KEY = 'quilltip:auth-settled-seq'
 
 const rawSetItem = Storage.prototype.setItem
 const rawGetItem = Storage.prototype.getItem
+const rawRemoveItem = Storage.prototype.removeItem
 
 const jwt = (sub: string) =>
   `h.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.s`
@@ -120,6 +121,7 @@ beforeEach(async () => {
   vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', ADDRESS)
   Storage.prototype.setItem = rawSetItem
   Storage.prototype.getItem = rawGetItem
+  Storage.prototype.removeItem = rawRemoveItem
   localStorage.clear()
   sessionStorage.clear()
   signOutBearers = []
@@ -167,6 +169,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   Storage.prototype.setItem = rawSetItem
   Storage.prototype.getItem = rawGetItem
+  Storage.prototype.removeItem = rawRemoveItem
   for (const [type, listener, options] of added)
     window.removeEventListener(type, listener, options)
   added = []
@@ -718,9 +721,9 @@ describe('latest press wins: finished-press gate and pair check', () => {
         await pA
         expect(events).toEqual([
           'lock:acquire:quilltip:auth-storage',
+          'write:settled',
           'write:jwt',
           'write:refresh',
-          'write:settled',
           'lock:release:quilltip:auth-storage',
         ])
       } finally {
@@ -732,5 +735,113 @@ describe('latest press wins: finished-press gate and pair check', () => {
         configurable: true,
       })
     }
+  })
+
+  it('P1: earlier press finishes first, later press answers second -> later press wins, clears reading places before replacing, and does not end replaced session on server', async () => {
+    const tab1 = await makeTab()
+    const tab2 = await makeTab()
+    const ansA = deferred<ActionAnswer>()
+    const ansB = deferred<ActionAnswer>()
+    nextAction.push(
+      () => ansA.promise,
+      () => ansB.promise
+    )
+
+    const pA = tab1.move.enter(tab1.gate, tab1.signIn, 'password', {
+      flow: 'signIn',
+    })
+    const pB = tab2.move.enter(tab2.gate, tab2.signIn, 'password', {
+      flow: 'signIn',
+    })
+
+    // Earlier press A finishes first -> settles with its session id sA1.
+    ansA.resolve({
+      tokens: { token: jwt('userA|sA1'), refreshToken: 'rA1|sA1' },
+    })
+    await expect(pA).resolves.toMatchObject({ signedInAccount: 'userA' })
+    expect(localStorage.getItem(SETTLED_KEY)).toMatch(/^1:[0-9a-f]{16}:in:sA1$/)
+
+    // A creates a browser-wide reading place and first-tip mark before B answers.
+    localStorage.setItem('quilltip:reading-position:v2', '{"a":120}')
+    localStorage.setItem('quilltip:tip-accepted-here', '1')
+
+    // Later press B answers second -> replaces A cleanly, clears reading place
+    // and first-tip mark, and never ends A's already-finished session on server.
+    ansB.resolve({
+      tokens: { token: jwt('userB|sB1'), refreshToken: 'rB1|sB1' },
+    })
+    await expect(pB).resolves.toMatchObject({ signedInAccount: 'userB' })
+    expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userB|sB1'))
+    expect(localStorage.getItem(REFRESH_KEY)).toBe('rB1|sB1')
+    expect(localStorage.getItem(SETTLED_KEY)).toMatch(/^2:[0-9a-f]{16}:in:sB1$/)
+    expect(localStorage.getItem('quilltip:reading-position:v2')).toBeNull()
+    expect(localStorage.getItem('quilltip:tip-accepted-here')).toBeNull()
+    expect(signOutBearers).toEqual([])
+  })
+
+  it('canTurnOverwriteStored refuses unexplained 75 sessions, legacy 3-part settled records, and turns taken while already signed in', async () => {
+    const { canTurnOverwriteStored, allocatePressTurn, writeSettledTurn } =
+      await import('@/lib/auth/pressTurn')
+
+    // 1. A signs in on 76 (turn 5, sA1), signs out on 75, C signs in on 75 (sC1).
+    //    B's press 6 (startedEmpty: true) must NOT overwrite C because sC1 !== sA1.
+    writeSettledTurn(
+      localStorage,
+      { seq: 5, id: '000000000000000a' },
+      'in',
+      'sA1'
+    )
+    expect(
+      canTurnOverwriteStored(
+        localStorage,
+        { seq: 6, id: '000000000000000b', startedEmpty: true },
+        'userC',
+        'sC1',
+        'userB'
+      )
+    ).toBe(false)
+
+    // 2. Legacy 3-part settled record (no session id) counts as not explained.
+    rawSetItem.call(localStorage, SETTLED_KEY, '5:000000000000000a:in')
+    expect(
+      canTurnOverwriteStored(
+        localStorage,
+        { seq: 6, id: '000000000000000b', startedEmpty: true },
+        'userA',
+        'sA1',
+        'userB'
+      )
+    ).toBe(false)
+
+    // 3. Turn allocated while a session is already stored has startedEmpty=false
+    //    and must never push out that signed-in account (e.g. passkey resend or redirect return).
+    localStorage.clear()
+    writeSettledTurn(
+      localStorage,
+      { seq: 5, id: '000000000000000a' },
+      'in',
+      'sA1'
+    )
+    rawSetItem.call(localStorage, JWT_KEY, jwt('userA|sA1'))
+    const signedInTurn = allocatePressTurn(localStorage)
+    expect(signedInTurn.startedEmpty).toBe(false)
+    expect(
+      canTurnOverwriteStored(
+        localStorage,
+        signedInTurn,
+        'userA',
+        'sA1',
+        'userB'
+      )
+    ).toBe(false)
+
+    // Redirect return with no saved turn while A is already stored must drop.
+    const tab = await makeTab()
+    const redirectRes = await tab.move.settleRedirectSignIn(tab.gate, {
+      tokens: { token: jwt('userB|sB9'), refreshToken: 'rB9|sB9' },
+    })
+    expect(redirectRes).toEqual({})
+    expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userA|sA1'))
+    expect(signOutBearers).toEqual([jwt('userB|sB9')])
   })
 })

@@ -310,7 +310,7 @@ describe('page-lifetime renewal guard and cross-process restore-once', () => {
     gate.setAuth(async () => localStorage.getItem(JWT_KEY))
     await vi.waitFor(() => expect(gate.handed).toBe(jwtB))
     const settledB = localStorage.getItem(SETTLED_KEY)!
-    expect(settledB).toMatch(/^2:[0-9a-f]{16}:in$/)
+    expect(settledB).toMatch(/^2:[0-9a-f]{16}:in:sB1$/)
 
     // Simulate a cross-process lagged Tab 1 (older seq = 1) overwriting storage.
     const jwtA = jwt('userA|sA1')

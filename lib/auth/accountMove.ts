@@ -42,6 +42,7 @@ import { canSaveSignInStorage } from './storageProbe'
 import {
   acquireAuthStorageLock,
   allocatePressTurn,
+  canTurnOverwriteStored,
   compareTurns,
   endDroppedSession,
   formatSettledTurn,
@@ -64,6 +65,7 @@ import {
   sessionIdOfJwt,
   setWritePermit,
   writeSessionPairRaw,
+  type WritePermit,
 } from './sessionStorageGuard'
 import { removeSessionKeyRaw } from './rawSessionRemove'
 import { observeEnd, refreshMatching, sessionEnds } from './sessionEnd'
@@ -78,6 +80,7 @@ import { leaveWhenQuiet, wouldWarn } from './leaveWhenQuiet'
 import { deferReload } from './reloadHold'
 import {
   clearIntent,
+  readIntentKind,
   restoreUnsignedIntent,
   snapshotUnsignedIntent,
 } from './intentStore'
@@ -815,20 +818,36 @@ export async function settleRedirectSignIn(
     const liveJwt = storedToken(gate)
     const liveAccount =
       liveJwt === undefined ? undefined : tokenAccount(liveJwt)
-    const stale = isTurnStale(store, turn)
-    const otherStored =
-      liveAccount !== undefined &&
-      liveAccount !== null &&
-      liveAccount !== account
-    if (stale || otherStored || !writeSettledTurn(store, turn, 'in')) {
+    const liveSession = liveJwt ? sessionIdOfJwt(liveJwt) : null
+    const canOverwrite = canTurnOverwriteStored(
+      store,
+      turn,
+      liveAccount,
+      liveSession,
+      account
+    )
+    if (!canOverwrite) {
       await endDroppedSession(gate.url, jwt)
       return {}
     }
-    const permit = { turn, jwt, refreshToken, sessionId }
+    const replacingSession =
+      liveAccount !== null && liveAccount !== account ? liveSession : null
+    if (replacingSession && store) clearBrowserReadingAtSignOut(store)
+    if (!writeSettledTurn(store, turn, 'in', sessionId)) {
+      await endDroppedSession(gate.url, jwt)
+      return {}
+    }
+    const permit: WritePermit = {
+      turn,
+      jwt,
+      refreshToken,
+      sessionId,
+      replacingSession,
+    }
     setWritePermit(tokenKey(gate), permit)
     tabSettled = {
       kind: 'in',
-      turn: { ...turn, kind: 'in' },
+      turn: { seq: turn.seq, id: turn.id, kind: 'in', sessionId },
       jwtKey: tokenKey(gate),
       refreshKey: refreshKey(gate),
       jwt,
@@ -929,14 +948,7 @@ export async function enter<T>(
 
   let settledOutcome: SettleOutcome | null = null
   const lock: { release: (() => void) | null } = { release: null }
-  const permitRef: {
-    current: {
-      turn: PressTurn
-      jwt: string
-      refreshToken: string
-      sessionId: string
-    } | null
-  } = { current: null }
+  const permitRef: { current: WritePermit | null } = { current: null }
   const previousSettle = gate.settleSignIn
   const jwtKey = tokenKey(gate)
   const refKey = refreshKey(gate)
@@ -964,13 +976,20 @@ export async function enter<T>(
       const liveJwt = storedToken(gate)
       const liveAccount =
         liveJwt === undefined ? undefined : tokenAccount(liveJwt)
-      const stale = isTurnStale(liveStore, turn)
-      const otherStored =
-        liveAccount !== undefined &&
-        liveAccount !== null &&
-        liveAccount !== account
+      const liveSession = liveJwt ? sessionIdOfJwt(liveJwt) : null
+      const canOverwrite = canTurnOverwriteStored(
+        liveStore,
+        turn,
+        liveAccount,
+        liveSession,
+        account
+      )
+      const replacingSession =
+        canOverwrite && liveAccount !== null && liveAccount !== account
+          ? liveSession
+          : null
 
-      if (stale || otherStored || !writeSettledTurn(liveStore, turn, 'in')) {
+      if (!canOverwrite) {
         lock.release()
         lock.release = null
         await endDroppedSession(gate.url, jwt)
@@ -989,7 +1008,31 @@ export async function enter<T>(
         return {}
       }
 
-      permitRef.current = { turn, jwt, refreshToken, sessionId }
+      if (replacingSession && liveStore) clearBrowserReadingAtSignOut(liveStore)
+      if (!writeSettledTurn(liveStore, turn, 'in', sessionId)) {
+        lock.release()
+        lock.release = null
+        await endDroppedSession(gate.url, jwt)
+        const afterAccount = tokenAccount(storedToken(gate))
+        if (afterAccount === account) {
+          settledOutcome = { kind: 'same-account', account }
+        } else {
+          settledOutcome = {
+            kind: 'superseded',
+            reason: afterAccount ? 'another-account' : 'signed-out',
+            created: createsAccount,
+          }
+        }
+        return {}
+      }
+
+      permitRef.current = {
+        turn,
+        jwt,
+        refreshToken,
+        sessionId,
+        replacingSession,
+      }
       setWritePermit(jwtKey, permitRef.current)
       settledOutcome = {
         kind: 'won',
@@ -1039,7 +1082,12 @@ export async function enter<T>(
         liveRef === outcome.refreshToken &&
         !hasNewerSettledTurn(liveStore, myTurn)
       if (intact) {
-        const settled: SettledTurn = { ...myTurn, kind: 'in' }
+        const settled: SettledTurn = {
+          seq: myTurn.seq,
+          id: myTurn.id,
+          kind: 'in',
+          sessionId: outcome.sessionId,
+        }
         tabSettled = {
           kind: 'in',
           turn: settled,
@@ -1053,6 +1101,8 @@ export async function enter<T>(
         }
         gateBoundTurn.set(gate, settled)
         gateStoredSession.set(gate, outcome.sessionId)
+        if (!overlapped && intentSnapshot && !readIntentKind())
+          restoreUnsignedIntent(intentSnapshot)
       } else {
         // Another tab (for example an un-reloaded R75 tab without Web Locks)
         // interleaved between lines 46 and 47. The pair guard already blocked
@@ -1091,7 +1141,7 @@ export async function enter<T>(
       const landedSession = sessionIdOfJwt(liveJwt)
       if (landedSession) gateStoredSession.set(gate, landedSession)
       if (tokenAccount(liveJwt) && !isTurnStale(liveStore, myTurn))
-        writeSettledTurn(liveStore, myTurn, 'in')
+        writeSettledTurn(liveStore, myTurn, 'in', landedSession)
     } else if (flow === 'reset-verification') {
       const landedSession = sessionIdOfJwt(storedToken(gate))
       if (landedSession) gateStoredSession.set(gate, landedSession)

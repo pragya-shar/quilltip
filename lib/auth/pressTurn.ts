@@ -5,12 +5,21 @@
  * - `PRESS_SEQ_KEY` allocates strictly increasing integer turn numbers across
  *   all tabs of this browser, with no clock.
  * - Each turn carries a 64-bit random lowercase hex `id` so two tabs that
- *   read the same old counter value still have a deterministic total order.
- * - `SETTLED_TURN_KEY` records only the last *finished* step (`in` once a
- *   sign-in/sign-up stored its session, or `out` at a sign-out press), and is
- *   never cleared on sign-out. A failed password or cancelled passkey bumps
- *   `PRESS_SEQ_KEY` only and never settles, so it never drops an earlier
+ *   read the same old counter value still have a deterministic total order,
+ *   plus `startedEmpty` recording whether no session was stored at the press.
+ * - `SETTLED_TURN_KEY` records only the last *finished* step (`in:<sessionId>`
+ *   once a sign-in/sign-up stored its session, or `out` at a sign-out press),
+ *   and is never cleared on sign-out. A failed password or cancelled passkey
+ *   bumps `PRESS_SEQ_KEY` only and never settles, so it never drops an earlier
  *   in-flight valid sign-in.
+ * - Overwrite rule (`canTurnOverwriteStored`): the later press wins even when
+ *   an earlier press finished first, ONLY when nothing was stored when the
+ *   later press's turn was taken (`startedEmpty`) AND the stored token's
+ *   session id matches the `<sessionId>` of a strictly lower settled `'in'`
+ *   record. If another account is stored without a matching lower settled
+ *   `'in'` session id (for example a page of 75 signed in after the press, or
+ *   an older record without a session id), or the browser was already signed
+ *   in when the press was taken, the answer is dropped so that account stays.
  */
 import { SignInStorageUnavailable } from './moved'
 
@@ -22,22 +31,51 @@ export const AUTH_STORAGE_LOCK = 'quilltip:auth-storage'
 const AUTH_STORAGE_LOCK_WAIT_MS = 5_000
 const DROP_SESSION_TIMEOUT_MS = 5_000
 
-export type PressTurn = {
+export type TurnOrder = {
   readonly seq: number
   readonly id: string
 }
 
-export type SettledKind = 'in' | 'out'
-
-export type SettledTurn = PressTurn & {
-  readonly kind: SettledKind
+export type PressTurn = TurnOrder & {
+  /** True only when no session token was stored when this turn was taken. */
+  readonly startedEmpty: boolean
 }
 
-type ReadWriteStorage = Pick<Storage, 'getItem' | 'setItem'>
+export type SettledKind = 'in' | 'out'
+
+export type SettledTurn = TurnOrder & {
+  readonly kind: SettledKind
+  /** Session id written by this settled `'in'` step, or null (`'out'` or legacy record). */
+  readonly sessionId: string | null
+}
+
+type ReadWriteStorage = Pick<Storage, 'getItem' | 'setItem'> &
+  Partial<Pick<Storage, 'length' | 'key'>>
 type ReadStorage = Pick<Storage, 'getItem'>
 
-const TURN_PATTERN = /^([1-9]\d*):([0-9a-f]{16})$/
-const SETTLED_PATTERN = /^([1-9]\d*):([0-9a-f]{16}):(in|out)$/
+const TURN_PATTERN = /^([1-9]\d*):([0-9a-f]{16})(?::([01]))?$/
+const SETTLED_PATTERN = /^([1-9]\d*):([0-9a-f]{16}):(in|out)(?::([^\s:]+))?$/
+const JWT_PREFIX = '__convexAuthJWT'
+
+function hasStoredSessionToken(store: ReadWriteStorage): boolean {
+  try {
+    if (typeof store.length === 'number' && typeof store.key === 'function') {
+      for (let i = 0; i < store.length; i++) {
+        const key = store.key(i)
+        if (key && key.startsWith(JWT_PREFIX) && store.getItem(key)) return true
+      }
+      return false
+    }
+    const url = process.env.NEXT_PUBLIC_CONVEX_URL
+    if (url) {
+      const key = `${JWT_PREFIX}_${url.replace(/[^a-zA-Z0-9]/g, '')}`
+      return Boolean(store.getItem(key))
+    }
+    return false
+  } catch {
+    return true
+  }
+}
 
 function parseSeq(raw: string | null): number {
   if (!raw || !/^[1-9]\d*$/.test(raw)) return 0
@@ -52,7 +90,7 @@ function randomTurnId(): string {
 }
 
 export function formatPressTurn(turn: PressTurn): string {
-  return `${turn.seq}:${turn.id}`
+  return `${turn.seq}:${turn.id}:${turn.startedEmpty ? '1' : '0'}`
 }
 
 export function parsePressTurn(raw: string | null): PressTurn | null {
@@ -61,10 +99,12 @@ export function parsePressTurn(raw: string | null): PressTurn | null {
   if (!match) return null
   const seq = Number(match[1])
   if (!Number.isSafeInteger(seq) || seq <= 0) return null
-  return { seq, id: match[2]! }
+  return { seq, id: match[2]!, startedEmpty: match[3] === '1' }
 }
 
 export function formatSettledTurn(turn: SettledTurn): string {
+  if (turn.kind === 'in' && turn.sessionId)
+    return `${turn.seq}:${turn.id}:in:${turn.sessionId}`
   return `${turn.seq}:${turn.id}:${turn.kind}`
 }
 
@@ -74,11 +114,17 @@ export function parseSettledTurn(raw: string | null): SettledTurn | null {
   if (!match) return null
   const seq = Number(match[1])
   if (!Number.isSafeInteger(seq) || seq <= 0) return null
-  return { seq, id: match[2]!, kind: match[3] as SettledKind }
+  const kind = match[3] as SettledKind
+  return {
+    seq,
+    id: match[2]!,
+    kind,
+    sessionId: kind === 'in' && match[4] ? match[4] : null,
+  }
 }
 
 /** Deterministic total order on turns (higher wins). No clock. */
-export function compareTurns(a: PressTurn, b: PressTurn): number {
+export function compareTurns(a: TurnOrder, b: TurnOrder): number {
   if (a.seq !== b.seq) return a.seq - b.seq
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
@@ -99,6 +145,7 @@ export function readSettledTurn(store: ReadStorage | null): SettledTurn | null {
  */
 export function allocatePressTurn(store: ReadWriteStorage | null): PressTurn {
   if (!store) throw new SignInStorageUnavailable()
+  const startedEmpty = !hasStoredSessionToken(store)
   let nextSeq: number
   try {
     const pressSeq = parseSeq(store.getItem(PRESS_SEQ_KEY))
@@ -111,7 +158,7 @@ export function allocatePressTurn(store: ReadWriteStorage | null): PressTurn {
     if (error instanceof SignInStorageUnavailable) throw error
     throw new SignInStorageUnavailable()
   }
-  return { seq: nextSeq, id: randomTurnId() }
+  return { seq: nextSeq, id: randomTurnId(), startedEmpty }
 }
 
 /**
@@ -120,7 +167,7 @@ export function allocatePressTurn(store: ReadWriteStorage | null): PressTurn {
  */
 export function isTurnStale(
   store: ReadStorage | null,
-  myTurn: PressTurn
+  myTurn: TurnOrder
 ): boolean {
   const settled = readSettledTurn(store)
   return settled !== null && compareTurns(myTurn, settled) <= 0
@@ -133,10 +180,42 @@ export function isTurnStale(
  */
 export function hasNewerSettledTurn(
   store: ReadStorage | null,
-  myTurn: PressTurn
+  myTurn: TurnOrder
 ): boolean {
   const settled = readSettledTurn(store)
   return settled !== null && compareTurns(myTurn, settled) < 0
+}
+
+/**
+ * Decides whether `myTurn` may claim browser storage when settling `nextAccount`:
+ * - Refuses when storage is unreadable or a settled step `>= myTurn` exists.
+ * - Allows when storage is empty or already holds `nextAccount`.
+ * - When another account is stored, allows ONLY if nothing was stored when
+ *   `myTurn` was allocated (`myTurn.startedEmpty`) AND a strictly lower
+ *   settled `'in'` record carries the exact `liveSessionId` currently stored.
+ *   Any unexplained session (a page of 75, or an older record without a
+ *   session id) is never overwritten.
+ */
+export function canTurnOverwriteStored(
+  store: ReadStorage | null,
+  myTurn: PressTurn,
+  liveAccount: string | null | undefined,
+  liveSessionId: string | null,
+  nextAccount: string
+): boolean {
+  if (liveAccount === undefined) return false
+  const settled = readSettledTurn(store)
+  if (settled !== null && compareTurns(myTurn, settled) <= 0) return false
+  if (liveAccount === null || liveAccount === nextAccount) return true
+  return (
+    myTurn.startedEmpty &&
+    settled !== null &&
+    settled.kind === 'in' &&
+    compareTurns(settled, myTurn) < 0 &&
+    settled.sessionId !== null &&
+    liveSessionId !== null &&
+    liveSessionId === settled.sessionId
+  )
 }
 
 /**
@@ -145,14 +224,20 @@ export function hasNewerSettledTurn(
  */
 export function writeSettledTurn(
   store: ReadWriteStorage | null,
-  turn: PressTurn,
-  kind: SettledKind
+  turn: TurnOrder,
+  kind: SettledKind,
+  sessionId: string | null = null
 ): boolean {
   if (!store) return false
   try {
     const current = readSettledTurn(store)
     if (current && compareTurns(turn, current) < 0) return false
-    const settled: SettledTurn = { ...turn, kind }
+    const settled: SettledTurn = {
+      seq: turn.seq,
+      id: turn.id,
+      kind,
+      sessionId: kind === 'in' ? sessionId : null,
+    }
     const formatted = formatSettledTurn(settled)
     store.setItem(SETTLED_TURN_KEY, formatted)
     const after = readSettledTurn(store)
@@ -191,6 +276,7 @@ export function recordSignOutTurn(
       seq: nextSeq,
       id: randomTurnId(),
       kind: 'out',
+      sessionId: null,
     }
     store.setItem(SETTLED_TURN_KEY, formatSettledTurn(settled))
     localSignOutListener?.(settled)
