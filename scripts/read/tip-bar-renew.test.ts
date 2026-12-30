@@ -23,6 +23,20 @@ vi.mock('@/components/read/pageShown', async (importOriginal) => {
       pageClock.real && own.cameWithPage(madeAt),
   }
 })
+/** What the key step is handed for a signed-in press, as the bar gives it.
+ * The step itself runs as it is. */
+const keyStepPress = vi.hoisted(() => ({ given: [] as unknown[] }))
+vi.mock('@/components/read/signInPress', async (importOriginal) => {
+  const own =
+    await importOriginal<typeof import('@/components/read/signInPress')>()
+  return {
+    ...own,
+    answerPress: (...given: Parameters<typeof own.answerPress>) => {
+      keyStepPress.given.push(given[4])
+      return own.answerPress(...given)
+    },
+  }
+})
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
   useRouter: () => ({
@@ -2019,5 +2033,121 @@ describe('a press held on it while a tip of its reader gets its result in anothe
       sheets: ['quick-tips'],
       button: 'Renew to tip $1',
     })
+  })
+})
+
+describe('the key step is handed the press as it began: its two clocks, the reader’s tip number, and whether it waited', () => {
+  /** The reader's tip number as the page knows it, and since when on the
+   * page's clock; the live part answers as the payments code will. */
+  const number = { value: 'a' as string | null, since: -Infinity }
+  const learns = (value: string) => {
+    number.value = value
+    number.since = performance.now()
+  }
+  const knows = (...of: Parameters<typeof live>): LiveTipValue => ({
+    ...live(...of),
+    revision: (at) => (number.since < at ? number.value : null),
+  })
+  const passes = (ms: number) =>
+    act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+  /** The button is held for 300 ms, and `between` happens before it is let
+   * go. A finger's click says that it is one (`detail`), as in a browser. */
+  const holds = async (how: 'finger' | 'Space', between: () => void) => {
+    const on = host.querySelector<HTMLButtonElement>(
+      '[data-when="held"] button'
+    )!
+    act(
+      () =>
+        void on.dispatchEvent(
+          how === 'finger'
+            ? new PointerEvent('pointerdown', {
+                bubbles: true,
+                isPrimary: true,
+              })
+            : new KeyboardEvent('keydown', { bubbles: true, key: ' ' })
+        )
+    )
+    await passes(150)
+    between()
+    await passes(150)
+    act(() => {
+      if (how === 'finger') {
+        on.dispatchEvent(
+          new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
+        )
+        on.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            cancelable: true,
+            detail: 1,
+          })
+        )
+      } else {
+        on.dispatchEvent(
+          new KeyboardEvent('keyup', { bubbles: true, key: ' ' })
+        )
+        on.click()
+      }
+    })
+    await flush()
+  }
+  beforeEach(() => {
+    keyStepPress.given.length = 0
+    number.value = 'a'
+    number.since = -Infinity
+  })
+
+  for (const how of ['finger', 'Space'] as const)
+    it(`${how} on the button, and a new number comes before it is let go: the time it went down, the same moment on the page’s clock, and the number the page knew then`, async () => {
+      const tip = controller()
+      render({ live: knows(tip) })
+      await flush()
+      const wentDown = Date.now()
+      await holds(how, () => learns('b'))
+      expect(keyStepPress.given).toEqual([
+        expect.objectContaining({
+          at: wentDown,
+          steady: expect.any(Number),
+          seenRevision: 'a',
+        }),
+      ])
+      expect(keyStepPress.given[0]).not.toHaveProperty('waited')
+    })
+
+  it('pressed before the money layer loaded: the time of that press, no number, and marked as one that waited', async () => {
+    render({ live: null })
+    await flush()
+    const pressedAt = Date.now()
+    await firstPaintPress()
+    await passes(400)
+    render({ live: knows(controller()) })
+    await flush()
+    expect(keyStepPress.given).toEqual([
+      expect.objectContaining({
+        at: pressedAt,
+        seenRevision: null,
+        waited: true,
+      }),
+    ])
+  })
+
+  it('the press waits for the key check, and a new number comes meanwhile: the time and the number of the press, marked as one that waited', async () => {
+    const tip = controller()
+    render({ live: knows(tip, RENEWING, 'checking') })
+    await flush()
+    const pressedAt = Date.now()
+    await press(/^Tip this line \$1$/)
+    learns('b')
+    await passes(300)
+    expect(keyStepPress.given).toEqual([])
+    render({ live: knows(tip, RENEWING, 'unknown') })
+    await flush()
+    expect(keyStepPress.given).toEqual([
+      expect.objectContaining({
+        at: pressedAt,
+        seenRevision: 'a',
+        waited: true,
+      }),
+    ])
   })
 })

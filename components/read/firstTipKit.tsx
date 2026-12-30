@@ -120,10 +120,20 @@ export type FirstTipBar = {
      * the code does not load, or another reader is signed in by the time
      * the step would start, or the page is not on the `load` of the tap any
      * more (lib/payments/pageLoad.ts; none: nothing is sent). `at`: when it
-     * was pressed, by the wall clock: an old press sends nothing. */
+     * was pressed, by the wall clock: an old press sends nothing. `steady`,
+     * `seenRevision`, `waited`: that press on the page's clock, the reader's
+     * tip number as the page knew it then, and whether the bar kept the
+     * press, as `TipController.tip` takes them. */
     signedIn?:
       | boolean
-      | { pair: string | null; load: string | undefined; at: number },
+      | {
+          pair: string | null
+          load: string | undefined
+          at: number
+          steady?: number | null
+          seenRevision?: string | null
+          waited?: boolean
+        },
     asked?: Parameters<typeof prepareReadSignIn>[0]
   ) => boolean
   /** What the bar says of a press that has ended, for its line. */

@@ -313,6 +313,12 @@ type Stated = {
   load: string | undefined
   /** When it was made, by the clock that runs on while the phone sleeps. */
   at: number
+  /** That moment on the page's clock, the reader's tip number as the page
+   * knew it then, and whether the press waited since (for the money layer
+   * or the key check), as `TipController.tip` takes them. */
+  steady?: number | null
+  seenRevision?: string | null
+  waited?: boolean
 }
 
 /** Whether a press came with the page (pageShown.ts), by the time it was
@@ -1169,7 +1175,10 @@ export function TipBar({
      * key for it (`LiveTip`'s `devicePress`): this amount, exactly,
      * through the key step, on the load of the page it was pressed on;
      * `unasked` answers if its code does not load. */
-    here?: { amount: Money; load: string | undefined; at: number },
+    here?: { amount: Money } & Pick<
+      Stated,
+      'load' | 'at' | 'steady' | 'seenRevision' | 'waited'
+    >,
     /** For a reader who has an account: sign-in, with this tip kept. */
     hasAccount = false,
     /** When the button was pressed (`pressedAt`). */
@@ -1217,7 +1226,16 @@ export function TipBar({
           firstTip || null,
           passage,
           release,
-          here ? { pair, load: here.load, at: here.at } : !!unasked
+          here
+            ? {
+                pair,
+                load: here.load,
+                at: here.at,
+                steady: here.steady ?? null,
+                seenRevision: here.seenRevision ?? null,
+                ...(here.waited ? { waited: true } : {}),
+              }
+            : !!unasked
         ),
       () => {
         // The sign-in code did not load: the press is not left pressed, and
@@ -1273,6 +1291,9 @@ export function TipBar({
         amount: amount!,
         load: stated.load,
         at: stated.at,
+        steady: stated.steady,
+        seenRevision: stated.seenRevision,
+        waited: stated.waited,
       })
     } else if (typeof way != 'string')
       ways?.openQuickTips(amount, live?.setUp?.verb)
@@ -1564,9 +1585,12 @@ export function TipBar({
     },
     /** When it was made, on the wall clock: for a press of now, when its
      * finger or its key went down. */
-    at = Date.now()
+    at = Date.now(),
+    /** That moment on the page's clock, the number the page knew then, and
+     * whether the bar kept the press (`Stated`). */
+    more: Pick<Stated, 'steady' | 'seenRevision' | 'waited'> = {}
   ) => {
-    const tap = { ...stated, made, load: live?.load?.(), at }
+    const tap = { ...stated, made, load: live?.load?.(), at, ...more }
     if (keyHold === 'checking' && !(deviceWay === true && withPage(made)))
       waitForKey(tap)
     else if (keyHold === 'no') openNoKeyChoices()
@@ -1586,7 +1610,8 @@ export function TipBar({
     if (tip.unavailable !== 'device' || tap.load !== live?.load?.())
       return early.miss()
     if (keyHold === 'no') openNoKeyChoices()
-    else setUpToTip(deviceAmount, tap)
+    // It waited for the check: sent, if at all, as a press that waited.
+    else setUpToTip(deviceAmount, { ...tap, waited: true })
     // Once, when the answer comes (or the wait ends).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waitingKey, keyHold, keyWaitOver])
@@ -1677,7 +1702,9 @@ export function TipBar({
       setUp: live?.setUp?.words,
       onPress: (opener) => {
         const made = madeAt.current
-        const { down, stood, kept, moved } = ends(deviceAmount?.cents ?? 0)
+        const { down, steady, seen, stood, kept, moved } = ends(
+          deviceAmount?.cents ?? 0
+        )
         // Where its press sends, it is a ready tip button: a tip of its
         // reader that ended while it was held is no tip here either, and no
         // key is asked for (`press`).
@@ -1689,7 +1716,10 @@ export function TipBar({
           if (!seenSince(down)) early.miss(kept)
           return
         }
-        deviceEnd(made, opener, undefined, down)
+        deviceEnd(made, opener, undefined, down, {
+          steady,
+          seenRevision: seen,
+        })
       },
     })
     shortDrawn = !!deviceWay && deviceWay !== true
@@ -2104,8 +2134,13 @@ export function TipBar({
         return
       }
       // Sent, if at all, only for the amount and the line it stated, and
-      // judged by the time it was made.
-      deviceEnd(keptMadeAt.current, null, recorded)
+      // judged by the time it was made: with the time and the number of its
+      // beginning, as a press that waited.
+      deviceEnd(keptMadeAt.current, null, recorded, recorded.at, {
+        steady: keptDown.current.steady,
+        seenRevision: keptDown.current.seen,
+        waited: true,
+      })
       return
     }
     // Not sendable yet (an answer still settling, or no balance, signed
