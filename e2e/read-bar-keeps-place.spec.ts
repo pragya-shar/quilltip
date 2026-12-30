@@ -14,6 +14,12 @@ import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 // meant for an amount never lands on the button, and nothing is sent that
 // the reader did not press for. Phone sizes, at 100% and 200% text, by
 // touch, mouse and keyboard.
+//
+// Two builds run this file: the article alone, and the article with Tip
+// from wallet on (wallet-tip.config.ts, which says so in its metadata). In
+// that build a second button, "Tip Tomás $1 from wallet", comes after the
+// rest into a row the bar keeps for it. It may join once, and it lies over
+// nothing that stood there before; all else stands still.
 
 const SIZES = [
   { width: 390, height: 844, text: 100 },
@@ -41,12 +47,32 @@ const PAST_EVERY_WAIT = EARLY_PRESS_LIMIT_MS + 1_000
 const AFTER = [0, 100, 300, 600, 900]
 
 let run = ''
+/** The build with Tip from wallet on: its config says so. */
+let walletBuild = false
 test.beforeEach(({}, info) => {
   test.skip(!info.project.use.hasTouch, 'Phone sizes on the touch projects')
   run = `${info.project.name}-${info.testId}-${Date.now()}`
+  walletBuild = info.config.metadata.walletTip === true
 })
 
+/** The bar's tip button, and the wallet button of the build that has one. */
+const TIP_BUTTON =
+  '.qt-read__dock button.qt-tip__button:not([data-wallet-tip-action])'
+const WALLET_BUTTON =
+  '.qt-read__dock button.qt-tip__button[data-wallet-tip-action]'
+/**
+ * How far up the bar's top, its amounts and its button may go as the wallet
+ * button joins, at 320 px and 200% text: the row kept for that button is
+ * one control high (read.css, `.qt-read__wallet`), and at this text size
+ * the button is taller. A named limit of this release. With the row's
+ * height repaired the bar stands still here too, and this goes.
+ */
+const WALLET_JOIN_RISE_PX = 6
+
 type Box = {
+  /** The wallet button: every other box is an amount, the tip button or
+   * the bar. */
+  wallet?: boolean
   name: string
   left: number
   right: number
@@ -99,6 +125,7 @@ async function open(page: Page, size: Size, query: string) {
           .map((node) => {
             const { left, right, top, bottom } = node.getBoundingClientRect()
             return {
+              wallet: node.matches('[data-wallet-tip-action]'),
               // As drawn: the button's hidden words are not its name here.
               name: node.innerText.replace(/\s+/g, ' ').trim(),
               left: Math.round(left),
@@ -110,6 +137,7 @@ async function open(page: Page, size: Size, query: string) {
         // The bar itself: its height is one of the places.
         const bar = dock.getBoundingClientRect()
         boxes.push({
+          wallet: false,
           name: 'bar',
           left: Math.round(bar.left),
           right: Math.round(bar.right),
@@ -171,10 +199,139 @@ const stood = async (page: Page) =>
       (box) => `${box.name} ${box.left}-${box.right} ${box.top}-${box.bottom}`
     )
   )
-const middle = (box: Box) => ({
+const middle = (box: Pick<Box, 'left' | 'right' | 'top' | 'bottom'>) => ({
   x: (box.left + box.right) / 2,
   y: (box.top + box.bottom) / 2,
 })
+/**
+ * The bar stood still through its record: the amounts, the tip button and
+ * the bar are where the first frame of the record had them, with the same
+ * words. Gives the record as a failure prints it.
+ *
+ * The build with Tip from wallet has one more box. `walletButton` says what
+ * that button does during this record: it joins (a load), or it is there
+ * from the first frame. It joins once and does not leave, it stands in one
+ * place, and it lies over no amount and not over the tip button of the
+ * first frame. The other build never has it.
+ *
+ * At 320 px and 200% text the join lifts the rest by `WALLET_JOIN_RISE_PX`
+ * at most, and the wallet button may reach that far into what stood above.
+ */
+async function stoodStill(
+  page: Page,
+  size: Size,
+  walletButton: 'joins' | 'is there'
+) {
+  const record = await places(page)
+  const all = await stood(page)
+  const printed = JSON.stringify(all, null, 1)
+  const sets = record.map(({ boxes }) => ({
+    wallet: boxes.filter((box) => box.wallet),
+    rest: boxes.filter((box) => !box.wallet),
+  }))
+  const first = sets[0]!
+  const has = sets.map(({ wallet }) => wallet.length)
+  if (!walletBuild) {
+    expect(has, `no wallet button in this build\n${printed}`).toEqual(
+      has.map(() => 0)
+    )
+    expect(all, printed).toHaveLength(1)
+    return all
+  }
+  const from = has.indexOf(1)
+  expect(
+    has,
+    `the wallet button ${walletButton}, once, and stays\n${printed}`
+  ).toEqual(has.map((_, at) => (from >= 0 && at >= from ? 1 : 0)))
+  if (walletButton === 'joins') expect(from, printed).toBeGreaterThan(0)
+  else expect(from, printed).toBe(0)
+  const limit =
+    walletButton === 'joins' && size.width === 320 && size.text === 200
+      ? WALLET_JOIN_RISE_PX
+      : 0
+  const top = (boxes: Box[]) => boxes.find(({ name }) => name === 'bar')!.top
+  const joined = sets[from]!.wallet
+  for (const { wallet, rest } of sets) {
+    // Up by how much this frame stands above the first: only with the
+    // wallet button, and by no more than the named limit.
+    const rise = wallet.length ? top(first.rest) - top(rest) : 0
+    expect(rise, `how far the bar went up\n${printed}`).toBeGreaterThanOrEqual(
+      0
+    )
+    expect(rise, `how far the bar went up\n${printed}`).toBeLessThanOrEqual(
+      limit
+    )
+    expect(
+      rest.map((box) => ({
+        ...box,
+        top: box.top + rise,
+        // The bar's foot is the screen's.
+        bottom: box.name === 'bar' ? box.bottom : box.bottom + rise,
+      })),
+      printed
+    ).toEqual(first.rest)
+    if (wallet.length) expect(wallet, printed).toEqual(joined)
+    for (const button of wallet)
+      for (const box of first.rest) {
+        if (box.name === 'bar') continue
+        const across =
+          Math.min(button.right, box.right) - Math.max(button.left, box.left)
+        const down =
+          Math.min(button.bottom, box.bottom) - Math.max(button.top, box.top)
+        expect(
+          across > 0 && down > rise
+            ? `the wallet button lies ${down} px over where "${box.name}" stood`
+            : '',
+          printed
+        ).toBe('')
+      }
+  }
+  return all
+}
+/**
+ * From now, the first press on the page records what stood at a place as
+ * the press came (`document.elementFromPoint`): 'the button' (the bar's tip
+ * button), 'the wallet button', 'an amount', 'the room kept for the wallet
+ * button', 'the bar beside its controls', or what else it was, by its tag.
+ * Set before a wait, it adds nothing to the time of the tap.
+ */
+const watchPress = (page: Page, at: { x: number; y: number }) =>
+  page.evaluate(({ x, y }) => {
+    const record = window as unknown as { pressMet?: string }
+    delete record.pressMet
+    const named = (node: Element) =>
+      `<${node.tagName.toLowerCase()} class="${node.getAttribute('class') ?? ''}">`
+    const read = () => {
+      if (record.pressMet !== undefined) return
+      const hit = document.elementFromPoint(x, y)
+      const dock = document.querySelector('.qt-read__dock')
+      const control = hit?.closest(
+        'a[href], button, input, select, textarea, label, summary, [role="button"], [role="link"], [tabindex]:not([tabindex="-1"])'
+      )
+      record.pressMet = !hit
+        ? 'nothing'
+        : !dock?.contains(hit)
+          ? `${named(hit)}, outside the bar`
+          : control && dock.contains(control)
+            ? control.matches('button.qt-tip__button[data-wallet-tip-action]')
+              ? 'the wallet button'
+              : control.matches('button.qt-tip__button')
+                ? 'the button'
+                : control.closest('.qt-tip__picks')
+                  ? 'an amount'
+                  : `another control of the bar, ${named(control)}`
+            : hit.closest('.qt-read__wallet')
+              ? 'the room kept for the wallet button'
+              : 'the bar beside its controls'
+    }
+    for (const type of ['pointerdown', 'touchstart', 'mousedown'])
+      window.addEventListener(type, read, { capture: true, once: true })
+  }, at)
+const pressMet = (page: Page) =>
+  page.evaluate(
+    () =>
+      (window as unknown as { pressMet?: string }).pressMet ?? 'no press came'
+  )
 const liveIn = (page: Page) =>
   expect(page.locator('.qt-read__dock-row[data-live]')).toHaveCount(1, {
     timeout: 10_000,
@@ -199,7 +356,9 @@ async function asked(page: Page) {
 async function saidNothingSentAt(page: Page) {
   const said = async () =>
     (await places(page)).find(({ boxes }) =>
-      boxes.some(({ name }) => name.startsWith('Nothing sent'))
+      boxes.some(
+        ({ name, wallet }) => !wallet && name.startsWith('Nothing sent')
+      )
     )?.at
   await expect.poll(said, { timeout: 10_000 }).toBeDefined()
   return (await said())!
@@ -287,14 +446,14 @@ async function tapLine(page: Page, needle: string) {
   await page.touchscreen.tap(x, y)
 }
 /** A signed-in reader's settled bar for a chosen line, its button past the
- * second in which it takes no press; the record of places starts again. */
+ * second in which it takes no press; the record of places starts again.
+ * In the build with Tip from wallet, the wallet button is there by then. */
 async function settledOnALine(page: Page, size: Size) {
   await open(page, size, '')
   await liveIn(page)
   await tapLine(page, LINES.pesos)
-  await expect(
-    page.locator('.qt-read__dock button.qt-tip__button')
-  ).toContainText('Tip this line')
+  await expect(page.locator(TIP_BUTTON)).toContainText('Tip this line')
+  await expect(page.locator(WALLET_BUTTON)).toHaveCount(walletBuild ? 1 : 0)
   await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 200)
   await page.evaluate(() => {
     ;(window as unknown as { barPlaces: unknown[] }).barPlaces.length = 0
@@ -304,7 +463,9 @@ async function settledOnALine(page: Page, size: Size) {
   const { boxes } = (await places(page))[0]!
   return {
     two: boxes.find(({ name }) => name === '$2')!,
-    button: boxes.find(({ name }) => name.startsWith('Tip'))!,
+    button: boxes.find(
+      ({ name, wallet }) => !wallet && name.startsWith('Tip')
+    )!,
   }
 }
 
@@ -319,8 +480,7 @@ for (const size of SIZES) {
       await liveIn(page)
       await answered(page)
       await page.waitForTimeout(1_000)
-      const all = await stood(page)
-      expect(all, JSON.stringify(all, null, 1)).toHaveLength(1)
+      const all = await stoodStill(page, size, 'joins')
       expect(all[0]!.map((box) => box.split(' ')[0])).toEqual(
         expect.arrayContaining(['$1', '$2', '$5'])
       )
@@ -345,6 +505,43 @@ for (const size of SIZES) {
         await page.waitForTimeout(PAST_EVERY_WAIT)
         expect(await sent(page)).toEqual([])
       })
+
+    for (const after of [0, 300, 900])
+      test(`with Tip from wallet: a tap on the room kept for the wallet button, ${after} ms after the live part came and before that button, sends nothing`, async ({
+        page,
+      }) => {
+        test.skip(!walletBuild, 'Only the build with Tip from wallet')
+        await open(page, size, query)
+        await liveIn(page)
+        const room = await page.evaluate(() => {
+          const row = document.querySelector('.qt-read__dock .qt-read__wallet')
+          if (!row) return null
+          const { left, right, top, bottom } = row.getBoundingClientRect()
+          return { left, right, top, bottom }
+        })
+        expect(room, 'the row kept for the wallet button').not.toBeNull()
+        const { x, y } = middle(room!)
+        await watchPress(page, { x, y })
+        await page.waitForTimeout(after)
+        await page.touchscreen.tap(x, y)
+        expect(await pressMet(page), `a tap at ${x}, ${y}`).toBe(
+          'the room kept for the wallet button'
+        )
+        await answered(page)
+        // The button comes, and it has begun nothing.
+        await expect(page.locator(WALLET_BUTTON)).toHaveAttribute(
+          'data-wallet-tip-action',
+          'idle',
+          { timeout: 10_000 }
+        )
+        await page.waitForTimeout(PAST_EVERY_WAIT)
+        await expect(page.locator(WALLET_BUTTON)).toHaveAttribute(
+          'data-wallet-tip-action',
+          'idle'
+        )
+        expect(await sent(page)).toEqual([])
+        expect(await asked(page)).toBe(0)
+      })
   })
 
   // A slow phone, as one was recorded: the live part 2.7 s after the load,
@@ -357,8 +554,7 @@ for (const size of SIZES) {
       await liveIn(page)
       await answered(page)
       await page.waitForFunction(() => performance.now() >= 7_000)
-      const all = await stood(page)
-      expect(all, JSON.stringify(all, null, 1)).toHaveLength(1)
+      const all = await stoodStill(page, size, 'joins')
       expect(all[0]!.map((box) => box.split(' ')[0])).toEqual(
         expect.arrayContaining(['$1', '$2', '$5', 'bar'])
       )
@@ -390,8 +586,7 @@ for (const size of SIZES) {
       await settledOnALine(page, size)
       await askAgain(page)
       await page.waitForTimeout(CHECK_MS + 1_000)
-      const all = await stood(page)
-      expect(all, JSON.stringify(all, null, 1)).toHaveLength(1)
+      await stoodStill(page, size, 'is there')
       expect(await sent(page)).toEqual([])
     })
 
@@ -430,9 +625,7 @@ for (const size of SIZES) {
       // The first tip's answer waits until it is released.
       await page.request.post(`/api/hold?run=${run}`)
       await page.touchscreen.tap(x, y)
-      await expect(
-        page.locator('.qt-read__dock button.qt-tip__button')
-      ).toContainText('Sending')
+      await expect(page.locator(TIP_BUTTON)).toContainText('Sending')
       await askAgain(page, SHORT_CHECK_MS)
       await page.waitForTimeout(150)
       await page.touchscreen.tap(x, y)
@@ -474,7 +667,7 @@ for (const size of SIZES) {
         else await page.mouse.up()
         await page.waitForTimeout(PAST_EVERY_WAIT)
         expect(await sent(page)).toEqual([])
-        const button = page.locator('.qt-read__dock button.qt-tip__button')
+        const button = page.locator(TIP_BUTTON)
         const stated = /\$(\d+(?:\.\d+)?)/.exec(await button.innerText())
         expect(stated, await button.innerText()).not.toBeNull()
         const box = (await button.boundingBox())!
@@ -487,13 +680,17 @@ for (const size of SIZES) {
           .toEqual([Math.round(Number(stated![1]) * 100)])
       })
 
-    for (const [after, tips] of [
-      [0, []],
-      [300, []],
-      [600, []],
-      [1_500, [100]],
-    ] as const)
-      test(`a press on the button waits too long: a tap where "$2" stood, ${after} ms after the button says that nothing was sent, sends ${tips.length ? 'one tip of $1, which the button states' : 'nothing'}`, async ({
+    // A button that says nothing was sent has no amounts beside it. What
+    // stands where "$2" stood then is decided by the text size, before the
+    // tap: at 100% the button, which fills the row, and at 200%, where the
+    // amounts had a row of their own above the button, free room of the
+    // bar. A tap that meets anything else there is a failure, and so is a
+    // tap on the button, past its second, that sends nothing.
+    const large = size.text === 200
+    const there = large ? 'the bar beside its controls' : 'the button'
+    for (const after of [0, 300, 600, 1_500]) {
+      const tips = !large && after === 1_500 ? [100] : []
+      test(`a press on the button waits too long: a tap where "$2" stood, ${after} ms after the button says that nothing was sent, meets ${there} and sends ${tips.length ? 'one tip of $1, which the button states' : 'nothing'}`, async ({
         page,
       }) => {
         const { two, button } = await settledOnALine(page, size)
@@ -501,16 +698,53 @@ for (const size of SIZES) {
         await page.waitForTimeout(300)
         const on = middle(button)
         await page.touchscreen.tap(on.x, on.y)
+        const { x, y } = middle(two)
+        await watchPress(page, { x, y })
         const said = await saidNothingSentAt(page)
         await page.waitForFunction(
           (at) => performance.now() >= at,
           said + after
         )
-        const { x, y } = middle(two)
         await page.touchscreen.tap(x, y)
+        expect(await pressMet(page), `a tap at ${x}, ${y}`).toBe(there)
         await page.waitForTimeout(LONG_CHECK_MS + PAST_EVERY_WAIT)
-        expect(await sent(page)).toEqual([...tips])
+        expect(await sent(page)).toEqual(tips)
+        if (!large || after !== 1_500) return
+        // Nothing was sent from the free room. The button takes a press
+        // at this size too: one on its middle is one tip of $1.
+        const box = (await page.locator(TIP_BUTTON).boundingBox())!
+        await page.touchscreen.tap(
+          box.x + box.width / 2,
+          box.y + box.height / 2
+        )
+        await expect.poll(() => sent(page), { timeout: 10_000 }).toEqual([100])
       })
+    }
+
+    test('a press on the button waits too long: a tap on the middle of the button, 1500 ms after it says that nothing was sent, sends one tip of $1', async ({
+      page,
+    }) => {
+      const { button } = await settledOnALine(page, size)
+      await askAgain(page, LONG_CHECK_MS)
+      await page.waitForTimeout(300)
+      const on = middle(button)
+      await page.touchscreen.tap(on.x, on.y)
+      const said = await saidNothingSentAt(page)
+      // Where the button stands with its new words.
+      const now = (await places(page))
+        .at(-1)!
+        .boxes.find(
+          ({ name, wallet }) => !wallet && name.startsWith('Nothing sent')
+        )
+      expect(now, JSON.stringify(await stood(page))).toBeDefined()
+      const { x, y } = middle(now!)
+      await watchPress(page, { x, y })
+      await page.waitForFunction((at) => performance.now() >= at, said + 1_500)
+      await page.touchscreen.tap(x, y)
+      expect(await pressMet(page), `a tap at ${x}, ${y}`).toBe('the button')
+      await page.waitForTimeout(LONG_CHECK_MS + PAST_EVERY_WAIT)
+      expect(await sent(page)).toEqual([100])
+    })
 
     for (const key of ['Enter', 'Space'])
       test(`${key} with the focus on an amount, during the check, sends nothing`, async ({
