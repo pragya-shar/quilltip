@@ -537,8 +537,10 @@ export type TipController = {
   /** An early tap was dropped and nothing was sent: it waited more than
    * 3 s, or the amount pressed is not offered when the control is ready.
    * True until the control is pressed again. A control blocked for another
-   * reason keeps that reason instead. */
-  missed: boolean
+   * reason keeps that reason instead. `'earlier'`: it was dropped because an
+   * earlier tip of this reader had no result when it was made. That tip may
+   * have gone through, so "nothing sent" would be read as its failure. */
+  missed: boolean | 'earlier'
   /** Null when this reader can tip here from the balance. */
   unavailable: UnavailableReason | null
   /**

@@ -1811,7 +1811,7 @@ export function PaymentsEngine() {
         ready,
         warming: !ready && balance.status !== 'signed-out',
         queued: id in queuedTaps,
-        missed: id in missedTaps,
+        missed: missedTaps[id] ?? false,
         unavailable,
       }
     }
@@ -1856,7 +1856,7 @@ export function PaymentsEngine() {
         // a control blocked for another reason (today's limit, no price)
         // keeps that reason's sentence.
         if (controller.blocked === null || controller.blocked === 'balance')
-          paymentsActions.missTap(id)
+          paymentsActions.missTap(id, tap)
         continue
       }
       const b = balanceRef.current

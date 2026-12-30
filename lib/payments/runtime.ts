@@ -182,7 +182,7 @@ export function shellController(
     ready: absent || (failed && !signedOut),
     warming: !absent && state.auth === 'signed-in' && !failed,
     queued: id in state.queuedTaps,
-    missed: id in state.missedTaps,
+    missed: state.missedTaps[id] ?? false,
     signedOut: null,
     unavailable: absent
       ? 'absent'
@@ -216,7 +216,7 @@ function heldController(id: string, seen: TipController): TipController {
   const state = paymentsStore.get()
   const reader = readerIn(state)
   const queued = id in state.queuedTaps
-  const missed = id in state.missedTaps
+  const missed = state.missedTaps[id] ?? false
   const { ready, unavailable, amount } = seen
   const takes =
     ready && !unavailable && !TAKES_NO_PRESS.has(seen.state.phase) && amount
@@ -289,7 +289,7 @@ function useShellTip(target: TipTarget, meta: TipMeta, controlId?: string) {
     // The engine's own, for this session.
     if (seen && figuresShown(s) && s.tips[id] === seen) return seen
     const reg = s.registrations[id]
-    const key = `${s.shells > 0}:${s.auth}:${s.engine}:${id in s.queuedTaps}:${id in s.missedTaps}:${reg ? targetKey(reg.target) : ''}`
+    const key = `${s.shells > 0}:${s.auth}:${s.engine}:${id in s.queuedTaps}:${s.missedTaps[id]}:${reg ? targetKey(reg.target) : ''}`
     const cached = shellControllers.get(id)
     if (cached && cached.key === key && cached.seen === seen)
       return cached.value

@@ -388,16 +388,19 @@ describe('a press in a new session while a tip of the reader has no result', () 
           expect(tipsOn('Line B')).toBe(0)
         })
 
-  it('the control says that nothing was sent, until its next press', async () => {
+  it('the control says that an earlier tip stopped it, until its next press', async () => {
     await opened()
     await firstTipLeaves()
     await newSession()
     await press('b')
-    expect(shows.b!.missed).toBe(true)
+    expect(shows.b!.missed).toBe('earlier')
     await firstResult()
     await sessionAnswers()
     await toTheEnd()
-    expect(shows.b).toMatchObject({ missed: true, state: { phase: 'idle' } })
+    expect(shows.b).toMatchObject({
+      missed: 'earlier',
+      state: { phase: 'idle' },
+    })
     await press('b')
     await toTheEnd()
     expect(shows.b!.missed).toBe(false)
@@ -415,7 +418,7 @@ describe('a press in a new session while a tip of the reader has no result', () 
     await toTheEnd()
     expect(tipsOn('Line B')).toBe(1)
     expect(tipsOn('Line A')).toBe(0)
-    expect(shows.a!.missed).toBe(true)
+    expect(shows.a!.missed).toBe('earlier')
   })
 })
 
@@ -472,7 +475,7 @@ describe('a tip that goes out under a request id that ended once', () => {
       await sessionAnswers()
       await settle()
       expect(tipsOn(text)).toBe(0)
-      expect(shows[id]!.missed).toBe(true)
+      expect(shows[id]!.missed).toBe('earlier')
       server.accepted.push(LEFT.requestId)
       await sessionAnswers()
       await settle(300)
@@ -539,7 +542,7 @@ describe('what must stay as it is', () => {
     expect(tipsOn('Line B')).toBe(1)
   })
 
-  it('a tip that is checked for minutes: a ready button still tips, a press that waits says each time that nothing was sent', async () => {
+  it('a tip that is checked for minutes: a ready button still tips, a press that waits says each time that an earlier tip stopped it', async () => {
     await opened(() => leftBehind(Date.now() - 6 * 60_000), ['b'])
     expect(shows.a!.state.phase).toBe('checking')
     for (const tips of [1, 2]) {
@@ -551,7 +554,7 @@ describe('what must stay as it is', () => {
       const next = `${fake.user}|session-${tips + 1}`
       await act(async () => tokenNames(next))
       await press('b')
-      expect(shows.b!.missed).toBe(true)
+      expect(shows.b!.missed).toBe('earlier')
       answers.overrides.set('balance:session', {
         ...(answers.of('balance:session', fake.user) as object),
         sessionId: `session-${tips + 1}`,
@@ -560,7 +563,7 @@ describe('what must stay as it is', () => {
       await draw()
       await settle()
       expect(tipsOn('Line B')).toBe(tips)
-      expect(shows.b).toMatchObject({ missed: true, ready: true })
+      expect(shows.b).toMatchObject({ missed: 'earlier', ready: true })
       expect(shows.a!.state.phase).toBe('checking')
     }
     expect(tipsOn('Line A')).toBe(0)

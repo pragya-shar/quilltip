@@ -116,8 +116,9 @@ export type PaymentsState = {
   queuedTaps: Record<string, QueuedTap>
   /** Controls whose early tap was dropped (it waited past 3 s, or its
    * amount is not offered): nothing was sent, and the control says so
-   * until its next press. */
-  missedTaps: Record<string, true>
+   * until its next press. `'earlier'`: dropped because of an earlier tip of
+   * the same reader, which may have gone through. */
+  missedTaps: Record<string, true | 'earlier'>
   watches: { reader: number; writer: number; earnings: number }
   /** Mounted payments shells (the root layout mounts one). */
   shells: number
