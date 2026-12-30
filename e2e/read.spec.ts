@@ -8969,6 +8969,11 @@ for (const how of ['a pointer', 'Space'] as const)
             localStorage.setItem(key, JSON.stringify([entry])),
           { key: OUTBOX_KEY, entry }
         )
+      // What this page reads of the other tab's tips. WebKit can show a
+      // page the other tab's change a moment late.
+      const stored = () =>
+        page.evaluate((key) => localStorage.getItem(key), OUTBOX_KEY)
+      if (stands) await expect.poll(stored).toContain(entry.requestId)
       const button = tipButton(page)
       await expect(button).toBeVisible()
       await settled(page)
@@ -8982,8 +8987,10 @@ for (const how of ['a pointer', 'Space'] as const)
       }
       await page.waitForTimeout(150)
       // The other tab's tip has its answer: its entry is gone.
-      if (stands)
+      if (stands) {
         await first.evaluate((key) => localStorage.removeItem(key), OUTBOX_KEY)
+        await expect.poll(stored).toBeNull()
+      }
       await page.waitForTimeout(150)
       if (how === 'Space') await page.keyboard.up('Space')
       else await page.mouse.up()
