@@ -3,7 +3,8 @@
 // the finger or the key went down, as one moment on the wall clock and on
 // the page's clock, and the reader's tip number as the page knew it then
 // (`LiveTipValue.revision`). A press is sent with the number of its
-// beginning, never with a later one, and it is as old as the older of the
+// beginning, never with a later one, also where a busy page gets to the
+// finger after a new number came, and it is as old as the older of the
 // two clocks says. The controller and the number are stood in here, so that
 // each case states exactly what the bar handed on; what the payments code
 // does with it has its own cases.
@@ -109,8 +110,14 @@ function controller(over: Partial<TipController> = {}): TipController {
     ...over,
   }
 }
-/** The reader's tip number as the page knows it; null: not read yet. */
-const number = { value: null as string | null }
+/** The reader's tip number as the page knows it (null: not read yet), and
+ * since when, on the page's clock. */
+const number = { value: null as string | null, since: 0 }
+/** The page takes a number in, now. */
+const learns = (value: string | null) => {
+  number.value = value
+  number.since = performance.now()
+}
 /** Who the session token names. */
 const here = { pair: null as string | null }
 const live = (tip: TipController): LiveTipValue => ({
@@ -121,7 +128,9 @@ const live = (tip: TipController): LiveTipValue => ({
   keyHold: 'unknown',
   keyCause: null,
   ways: heldWays,
-  revision: () => number.value,
+  // As the payments code answers: the number the page took in before the
+  // moment asked about; one that came at that moment or later is not it.
+  revision: (at) => (number.since < at ? number.value : null),
 })
 
 let root: Root
@@ -189,6 +198,22 @@ const comesUp = (how: How) =>
         new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' })
       )
   })
+/** The finger or Space goes down now; the page handles it `late` ms
+ * later. `halfway` happens after half of that time. */
+const goesDownLate = (
+  late: number,
+  how: 'finger' | 'Space' = 'finger',
+  halfway?: () => void
+) => {
+  const event =
+    how === 'finger'
+      ? new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
+      : new KeyboardEvent('keydown', { bubbles: true, key: ' ' })
+  wait(late / 2)
+  halfway?.()
+  wait(late / 2)
+  act(() => void button().dispatchEvent(event))
+}
 /** The bar with the payments code here and its button ready, past every
  * hold on a button that has just come. */
 const ready = (over: Partial<TipController> = {}) => {
@@ -213,7 +238,7 @@ beforeEach(() => {
   vi.useFakeTimers({
     toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'],
   })
-  number.value = 'a'
+  learns('a')
   here.pair = 'reader-1|session-1'
   vi.spyOn(paymentsStore, 'readSession').mockImplementation(() =>
     paymentsStore.setSession(here.pair)
@@ -257,7 +282,7 @@ describe('a press on a ready button goes out with the time and the number of its
       const tip = ready()
       const down = clocks()
       goesDown(how)
-      number.value = 'b'
+      learns('b')
       wait(300)
       comesUp(how)
       expect(calls(tip)).toEqual([[{ ...down, seenRevision: 'a' }]])
@@ -265,11 +290,11 @@ describe('a press on a ready button goes out with the time and the number of its
 
   for (const how of HOWS)
     it(`${how}: the number was not read as it went down and is read before it comes up: sent with none`, () => {
-      number.value = null
+      learns(null)
       const tip = ready()
       const down = clocks()
       goesDown(how)
-      number.value = 'b'
+      learns('b')
       wait(300)
       comesUp(how)
       expect(calls(tip)).toEqual([[{ ...down, seenRevision: null }]])
@@ -278,7 +303,8 @@ describe('a press on a ready button goes out with the time and the number of its
   it('a click with no finger and no key before it (an assistive press): the number and both clocks of the click', () => {
     const tip = ready()
     wait(300)
-    number.value = 'b'
+    learns('b')
+    wait(1)
     const click = clocks()
     act(() => button().click())
     expect(calls(tip)).toEqual([[{ ...click, seenRevision: 'b' }]])
@@ -291,10 +317,11 @@ describe('a press on a ready button goes out with the time and the number of its
     comesUp('finger')
     render({ live: live(tip) })
     wait(3000)
-    number.value = 'b'
+    learns('b')
+    wait(1)
     const down = clocks()
     goesDown('finger')
-    number.value = 'c'
+    learns('c')
     wait(100)
     comesUp('finger')
     expect(calls(tip).map(([press]) => press)).toEqual([
@@ -349,16 +376,6 @@ describe('a press is as old as the older of the two clocks says', () => {
 })
 
 describe('a busy page gets to the down late', () => {
-  /** The finger goes down now; the page handles it `late` ms later. */
-  const goesDownLate = (late: number) => {
-    const event = new PointerEvent('pointerdown', {
-      bubbles: true,
-      isPrimary: true,
-    })
-    wait(late)
-    act(() => void button().dispatchEvent(event))
-  }
-
   it('200 ms late: both clocks of the down itself, not of its handling', () => {
     const tip = ready()
     const down = clocks()
@@ -383,6 +400,60 @@ describe('a busy page gets to the down late', () => {
         },
       ],
     ])
+  })
+})
+
+describe('a new number comes between the finger and the page’s handling of it', () => {
+  for (const how of ['finger', 'Space'] as const) {
+    it(`${how}, handled 200 ms late, the number came 100 ms after it went down: sent with none, that number was not under the press`, () => {
+      const tip = ready()
+      const down = clocks()
+      goesDownLate(200, how, () => learns('b'))
+      wait(100)
+      comesUp(how)
+      expect(calls(tip)).toEqual([[{ ...down, seenRevision: null }]])
+    })
+
+    // A named limit: an event time more than 5 s back is not taken for the
+    // press's own (`pressedAt`), so nobody knows when that finger went down.
+    it(`${how}, handled 6 s late (longer than a press can have waited for a busy page): counted from its handling, with the number the page knows then`, () => {
+      const tip = ready()
+      goesDownLate(6000, how, () => learns('b'))
+      const handled = clocks()
+      wait(100)
+      comesUp(how)
+      expect(calls(tip)).toEqual([[{ ...handled, seenRevision: 'b' }]])
+    })
+  }
+
+  it('the number came 1 ms before the finger: that number', () => {
+    const tip = ready()
+    learns('b')
+    wait(1)
+    const down = clocks()
+    goesDown('finger')
+    comesUp('finger')
+    expect(calls(tip)).toEqual([[{ ...down, seenRevision: 'b' }]])
+  })
+
+  it('the number came in the same millisecond as the finger: none', () => {
+    const tip = ready()
+    learns('b')
+    const down = clocks()
+    goesDown('finger')
+    comesUp('finger')
+    expect(calls(tip)).toEqual([[{ ...down, seenRevision: null }]])
+  })
+
+  it('a click with no finger and no key before it, handled 200 ms late, the number came in between: both clocks of the click as it was made, and no number', () => {
+    const tip = ready()
+    const made = clocks()
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+    wait(100)
+    learns('b')
+    wait(100)
+    act(() => void button().dispatchEvent(event))
+    expect(calls(tip)).toEqual([[{ ...made, seenRevision: null }]])
   })
 })
 
@@ -413,7 +484,7 @@ describe('another reader is here before the press is sent', () => {
 
 describe('a press the bar keeps goes out as one that waited, with the time and the number of its beginning', () => {
   it('the payments code is not here at the press: sent with no number, though one is read by the hand-over', () => {
-    number.value = null
+    learns(null)
     render({ live: null })
     const down = clocks()
     goesDown('finger')
@@ -421,7 +492,7 @@ describe('a press the bar keeps goes out as one that waited, with the time and t
     comesUp('finger')
     expect(kept()).toBe(true)
     wait(400)
-    number.value = 'a'
+    learns('a')
     const tip = handOver()
     expect(calls(tip)).toEqual([
       [{ ...down, seenRevision: null, waited: true }],
@@ -437,7 +508,7 @@ describe('a press the bar keeps goes out as one that waited, with the time and t
       comesUp(how)
       expect(kept()).toBe(true)
       expect(calls(tip)).toEqual([])
-      number.value = 'b'
+      learns('b')
       wait(400)
       const sends = handOver({ ...tip, ready: true })
       expect(calls(sends)).toEqual([

@@ -780,9 +780,15 @@ export function TipBar({
   // When the finger or the key of the click now being handled went down, on
   // the page's clock: a press is as old as its beginning.
   const downAt = useRef<number | null>(null)
-  // The reader's tip number as this page knows it now; null when it was
-  // not read yet (`LiveTipValue.revision`).
-  const seenNow = () => live?.revision?.() ?? null
+  // The reader's tip number as this page knew it at a moment on its clock;
+  // null when it was not read then (`LiveTipValue.revision`). Asked by the
+  // time a press was made (`pressedAt`), never by now: a busy page can get
+  // to a finger after a new number came, and that number was not under
+  // the finger.
+  const seenAt = (at: number) => live?.revision?.(at) ?? null
+  // The number for the click now being handled: of its beginning, or of
+  // the click itself where the bar saw none.
+  const clickSeen = useRef<string | null>(null)
   // A finger's or a key's beginning: when, on both clocks (the page's can
   // stand still while the computer sleeps, the wall clock can be set
   // back), on what, and what the reader could not know of yet as it went
@@ -805,7 +811,7 @@ export function TipBar({
       on: event.target,
       stood: tipsStood(),
       pair: pairNow(),
-      seen: seenNow(),
+      seen: seenAt(at),
     }
   }
   const pointerDown = useRef<Began | null>(null)
@@ -861,8 +867,8 @@ export function TipBar({
     // read: as the finger or the key went down, and now. One read for both
     // where the bar saw no beginning (an assistive press).
     const stood = tipsStood()
-    // The number of the beginning; of now where the bar saw none.
-    const seen = start ? start.seen : seenNow()
+    const seen = clickSeen.current
+    clickSeen.current = null
     const kept = {
       at: down,
       line: passage,
@@ -2018,6 +2024,7 @@ export function TipBar({
         pointerDown.current = null
         downAt.current = down
         began.current = start
+        clickSeen.current = start ? start.seen : seenAt(made)
         const held = waits(event, down)
         const onTip =
           from === tipFrom &&
