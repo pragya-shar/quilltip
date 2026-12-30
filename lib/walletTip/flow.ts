@@ -172,8 +172,17 @@ export function walletTipRun(
     unwatch = services.watch(submissionId, pending.observerKey, (receipt) => {
       if (stopped) return
       if (!receipt) {
-        // The server deletes a tip only once no ledger can take it.
-        if (seen) end(pending, { phase: 'not-sent', message: WORDS.notSent })
+        // The server deletes a tip only once no ledger can take it. One the
+        // network took can also be missing from an older copy of its
+        // database: that proves nothing.
+        const kept = readPending(store())
+        const sent =
+          sentSeen || (kept?.requestId === pending.requestId && kept.txHash)
+        if (seen)
+          end(pending, {
+            phase: 'not-sent',
+            message: sent ? WORDS.unconfirmed : WORDS.notSent,
+          })
         return
       }
       seen = true

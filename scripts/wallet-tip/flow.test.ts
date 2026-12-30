@@ -675,11 +675,28 @@ describe('the server clock and the server’s end', () => {
   })
 
   it('ends a followed tip as not sent once the server deleted it', async () => {
+    const h = harness({
+      address: 'GREADER',
+      pay: (input) => {
+        input.onPrepared('sub-1', MAX_TIME, Date.now())
+        return Promise.reject(new Error('lost'))
+      },
+    })
+    await run(h).start()
+    h.push(receipt('checking'))
+    h.push(null)
+    expect(h.last()).toEqual({ phase: 'not-sent', message: WORDS.notSent })
+    expect(readPending(h.store)).toBeNull()
+  })
+
+  // An older copy of the server's database can lack the row of a tip that
+  // the network took.
+  it('does not say that nothing was sent when the row of a sent tip is gone', async () => {
     const h = harness({ address: 'GREADER', pay: sendingPay })
     await run(h).start()
     h.push(receipt('checking', { txHash: 'hash-1' }))
     h.push(null)
-    expect(h.last()).toEqual({ phase: 'not-sent', message: WORDS.notSent })
+    expect(h.last()).toEqual({ phase: 'not-sent', message: WORDS.unconfirmed })
     expect(readPending(h.store)).toBeNull()
   })
 
