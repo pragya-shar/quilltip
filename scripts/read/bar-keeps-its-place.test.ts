@@ -50,6 +50,7 @@ import { EARLY_TIP_DOWN_PROPERTY } from '../../shell/earlyTip'
 import { EARLY_TIP_SCRIPT } from '../../shell/earlyTipScript'
 import { paymentsStore } from '../../lib/payments/store'
 import { BalanceSourceContext } from '../../shell/balance'
+import { sheetStack } from '../../shell/sheetStack'
 import { useLiveBalance } from '../../shell/liveBalance'
 import { SESSION_ATTR } from '../../shell/prePaint'
 import { installWebLocks } from '../browser/webLocks'
@@ -3050,6 +3051,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
     ['TAB_GIFT_TOPPING_UP', KEEP],
     ['TAB_DAILY_LIMIT', KEEP],
     ['TAB_ABOVE_TIP_MAX', ANOTHER],
+    ['TAB_OVER_KEY_LIMIT', ANOTHER],
   ] as const
 
   describe('the button that only leaves is judged by when the press went down', () => {
@@ -3206,11 +3208,24 @@ describe('a refusal with a button that only leaves it, and the tip button that c
   // So does a button that opens a way to money: a reader whose account
   // was made with a wallet can add money, or set this device up.
   describe('a button that opens a way to money keeps the full second', () => {
-    beforeEach(() => void (account.passkey = false))
-    afterEach(() => void (account.passkey = true))
-    for (const [code, words] of [
-      ['TAB_OVER_BALANCE', 'Add money'],
-      ['TAB_KEY_EXPIRED', 'Set it up'],
+    // The sheets a press asked for, by name.
+    let asked: string[] = []
+    let opens: { mockRestore: () => void }
+    beforeEach(() => {
+      account.passkey = false
+      asked = []
+      opens = vi.spyOn(sheetStack, 'open').mockImplementation((id) => {
+        asked.push(id)
+        return true
+      })
+    })
+    afterEach(() => {
+      account.passkey = true
+      opens.mockRestore()
+    })
+    for (const [code, words, sheet] of [
+      ['TAB_OVER_BALANCE', 'Add money', 'add-money'],
+      ['TAB_KEY_EXPIRED', 'Set it up', 'quick-tips'],
     ] as const)
       for (const how of ['finger', 'Space'] as const) {
         for (const [down, up] of [
@@ -3218,24 +3233,29 @@ describe('a refusal with a button that only leaves it, and the tip button that c
           [608, 1_110],
           [990, 1_100],
         ] as const)
-          it(`"${words}", ${how} down ${down} ms after the result and up at ${up}: it stays, and nothing is sent`, async () => {
+          it(`"${words}", ${how} down ${down} ms after the result and up at ${up}: it stays, no sheet opens, and nothing is sent`, async () => {
             await refusedWith(code, words)
             await tick(down)
             await presses(how, up - down)
             expect(says()).toBe(words)
+            expect(asked).toEqual([])
             expect(await sendsInAll()).toBe(1)
+            expect(asked).toEqual([])
           })
 
-        it(`"${words}", ${how} down 1,105 ms after the result: it is taken, and nothing is sent`, async () => {
+        it(`"${words}", ${how} down 1,105 ms after the result: it is taken, its sheet opens once, and nothing is sent`, async () => {
           await refusedWith(code, words)
           await tick(1_105)
+          expect(asked).toEqual([])
           await presses(how, 60)
           expect(says()).not.toBe(words)
+          expect(asked).toEqual([sheet])
           expect(await sendsInAll()).toBe(1)
+          expect(asked).toEqual([sheet])
         })
 
         for (const after of [120, 200, 300, 600, 900])
-          it(`"${words}", taken by ${how} 1,105 ms after the result, pressed again ${after} ms later: no tip`, async () => {
+          it(`"${words}", taken by ${how} 1,105 ms after the result, pressed again ${after} ms later: no tip, and no second sheet`, async () => {
             await refusedWith(code, words)
             await tick(1_105)
             await presses(how)
@@ -3244,6 +3264,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
             await presses(how)
             expect(await sendsInAll()).toBe(1)
             expect(server.accepted).toEqual([])
+            expect(asked).toEqual([sheet])
           })
       }
   })
