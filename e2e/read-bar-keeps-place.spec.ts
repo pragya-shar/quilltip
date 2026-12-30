@@ -29,6 +29,9 @@ const LIVE_AT = WITH_PAGE_MS + 200
 const ANSWER_AT = LIVE_AT + 1_800
 /** How long a second check lasts. */
 const CHECK_MS = 1_500
+/** A second check so short that a press kept through it is still young
+ * when the tip before it has ended. */
+const SHORT_CHECK_MS = 600
 /** A second check that lasts longer than a press may wait, and long enough
  * after that for a tap made a second and a half later to be sent in time. */
 const LONG_CHECK_MS = EARLY_PRESS_LIMIT_MS + 3_000
@@ -148,6 +151,11 @@ async function sent(page: Page) {
   }
   return accepted.map(({ cents }) => cents)
 }
+/** How many tip requests reached the server, accepted or not. */
+async function asked(page: Page) {
+  const response = await page.request.get(`/api/tips?run=${run}`)
+  return ((await response.json()) as { requests: number }).requests
+}
 /** When the button first said that nothing was sent, on the page's clock. */
 async function saidNothingSentAt(page: Page) {
   const said = async () =>
@@ -215,7 +223,7 @@ async function settledOnALine(page: Page, size: Size) {
   })
   // The next frame records the places again.
   await expect.poll(async () => (await places(page)).length).toBe(1)
-  const [{ boxes }] = await places(page)
+  const { boxes } = (await places(page))[0]!
   return {
     two: boxes.find(({ name }) => name === '$2')!,
     button: boxes.find(({ name }) => name.startsWith('Tip'))!,
@@ -334,6 +342,27 @@ for (const size of SIZES) {
       await page.mouse.up()
       await page.waitForTimeout(CHECK_MS + PAST_EVERY_WAIT)
       expect(await sent(page)).toEqual([])
+    })
+
+    test('a tip is on its way, the page asks again, and the button is tapped again before the result: one request leaves', async ({
+      page,
+    }) => {
+      const { button } = await settledOnALine(page, size)
+      const { x, y } = middle(button)
+      // The first tip's answer waits until it is released.
+      await page.request.post(`/api/hold?run=${run}`)
+      await page.touchscreen.tap(x, y)
+      await expect(
+        page.locator('.qt-read__dock button.qt-tip__button')
+      ).toContainText('Sending')
+      await askAgain(page, SHORT_CHECK_MS)
+      await page.waitForTimeout(150)
+      await page.touchscreen.tap(x, y)
+      await page.request.post(`/api/release?run=${run}`)
+      // Past the check, the receipt and the longest a kept press can wait.
+      await page.waitForTimeout(SHORT_CHECK_MS + 3_000 + PAST_EVERY_WAIT)
+      expect(await sent(page)).toEqual([100])
+      expect(await asked(page)).toBe(1)
     })
 
     for (const how of ['mouse', 'finger'] as const)

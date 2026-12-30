@@ -15,6 +15,8 @@ import {
   createElement as h,
   startTransition,
   use,
+  useEffect,
+  useRef,
   useState,
 } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -76,10 +78,14 @@ const server = vi.hoisted(() => ({
   cents: 2000,
   /** Each tip the signer was given: the one place a send is counted. */
   sends: [] as { requestId: string; cents: number; passage: unknown }[],
+  /** The sends that wait for the server's answer: each takes it once. */
+  waiting: [] as ((answer?: unknown) => void)[],
+  /** The requests the server accepted: its reads list them from then on. */
+  accepted: [] as string[],
 }))
 const reads = vi.hoisted(() => {
   const at = Date.now()
-  const session = (user: string, cents: number) => ({
+  const session = (user: string, cents: number, accepted: string[]) => ({
     userId: user,
     sessionId: `session-${user}`,
     accountAddress: 'GREADER',
@@ -118,20 +124,20 @@ const reads = vi.hoisted(() => {
         revoked: false,
       },
     ],
-    recentRequestIds: [],
+    recentRequestIds: accepted,
     onChain: true,
   })
   const cache = new Map<string, unknown>()
   return {
-    of(name: string, user: string, cents: number): unknown {
-      const key = `${name}:${user}:${cents}`
+    of(name: string, user: string, cents: number, accepted: string[]): unknown {
+      const key = `${name}:${user}:${cents}:${accepted}`
       if (!cache.has(key))
         cache.set(
           key,
           name === 'balance:session'
-            ? session(user, cents)
+            ? session(user, cents, accepted)
             : name === 'balance:acceptedRequests'
-              ? []
+              ? accepted
               : name === 'balance:tipContext'
                 ? { tippable: true, reason: null, ownArticle: false }
                 : undefined
@@ -155,7 +161,12 @@ vi.mock('convex/react', async () =>
     useQuery: (fn: unknown, args: unknown) =>
       args === 'skip' || !server.answers
         ? undefined
-        : reads.of(getFunctionName(fn as never), server.user, server.cents),
+        : reads.of(
+            getFunctionName(fn as never),
+            server.user,
+            server.cents,
+            server.accepted
+          ),
     usePaginatedQuery: () => reads.page,
     useMutation: (fn: unknown) => {
       const name = getFunctionName(fn as never)
@@ -177,10 +188,44 @@ vi.mock('@/lib/payments/live/signer', () => ({
     send: async (entry: OutboxEntry) => {
       const { requestId, amountCents, passage } = entry
       server.sends.push({ requestId, cents: amountCents, passage })
-      return new Promise(() => {})
+      return new Promise((done) =>
+        server.waiting.push((answer) => {
+          if (!answer) server.accepted = [...server.accepted, requestId]
+          done(
+            answer ?? { kind: 'accepted', receiptId: `receipt-${requestId}` }
+          )
+        })
+      )
     },
   }),
 }))
+// The receipt of an accepted tip. It only says when it is on the screen, as
+// in the app about 0.9 s after it begins to rise: the bar lets the tip go
+// a moment after that.
+const RECEIPT_SHOWN_MS = 900
+vi.mock('@/components/read/DockReceipt', async () => {
+  const { createElement, useEffect } = await import('react')
+  return {
+    DockReceipt: ({
+      onShown,
+      receipt,
+    }: {
+      onShown: () => void
+      receipt: { requestId: string }
+    }) => {
+      useEffect(() => {
+        const shown = setTimeout(onShown, RECEIPT_SHOWN_MS)
+        return () => clearTimeout(shown)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [receipt.requestId])
+      return createElement(
+        'p',
+        { 'data-receipt': receipt.requestId },
+        'Receipt'
+      )
+    },
+  }
+})
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
   useRouter: () => ({ push: () => {} }),
@@ -242,6 +287,10 @@ const LIBRARY_TEXT = {
   },
 }
 const LINE = { text: 'Line A', startOffset: 4, endOffset: 10 }
+/** Another line of the article. */
+const OTHER_LINE = { text: 'Line B', startOffset: 20, endOffset: 26 }
+/** The words at the first line's place in the article's next edition. */
+const LINE_REWRITTEN = { text: 'Line Z', startOffset: 4, endOffset: 10 }
 const short = (cents: number) => ({
   cents,
   display: `$${cents / 100}`,
@@ -277,6 +326,8 @@ function Page({
   library,
   shell,
   first,
+  line,
+  edition,
   thrownAway,
 }: {
   visibility: Visibility
@@ -287,11 +338,27 @@ function Page({
   shell: boolean
   /** The server's first paint. */
   first: unknown
+  /** The line the reader chose last; null for the whole article. The page
+   * keeps the line of a tip on its way (the bar's lock). */
+  line: typeof LINE | null
+  /** The article's edition. */
+  edition: number
   /** A render that is never drawn, with what its bar is given. */
   thrownAway?: { first?: typeof FIRST; noLive?: boolean }
 }) {
   const [live, setLive] = useState<LiveTipValue | null>(null)
-  const article = library ? LIBRARY_TEXT : ARTICLE
+  const [locked, setLocked] = useState(false)
+  const shown = useRef(line)
+  // As the article's island does: the line cannot change while the bar
+  // locks it.
+  const passage = locked ? shown.current : line
+  useEffect(() => {
+    shown.current = passage
+  })
+  const article = {
+    ...(library ? LIBRARY_TEXT : ARTICLE),
+    version: { contentVersion: edition },
+  }
   return h(
     Suspense,
     { fallback: null },
@@ -309,7 +376,7 @@ function Page({
             ? h(LiveTip, {
                 key: 'live',
                 article: article as never,
-                passage: LINE as never,
+                passage: passage as never,
                 onLive: setLive,
               })
             : null,
@@ -318,9 +385,9 @@ function Page({
             article: article as never,
             firstPaint: (thrownAway?.first ?? first) as never,
             live: thrownAway?.noLive ? null : live,
-            passage: LINE as never,
+            passage: passage as never,
             keep: noKeep,
-            onLockChange: () => {},
+            onLockChange: setLocked,
             onSent: () => {},
             // As the article page passes it
             // (components/read/ArticleIsland.tsx).
@@ -343,6 +410,8 @@ const page = {
   library: false,
   shell: true,
   first: FIRST as unknown,
+  line: LINE as typeof LINE | null,
+  edition: 1,
 }
 /** The clock, in small steps, each in its own `act`: what one step's draw
  * starts runs before the next step. One long step would run every timer
@@ -461,6 +530,10 @@ beforeEach(async () => {
   page.library = false
   page.shell = true
   page.first = FIRST
+  page.line = LINE
+  page.edition = 1
+  server.waiting = []
+  server.accepted = []
   document.documentElement.setAttribute(SESSION_ATTR, 'held')
   tokenNames(page.pair)
   host = document.createElement('div')
@@ -1079,5 +1152,317 @@ describe('presses on the button in the wait', () => {
     await tick(PAST_EVERY_WAIT)
     expect(server.sends).toEqual([])
     expect(button().textContent).toBe('Nothing sent. Tap to tip $2')
+  })
+})
+
+// A tip is on its way. No press made before its result is known ever
+// becomes a tip, whatever the page does meanwhile; after the result the
+// reader presses anew, and that press is one more tip.
+type How = 'tap' | 'finger' | 'Enter' | 'Space'
+type Plan = {
+  amount?: '$2'
+  /** The page asks again who is here, from then to then. */
+  check?: readonly [number, number]
+  /** A second press: when it goes down, and when it comes up. */
+  press?: { how: How; down: number; up: number }
+  /** The server's answer for the first tip: accepted, where none is named. */
+  answer?: { at: number; with?: unknown }
+  /** The reader taps another line of the article then. */
+  otherLine?: number
+}
+/** The signer refused: nothing was charged, and the button offers the tip
+ * again. */
+const REFUSED = { kind: 'stopped', reason: 'above_limit', message: '' }
+/** No answer came for a tip that left: its result is not known. */
+const NO_ANSWER = { kind: 'unconfirmed' }
+/** The tips that left this browser, in cents: one for each request. The
+ * engine gives the signer a request again when it comes back to it. */
+const tips = () => [
+  ...new Map(
+    server.sends.map(({ requestId, cents }) => [requestId, cents])
+  ).values(),
+]
+const answers = (answer?: unknown) =>
+  act(async () => server.waiting.splice(0).forEach((take) => take(answer)))
+const key = (how: How) => (how === 'Enter' ? 'Enter' : ' ')
+/** A press begins: the finger or the key goes down. Enter presses as it
+ * goes down. */
+const goesDown = (how: How) =>
+  act(async () => {
+    const on = button()
+    if (how === 'tap' || how === 'finger')
+      on.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
+      )
+    else {
+      on.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: key(how) })
+      )
+      if (how === 'Enter') on.click()
+    }
+  })
+/** It ends: the finger comes up, Space comes up, a held Enter repeats. */
+const comesUp = (how: How) =>
+  act(async () => {
+    const on = button()
+    if (how === 'tap' || how === 'finger')
+      on.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
+      )
+    else
+      on.dispatchEvent(
+        new KeyboardEvent(how === 'Enter' ? 'keydown' : 'keyup', {
+          bubbles: true,
+          key: key(how),
+          repeat: how === 'Enter',
+        })
+      )
+    on.click()
+  })
+/** One press on the settled bar at 0 ms, then the plan, to its end: the
+ * tips that left, in cents. Times are in steps of 50 ms. */
+async function plays(plan: Plan) {
+  await settled()
+  if (plan.amount) {
+    await act(async () => pick(plan.amount!)!.click())
+    await tick(100)
+  }
+  await press()
+  for (let at = 0; at <= 12_000; at += 50) {
+    if (at === plan.check?.[0]) await asksAgain()
+    if (at === plan.otherLine) await draw({ line: OTHER_LINE })
+    if (at === plan.press?.down) await goesDown(plan.press.how)
+    if (at === plan.press?.up) await comesUp(plan.press.how)
+    if (at === plan.answer?.at) await answers(plan.answer.with)
+    if (at === plan.check?.[1]) await answersSame()
+    await tick(50)
+    // A tip that leaves after the first has its answer is accepted at once.
+    if (plan.answer && at > plan.answer.at) await answers()
+  }
+  return tips()
+}
+const tap = (at: number) => ({ how: 'tap' as const, down: at, up: at })
+const cents = (plan: Plan) => (plan.amount ? 200 : 100)
+const AMOUNTS = [undefined, '$2'] as const
+const named = (amount: Plan['amount']) => amount ?? '$1'
+
+describe('a tip is on its way, and the button is pressed again before its result', () => {
+  // The question, the second press, the first tip's answer and the session's
+  // answer, in ms after the first press.
+  for (const amount of AMOUNTS)
+    for (const asks of [100, 700])
+      for (const second of [asks + 350, asks + 900, asks + 1_500])
+        for (const accepted of [50, 300, 1_000])
+          for (const session of [100, 500, 1_500])
+            it(`${named(amount)}, the page asks at ${asks}, second press at ${second}, accepted at ${second + accepted}, the session answers at ${second + session}: one tip`, async () => {
+              const plan = {
+                amount,
+                check: [asks, second + session],
+                press: tap(second),
+                answer: { at: second + accepted },
+              } as const
+              expect(await plays(plan)).toEqual([cents(plan)])
+            })
+
+  for (const amount of AMOUNTS)
+    for (const second of [450, 1_000, 1_600, 2_200])
+      for (const accepted of [50, 300, 1_000])
+        it(`${named(amount)}, no session check, second press at ${second}, accepted at ${second + accepted}: one tip`, async () => {
+          const plan = {
+            amount,
+            press: tap(second),
+            answer: { at: second + accepted },
+          }
+          expect(await plays(plan)).toEqual([cents(plan)])
+        })
+
+  for (const amount of AMOUNTS)
+    for (const asks of [100, 700])
+      for (const accepted of [950, 1_200, 1_900])
+        for (const session of [1_000, 1_400, 2_400])
+          it(`${named(amount)}, the page asks at ${asks}, no second press, accepted at ${asks + accepted}, the session answers at ${asks + session}: one tip`, async () => {
+            const plan = {
+              amount,
+              check: [asks, asks + session],
+              answer: { at: asks + accepted },
+            } as const
+            expect(await plays(plan)).toEqual([cents(plan)])
+          })
+
+  for (const check of [[700, 1_550], undefined] as const)
+    for (const amount of AMOUNTS)
+      for (const how of ['finger', 'Enter', 'Space'] as const)
+        it(`${named(amount)}, ${check ? 'the page asks at 700' : 'no session check'}: ${how} down at 650 and up at 1050, accepted at 1350: one tip`, async () => {
+          const plan = {
+            amount,
+            check,
+            press: { how, down: 650, up: 1_050 },
+            answer: { at: 1_350 },
+          }
+          expect(await plays(plan)).toEqual([cents(plan)])
+        })
+
+  for (const check of [[700, 2_200], undefined] as const)
+    for (const amount of AMOUNTS)
+      it(`${named(amount)}, ${check ? 'the page asks at 700' : 'no session check'}: the reader taps another line at 1000 and the button at 1300, accepted at 1600: one tip`, async () => {
+        const plan = {
+          amount,
+          check,
+          otherLine: 1_000,
+          press: tap(1_300),
+          answer: { at: 1_600 },
+        }
+        expect(await plays(plan)).toEqual([cents(plan)])
+      })
+
+  it('through the check the button says that the tip is on its way, and takes no press', async () => {
+    await settled()
+    await press()
+    await tick(300)
+    expect(button().textContent).toBe('Sending $1')
+    await asksAgain()
+    for (let at = 0; at < 1_500; at += 50) {
+      expect(button().textContent).toBe('Sending $1')
+      expect(button().getAttribute('aria-disabled')).toBe('true')
+      await tick(50)
+    }
+    // The layer is back while the tip is still on its way.
+    await answersSame()
+    for (let at = 0; at < 1_500; at += 50) {
+      expect(button().textContent).toBe('Sending $1')
+      expect(button().getAttribute('aria-disabled')).toBe('true')
+      await tick(50)
+    }
+    await press()
+    await tick(PAST_EVERY_WAIT)
+    expect(tips()).toEqual([100])
+  })
+})
+
+describe('the result of a tip, and a press before it or after it', () => {
+  for (const check of [[500, 2_500], undefined] as const)
+    for (const amount of AMOUNTS)
+      it(`${named(amount)}, accepted at 300, ${check ? 'the page asks from 500 to 2500, the receipt comes in that time' : 'no session check'}, a press at 1500: one tip`, async () => {
+        const plan = { amount, check, press: tap(1_500), answer: { at: 300 } }
+        expect(await plays(plan)).toEqual([cents(plan)])
+      })
+
+  for (const [words, answer] of [
+    ['refused', REFUSED],
+    ['not known', NO_ANSWER],
+  ] as const)
+    for (const check of [[700, 2_200], undefined] as const)
+      for (const amount of AMOUNTS)
+        it(`${named(amount)}, the result is ${words} at 1500, ${check ? 'the page asks from 700 to 2200' : 'no session check'}, a press at 1300: one request, and no tip from that press`, async () => {
+          const plan = {
+            amount,
+            check,
+            press: tap(1_300),
+            answer: { at: 1_500, with: answer },
+          }
+          expect(await plays(plan)).toEqual([cents(plan)])
+        })
+
+  // Accepted at 300. The receipt rises, is on the screen, and the bar lets
+  // the tip go: 2,050 ms after the press its button offers a tip again, by
+  // itself.
+  const LET_GO = 2_050
+  it('the button offers a tip again 2,050 ms after the press', async () => {
+    await settled()
+    await press()
+    await tick(300)
+    await answers()
+    await tick(LET_GO - 300 - 50)
+    expect(button().textContent).toBe('Sent $1')
+    await tick(50)
+    expect(button().textContent).toBe('Tip this line $1')
+  })
+
+  for (const after of AFTER)
+    it(`a press ${after} ms after the button offers a tip again is no tip: one tip`, async () => {
+      expect(
+        await plays({ press: tap(LET_GO + after), answer: { at: 300 } })
+      ).toEqual([100])
+    })
+
+  for (const how of ['finger', 'Enter', 'Space'] as const)
+    it(`${how} down before the result and up 1,300 ms after the button offers a tip again is no tip: one tip`, async () => {
+      expect(
+        await plays({
+          press: { how, down: 250, up: LET_GO + 1_300 },
+          answer: { at: 300 },
+        })
+      ).toEqual([100])
+    })
+
+  for (const check of [[LET_GO + 100, LET_GO + 600], undefined] as const)
+    for (const amount of AMOUNTS)
+      for (const how of ['tap', 'finger', 'Enter', 'Space'] as const)
+        it(`${named(amount)}, ${check ? 'a session check after the result' : 'no session check'}: one new ${how}, 1,300 ms after the button offers a tip again, is one more tip, for the same line and amount: two tips`, async () => {
+          const at = LET_GO + 1_300
+          const plan = {
+            amount,
+            check,
+            press: { how, down: at, up: how === 'tap' ? at : at + 100 },
+            answer: { at: 300 },
+          }
+          expect(await plays(plan)).toEqual([cents(plan), cents(plan)])
+        })
+
+  for (const amount of AMOUNTS)
+    it(`${named(amount)}, accepted at 300, the page asks from 3150 to 4150, a new press at 3350 in that time: two tips, as with no session check`, async () => {
+      const plan = {
+        amount,
+        check: [LET_GO + 1_100, LET_GO + 2_100],
+        press: tap(LET_GO + 1_300),
+        answer: { at: 300 },
+      } as const
+      expect(await plays(plan)).toEqual([cents(plan), cents(plan)])
+    })
+})
+
+describe('a press that waits for the page is for the words and the edition it was made on', () => {
+  /** A press on the first paint, kept; then the page as `next` has it, the
+   * live part, and the session's answer. */
+  async function waits(next: Partial<typeof page>, words: string) {
+    await loads(words)
+    await tick(300)
+    await press()
+    await tick(300)
+    await draw(next)
+    await liveCodeComes()
+    await tick(600)
+    await answersSame()
+    await tick(PAST_EVERY_WAIT)
+    return tips()
+  }
+
+  it('the same edition: the press on a line is one tip', async () => {
+    expect(await waits({}, 'Tip this line $1')).toEqual([100])
+  })
+
+  it('the same edition: the press for the whole article is one tip', async () => {
+    page.line = null
+    expect(await waits({}, 'Tip Tomás $1')).toEqual([100])
+  })
+
+  it('a new edition with other words at the same place: nothing is sent, and the bar says so', async () => {
+    expect(
+      await waits({ edition: 2, line: LINE_REWRITTEN }, 'Tip this line $1')
+    ).toEqual([])
+    expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
+  })
+
+  it('other words at the same place in the same edition: nothing is sent, and the bar says so', async () => {
+    expect(await waits({ line: LINE_REWRITTEN }, 'Tip this line $1')).toEqual(
+      []
+    )
+    expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
+  })
+
+  it('a new edition while a press for the whole article waits: nothing is sent, and the bar says so', async () => {
+    page.line = null
+    expect(await waits({ edition: 2 }, 'Tip Tomás $1')).toEqual([])
+    expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
   })
 })
