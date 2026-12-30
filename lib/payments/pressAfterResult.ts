@@ -124,9 +124,11 @@ export function mayBecomeTip(
  * the press is dropped.
  *
  * Another tab's end is seen by what has left the outbox: this page hears of
- * it late, or never. Null: the browser refused the read. Refused at one end
- * only, what stood at the other is not known. Refused at both, no tab of this
- * browser keeps a tip there: such a reader can still tip.
+ * it late, or never. Null: the browser refused the read, at one end or at
+ * both. What stood there is then not known, and another tab may still read and
+ * write it. The press is dropped, which takes no tip from anyone: a send reads
+ * the session in that same storage and saves its entry there first, so while
+ * the refusal lasts nothing is sent.
  */
 export function endedUnderPress(
   reader: string,
@@ -134,7 +136,7 @@ export function endedUnderPress(
   down: string | null,
   up: string | null
 ): boolean {
-  if ((down === null) !== (up === null)) return true
+  if (down === null || up === null) return true
   const now = entriesIn(up)
   const left = entriesIn(down).filter(
     (then) =>

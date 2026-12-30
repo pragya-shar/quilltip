@@ -576,8 +576,21 @@ describe('a press on a ready button, held while a tip of its reader ends', () =>
       expect(ended({ at: Date.now(), text }), text).toBe(false)
   })
 
+  it("the browser refuses both reads, another tab's tip ends in between, and storage works again just after the click: no tip", () => {
+    elsewhere('tip-1')
+    later(100)
+    const { at } = goesDown()
+    later(100)
+    otherTab().remove('tip-1')
+    expect(m.results.endedUnderPress(READER, at, null, null)).toBe(true)
+    // What would have let it out: nothing else knows of the other tip, and
+    // the entry of this one is saved.
+    expect(may(at)).toBe(true)
+    expect(put('tip-2')).toBe(true)
+  })
+
   for (const { refused, down, up, stops } of [
-    { refused: 'at the down and at the click', down: 1, up: 1, stops: false },
+    { refused: 'at the down and at the click', down: 1, up: 1, stops: true },
     { refused: 'at the down alone', down: 1, up: 0, stops: true },
     { refused: 'at the click alone', down: 0, up: 1, stops: true },
     { refused: 'at neither', down: 0, up: 0, stops: false },
@@ -597,14 +610,4 @@ describe('a press on a ready button, held while a tip of its reader ends', () =>
           )
         ).toBe(stops)
       })
-
-  it('the browser refuses both reads: an end that this page knows of still stops the press', () => {
-    put('tip-1')
-    later(100)
-    const { at } = goesDown()
-    later(100)
-    expect(m.results.endedUnderPress(READER, at, null, null)).toBe(false)
-    m.results.noteResult(READER, ['tip-1'], standing())
-    expect(m.results.endedUnderPress(READER, at, null, null)).toBe(true)
-  })
 })
