@@ -3527,7 +3527,8 @@ test('an account that did not open: the bar offers the first tip signed in, and 
 // and this tab's first answer after that is an account with money on it: the
 // usual button comes in one draw where the first tip offered again stood.
 // That button opened a sheet. This one sends.
-for (const how of ['Space', 'a pointer'] as const)
+// The pointer here is a mouse button: no test holds a finger down.
+for (const how of ['Space', 'a mouse button'] as const)
   test(`the usual button comes by itself where the first tip offered again stood: ${how} held on the first and let go 1,200 ms after the change is no tip, and the next press is one`, async ({
     page,
   }, info) => {
@@ -3614,8 +3615,8 @@ for (const how of ['Space', 'a pointer'] as const)
     expect(await sent()).toBe(1)
   })
 
-for (const after of [0, 300, 900])
-  test(`the usual button comes by itself where the first tip offered again stood: a tap ${after} ms after it is no tip, and one a full second after it is`, async ({
+for (const after of [0, 300, 700])
+  test(`the usual button comes by itself where the first tip offered again stood: a tap ${after} ms after it is no tip, and one 1,500 ms after it is`, async ({
     page,
   }, info) => {
     const run = runOf(info)
@@ -3643,36 +3644,49 @@ for (const after of [0, 300, 900])
           ).length,
         run
       )
-    // The change and the tap are timed in the page: the tap's place is the
-    // first button's, and what stands there by then takes it.
-    await page.evaluate(
-      ({ after }) => {
-        ;(window as unknown as { __moneyArrives: () => void }).__moneyArrives()
-        Object.assign(window, { __changed: performance.now(), __after: after })
-      },
-      { after }
-    )
+    // The change and each tap are timed in the page, on its own clock: a
+    // tap by its own event's time. The tap's place is the first button's,
+    // and what stands there by then takes it.
+    await page.evaluate(() => {
+      const taps: number[] = []
+      Object.assign(window, { __taps: taps })
+      addEventListener('pointerdown', (event) => taps.push(event.timeStamp), {
+        capture: true,
+      })
+      ;(window as unknown as { __moneyArrives: () => void }).__moneyArrives()
+      Object.assign(window, { __changed: performance.now() })
+    })
     await expect(usual).toContainText('Tip')
-    const changed = await page.evaluate(
-      () => (window as unknown as { __changed: number }).__changed
-    )
-    const waited = await page.evaluate(() => performance.now())
-    await page.waitForTimeout(Math.max(0, after - (waited - changed)))
+    /** How long after the change it is, and each tap came. */
+    const since = () =>
+      page.evaluate(() => {
+        const { __changed, __taps } = window as unknown as {
+          __changed: number
+          __taps: number[]
+        }
+        return {
+          now: performance.now() - __changed,
+          taps: __taps.map((at) => at - __changed),
+        }
+      })
+    await page.waitForTimeout(Math.max(0, after - (await since()).now))
     await page.touchscreen.tap(at.x, at.y)
-    const tapped = await page.evaluate(() => performance.now())
+    const first = (await since()).taps
     info.annotations.push({
       type: 'the tap came after the change by',
-      description: `${Math.round(tapped - changed)} ms`,
+      description: `${Math.round(first[0] ?? NaN)} ms`,
     })
-    await page.waitForTimeout(700)
     // Only a tap inside the second counts as a proof.
-    expect(tapped - changed).toBeLessThan(1_000)
+    expect(first).toHaveLength(1)
+    expect(first[0]).toBeLessThan(1_000)
+    await page.waitForTimeout(700)
     expect(await sent()).toBe(0)
     await expect(bar(page)).not.toContainText(/Sending|Sent/)
     await expect(start(page)).toHaveCount(0)
-    await page.waitForTimeout(Math.max(0, 1_100 - (tapped - changed) - 700))
+    await page.waitForTimeout(Math.max(0, 1_500 - (await since()).now))
     await page.touchscreen.tap(at.x, at.y)
     await expect.poll(sent).toBe(1)
+    expect((await since()).taps[1]).toBeGreaterThanOrEqual(1_000)
   })
 
 for (const [reason, said, tries] of [

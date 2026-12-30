@@ -8713,3 +8713,79 @@ for (const when of [
     })
   })
 }
+
+// A tip of this reader has no answer yet in another tab. The reader holds
+// the ready button here while that tip gets its answer there. They have not
+// seen that end, so the press is not a tip: the bar says that no new tip
+// was sent, and the next press is one. With no other tip standing, the
+// same held press is one tip.
+for (const how of ['a pointer', 'Space'] as const)
+  for (const stands of [true, false])
+    test(`${how} held on the ready button while ${
+      stands
+        ? 'a tip of this reader gets its answer in another tab: no tip, and the next press is one'
+        : 'no other tip stands: one tip'
+    }`, async ({ page, context }) => {
+      const first = await context.newPage()
+      await open(first, '', `${run}-first`)
+      await open(page, '&arrive=real')
+      await liveIn(page)
+      await page.bringToFront()
+      await page.waitForTimeout(WITH_PAGE_MS + 200)
+      const entry: OutboxEntry = {
+        userId: 'u1',
+        pressedFor: 'u1|fixture-session',
+        load: 'first-tab',
+        requestId: 'held-in-the-other-tab',
+        amountCents: 100,
+        articleId: ARTICLE._id,
+        passage: null,
+        createdAt: Date.now(),
+        estimate: '1',
+        meta: { articleTitle: TITLE, writerName: 'Tomás', href: ARTICLE_PATH },
+      }
+      if (stands)
+        await first.evaluate(
+          ({ key, entry }) =>
+            localStorage.setItem(key, JSON.stringify([entry])),
+          { key: OUTBOX_KEY, entry }
+        )
+      const button = tipButton(page)
+      await expect(button).toBeVisible()
+      await settled(page)
+      const box = (await button.boundingBox())!
+      if (how === 'Space') {
+        await button.focus()
+        await page.keyboard.down('Space')
+      } else {
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+        await page.mouse.down()
+      }
+      await page.waitForTimeout(150)
+      // The other tab's tip has its answer: its entry is gone.
+      if (stands)
+        await first.evaluate((key) => localStorage.removeItem(key), OUTBOX_KEY)
+      await page.waitForTimeout(150)
+      if (how === 'Space') await page.keyboard.up('Space')
+      else await page.mouse.up()
+      const requests = async () => (await server(page)).requests
+      if (!stands) {
+        await expect.poll(requests).toBe(1)
+        await page.waitForTimeout(500)
+        expect(await server(page)).toMatchObject({
+          requests: 1,
+          accepted: [{ cents: 100 }],
+        })
+        return
+      }
+      await expect(barButton(page)).toHaveText('No new tip. Tap to tip $1')
+      await page.waitForTimeout(700)
+      expect(await requests()).toBe(0)
+      await press(page, barButton(page))
+      await expect.poll(requests).toBe(1)
+      await page.waitForTimeout(500)
+      expect(await server(page)).toMatchObject({
+        requests: 1,
+        accepted: [{ cents: 100 }],
+      })
+    })
