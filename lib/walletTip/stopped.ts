@@ -33,7 +33,7 @@ const ANOTHER: readonly string[] = [STOPPED.lowBalance, STOPPED.noAccount]
 export type StoppedPayer = {
   /** The wallet was found on another account before it was asked to sign. */
   moved: boolean
-  /** The page's wallet, or its account, is another one by now. */
+  /** The page has another wallet or account by now, or none. */
   changed: boolean
   /** The network answered that it has no such account. */
   missing: boolean
@@ -48,7 +48,7 @@ function words({ show, record }: TxOutcomeView, payer: StoppedPayer): string {
   if (notice === 'tips-unavailable') return WORDS.unavailable
   if (payer.moved) return STOPPED.moved
   // The other causes speak of the wallet that was asked, so none is named
-  // once the page has another.
+  // once the page has another, or none.
   if (payer.changed) return WORDS.failed
   if (payer.missing) return STOPPED.noAccount
   if (notice === 'insufficient-balance') return STOPPED.lowBalance

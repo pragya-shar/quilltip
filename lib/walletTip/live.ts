@@ -182,11 +182,11 @@ export function createLiveWalletTipServices(
             return { kind: 'cancelled', submissionId }
           const missing = await payer.missing()
           // Read after that wait, with none before the words: the reader can
-          // change account, or wallet, until then.
+          // change account, or wallet, until then. None by now counts too: no
+          // failure of a wallet ends the connection, only a disconnect does.
           const now = wallet.getConnection()
           const changed =
-            !!now &&
-            (now.address !== asked?.address || now.walletId !== asked.walletId)
+            now?.address !== asked?.address || now?.walletId !== asked?.walletId
           return {
             kind: 'not-sent',
             submissionId,

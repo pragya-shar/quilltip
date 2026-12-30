@@ -529,7 +529,7 @@ describe('the wallet changed while the tip was stopping', () => {
     ['no answer', wallet('timeout'), [STOPPED.noAnswer]],
     ['its window blocked', wallet('popup-blocked'), [STOPPED.popup]],
   ])(
-    '%s: another account by then gets no words of it',
+    '%s: another account by then, or none, gets no words of it',
     async (_, stop, own) => {
       const still = bar()
       stop()
@@ -540,6 +540,8 @@ describe('the wallet changed while the tip was stopping', () => {
         { address: other.publicKey(), walletId: 'varial' },
         // The same account, in another wallet.
         { address: payer.publicKey(), walletId: 'xbull' },
+        // Disconnected here, or by the phone it is on.
+        null,
       ]) {
         at.wallet.now = { address: payer.publicKey(), walletId: 'varial' }
         const b = bar()
@@ -548,13 +550,6 @@ describe('the wallet changed while the tip was stopping', () => {
         expect(b.says()).toEqual(PLAIN)
         expect(sends).toBe(0)
       }
-
-      // Gone, not changed: the words are still of the wallet that was asked.
-      at.wallet.now = { address: payer.publicKey(), walletId: 'varial' }
-      const gone = bar()
-      asTold(moves(null))
-      await gone.press()
-      expect(gone.says()[0]).toBe(own[0])
     }
   )
 
@@ -594,15 +589,17 @@ describe('the wallet changed while the tip was stopping', () => {
     expect(b.says()).toEqual([STOPPED.moved, 'again'])
   })
 
-  it.each([
-    ['before the read', 0],
-    ['during the read', 900],
-    ['in the moment of its answer', 1_500],
-  ])('no account: changed %s', async (_, when) => {
+  it.each<[string, number, () => () => void]>([
+    ['changed before the read', 0, toAnother],
+    ['changed during the read', 900, toAnother],
+    ['changed in the moment of its answer', 1_500, toAnother],
+    ['disconnected during the read', 900, () => moves(null)],
+    ['disconnected in the moment of its answer', 1_500, () => moves(null)],
+  ])('no account: %s', async (_, when, change) => {
     vi.useFakeTimers()
     const b = bar()
     noAccountRead()
-    const move = toAnother()
+    const move = change()
     ledger(async () => {
       if (when === 0) move()
       else if (when < 1_500) setTimeout(move, when)
@@ -675,6 +672,21 @@ describe('the way on after a stop', () => {
       expect(sent).toEqual([address])
     }
   )
+
+  it('with no wallet left, Try again opens the list and asks nothing', async () => {
+    const b = bar()
+    wallet('locked')()
+    whenTold = () => {
+      at.wallet.now = null
+    }
+    await b.press()
+    expect(b.says()).toEqual(PLAIN)
+    const before = told.length
+    await b.press()
+    expect(b.says()).toEqual(['choose'])
+    expect(told.length).toBe(before)
+    expect(asked).toBe(0)
+  })
 
   it('a wallet that moved to another account tips from that one', async () => {
     const b = bar()
@@ -750,6 +762,9 @@ describe('once the network was given the tip', () => {
     }
   )
 
+  // Each of the six answers says that the network did not take the tip, and
+  // one with no answer is followed at once: the signed tip is on this page
+  // only, which drops it.
   it('not taken at any try: the plain sentence', async () => {
     vi.useFakeTimers()
     const b = bar()
