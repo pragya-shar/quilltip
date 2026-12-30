@@ -328,6 +328,7 @@ function Page({
   first,
   line,
   edition,
+  rereads,
   thrownAway,
 }: {
   visibility: Visibility
@@ -343,6 +344,10 @@ function Page({
   line: typeof LINE | null
   /** The article's edition. */
   edition: number
+  /** The page gives the bar its line as the text has it now, also while
+   * the bar locks it. The article's island does not; a page that did must
+   * not get a tip for other words either. */
+  rereads: boolean
   /** A render that is never drawn, with what its bar is given. */
   thrownAway?: { first?: typeof FIRST; noLive?: boolean }
 }) {
@@ -351,7 +356,7 @@ function Page({
   const shown = useRef(line)
   // As the article's island does: the line cannot change while the bar
   // locks it.
-  const passage = locked ? shown.current : line
+  const passage = locked && !rereads ? shown.current : line
   useEffect(() => {
     shown.current = passage
   })
@@ -412,6 +417,7 @@ const page = {
   first: FIRST as unknown,
   line: LINE as typeof LINE | null,
   edition: 1,
+  rereads: false,
 }
 /** The clock, in small steps, each in its own `act`: what one step's draw
  * starts runs before the next step. One long step would run every timer
@@ -532,6 +538,7 @@ beforeEach(async () => {
   page.first = FIRST
   page.line = LINE
   page.edition = 1
+  page.rereads = false
   server.waiting = []
   server.accepted = []
   document.documentElement.setAttribute(SESSION_ATTR, 'held')
@@ -1201,22 +1208,27 @@ const goesDown = (how: How) =>
       if (how === 'Enter') on.click()
     }
   })
-/** It ends: the finger comes up, Space comes up, a held Enter repeats. */
+/** It ends: the finger comes up, Space comes up, a held Enter repeats. A
+ * finger's click says that it is one (`detail`), as in a browser. */
 const comesUp = (how: How) =>
   act(async () => {
     const on = button()
-    if (how === 'tap' || how === 'finger')
+    if (how === 'tap' || how === 'finger') {
       on.dispatchEvent(
         new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
       )
-    else
       on.dispatchEvent(
-        new KeyboardEvent(how === 'Enter' ? 'keydown' : 'keyup', {
-          bubbles: true,
-          key: key(how),
-          repeat: how === 'Enter',
-        })
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
       )
+      return
+    }
+    on.dispatchEvent(
+      new KeyboardEvent(how === 'Enter' ? 'keydown' : 'keyup', {
+        bubbles: true,
+        key: key(how),
+        repeat: how === 'Enter',
+      })
+    )
     on.click()
   })
 /** One press on the settled bar at 0 ms, then the plan, to its end: the
@@ -1453,10 +1465,10 @@ describe('a press that waits for the page is for the words and the edition it wa
     expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
   })
 
-  it('other words at the same place in the same edition: nothing is sent, and the bar says so', async () => {
-    expect(await waits({ line: LINE_REWRITTEN }, 'Tip this line $1')).toEqual(
-      []
-    )
+  it('other words at the same place in the same edition, on a page that reads the line again: nothing is sent, and the bar says so', async () => {
+    expect(
+      await waits({ line: LINE_REWRITTEN, rereads: true }, 'Tip this line $1')
+    ).toEqual([])
     expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
   })
 
