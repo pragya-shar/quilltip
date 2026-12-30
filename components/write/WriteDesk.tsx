@@ -13,6 +13,7 @@ import { AddIcon, WriteIcon } from '@/system/icons'
 import { useDeskEmptyMark } from '@/hooks/write/useDeskEmptyMark'
 import { useDrafts } from '@/hooks/write/useDrafts'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
+import { notAddedText } from '@/lib/drafts/notAdded'
 import { DESK_SHARE } from '@/lib/drafts/writerShare'
 import { DeskCurrent } from './DeskCurrent'
 import { DeskDeleted } from './DeskDeleted'
@@ -58,6 +59,7 @@ export function WriteDesk({
   const [device, setDevice] = useState<DeskDevice | null>(null)
   const desk = useDrafts(auth, device)
   const [current, ...rest] = desk.drafts
+  const notAdded = notAddedText(desk.notAdded)
   const empty =
     !desk.loading &&
     desk.drafts.length === 0 &&
@@ -138,18 +140,25 @@ export function WriteDesk({
       {desk.loading || empty ? null : (
         <>
           {desk.ownerless.length ? (
-            <DeskOnDevice
-              count={desk.ownerless.length}
-              onAdd={desk.addToAccount}
-            />
+            <DeskOnDevice drafts={desk.ownerless} onAdd={desk.addToAccount} />
           ) : null}
           {desk.failedDelete ? (
             <Notice tone="failure" live>
               “{desk.failedDelete}” was not deleted. It is still on your desk.
             </Notice>
           ) : null}
+          {notAdded ? (
+            <Notice tone="failure" live>
+              {notAdded}
+            </Notice>
+          ) : null}
           {current ? (
-            <DeskCurrent draft={current} onDelete={desk.remove} />
+            <DeskCurrent
+              draft={current}
+              adding={desk.isAdding(current)}
+              onAdd={desk.addOwn}
+              onDelete={desk.remove}
+            />
           ) : null}
           {desk.deleting.length || rest.length ? (
             <ul className="qt-write-desk__list" aria-label="Other drafts">
@@ -160,7 +169,12 @@ export function WriteDesk({
               ))}
               {rest.map((draft) => (
                 <li key={draft.key}>
-                  <DeskDraftRow draft={draft} onDelete={desk.remove} />
+                  <DeskDraftRow
+                    draft={draft}
+                    adding={desk.isAdding(draft)}
+                    onAdd={desk.addOwn}
+                    onDelete={desk.remove}
+                  />
                 </li>
               ))}
             </ul>

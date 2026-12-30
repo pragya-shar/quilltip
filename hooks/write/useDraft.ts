@@ -17,7 +17,7 @@ import { holdOpen } from '@/lib/drafts/maintenance'
 import { newDraftStore, writeStore } from '@/lib/drafts/openStore'
 import { OPEN_SLOW_MS } from '@/lib/drafts/openSlow'
 import { safeLocalStorage } from '@/lib/drafts/deviceStore'
-import { isLocalId, isServerId, newLocalId } from '@/lib/drafts/record'
+import { isDeviceId, isServerId, newLocalId } from '@/lib/drafts/record'
 import {
   DraftSession,
   type AccountRow,
@@ -165,22 +165,24 @@ function saveTimeoutMs(): number {
 }
 
 /**
- * The draft to open, for a page drawn as `new`: the one the address bar
- * names, if it names one. After a rename in place (shell/address.ts), Back
- * or Forward to that history entry draws the page from the router's saved
- * tree, which still says `new`; the bar has the draft's own address, and
- * opening `new` there would start an empty draft in its place.
+ * The draft to open, for a page drawn as `new` or as a draft of this device:
+ * the one the address bar names, if it names one. After a rename in place
+ * (shell/address.ts), Back or Forward to that history entry draws the page
+ * from the router's saved tree, which still has the first address. The bar
+ * has the draft's own: opening `new` would start an empty draft in its
+ * place, and a draft without an owner that a signed-in writer changed would
+ * show without their words, which are in a draft of their own.
  */
 export function addressInBar(
   address: DraftAddress,
   pathname: string
 ): DraftAddress {
-  if (address.kind !== 'new') return address
+  if (address.kind === 'account') return address
   const match = /^\/write\/([^/]+)$/.exec(pathname)
   const id = match ? decodeURIComponent(match[1]!) : null
   // Checked in the page's order: `new` would also read as an article id.
   if (!id || id === 'new') return address
-  if (isLocalId(id)) return { kind: 'local', localId: id }
+  if (isDeviceId(id)) return { kind: 'local', localId: id }
   if (isServerId(id)) return { kind: 'account', serverId: id }
   return address
 }

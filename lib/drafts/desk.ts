@@ -4,6 +4,7 @@ import {
   hasUnsyncedWords,
   needsAdding,
   visibleTo,
+  writersOwn,
   type DraftRecord,
 } from './record'
 
@@ -31,9 +32,11 @@ export type DeskDraft = {
   localId: string | null
   /** Only this device has it: the account has no copy. */
   onDevice: boolean
-  /** Written signed out: on no account yet, or its writer's account has
-   * not said so. */
+  /** On no account yet, or its writer's account has not said so. */
   ownerless: boolean
+  /** Written signed in, and in no account yet: added on its own, never with
+   * the drafts written signed out. */
+  own: boolean
   /** The account it belongs to; null for a draft written signed out. */
   ownerId: string | null
   /** Written signed out, offered to the writer signed in now: labelled so
@@ -55,10 +58,19 @@ function fromRecord(record: DraftRecord): DeskDraft {
     localId: record.localId,
     onDevice: !record.serverId,
     ownerless: needsAdding(record),
+    own: writersOwn(record),
     ownerId: record.ownerId,
     offered: false,
     unsynced: hasUnsyncedWords(record),
   }
+}
+
+/** What a desk row says of where a draft is, when that is not simply the
+ * account; null when it is. */
+export function deskPlace(draft: DeskDraft): string | null {
+  if (draft.own) return 'Not in your account yet'
+  if (draft.offered) return 'Written signed out'
+  return draft.onDevice ? 'On this device' : null
 }
 
 /**
@@ -108,6 +120,7 @@ export function deskDrafts(
       localId: record?.localId ?? null,
       onDevice: false,
       ownerless: false,
+      own: false,
       ownerId: userId,
       offered: false,
       unsynced: false,
@@ -128,7 +141,7 @@ export function deskDrafts(
     rows.push({ ...fromRecord(record), onDevice: true })
   }
   if (userId !== null)
-    for (const row of rows) if (row.ownerless) row.offered = true
+    for (const row of rows) if (row.ownerless && !row.own) row.offered = true
   const newest = (a: DeskDraft, b: DeskDraft) => b.editedAt - a.editedAt
   rows.sort(newest)
   const [first, ...rest] = rows

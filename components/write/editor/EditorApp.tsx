@@ -101,6 +101,10 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   /** The draft whose kept Publish the account did not take, until Publish
    * is pressed again. */
   const [notPublished, setNotPublished] = useState<typeof session>(null)
+  /** The draft being added to the writer's account, and the one that the
+   * account did not take, until the next press. */
+  const [adding, setAdding] = useState<typeof session>(null)
+  const [notAdded, setNotAdded] = useState<typeof session>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const upload = useBodyImageUpload(editor)
   // Back where the writer left off (never on a new draft: it starts at its
@@ -300,6 +304,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     async (kept?: { name: string; handle: string }, forAccount?: string) => {
       if (!session || coveredRef.current) return
       setNotPublished(null)
+      setNotAdded(null)
       // The line chosen in Read it, looked up now: typing may not have
       // paused.
       const lost =
@@ -347,15 +352,17 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         })
         return
       }
-      if (forAccount !== undefined) {
-        if (forAccount !== auth.userId) return
+      // The writer's own draft, too, waits for the account before the sheet.
+      const adds = forAccount ?? (session.writersOwn ? auth.userId : undefined)
+      if (adds !== undefined) {
+        if (adds !== auth.userId) return
         if (needsAdding(session.record)) {
-          const claimed = await session.addToAccount({ forAccount })
+          const claimed = await session.addToAccount({ forAccount: adds })
           if (!claimed) {
             if (!session.left) setNotPublished(session)
             return
           }
-        } else if (session.record.ownerId !== forAccount) {
+        } else if (session.record.ownerId !== adds) {
           return
         }
       } else if (needsAdding(session.record)) {
@@ -373,6 +380,20 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     },
     [auth.userId, router, session, shareLineLost, shareLine, checkShareLine]
   )
+
+  /** Add to your account, on a draft that no account has. */
+  const addDraft = useCallback(async () => {
+    if (!session || !auth.userId) return
+    setNotPublished(null)
+    setNotAdded(null)
+    setAdding(session)
+    try {
+      const added = await session.addToAccount({ forAccount: auth.userId })
+      if (!added && !session.left) setNotAdded(session)
+    } finally {
+      setAdding(null)
+    }
+  }, [auth.userId, session])
 
   // Back from signing in after pressing Publish: the sheet opens again,
   // once, for this draft. The name and link typed before signing up go
@@ -533,7 +554,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             }
           >
             {session.keptForAnother
-              ? 'It is on this device. Sign in with the account that pressed Publish on it to see it again.'
+              ? `It is on this device. Sign in with the account that ${session.writersOwn ? 'wrote it' : 'pressed Publish on it'} to see it again.`
               : 'It may have been deleted, or it belongs to another account.'}
           </Notice>
         </div>
@@ -572,7 +593,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   return (
     <EditorFrame
       onClose={storeAndLeave}
-      status={<EditorStatus status={status} signedIn={!!auth.userId} />}
+      status={<EditorStatus status={status} />}
       actions={actions}
       covered={covered}
     >
@@ -583,6 +604,10 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             notice={session.notice}
             status={status}
             refusedForAnother={session.refusedForAnother}
+            own={session.writersOwn}
+            adding={adding === session}
+            notAdded={notAdded === session}
+            onAdd={() => void addDraft()}
             rowTrouble={session.rowTrouble}
             rowStopped={rowGaveUp}
             onReadAgain={readAgain}
@@ -630,7 +655,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
               focusOnOpen={address.kind === 'new' && editable}
             />
             <WritingSurface
-              key={session.localId}
+              key={session.surface}
               initial={doc}
               editable={editable}
               onChange={onBodyChange}
