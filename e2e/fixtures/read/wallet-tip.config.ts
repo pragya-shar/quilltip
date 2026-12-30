@@ -6,10 +6,13 @@ import { defineConfig, devices } from '@playwright/test'
 // Phone widths with touch: 390 in Chromium and WebKit, 320 in Chromium. The
 // bar's sentences (read-bar-notes) and the bar while tips are stopped
 // (read-tips-stopped) set their own screens, 320 included, so they run once
-// in each engine.
+// in each engine. So does the bar while the page asks who is here
+// (read-bar-keeps-place): this is the build that has the bar's state for a
+// session not known yet.
 export default defineConfig({
   testDir: '../..',
-  testMatch: /read-(wallet-tip|bar-notes|tips-stopped)\.spec\.ts/,
+  testMatch:
+    /read-(wallet-tip|bar-notes|tips-stopped|bar-keeps-place)\.spec\.ts/,
   globalSetup: '../../global-setup.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,

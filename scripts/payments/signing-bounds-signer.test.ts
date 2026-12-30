@@ -26,6 +26,7 @@ import {
   createSessionKeyStore,
   receiptLeafHex,
 } from '@/lib/stellar/v2/tab'
+import { FIRST_TIP_FOR_MS } from '@/lib/payments/firstTipRequest'
 import { createSigner } from '@/lib/payments/live/signer'
 import {
   maxAmountFor,
@@ -130,7 +131,13 @@ async function send(
   edit: (prepared: PreparedTabTip) => PreparedTabTip = (prepared) => prepared
 ) {
   const { server, signer } = await readerWithKey(keyId)
-  const calls = { prepare: 0, submit: 0, saved: 0, bases: [] as SignBase[] }
+  const calls = {
+    prepare: 0,
+    submit: 0,
+    saved: 0,
+    bases: [] as SignBase[],
+    closed: 0,
+  }
   const fair = {
     amount: (BOUND * BigInt(10)) / BigInt(11),
     writer: WRITER_G,
@@ -162,6 +169,10 @@ async function send(
       return true
     },
     renameRequest: () => {},
+    releasePrepare: async () => {
+      calls.closed += 1
+      return true
+    },
     sleep: async () => {},
   })
   const moved = [...server.pairs.values()].reduce(
@@ -554,6 +565,101 @@ for (const { kind, keyId } of KINDS) {
         .catch((error: { data?: { code?: string } }) => error.data?.code)
       expect(unsaved).toBe('NOT_SENT')
       expect(submits).toBe(0)
+    })
+
+    describe('a phone that slept while the tip was being prepared', () => {
+      // Only the wall clock moves in a sleep: every timer of the page stands
+      // still in it, so none of them can end the tip.
+      beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }))
+      afterEach(() => vi.useRealTimers())
+      const sleptFor = (ms: number, over: Partial<OutboxEntry> = {}) =>
+        send(keyId, entryOf(over), (fair) => {
+          vi.setSystemTime(Date.now() + ms)
+          return fair
+        })
+      const nothing = { submit: 0, saved: 0, bases: [], closed: 1 }
+
+      it('a second under four minutes: the tip is sent', async () => {
+        const { outcome, calls } = await sleptFor(FIRST_TIP_FOR_MS - 1_000)
+        expect(outcome.kind).toBe('accepted')
+        expect(calls).toMatchObject({ prepare: 1, submit: 1, closed: 0 })
+      })
+
+      it.each([
+        ['four minutes', FIRST_TIP_FOR_MS],
+        ['twenty minutes', 20 * 60_000],
+        ['a clock set back meanwhile', -5_000],
+      ])('%s: nothing is signed, and its prepare is closed', async (_n, ms) => {
+        const { outcome, calls, moved } = await sleptFor(ms)
+        expect(outcome).toMatchObject({
+          kind: 'refused',
+          code: 'TAB_PREPARE_EXPIRED',
+        })
+        expect(calls).toMatchObject({ prepare: 1, ...nothing })
+        expect(moved).toBe(BigInt(0))
+      })
+
+      // Pressed 3.5 minutes before this send, as a first tip can be.
+      it.each([
+        ['29 seconds more: the tip is sent', 29_000, { kind: 'accepted' }],
+        [
+          '30 seconds more: nothing is signed',
+          30_000,
+          { code: 'TAB_PREPARE_EXPIRED' },
+        ],
+      ])(
+        'the time counts from the press that started it, not from the send, %s',
+        async (_name, ms, ended) => {
+          const pressedAt = Date.now() - (FIRST_TIP_FOR_MS - 30_000)
+          const { outcome, calls } = await sleptFor(ms, { pressedAt })
+          expect(outcome).toMatchObject(ended)
+          expect(calls.submit).toBe(ms < 30_000 ? 1 : 0)
+        }
+      )
+
+      it('a later press on the same tip counts from that press', async () => {
+        const { outcome } = await send(
+          keyId,
+          entryOf({
+            createdAt: Date.now() - 20 * 60_000,
+            pressedAt: Date.now(),
+          })
+        )
+        expect(outcome.kind).toBe('accepted')
+      })
+
+      it('a voucher that was signed before it is still sent, however long it slept', async () => {
+        const signed = entryOf()
+        const { server, signer } = await readerWithKey(keyId)
+        const submits: SubmitTipArgs[] = []
+        const run = (entry: OutboxEntry, answer: boolean) =>
+          signer.send(entry, keyId, {
+            prepareTip: async () =>
+              server.prepare({
+                keyId,
+                writer: WRITER_G,
+                amount: BOUND,
+                articleId: ARTICLE,
+              }),
+            submitTip: async (args) => {
+              submits.push(args)
+              if (!answer) throw new TypeError('Failed to fetch')
+              return server.submit(args)
+            },
+            newRequestId: () => `req-next-${n}`,
+            saveSubmit: (_id, submit) => {
+              signed.submit = submit
+              return true
+            },
+            noteSignBase: () => true,
+            renameRequest: () => {},
+            sleep: async () => {},
+          })
+        expect((await run(signed, false)).kind).toBe('unconfirmed')
+        vi.setSystemTime(Date.now() + 20 * 60_000)
+        expect((await run(signed, true)).kind).toBe('accepted')
+        expect(new Set(submits.map((s) => s.signature)).size).toBe(1)
+      })
     })
 
     it('refuses a prepare under another key this browser holds than the press asked for', async () => {

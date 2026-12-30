@@ -12,16 +12,26 @@ export const EARLY_TIP_TAKEN_ATTRIBUTE = 'data-early-taken'
 /** The window property that keeps the record until the bar takes it. */
 export const EARLY_TIP_PROPERTY = '__qtEarlyTip'
 
+/** Where this browser keeps the tips with no answer yet (the payments
+ * code's own name for them, lib/payments/storedTips.ts OUTBOX_KEY, which no
+ * first load may bring; held equal by a test). */
+export const EARLY_TIP_STORE = 'quilltip-balance-tips'
+
 /** A tip pressed before the scripts ran: when (`at`, ms since the epoch,
  * for the limits; `made`, on the page's own clock, for whether it came with
  * the page), the amount the button stated (cents) and the page it was
  * pressed on. `made` is null when the record holds no time this page's
- * clock could have given: such a press is never sent. */
+ * clock could have given: such a press is never sent. `stood` is the text
+ * of the tips with no answer yet as it was then ('' for none), so a tip that
+ * ends before the payments code is here is still known to have been on its
+ * way at the press; null when the browser refused the read: such a press is
+ * never sent either. */
 export type EarlyTip = {
   at: number
   made: number | null
   cents: number
   path: string
+  stood: string | null
 }
 
 /**

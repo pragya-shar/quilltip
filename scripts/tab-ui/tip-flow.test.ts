@@ -311,6 +311,47 @@ describe('runTabTip', () => {
     })
   })
 
+  describe('a press too old by the time its key would sign', () => {
+    async function oldPress(closed: boolean) {
+      const rig = await setup()
+      const submitTip = vi.fn(rig.deps.submitTip)
+      const releasePrepare = vi.fn(async () => closed)
+      const outcome = await runTabTip(
+        {
+          ...rig.deps,
+          submitTip,
+          releasePrepare,
+          sign: (prepared) =>
+            signTabTip(prepared, { ...rig.signing, pressOld: () => true }),
+        },
+        input
+      )
+      return { ...rig, outcome, submitTip, releasePrepare }
+    }
+
+    it('its prepare is closed on the server, and it ends as a tip that took too long', async () => {
+      const { outcome, requests, submitTip, releasePrepare } =
+        await oldPress(true)
+      expect(outcome).toEqual({
+        kind: 'refused',
+        code: 'TAB_PREPARE_EXPIRED',
+        message: null,
+      })
+      expect(releasePrepare.mock.calls).toEqual([
+        [{ requestId: 'req-1', prepareId: expect.any(String) }],
+      ])
+      // No other prepare in its place, and nothing sent.
+      expect(requests).toEqual(['req-1'])
+      expect(submitTip).not.toHaveBeenCalled()
+    })
+
+    it('the server did not say that it is closed: not known yet, never "not sent"', async () => {
+      const { outcome, submitTip } = await oldPress(false)
+      expect(outcome).toEqual({ kind: 'unconfirmed' })
+      expect(submitTip).not.toHaveBeenCalled()
+    })
+  })
+
   it('retries an unreachable prepare with the same requestId, then gives up', async () => {
     const { deps } = await setup()
     const seen: string[] = []

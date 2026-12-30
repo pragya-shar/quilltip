@@ -68,6 +68,7 @@ const world = vi.hoisted(() => ({
     }) => unknown
     submit: (args: unknown) => unknown
     prepareAgain: (prepareId: string) => { prepareId: string }
+    accepted: Map<string, unknown>
   },
   /** What the server already prepared for a request before the press (the
    * gift's ask), and the requests whose prepare has ended there. */
@@ -189,9 +190,8 @@ vi.mock('convex/react', async () =>
       if (name === 'tabs:releasePrepare')
         return async (args: { requestId: string; prepareId: string }) => {
           world.releases.push(args)
-          return world.vouchers.some(
-            (v) => JSON.parse(v).prepareId === args.prepareId
-          )
+          // As the server closes one that was not accepted, signed or not.
+          return !world.server.accepted.has(args.prepareId)
         }
       if (name === 'tabs:submitTip')
         return async (args: unknown) => {
@@ -274,7 +274,8 @@ async function handFirstTip(
   priceNow: number,
   first?: (tip: TipController) => FirstTipRequest,
   /** Runs once the control is on the page, before the engine is. */
-  early?: () => void
+  early?: () => void,
+  more: { at?: number } = {}
 ): Promise<TipController> {
   world.priceNow = priceNow
   cachedSession = session()
@@ -304,6 +305,7 @@ async function handFirstTip(
     tip.tip({
       pressPriceUsd: PRESSED,
       ...(first ? { first: first(tip) } : {}),
+      ...more,
     })
   )
   return tip
@@ -562,10 +564,7 @@ describe('a handed first tip, through the engine and the real signer', () => {
           prepareId: JSON.parse(world.vouchers[0]!).prepareId,
         },
       ])
-      expect(
-        (world.server as unknown as { accepted: Map<string, unknown> }).accepted
-          .size
-      ).toBe(0)
+      expect(world.server.accepted.size).toBe(0)
     })
 
     it("a tip not under a gift ask's request, refused as expired: refused, with no second voucher", async () => {
@@ -582,6 +581,49 @@ describe('a handed first tip, through the engine and the real signer', () => {
           prepareId: JSON.parse(world.vouchers[0]!).prepareId,
         },
       ])
+    })
+  })
+
+  describe('the time of its press goes with it', () => {
+    const pressedAgo = (ms: number) => ({ at: Date.now() - ms })
+
+    it('a press that turned four minutes old on the way to the signature: nothing signed, its request closed; the next press is one new tip', async () => {
+      const tip = await handFirstTip(
+        PRESSED,
+        askedFor(),
+        undefined,
+        pressedAgo(FIRST_TIP_FOR_MS)
+      )
+      await vi.waitFor(() => expect(phaseOf()?.phase).toBe('failed'), {
+        timeout: 5000,
+      })
+      expect(phaseOf()).toMatchObject({ code: 'TAB_PREPARE_EXPIRED' })
+      expect(world.vouchers).toEqual([])
+      expect(world.releases).toEqual([
+        { requestId: 'first-tip-1', prepareId: expect.any(String) },
+      ])
+      await act(async () => tip.reset())
+      await act(async () => paymentsStore.get().tips.control!.tip())
+      await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+        timeout: 5000,
+      })
+      expect((phaseOf() as { requestId?: string }).requestId).not.toBe(
+        'first-tip-1'
+      )
+      expect(new Set(world.vouchers).size).toBe(1)
+    })
+
+    it('a younger one is sent', async () => {
+      await handFirstTip(
+        PRESSED,
+        askedFor(),
+        undefined,
+        pressedAgo(FIRST_TIP_FOR_MS - 30_000)
+      )
+      await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
+        timeout: 5000,
+      })
+      expect(new Set(world.vouchers).size).toBe(1)
     })
   })
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   commitAcceptedTip,
@@ -244,6 +244,73 @@ describe('signTabTip: keys', () => {
       kind: 'stop',
       reason: 'key_unusable',
     })
+  })
+})
+
+describe('signTabTip: a press that waited too long', () => {
+  const prepare = (server: FakeTabServer) =>
+    server.prepare({ keyId: 0, writer: WRITER_G, amount: BigInt(5) })
+
+  it('signs nothing: no base is saved, no entry is written, and the key still works', async () => {
+    const { deps, server, keys } = await setup()
+    const prepared = prepare(server)
+    const noteBase = vi.fn(async () => {})
+    const press = { base: null, maxAmount: BigInt(5), noteBase }
+    expect(
+      await signTabTip(prepared, { ...deps, press, pressOld: () => true })
+    ).toEqual({ kind: 'press_old' })
+    expect(noteBase).not.toHaveBeenCalled()
+    expect(await deps.ledger.read(SCOPE, 0, WRITER_G)).toBeNull()
+    expect((await keys.get(SCOPE, 0))?.info.unusable).toBeNull()
+    // A new press signs the next one.
+    expect(
+      await signTabTip(prepare(server), { ...deps, pressOld: () => false })
+    ).toMatchObject({ kind: 'signed', replay: false })
+  })
+
+  it('is asked how old it is after the last wait, not before it', async () => {
+    const { deps, server } = await setup()
+    let old = false
+    const ledger: LocalLedger = {
+      ...deps.ledger,
+      read: async (...args) => {
+        const record = await deps.ledger.read(...args)
+        old = true
+        return record
+      },
+    }
+    expect(
+      await signTabTip(prepare(server), {
+        ...deps,
+        ledger,
+        pressOld: () => old,
+      })
+    ).toEqual({ kind: 'press_old' })
+  })
+
+  it('a voucher already signed for it is sent again as it is', async () => {
+    const { deps, server } = await setup()
+    const prepared = prepare(server)
+    const first = await signTabTip(prepared, deps)
+    const again = await signTabTip(server.prepareAgain(prepared.prepareId), {
+      ...deps,
+      pressOld: () => true,
+    })
+    expect(again).toMatchObject({ kind: 'signed', replay: true })
+    expect(again).toMatchObject({
+      submit: (first as { submit: object }).submit,
+    })
+  })
+
+  it('one an earlier attempt may have signed for is never called unsigned', async () => {
+    const { deps, server } = await setup()
+    expect(
+      await signTabTip(prepare(server), {
+        ...deps,
+        press: { base: '0', maxAmount: BigInt(5), noteBase: async () => {} },
+        pressOld: () => true,
+      })
+    ).toEqual({ kind: 'retry_prepare', reason: 'concurrent_update' })
   })
 })
 

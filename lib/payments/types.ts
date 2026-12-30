@@ -510,10 +510,15 @@ export type TipController = {
    * account is ready). The signer judges the tip against it, never
    * against the price at the send.
    * `first`: the first tip's request from its gift ask, used only when this
-   * send is that same tip. */
+   * send is that same tip.
+   * `at`: when the press began, on the wall clock. A busy page handles a
+   * press late, and one made before an earlier tip had its result is no tip
+   * (lib/payments/pressAfterResult.ts); a first tip's press can be minutes
+   * old, and an old press signs nothing (`pressTooOld`). Left out: now. */
   tip(options?: {
     pressPriceUsd?: number
     first?: FirstTipRequest
+    at?: number
   }): Promise<void>
   /** After a tip that could not be confirmed here, the reader's separate,
    * deliberate choice to tip again: the control leaves that state, and the
@@ -532,8 +537,10 @@ export type TipController = {
   /** An early tap was dropped and nothing was sent: it waited more than
    * 3 s, or the amount pressed is not offered when the control is ready.
    * True until the control is pressed again. A control blocked for another
-   * reason keeps that reason instead. */
-  missed: boolean
+   * reason keeps that reason instead. `'earlier'`: it was dropped because an
+   * earlier tip of this reader had no result when it was made. That tip may
+   * have gone through, so "nothing sent" would be read as its failure. */
+  missed: boolean | 'earlier'
   /** Null when this reader can tip here from the balance. */
   unavailable: UnavailableReason | null
   /**

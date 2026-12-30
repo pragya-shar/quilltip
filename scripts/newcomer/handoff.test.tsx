@@ -20,6 +20,10 @@ const lineTwo = { text: 'Line two.', startOffset: 20, endOffset: 29 }
 const amount = { cents: 100, display: '$1.00', short: '$1' }
 const ready = {
   phase: 'ready' as const,
+  // Pressed just now, whenever a case hands it over.
+  get pressedAt() {
+    return Date.now()
+  },
   priceUsd: 0.12,
   id: 'first-tip-1',
   articleId: 'a1',
@@ -105,14 +109,16 @@ describe('the hand-off', () => {
     }).toEqual({ sends: 1, line: 'Line one.', store: 'handed' })
   })
 
-  it('sends at the price of its press, and never without one', async () => {
+  it('sends with the price and the time of its press, and never without a price', async () => {
+    const pressed = Date.now() - 5_000
     const m = mount()
     await m.render()
-    await act(async () => firstTipWriter.set(ready))
+    await act(async () => firstTipWriter.set({ ...ready, pressedAt: pressed }))
     await settle()
     await m.render()
     await settle()
-    const price = (m.props.send as ReturnType<typeof vi.fn>).mock.calls[0]?.[1]
+    const [, price, , pressedAt] = (m.props.send as ReturnType<typeof vi.fn>)
+      .mock.calls[0]!
     firstTipWriter.set({ phase: 'idle' })
     const unpriced = { ...ready, id: 'first-tip-2' } as Record<string, unknown>
     delete unpriced.priceUsd
@@ -122,10 +128,12 @@ describe('the hand-off', () => {
     await settle()
     expect({
       price,
+      pressedAt,
       sends: (m.props.send as ReturnType<typeof vi.fn>).mock.calls.length,
       store: firstTip.get(),
     }).toMatchObject({
       price: 0.12,
+      pressedAt: pressed,
       sends: 1,
       store: { phase: 'refused', notSent: true, unconfirmed: true },
     })

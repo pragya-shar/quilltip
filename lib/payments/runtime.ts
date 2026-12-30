@@ -132,9 +132,10 @@ export const viewsOf = (s: PaymentsState) => {
 /**
  * A press the engine sends once, when it is ready: for what was pressed (the
  * control's target now, and `cents`), under this request id, and only in the
- * session the token names now. No session, and it is refused.
+ * session the token names now. No session, and it is refused. `at`: when the
+ * press began (`TipController.tip`).
  */
-function pressEarly(id: string, cents: number) {
+function pressEarly(id: string, cents: number, at = Date.now()) {
   const reg = paymentsStore.get().registrations[id]
   if (!reg) return
   paymentsStore.readSession()
@@ -144,7 +145,7 @@ function pressEarly(id: string, cents: number) {
     ...reg,
     cents,
     requestId: crypto.randomUUID(),
-    at: Date.now(),
+    at,
     pair,
   })
 }
@@ -171,8 +172,9 @@ export function shellController(
     setAmount: () => {},
     // Nothing to tip again before the engine runs.
     tipAgain: async () => {},
-    tip: async () => {
-      if (!absent && !signedOut && !failed) pressEarly(id, ONE.cents)
+    tip: async (options) => {
+      if (!absent && !signedOut && !failed)
+        pressEarly(id, ONE.cents, options?.at)
     },
     reset: () => {},
     // Signed out, the engine has said nothing of the price yet, or cannot:
@@ -180,7 +182,7 @@ export function shellController(
     ready: absent || (failed && !signedOut),
     warming: !absent && state.auth === 'signed-in' && !failed,
     queued: id in state.queuedTaps,
-    missed: id in state.missedTaps,
+    missed: state.missedTaps[id] ?? false,
     signedOut: null,
     unavailable: absent
       ? 'absent'
@@ -214,7 +216,7 @@ function heldController(id: string, seen: TipController): TipController {
   const state = paymentsStore.get()
   const reader = readerIn(state)
   const queued = id in state.queuedTaps
-  const missed = id in state.missedTaps
+  const missed = state.missedTaps[id] ?? false
   const { ready, unavailable, amount } = seen
   const takes =
     ready && !unavailable && !TAKES_NO_PRESS.has(seen.state.phase) && amount
@@ -222,10 +224,13 @@ function heldController(id: string, seen: TipController): TipController {
     ...seen,
     // What this press came to is said, not how the one before it ended.
     state: queued || missed ? IDLE : seen.state,
-    tip: async () => {
+    tip: async (options) => {
       paymentsStore.readSession()
+      // No first tip may come this way: this queue drops a press older
+      // than 3 seconds, and the shell would go on saying that it is on its
+      // way.
       if (takes && readerIn(paymentsStore.get()) === reader)
-        pressEarly(id, takes.cents)
+        pressEarly(id, takes.cents, options?.at)
     },
     queued,
     missed,
@@ -287,7 +292,7 @@ function useShellTip(target: TipTarget, meta: TipMeta, controlId?: string) {
     // The engine's own, for this session.
     if (seen && figuresShown(s) && s.tips[id] === seen) return seen
     const reg = s.registrations[id]
-    const key = `${s.shells > 0}:${s.auth}:${s.engine}:${id in s.queuedTaps}:${id in s.missedTaps}:${reg ? targetKey(reg.target) : ''}`
+    const key = `${s.shells > 0}:${s.auth}:${s.engine}:${id in s.queuedTaps}:${s.missedTaps[id]}:${reg ? targetKey(reg.target) : ''}`
     const cached = shellControllers.get(id)
     if (cached && cached.key === key && cached.seen === seen)
       return cached.value

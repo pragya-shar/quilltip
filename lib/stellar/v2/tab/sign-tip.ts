@@ -11,6 +11,7 @@
  *      `await commitAcceptedTip(accepted, deps)`.
  *    - `retry_prepare`: prepare again with a new `requestId` and call
  *      `signTabTip` once more.
+ *    - `press_old`: nothing is signed for this press; close the prepare.
  *    - `stop`: do not sign; show `result.reason` (see README).
  * 3. If the submit response is lost, resubmit the same `result.submit`;
  *    Convex returns the same acceptance.
@@ -77,6 +78,12 @@ export type SignTabTipDeps = {
     maxAmount: bigint
     noteBase(cumulativeBefore: string): Promise<void> | void
   }
+  /**
+   * Optional: whether the reader's press is too old to sign for. Asked once,
+   * when every wait before the signature is over: a phone may have slept in
+   * any of them. A voucher already signed here is not asked about.
+   */
+  pressOld?: () => boolean
   /** Timestamps for local records only; never compared with `expiresAt`. */
   now?: () => number
 }
@@ -121,6 +128,8 @@ export type SignTabTipResult<Id extends string = string> =
       kind: 'retry_prepare'
       reason: MismatchReason | 'concurrent_update'
     }
+  /** The press was too old (`pressOld`): nothing is signed for it. */
+  | { kind: 'press_old' }
   | { kind: 'stop'; reason: StopReason; message: string }
 
 /**
@@ -250,6 +259,11 @@ export async function signTabTip<Id extends string>(
   }
   if (decision.action !== 'proceed')
     throw new TabClientError('INVALID_INPUT', 'unreachable ledger decision')
+
+  // 3a. An old press signs nothing. One reserved by an earlier attempt has
+  // its own end below: that attempt may have signed.
+  if ((deps.press?.base ?? null) === null && deps.pressOld?.())
+    return { kind: 'press_old' }
 
   // 3b. One press, one bound: on the ledger's matched state.
   if (deps.press) {

@@ -1,4 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { OUTBOX_KEY } from '../lib/payments/storedTips'
+import type { OutboxEntry } from '../lib/payments/outbox'
 import { SKIP_SELECTOR } from '../hooks/read/passageOffsets'
 import { SHARE_CHANGED_NOTICE } from '../lib/share/landing'
 import { isolated } from '../lib/text/isolate'
@@ -57,9 +59,9 @@ async function tipTakesAPress(page: Page) {
 /** The embedded player's host: never reached from the suite. */
 const VIDEO_HOST = /^https:\/\/www\.youtube-nocookie\.com\//
 
-async function open(page: Page, query = '') {
+async function open(page: Page, query = '', id = run) {
   await page.route(VIDEO_HOST, (route) => route.abort())
-  await page.goto(`${ARTICLE_PATH}?run=${run}${query}`)
+  await page.goto(`${ARTICLE_PATH}?run=${id}${query}`)
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
@@ -233,8 +235,8 @@ async function signedIn(page: Page, account = 'u1') {
   }, account)
 }
 
-async function server(page: Page) {
-  const response = await page.request.get(`/api/tips?run=${run}`)
+async function server(page: Page, id = run) {
+  const response = await page.request.get(`/api/tips?run=${id}`)
   return (await response.json()) as {
     requests: number
     accepted: {
@@ -5763,7 +5765,8 @@ for (const { what, query, before, land } of SWAPS)
       await page.clock.runFor(SELF_CLOSE_HOLD_MS - 100)
       await again()
       await expect(tipButton(page)).not.toHaveAttribute('aria-busy', 'true')
-      await page.clock.runFor(100)
+      // The tap that the hold took and the next are one gesture for 400 ms.
+      await page.clock.runFor(100 + 400)
       expect((await server(page)).requests).toBe(0)
       // The hold is over: one press, one tip.
       await page.clock.resume()
@@ -5772,6 +5775,55 @@ for (const { what, query, before, land } of SWAPS)
       await expect(receiptIn(page).getByRole('heading')).toBeVisible()
       expect((await server(page)).accepted).toHaveLength(1)
     })
+
+// The second press of a double tap is judged by when it went down: it can
+// stay down past the end of the 400 ms.
+for (const by of ['a pointer', 'Space'] as const)
+  test(`a tap that the hold took, then ${by} down 300 ms after it and up at 440: no tip`, async ({
+    page,
+  }) => {
+    const { query, before, land } = SWAPS.find(
+      (swap) => swap.land === '__moneyArrives'
+    )!
+    await page.clock.install()
+    await open(page, query)
+    await expect(await before(page)).toBeFocused()
+    await settled(page)
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+    await page.evaluate(
+      (land) => (window as unknown as Record<string, () => void>)[land]!(),
+      land
+    )
+    await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+    const box = (await tipButton(page).boundingBox())!
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    // The hold takes this one, 100 ms before its end.
+    await page.clock.runFor(SELF_CLOSE_HOLD_MS - 100)
+    if (by === 'Space') {
+      await expect(tipButton(page)).toBeFocused()
+      await page.keyboard.press('Space')
+    } else if (touch(page)) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+    await page.clock.runFor(300)
+    if (by === 'Space') await page.keyboard.down('Space')
+    else {
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+    }
+    await page.clock.runFor(140)
+    if (by === 'Space') await page.keyboard.up('Space')
+    else await page.mouse.up()
+    await expect(tipButton(page)).not.toHaveAttribute('aria-busy', 'true')
+    await page.clock.runFor(500)
+    expect((await server(page)).requests).toBe(0)
+    // One press after it is one tip.
+    await page.clock.resume()
+    if (by === 'Space') await page.keyboard.press('Enter')
+    else await press(page, tipButton(page))
+    await expect(receiptIn(page).getByRole('heading')).toBeVisible()
+    expect((await server(page)).accepted).toHaveLength(1)
+  })
 
 test('a press made in that second sends no tip when a busy page handles it later; one made after it sends one', async ({
   page,
@@ -8348,7 +8400,10 @@ test('a paused backend on the app error screen: the outage words, then the page 
  * page's real clock (`arrive=real`, fixtures/read/pageShown.ts): a press in
  * the page's first moments is not a tip (components/read/pageShown.ts), so
  * a case about a press before the scripts makes it after `pastTheLimit`. */
-async function openBeforeScripts(page: Page) {
+async function openBeforeScripts(
+  page: Page,
+  clock: 'real' | 'fixture' = 'real'
+) {
   let release!: () => void
   const gate = new Promise<void>((done) => (release = done))
   await page.route(VIDEO_HOST, (route) => route.abort())
@@ -8358,7 +8413,7 @@ async function openBeforeScripts(page: Page) {
   })
   // A module script runs before DOMContentLoaded, so held back it holds
   // that event too: wait for the navigation only.
-  await page.goto(`${ARTICLE_PATH}?run=${run}&early=1&arrive=real`, {
+  await page.goto(`${ARTICLE_PATH}?run=${run}&early=1&arrive=${clock}`, {
     waitUntil: 'commit',
   })
   const button = page.locator('.qt-tip__button[data-early-tip]')
@@ -8496,3 +8551,126 @@ test("a writer's own page offers them no tip, not even before the sign-in stands
     await page.evaluate(() => (window as unknown as { seen: string[] }).seen)
   ).toEqual([])
 })
+
+// The first tab has an unanswered payment. The other tab can see it at
+// the press, but the answer arrives before it loads its payment code.
+// The fixture retries *its own* outbox on load, so give each tab a run
+// of its own and mirror the pending request under the shared key.
+// With no recorded first paint WebKit can count the page as new when
+// the module starts. Repeat before hydration with the fixture clock too:
+// the press then stands or falls on the pending request alone.
+for (const when of [
+  'before hydration',
+  'after hydration',
+  'before hydration with the fixture clock',
+]) {
+  test(`a press in a second tab ${when} cannot repeat an unfinished tip`, async ({
+    page,
+    context,
+  }) => {
+    const otherRun = `${run}-first`
+    const first = await context.newPage()
+    const totals = async () => {
+      const both = await Promise.all([server(first, otherRun), server(page)])
+      return {
+        requests: both.map((s) => s.requests),
+        accepted: both.map((s) => s.accepted.map((entry) => entry.cents)),
+      }
+    }
+    await open(first, '&arrive=real', otherRun)
+    await liveIn(first)
+    await first.waitForTimeout(WITH_PAGE_MS + 200)
+    await first.request.post(`/api/hold?run=${otherRun}`)
+    const [outgoing] = await Promise.all([
+      first.waitForRequest(
+        (r) =>
+          r.method() === 'POST' && new URL(r.url()).pathname === '/api/tips',
+        { timeout: 8_000 }
+      ),
+      press(first, tipButton(first)),
+    ])
+    const { requestId, cents } = outgoing.postDataJSON()
+    expect(cents).toBe(100)
+    await expect
+      .poll(async () => (await server(first, otherRun)).requests)
+      .toBe(1)
+    const entry: OutboxEntry = {
+      userId: 'u1',
+      pressedFor: 'u1|fixture-session',
+      load: 'first-tab',
+      requestId,
+      amountCents: cents,
+      articleId: ARTICLE._id,
+      passage: null,
+      createdAt: Date.now(),
+      estimate: '1',
+      meta: { articleTitle: TITLE, writerName: 'Tomás', href: ARTICLE_PATH },
+    }
+    await first.evaluate(
+      ({ key, entry }) => localStorage.setItem(key, JSON.stringify([entry])),
+      { key: OUTBOX_KEY, entry }
+    )
+    await first.waitForTimeout(1_100)
+
+    const clock = when.includes('fixture') ? 'fixture' : 'real'
+    const early =
+      when === 'after hydration' ? null : await openBeforeScripts(page, clock)
+    if (!early) await open(page, '&tipbar=hold&arrive=real')
+    await page.bringToFront()
+    if (early) await early.pastTheLimit()
+    else await page.waitForTimeout(WITH_PAGE_MS + 200)
+    // Same origin, different documents. Nothing on this page has been
+    // told how the request ended.
+    expect(
+      await page.evaluate((key) => localStorage.getItem(key), OUTBOX_KEY)
+    ).toContain(requestId)
+    if (early) {
+      await early.tap()
+      await expect(early.button).toHaveAttribute('data-early-taken', '')
+    } else {
+      await press(page, tipButton(page))
+      await expect(taken(page)).toHaveCount(1)
+    }
+    expect(await totals()).toEqual({ requests: [1, 0], accepted: [[], []] })
+
+    await first.request.post(`/api/release?run=${otherRun}`)
+    await expect
+      .poll(async () => (await server(first, otherRun)).accepted.length)
+      .toBe(1)
+    await first.evaluate((key) => localStorage.removeItem(key), OUTBOX_KEY)
+    expect(
+      await page.evaluate((key) => localStorage.getItem(key), OUTBOX_KEY)
+    ).toBeNull()
+    if (early) early.release()
+    else await loadMoneyLayer(page)
+
+    // Wait for a refusal or an unexpected second request. The control
+    // on the earlier build must catch the second request at this point.
+    await expect
+      .poll(
+        async () =>
+          (await server(page)).requests > 0 ||
+          (await barButton(page).filter({ hasText: 'No new tip' }).count()) > 0
+      )
+      .toBeTruthy()
+    expect(await totals()).toEqual({ requests: [1, 0], accepted: [[100], []] })
+    // The first tab's tip went through: the words do not say "Nothing sent".
+    await expect(barButton(page)).toHaveText('No new tip. Tap to tip $1')
+    await expect(page.locator('.qt-read__dock .qt-read__said')).toHaveText(
+      'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
+    )
+    // Even where the page counted as new at hydration, it is now old
+    // enough to accept a new press.
+    await page.waitForTimeout(WITH_PAGE_MS + 200)
+    await expect(barButton(page)).toHaveText('No new tip. Tap to tip $1')
+    await press(page, barButton(page))
+    await expect
+      .poll(totals)
+      .toEqual({ requests: [1, 1], accepted: [[100], [100]] })
+    await page.waitForTimeout(500)
+    expect(await totals()).toEqual({
+      requests: [1, 1],
+      accepted: [[100], [100]],
+    })
+  })
+}

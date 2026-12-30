@@ -12,10 +12,12 @@
  * `dropLate`, `queueTap`, `unregister` and `takeTap`.
  */
 import { pageLoad } from './pageLoad'
+import { mayBecomeTip } from './pressAfterResult'
 import {
   CLEARED,
   TAP_WAIT_MS,
   paymentsStore,
+  readerOf,
   requestEngine,
   tapsOf,
   type PaymentsState,
@@ -40,7 +42,16 @@ export function bindingHolds(s: PaymentsState, pair: string | null): boolean {
 
 const tapTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-/** Drops a queued tap that waited past `TAP_WAIT_MS`, and marks it missed. */
+/** The press may be sent: no tip of its reader was on its way when it was
+ * made, or is now (lib/payments/pressAfterResult.ts). */
+const maySend = ({ pair, at }: QueuedTap) =>
+  mayBecomeTip(readerOf(pair) ?? '', at)
+
+/** What a control says of a tap that was not sent (`missedTaps`). */
+const missedFor = (tap: QueuedTap) => maySend(tap) || 'earlier'
+
+/** Drops a queued tap that may not be sent any more (it waited past
+ * `TAP_WAIT_MS`, say), and marks it missed. */
 function dropLate(id: string, requestId: string) {
   const current = paymentsStore.get()
   const tap = current.queuedTaps[id]
@@ -49,7 +60,7 @@ function dropLate(id: string, requestId: string) {
   const { [id]: _late, ...queuedTaps } = current.queuedTaps
   paymentsStore.set({
     queuedTaps,
-    missedTaps: { ...current.missedTaps, [id]: true },
+    missedTaps: { ...current.missedTaps, [id]: missedFor(tap) },
   })
 }
 
@@ -117,11 +128,17 @@ export const paymentsActions = {
   },
   /**
    * Queues a press once per control; the engine takes it when ready, within
-   * `TAP_WAIT_MS`. A second press while one waits does nothing.
+   * `TAP_WAIT_MS`. A second press while one waits does nothing. One made
+   * while a tip of this reader is on its way is not kept: nothing was sent.
    */
   queueTap(id: string, tap: QueuedTap) {
     const current = paymentsStore.get()
     if (id in current.queuedTaps) return
+    if (!maySend(tap)) {
+      paymentsActions.missTap(id, tap)
+      requestEngine()
+      return
+    }
     const { [id]: _missed, ...missedTaps } = current.missedTaps
     paymentsStore.set({
       queuedTaps: { ...current.queuedTaps, [id]: tap },
@@ -142,7 +159,7 @@ export const paymentsActions = {
    * control is ready: only while the binding holds (the token is read again
    * first) and only a tap made in that pair's session; one made in another
    * is dropped. A late one is dropped and marked missed (a timer can run
-   * late in a hidden tab).
+   * late in a hidden tab), and so is one made before the last tip's end.
    */
   takeTap(id: string, pair: string | null): QueuedTap | undefined {
     if (!paymentsActions.bound(pair)) return undefined
@@ -156,7 +173,7 @@ export const paymentsActions = {
       paymentsStore.set({ queuedTaps: rest })
       return undefined
     }
-    if (Date.now() - tap.at > TAP_WAIT_MS) {
+    if (Date.now() - tap.at > TAP_WAIT_MS || !maySend(tap)) {
       clearTimeout(tapTimers.get(id))
       tapTimers.delete(id)
       dropLate(id, tap.requestId)
@@ -168,11 +185,13 @@ export const paymentsActions = {
     paymentsStore.set({ queuedTaps: rest })
     return tap
   },
-  /** A taken tap was not sent (its amount is not offered): the control
-   * says nothing was sent until its next press. */
-  missTap(id: string) {
+  /** A tap was not kept, or taken and not sent (its amount is not offered):
+   * the control says so until its next press. */
+  missTap(id: string, tap: QueuedTap) {
     const current = paymentsStore.get()
-    paymentsStore.set({ missedTaps: { ...current.missedTaps, [id]: true } })
+    paymentsStore.set({
+      missedTaps: { ...current.missedTaps, [id]: missedFor(tap) },
+    })
   },
   /** The reader pressed Send on a tip kept waiting through an account
    * switch: the engine sends it once, if the session still names them. */
