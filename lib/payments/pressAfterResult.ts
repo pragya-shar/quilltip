@@ -115,6 +115,33 @@ export function mayBecomeTip(
   )
 }
 
+/**
+ * Whether a tip of this reader got its end while a press was held: the finger
+ * or the key went down at `at` with `stood` in the outbox (its text, read as
+ * it went down), and comes up now. For a button that is ready, whose press is
+ * a tip of its own beside one that still stands: one that ended under the
+ * finger is not known to the reader yet, so the press is dropped.
+ *
+ * Another tab's end is seen by what has left the outbox: this page hears of
+ * it late, or never. A text the browser refused names no such tip.
+ */
+export function endedUnderPress(
+  reader: string,
+  at: number,
+  stood: string | null
+): boolean {
+  const now = pageOutbox().list(reader)
+  const left = entriesIn(stood).filter(
+    (then) =>
+      !now.some(
+        (entry) =>
+          sendingOf(entry) === sendingOf(then) &&
+          idsOf(entry).some((id) => idsOf(then).includes(id))
+      )
+  )
+  return at <= (ends.get(reader)?.at ?? -Infinity) || onItsWay(reader, left)
+}
+
 /** Tests start each case as a new page. */
 export function forgetResults(): void {
   ends.clear()
