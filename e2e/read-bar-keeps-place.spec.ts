@@ -60,15 +60,6 @@ const TIP_BUTTON =
   '.qt-read__dock button.qt-tip__button:not([data-wallet-tip-action])'
 const WALLET_BUTTON =
   '.qt-read__dock button.qt-tip__button[data-wallet-tip-action]'
-/**
- * How far up the bar's top, its amounts and its button may go as the wallet
- * button joins, at 320 px and 200% text: the row kept for that button is
- * one control high (read.css, `.qt-read__wallet`), and at this text size
- * the button is taller. A named limit of this release. With the row's
- * height repaired the bar stands still here too, and this goes.
- */
-const WALLET_JOIN_RISE_PX = 6
-
 type Box = {
   /** The wallet button: every other box is an amount, the tip button or
    * the bar. */
@@ -212,16 +203,11 @@ const middle = (box: Pick<Box, 'left' | 'right' | 'top' | 'bottom'>) => ({
  * that button does during this record: it joins (a load), or it is there
  * from the first frame. It joins once and does not leave, it stands in one
  * place, and it lies over no amount and not over the tip button of the
- * first frame. The other build never has it.
- *
- * At 320 px and 200% text the join lifts the rest by `WALLET_JOIN_RISE_PX`
- * at most, and the wallet button may reach that far into what stood above.
+ * first frame. The other build never has it. The row kept for it is as
+ * high as the button (read.css, `.qt-read__wallet`), so the join moves
+ * nothing, at 320 px and 200% text too.
  */
-async function stoodStill(
-  page: Page,
-  size: Size,
-  walletButton: 'joins' | 'is there'
-) {
+async function stoodStill(page: Page, walletButton: 'joins' | 'is there') {
   const record = await places(page)
   const all = await stood(page)
   const printed = JSON.stringify(all, null, 1)
@@ -245,31 +231,14 @@ async function stoodStill(
   ).toEqual(has.map((_, at) => (from >= 0 && at >= from ? 1 : 0)))
   if (walletButton === 'joins') expect(from, printed).toBeGreaterThan(0)
   else expect(from, printed).toBe(0)
-  const limit =
-    walletButton === 'joins' && size.width === 320 && size.text === 200
-      ? WALLET_JOIN_RISE_PX
-      : 0
   const top = (boxes: Box[]) => boxes.find(({ name }) => name === 'bar')!.top
   const joined = sets[from]!.wallet
   for (const { wallet, rest } of sets) {
-    // Up by how much this frame stands above the first: only with the
-    // wallet button, and by no more than the named limit.
-    const rise = wallet.length ? top(first.rest) - top(rest) : 0
-    expect(rise, `how far the bar went up\n${printed}`).toBeGreaterThanOrEqual(
-      0
-    )
-    expect(rise, `how far the bar went up\n${printed}`).toBeLessThanOrEqual(
-      limit
-    )
     expect(
-      rest.map((box) => ({
-        ...box,
-        top: box.top + rise,
-        // The bar's foot is the screen's.
-        bottom: box.name === 'bar' ? box.bottom : box.bottom + rise,
-      })),
-      printed
-    ).toEqual(first.rest)
+      top(first.rest) - top(rest),
+      `how far the bar went up\n${printed}`
+    ).toBe(0)
+    expect(rest, printed).toEqual(first.rest)
     if (wallet.length) expect(wallet, printed).toEqual(joined)
     for (const button of wallet)
       for (const box of first.rest) {
@@ -279,7 +248,7 @@ async function stoodStill(
         const down =
           Math.min(button.bottom, box.bottom) - Math.max(button.top, box.top)
         expect(
-          across > 0 && down > rise
+          across > 0 && down > 0
             ? `the wallet button lies ${down} px over where "${box.name}" stood`
             : '',
           printed
@@ -480,7 +449,7 @@ for (const size of SIZES) {
       await liveIn(page)
       await answered(page)
       await page.waitForTimeout(1_000)
-      const all = await stoodStill(page, size, 'joins')
+      const all = await stoodStill(page, 'joins')
       expect(all[0]!.map((box) => box.split(' ')[0])).toEqual(
         expect.arrayContaining(['$1', '$2', '$5'])
       )
@@ -554,7 +523,7 @@ for (const size of SIZES) {
       await liveIn(page)
       await answered(page)
       await page.waitForFunction(() => performance.now() >= 7_000)
-      const all = await stoodStill(page, size, 'joins')
+      const all = await stoodStill(page, 'joins')
       expect(all[0]!.map((box) => box.split(' ')[0])).toEqual(
         expect.arrayContaining(['$1', '$2', '$5', 'bar'])
       )
@@ -586,7 +555,7 @@ for (const size of SIZES) {
       await settledOnALine(page, size)
       await askAgain(page)
       await page.waitForTimeout(CHECK_MS + 1_000)
-      await stoodStill(page, size, 'is there')
+      await stoodStill(page, 'is there')
       expect(await sent(page)).toEqual([])
     })
 
