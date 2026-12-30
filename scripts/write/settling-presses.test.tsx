@@ -5,7 +5,7 @@
  * place, and a tap aimed at that result works as soon as the writer can
  * make it, even right after a slow answer.
  */
-import { act, createElement } from 'react'
+import { act, createElement, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -163,6 +163,40 @@ describe('useSettlingPresses', () => {
     host
       .querySelector('button')!
       .dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }))
+    expect(pressed).toBe(1)
+  })
+})
+
+/** Taps the sheet's button from a layout effect of the sheet's parent: in
+ * the commit that puts the sheet in the page, after the sheet's own layout
+ * effects and before any effect that runs later. No press can be earlier. */
+function TapAtOnce({ at, children }: { at: number; children?: ReactNode }) {
+  useLayoutEffect(() => {
+    tap(at)
+  }, [at])
+  return children
+}
+
+describe('the first frame of a sheet', () => {
+  it('holds a tap made as the sheet is put in the page, before any later effect', async () => {
+    // The press that opens the sheet, on the page.
+    clock = 900_000
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    document.body.dispatchEvent(new Event('pointerup', { bubbles: true }))
+    clock = 900_020
+    await act(() =>
+      root.render(
+        createElement(
+          TapAtOnce,
+          { at: 900_020 },
+          createElement(Sheet, { step: 'Turn on tips' })
+        )
+      )
+    )
+    expect(pressed).toBe(0)
+    tap(900_000 + SETTLE_MS - 1)
+    expect(pressed).toBe(0)
+    tap(900_000 + SETTLE_MS)
     expect(pressed).toBe(1)
   })
 })

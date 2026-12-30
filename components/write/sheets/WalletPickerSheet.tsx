@@ -12,16 +12,9 @@ import {
   setNoUsableWallet,
   settleChosen,
 } from './tips/pickerChoice'
+import { siteOf, WalletChoice } from './WalletChoice'
 import type { WalletAdapter, WalletOption } from '@/lib/stellar/v2/wallet'
 import { WalletError } from '@/lib/stellar/v2/wallet-errors'
-
-function siteOf(url: string) {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '')
-  } catch {
-    return url
-  }
-}
 
 /** The wallets shown: only those that work here, installed first, then
  * web wallets; and wallets to install, where one can be (a browser
@@ -161,28 +154,15 @@ export default function WalletPickerSheet({
       </p>
       {usable.length ? (
         <ul className="qt-write-wallets__list" aria-label="Wallets you can use">
-          {usable.map((option, i) => (
-            <li key={option.id}>
-              <button
-                type="button"
-                className="qt-row"
-                data-interactive=""
-                ref={i === 0 ? first : undefined}
-                aria-busy={pending?.id === option.id || undefined}
-                onClick={() => void choose(option)}
-              >
-                <span className="qt-row__main">
-                  <span className="qt-row__title">{option.name}</span>
-                  <span className="qt-row__subtitle">
-                    {pending?.id === option.id
-                      ? `Approve the request in ${option.name}.`
-                      : option.access === 'web'
-                        ? `Opens ${siteOf(option.webUrl ?? option.url)} in a new window`
-                        : 'Installed'}
-                  </span>
-                </span>
-              </button>
-            </li>
+          {usable.map((option, place) => (
+            <WalletChoice
+              key={option.id}
+              option={option}
+              place={place}
+              waiting={pending?.id === option.id}
+              choose={choose}
+              button={place === 0 ? first : undefined}
+            />
           ))}
         </ul>
       ) : (

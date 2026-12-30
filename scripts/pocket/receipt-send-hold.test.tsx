@@ -4,7 +4,9 @@
  * question. The receipt opens on a press on the tip's row, so the second tap
  * of a double tap lands in it; and the button can appear by itself in a
  * receipt that is open. Neither sends: the receipt holds those presses
- * (`hooks/addMoney/useSettlingPresses`). A press the reader means, after the
+ * (`hooks/addMoney/useSettlingPresses`), and the button itself holds a press
+ * made as it comes, however long the receipt took to draw
+ * (`components/pocket/money/AskButton`). A press the reader means, after the
  * hold, sends once.
  */
 import { act, createElement as h, useSyncExternalStore } from 'react'
@@ -227,6 +229,19 @@ describe.each([
     expect(sent).toEqual(['r1'])
     expect(closed).toBe(1)
   })
+})
+
+it('a receipt whose code came three seconds after the press: a tap as it draws sends nothing, and one after the hold sends once', async () => {
+  await pageLoad()
+  tapRow(700_000)
+  const code = await receiptCode()
+  await code.draw(code.tip(true), 700_000 + 3_000)
+  for (const after of [0, HOLD_MS - 20]) await tapSend(700_000 + 3_000 + after)
+  expect(sent).toEqual([])
+  expect(closed).toBe(0)
+  await tapSend(700_000 + 3_000 + HOLD_MS + 50)
+  expect(sent).toEqual(['r1'])
+  expect(closed).toBe(1)
 })
 
 describe('"Send" that appears in a receipt already open', () => {

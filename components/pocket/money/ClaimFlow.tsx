@@ -57,14 +57,25 @@ import {
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
 import { withdrawalMoney } from '@/lib/pocket/withdrawal'
-import { feeOverWords, withdrawalFeeWords } from '@/lib/pocket/withdrawalFee'
+import {
+  USUAL_WITHDRAWAL_FEE,
+  feeOverWords,
+  withdrawalFeeWords,
+} from '@/lib/pocket/withdrawalFee'
+import { FEE_CHECKING } from '@/lib/addMoney/turnOffWords'
 import { EARNINGS_PAID_IN_XLM, EARNINGS_WITHDRAW_LEAD } from '../copy'
+import { AskButton } from './AskButton'
+import { AskingLine } from './AskingLine'
 import { AwayBody, type Here } from './AwayBody'
 import { Rows } from './Rows'
 import { WalletChoice } from './WalletChoice'
 
 /** After this long, the waiting line says the network is slow. */
 const SLOW_MS = 20_000
+
+/** The room of an amount that neither the contract nor the earnings have
+ * said yet, in stroops. */
+const USUAL_AMOUNT = '1234567890'
 
 /** After the network confirmed, this long without the earnings read back:
  * the line says nothing more is needed. */
@@ -200,8 +211,15 @@ export function ClaimFlow({
   // A claim this tab sent and has not seen end (session storage), read
   // only: the checking step follows it.
   const pending = peekSentClaim(address, services.now())
+  // The review stands from the start, its button busy until the contract is
+  // read and the request built, so nothing the writer presses moves as it is
+  // ready. Not while a claim is followed.
+  const stands =
+    who === 'here' &&
+    (step.at === 'review' || (step.at === 'checking' && !pending))
 
-  useStepFocus(shown, message)
+  // One step for the focus, from the wait on.
+  useStepFocus(stands ? 'review' : shown, message)
   useEffect(() => {
     // Loaded while the review is read: the press opens the wallet at once.
     if (step.at === 'review') void services.warm()
@@ -681,14 +699,82 @@ export function ClaimFlow({
   let body: ReactNode = null
   if (who !== 'here') {
     body = <AwayBody who={who} close={close} />
-  } else if (step.at === 'checking') {
-    // A live region unless the sheet's own loading line has just said
-    // these words; while a sent claim is followed, the next step says it.
+  } else if (stands) {
+    const ready = step.at === 'review' ? step : null
+    const fee = ready?.prepared.fee ?? null
+    const highFee = fee ? withdrawalFeeWords('earnings', fee) : null
+    const feeOver = ready
+      ? feeOverWords(ready.prepared.fee, ready.amount)
+      : null
+    // The room of the amount the earnings read, which the contract's own
+    // takes the place of.
+    const arrived = exact?.available ?? null
+    const arrivedMoney = withdrawalMoney(earnings, arrived)
     body = (
-      <p
-        className="qt-add__body qt-add__status"
-        role={loadingSaid || pending ? undefined : 'status'}
-      >
+      <div className="qt-add__step">
+        <p className="qt-add__lead">{EARNINGS_WITHDRAW_LEAD}</p>
+        <Rows
+          rows={[
+            {
+              label: 'Amount',
+              value: ready ? paidOut(ready.amount) : FEE_CHECKING,
+              room: `${tokens(arrived ?? USUAL_AMOUNT)}${arrivedMoney ? ` (${arrivedMoney.display})` : ''}`,
+            },
+            { label: 'From', value: 'Your Quilltip earnings' },
+            {
+              label: 'To',
+              value:
+                connection?.address === address
+                  ? `${connection.walletName} · ${unbroken(address)}`
+                  : unbroken(address),
+            },
+            {
+              label: 'Network fee',
+              value: fee ? feeRow(fee.stroops, null, fee.paidBy) : FEE_CHECKING,
+              spoken: fee ? feeSpoken(fee.stroops, fee.paidBy) : undefined,
+              room: feeRow(USUAL_WITHDRAWAL_FEE, null),
+            },
+          ]}
+        />
+        {highFee ? <p className="qt-add__body">{highFee}</p> : null}
+        <p className="qt-add__fine">
+          Withdraws everything that has arrived, as Stellar testnet counts it
+          now.
+        </p>
+        <p className="qt-add__fine">{EARNINGS_PAID_IN_XLM}</p>
+        {feeOver ? <p className="qt-add__fine">{feeOver}</p> : null}
+        <AskingLine
+          says={`Your wallet asks you to approve it on ${network}. Quilltip never holds your wallet’s keys.`}
+          waits={ready ? null : 'Checking your earnings.'}
+          heard={loadingSaid}
+          quiet={Boolean(ready?.note)}
+        />
+        {ready?.note ? (
+          <p className="qt-add__body" role="status">
+            {ready.note}
+          </p>
+        ) : null}
+        <div className="qt-add__actions">
+          <AskButton
+            asks={`review|${ready?.amount}|${address}`}
+            variant="primary"
+            size="l"
+            block
+            loading={!ready}
+            onClick={onWithdraw}
+          >
+            Withdraw
+          </AskButton>
+          <Button variant="quiet" block onClick={close}>
+            Not now
+          </Button>
+        </div>
+      </div>
+    )
+  } else if (step.at === 'checking') {
+    // While a sent claim is followed: the next step says it.
+    body = (
+      <p className="qt-add__body qt-add__status">
         <Spinner /> Checking your earnings.
       </p>
     )
@@ -702,57 +788,6 @@ export function ClaimFlow({
         </p>
         {closeButton()}
       </>
-    )
-  } else if (step.at === 'review') {
-    const { prepared, amount } = step
-    const highFee = withdrawalFeeWords('earnings', prepared.fee)
-    const feeOver = feeOverWords(prepared.fee, amount)
-    body = (
-      <div className="qt-add__step">
-        <p className="qt-add__lead">{EARNINGS_WITHDRAW_LEAD}</p>
-        <Rows
-          rows={[
-            { label: 'Amount', value: paidOut(amount) },
-            { label: 'From', value: 'Your Quilltip earnings' },
-            {
-              label: 'To',
-              value:
-                connection?.address === address
-                  ? `${connection.walletName} · ${unbroken(address)}`
-                  : unbroken(address),
-            },
-            {
-              label: 'Network fee',
-              value: feeRow(prepared.fee.stroops, null, prepared.fee.paidBy),
-              spoken: feeSpoken(prepared.fee.stroops, prepared.fee.paidBy),
-            },
-          ]}
-        />
-        {highFee ? <p className="qt-add__body">{highFee}</p> : null}
-        <p className="qt-add__fine">
-          Withdraws everything that has arrived, as Stellar testnet counts it
-          now.
-        </p>
-        <p className="qt-add__fine">{EARNINGS_PAID_IN_XLM}</p>
-        {feeOver ? <p className="qt-add__fine">{feeOver}</p> : null}
-        <p className="qt-add__body">
-          Your wallet asks you to approve it on {network}. Quilltip never holds
-          your wallet’s keys.
-        </p>
-        {step.note ? (
-          <p className="qt-add__body" role="status">
-            {step.note}
-          </p>
-        ) : null}
-        <div className="qt-add__actions">
-          <Button variant="primary" size="l" block onClick={onWithdraw}>
-            Withdraw
-          </Button>
-          <Button variant="quiet" block onClick={close}>
-            Not now
-          </Button>
-        </div>
-      </div>
     )
   } else if (step.at === 'wallets') {
     body = (

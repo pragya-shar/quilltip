@@ -14,6 +14,7 @@ import {
 import type { QuickTipsChoice } from '@/lib/addMoney/plan'
 import { UNLOCK_DAYS } from '@/lib/pocket/startWithdrawal'
 import { BALANCE_WITHDRAW_SHEET } from '../sheetIds'
+import { AskButton } from './AskButton'
 import { Rows } from './Rows'
 
 /**
@@ -44,6 +45,7 @@ export function ReviewStep({
   practiceStays = false,
   primary,
   againLabel,
+  asks,
   busy,
   onPrimary,
   onChoice,
@@ -73,6 +75,8 @@ export function ReviewStep({
   primary: string
   /** "Also set up quick tips" / "Also renew quick tips". */
   againLabel: string
+  /** What the wallet is asked for (`AskButton`). */
+  asks: string
   busy: boolean
   /** The press that asks the wallet, with what its button said. */
   onPrimary: (press: ReviewPress) => void
@@ -145,18 +149,20 @@ export function ReviewStep({
                 Keep the withdrawal
               </Button>
             )}
-            <Button
+            <AskButton
+              asks={`${asks}|cancels`}
               variant="secondary"
               block
               loading={busy}
               onClick={() => onPrimary({ cancelsWithdrawal: true })}
             >
               {`${primary} and cancel the withdrawal`}
-            </Button>
+            </AskButton>
           </>
         ) : (
           <>
-            <Button
+            <AskButton
+              asks={asks}
               variant="primary"
               size="l"
               block
@@ -164,7 +170,7 @@ export function ReviewStep({
               onClick={() => onPrimary({ cancelsWithdrawal: false })}
             >
               {primary}
-            </Button>
+            </AskButton>
             {choice === 'add-only' ? (
               <Button
                 variant="quiet"

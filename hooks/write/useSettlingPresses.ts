@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { isPointerClick, lastPointerAt, pressedAt } from '@/system/pressGuard'
 
 /** How long after a press a second tap is part of a double tap. */
@@ -58,7 +58,8 @@ export function useSettlingPresses<T extends HTMLElement>(
     if (end !== null) until.current = Math.max(until.current, end)
   }, [step])
 
-  useEffect(() => {
+  // At layout time too: a press can come in the sheet's first frame.
+  useLayoutEffect(() => {
     // The sheet (a dialog, scrim included), else the element itself.
     const inside = (event: Event) => {
       const region = ref.current?.closest('dialog') ?? ref.current

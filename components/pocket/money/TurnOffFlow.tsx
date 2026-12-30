@@ -58,6 +58,7 @@ import { useReaderChange } from '@/hooks/addMoney/useReaderChange'
 import { useSettlingPresses } from '@/hooks/addMoney/useSettlingPresses'
 import { useSlow } from '@/hooks/addMoney/useSlow'
 import { useStepFocus } from '@/hooks/addMoney/useStepFocus'
+import { AskButton } from './AskButton'
 import { Held } from './Held'
 import { Rows } from './Rows'
 import { SignedOutBody } from './SignedOutBody'
@@ -494,7 +495,8 @@ export function TurnOffFlow({
         </Held>
         <Rows rows={rows} />
         <div className="qt-add__actions">
-          <Button
+          <AskButton
+            asks={`review|${step.reader.address}`}
             variant="primary"
             size="l"
             block
@@ -502,7 +504,7 @@ export function TurnOffFlow({
             onClick={() => turnOff(step.reader)}
           >
             Turn off quick tips
-          </Button>
+          </AskButton>
           <Button variant="quiet" block disabled={step.busy} onClick={close}>
             Not now
           </Button>
@@ -533,14 +535,15 @@ export function TurnOffFlow({
           {turnOffStillOn(device, stop === 'refused')}
         </p>
         <div className="qt-add__actions">
-          <Button
+          <AskButton
+            asks={`still-on|${reader.address}`}
             variant="primary"
             size="l"
             block
             onClick={() => turnOff(reader)}
           >
             Try again
-          </Button>
+          </AskButton>
           <Button variant="quiet" block onClick={close}>
             Not now
           </Button>
@@ -559,7 +562,8 @@ export function TurnOffFlow({
         {step.note ? <p className="qt-add__fine">{step.note}</p> : null}
         <Rows rows={rows} />
         <div className="qt-add__actions">
-          <Button
+          <AskButton
+            asks={`unconfirmed|${request.is}|${step.reader.address}`}
             variant="primary"
             size="l"
             block
@@ -569,7 +573,7 @@ export function TurnOffFlow({
             }}
           >
             Confirm in wallet
-          </Button>
+          </AskButton>
           <Button variant="quiet" block onClick={close}>
             Done
           </Button>
