@@ -16,6 +16,9 @@ import {
 import { serveXbullWeb } from './helpers/xbullWeb'
 
 /**
+ * Emulated wallets only. A green run is no proof with a real xBull, Rabet,
+ * Hana, Scopuly, D'CENT, Varial or phone wallet.
+ *
  * What each wallet signs for Quilltip, asked by the two live services: a tip
  * paid from the wallet, and the proof that the wallet is the reader's. The
  * real wallet runtime and Wallets Kit modules run against stand-ins for each

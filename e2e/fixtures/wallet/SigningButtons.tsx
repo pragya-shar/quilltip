@@ -6,6 +6,9 @@ import { createLiveWalletTipServices } from '../../../lib/walletTip/live'
 import { ARTICLE, AUTHOR } from './runtime'
 
 /**
+ * Every wallet on this page is emulated, so a green run proves nothing about a
+ * real wallet: each one still has to be tried by hand.
+ *
  * The two things a wallet signs for Quilltip, each by its live service: a tip
  * paid from the wallet (lib/walletTip/live.ts) and the proof that the wallet
  * is the reader's (`link`, lib/addMoney/live/services.ts). They ask the wallet
@@ -49,6 +52,7 @@ export function SigningButtons() {
 
   return (
     <>
+      <p>Emulated wallets. This page proves nothing about a real one.</p>
       <button type="button" onClick={() => void pay()}>
         Sign a payment
       </button>{' '}
