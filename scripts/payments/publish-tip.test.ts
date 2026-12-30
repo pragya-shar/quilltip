@@ -292,6 +292,25 @@ describe('a press that is let go', () => {
     await over(pressed, 'gone', B)
   })
 
+  it.each<[string, () => void]>([
+    ['the page is put away', () => pageLoad.renew(true)],
+    ['this browser holds another session', () => tokenNames(B)],
+  ])(
+    'the page asks who is here, and then %s: it ends as one that is gone',
+    async (_name, goes) => {
+      const pressed = press()
+      await pass(100)
+      paymentsStore.setAuth('loading')
+      goes()
+      expect(pressed.ends).toEqual(['gone'])
+      tokenNames(A)
+      paymentsStore.setAuth('signed-in')
+      paymentsActions.claim(A)
+      pageLoad.renew()
+      await over(pressed, 'gone')
+    }
+  )
+
   it('what was pressed cannot be sent any more', async () => {
     let stands = true
     const entry = tipOf()
@@ -322,6 +341,15 @@ describe('a press that is let go', () => {
       elsewhere([stands, { ...stands, requestId: 'second' }])
       await pass(400)
       await over(pressed, 'crossed')
+    })
+
+    it('it came, and the lock did not: the press itself was not sent', async () => {
+      locks.late.ms = 60_000
+      const pressed = press()
+      await pass(100)
+      elsewhere([{ ...other(), createdAt: Date.now() }])
+      await pass(TAP_WAIT_MS)
+      await over(pressed, 'not-sent')
     })
 
     it('it came, and no event has said so', async () => {

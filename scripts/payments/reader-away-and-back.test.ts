@@ -70,7 +70,13 @@ const server = vi.hoisted(() => ({
   rows: new Map<string, Row>(),
   calls: [] as string[],
   /** How long an answer is on its way, and how long this browser signs. */
-  late: { prepare: 0, sign: 0, submit: 0 },
+  late: { prepare: 0, sign: 0, submit: 0 } as {
+    prepare: number
+    sign: number
+    submit: number
+    /** Until a release is done at the server. */
+    release?: number
+  },
   /** The same for the question how the tips of this browser ended. */
   lateEnds: 0,
   /** What the page was last told: it changes at a draw, never within one. */
@@ -238,6 +244,7 @@ vi.mock('convex/react', async () => {
           })
         }
         if (name === 'tabs:releasePrepare') {
+          if (server.late.release) await after(server.late.release, null)
           const row = server.rows.get(args.requestId)
           if (!row || row.state === 'accepted') return false
           if (row.state === 'open' && row.pair !== server.pair) return false
@@ -1238,6 +1245,113 @@ describe('a reader who asks to withdraw, and cancels it', () => {
     expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
   })
 
+  it('the next press of a tip whose prepare is still being closed waits for that, and is one tip', async () => {
+    await opens()
+    server.late = { prepare: 500, sign: 0, submit: 100 }
+    await press()
+    await runs(200)
+    await nobodyIsHere()
+    await runs(1_000)
+    expect(books()).toMatchObject({ rows: ['open'], stored: [[false, false]] })
+    server.late = { prepare: 100, sign: 0, submit: 100, release: 2_000 }
+    server.status = 'closing'
+    await shows('current')
+    await runs(300)
+    await has('open')
+    for (let step = 0; step < 100 && phase() !== 'failed'; step++)
+      await runs(100)
+    expect(control()!.state).toMatchObject(NOT_SENT)
+    expect(books()).toMatchObject({ rows: ['open'], stored: [] })
+    await press()
+    await runs(1_000)
+    expect(phase()).toBe('sending')
+    await runs(4_000)
+    expect(phase()).toBe('sent')
+    expect(books()).toEqual({
+      signed: 1,
+      accepted: 1,
+      rows: ['closed', 'accepted'],
+      stored: [],
+    })
+  })
+
+  it('a tip that went on under a new id ends too, and its button takes the next press', async () => {
+    await opens()
+    const requestId = crypto.randomUUID()
+    const choice = { articleId: ARTICLE, amountCents: 100, highlight: null }
+    // The server closed what was prepared under the id that is used again.
+    server.rows.set(requestId, {
+      prepareId: 'prepare-before',
+      pair: A,
+      tip: JSON.stringify(Object.values(choice)),
+      at: Date.now(),
+      state: 'closed',
+    })
+    await act(async () =>
+      leftTips.leave(A, {
+        requestId,
+        ...choice,
+        madeAt: { wall: Date.now(), steady: null },
+      })
+    )
+    server.late = { prepare: 500, sign: 0, submit: 100 }
+    await press()
+    await runs(700)
+    expect(stored()).toMatchObject([{ originId: requestId }])
+    await nobodyIsHere()
+    await runs(1_000)
+    server.status = 'closing'
+    await shows('current')
+    await runs(300)
+    await has('open')
+    await runs(5_000)
+    // The button waits on the first id, so the server is asked about both.
+    expect(control()!.state).toMatchObject({
+      phase: 'failed',
+      code: 'EXPIRED_CONFIRMED',
+    })
+    expect(books()).toEqual({
+      signed: 0,
+      accepted: 0,
+      rows: ['closed', 'closed'],
+      stored: [],
+    })
+    await nextIsOneTip()
+  })
+
+  it('a kept tip whose "Send" waits for the lock of its page ends too', async () => {
+    await opens()
+    server.late = { prepare: 50, sign: 500, submit: 100 }
+    await press()
+    await runs(200)
+    await nobodyIsHere()
+    await runs(1_000)
+    await shows('current')
+    await usable()
+    expect(books()).toMatchObject({ accepted: 0, stored: [[true, true]] })
+    // The browser took the lock away, and gives it again only after a while.
+    pageLoad.letGo()
+    const { locks } = navigator
+    const request = locks.request.bind(locks) as (
+      ...args: unknown[]
+    ) => Promise<unknown>
+    locks.request = (async (...args: unknown[]) => {
+      await after(1_000, null)
+      return request(...args)
+    }) as never
+    await act(async () => paymentsActions.sendWaiting(stored()[0]!.requestId))
+    await runs(200)
+    await closesAndOpens()
+    await runs(30_000, 500)
+    expect(count('tabs:submitTip')).toBe(0)
+    expect(books()).toEqual({
+      signed: 1,
+      accepted: 0,
+      rows: ['closed'],
+      stored: [],
+    })
+  })
+
   it('a kept tip whose "Send" is pressed meanwhile stays kept, and goes out once on the next "Send"', async () => {
     await opens()
     server.late = { prepare: 50, sign: 500, submit: 100 }
@@ -1316,6 +1430,31 @@ describe('a tip on its way as somebody else is named, and then the first session
       await runs(30_000, 500)
       expect(count('tabs:submitTip')).toBe(0)
       expect(books()).toMatchObject({ signed, accepted: 0 })
+    }
+  )
+})
+
+describe('a tip on its way as its reader signs in again, and then the first session is back', () => {
+  it.each([
+    ['its prepare is out', { prepare: 4_000 }],
+    ['it is being signed', { sign: 4_000 }],
+  ])(
+    'goes out only on its reader\'s own press on "Send": %s',
+    async (_when, late) => {
+      await opens()
+      server.late = { prepare: 50, sign: 0, submit: 100, ...late }
+      await press()
+      await runs(500)
+      await shows('current', A_AGAIN)
+      await runs(1_000)
+      await shows('current', A)
+      await runs(30_000, 500)
+      expect(count('tabs:submitTip')).toBe(0)
+      expect(stored()).toMatchObject([{ waiting: true }])
+      server.late = { prepare: 50, sign: 0, submit: 100 }
+      await act(async () => paymentsActions.sendWaiting(stored()[0]!.requestId))
+      await runs(3_000)
+      expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
     }
   )
 })
