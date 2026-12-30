@@ -570,6 +570,22 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(failed.tip).toHaveBeenCalledTimes(1)
   })
 
+  it('a tip that took too long to send: says so of this tip, never of an earlier one, and Try again is one new tip', () => {
+    const failed = failedAfter('TAB_PREPARE_EXPIRED')
+    render({
+      live: { ...live(failed), refusal: refusal('TAB_PREPARE_EXPIRED') },
+    })
+    expect(text()).toContain(
+      'Your tip took too long to send. You were not charged.'
+    )
+    expect(text()).not.toMatch(/earlier/i)
+    expect(button()!.textContent).toBe('Try again $1')
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
+    press()
+    expect(failed.tip).toHaveBeenCalledTimes(1)
+    expect(sent).toHaveLength(0)
+  })
+
   it('a first tip Quilltip still holds: its own words, never "not charged" (it can still be accepted), and no press that meets it again', () => {
     for (const code of ['TAB_FIRST_TIP_HELD', 'HOLD_LIVE'])
       expect(refusal(code)).toEqual({

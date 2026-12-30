@@ -1291,6 +1291,7 @@ describe('the waits and their races', () => {
   it('settled, dropped and handed for an old id change nothing; settled twice is harmless', () => {
     firstTipWriter.set({
       phase: 'ready',
+      pressedAt: Date.now(),
       id: 'new',
       articleId: 'a1',
       passage: null,
@@ -1317,6 +1318,7 @@ describe('the waits and their races', () => {
     firstTip.setEnabled(true)
     firstTipWriter.set({
       phase: 'ready',
+      pressedAt: Date.now(),
       id: 'first-tip-1',
       articleId: 'a1',
       passage: one.passage,
@@ -4295,6 +4297,54 @@ describe('the gift came, and the answer to its ask did not', () => {
       readies: 0,
       asks: 2,
     })
+  })
+
+  // The answer waited for the phone: the page hears it as it wakes, and its
+  // request was never lost.
+  it.each([
+    [
+      'a second under four minutes old: the tip is sent',
+      FIRST_TIP_FOR_MS - 3_000,
+      { phase: 'ready' },
+      1,
+    ],
+    [
+      'four minutes old: not sent, and said so',
+      FIRST_TIP_FOR_MS - 2_000,
+      { phase: 'refused', notSent: true, unconfirmed: true },
+      0,
+    ],
+  ])(
+    'the gift is confirmed on waking, and the press is %s',
+    async (_name, slept, end, sent) => {
+      const r = await asking()
+      await r.later(2_000)
+      sleeps(slept)
+      r.gg.calls[0]!.resolve({ ok: true, prepared })
+      await flushAll()
+      expect(firstTip.get()).toMatchObject(end)
+      await r.later(60_000)
+      expect({ readies: readies(), asks: r.asks() }).toEqual({
+        readies: sent,
+        asks: 1,
+      })
+    }
+  )
+
+  it('a new press long after the first one, under the same request: its age is its own, and its tip is sent', async () => {
+    const r = await asking()
+    r.gg.calls[0]!.resolve({ ok: false, reason: 'paused' })
+    await flushAll()
+    await r.later(6 * MINUTES)
+    r.flow.retry()
+    await flushAll()
+    expect(r.asks()).toBe(2)
+    r.gg.calls[1]!.resolve({ ok: true, prepared })
+    await flushAll()
+    expect({
+      ...state(),
+      sameTip: r.ask(1).tip.requestId === r.ask(0).tip.requestId,
+    }).toMatchObject({ bar: 'ready', sameTip: true })
   })
 
   it('the phone slept for ten minutes in the pause between two asks: the end is said, and nothing is asked', async () => {

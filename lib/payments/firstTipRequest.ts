@@ -53,6 +53,16 @@ const samePassage = (a: PassageRef | null, b: PassageRef | null) =>
  */
 export const FIRST_TIP_FOR_MS = 4 * 60_000
 
+/**
+ * Whether a press made at `pressedAt` is too old to send, save or sign
+ * anything by itself: from FIRST_TIP_FOR_MS on. Both by the wall clock, which
+ * runs on while the phone sleeps; a page's timers sleep with it, so no limit
+ * set by one says this. A press that lies ahead of the clock (it was set back)
+ * has no age, and counts as old.
+ */
+export const pressTooOld = (pressedAt: number, now: number): boolean =>
+  !(now >= pressedAt && now - pressedAt < FIRST_TIP_FOR_MS)
+
 /** The two clocks now, as `FirstTipRequest.madeAt` holds them. */
 export const clocksNow = (): RequestClocks => ({
   steady: performance.now(),

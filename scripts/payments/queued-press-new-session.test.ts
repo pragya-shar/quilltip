@@ -52,7 +52,11 @@ const fake = vi.hoisted(() => ({
 
 /** The vouchers the server has and has not answered, in order. */
 const server = vi.hoisted(() => ({
-  open: [] as { prepareId: string; accept: () => void }[],
+  open: [] as {
+    prepareId: string
+    accept: () => void
+    refuse: () => void
+  }[],
   /** The requests it took, as the session's answer lists them. */
   accepted: [] as string[],
 }))
@@ -148,6 +152,7 @@ vi.mock('convex/react', async () =>
                 if (!server.accepted.includes(id)) server.accepted.push(id)
                 done({ receiptId: `receipt-${args.prepareId}` })
               },
+              refuse: () => done({ refused: 'TAB_PREPARE_EXPIRED' }),
             })
           })
         // Asked about a tip: no answer yet, so nothing is known of it here.
@@ -175,7 +180,9 @@ vi.mock('@/lib/payments/live/signer', () => ({
       _keyId: number,
       deps: {
         saveSubmit(id: string, submit: never): boolean
-        submitTip(args: never): Promise<{ receiptId: string }>
+        submitTip(
+          args: never
+        ): Promise<{ receiptId: string } | { refused: string }>
       }
     ) => {
       fake.sends.push({
@@ -193,8 +200,10 @@ vi.mock('@/lib/payments/live/signer', () => ({
         signature: 'signature',
       }
       deps.saveSubmit(entry.requestId, voucher as never)
-      const { receiptId } = await deps.submitTip(voucher as never)
-      return { kind: 'accepted', receiptId }
+      const answer = await deps.submitTip(voucher as never)
+      if ('refused' in answer)
+        return { kind: 'refused', code: answer.refused, message: null }
+      return { kind: 'accepted', receiptId: answer.receiptId }
     },
   }),
 }))
@@ -274,7 +283,9 @@ const settle = (ms = 250) =>
   act(async () => {
     await new Promise((r) => setTimeout(r, ms))
   })
-const press = (id: string) => act(async () => void shows[id]!.tip())
+/** `at`: when it began, where a busy page handles it later. */
+const press = (id: string, at?: number) =>
+  act(async () => void shows[id]!.tip(at === undefined ? undefined : { at }))
 const second = () => `${fake.user}|session-second`
 
 /** The page with both lines ready for one reader. */
@@ -463,6 +474,32 @@ describe('a tip that goes out under a request id that ended once', () => {
           expect(tipsOn('Line A')).toBe(1)
           expect(tipsOn('Line B')).toBe(0)
         })
+
+  for (const used of [true, false])
+    for (const id of ['b', 'a'])
+      it(`${used ? 'here' : 'control, a new id'}, and is refused: a press on ${id === 'a' ? 'the same line' : 'another line'} that began before that is handled after it, and is no tip; the next one is`, async () => {
+        await opened(() => {
+          if (used) neverLeft()
+        })
+        await settle(50)
+        await firstTipLeaves()
+        expect(fake.sends[0]!.requestId === LEFT.requestId).toBe(used)
+        const began = Date.now()
+        await settle(20)
+        await act(async () => server.open[0]!.refuse())
+        await vi.waitFor(() =>
+          expect(pageOutbox().list(fake.user)).toHaveLength(0)
+        )
+        await newSession()
+        await press(id, began)
+        expect(shows[id]!.missed).toBe('earlier')
+        await sessionAnswers()
+        await toTheEnd()
+        expect(fake.sends).toHaveLength(1)
+        await press(id)
+        await toTheEnd()
+        expect(fake.sends).toHaveLength(2)
+      })
 
   for (const id of ['b', 'a']) {
     const text = id === 'a' ? 'Line A' : 'Line B'

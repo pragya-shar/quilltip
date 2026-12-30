@@ -477,6 +477,7 @@ async function browser(w: World) {
         devicePublicKey: key.info.publicKey,
         extractable: false,
         priceUsd: PRICE,
+        pressedAt: Date.now(),
         payTo: writer.publicKey(),
         mine: () => true,
       }

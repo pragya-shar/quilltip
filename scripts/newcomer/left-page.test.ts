@@ -573,7 +573,8 @@ describe('the tip in the bar when its page comes back', () => {
     detail: 'Opening your account',
   })
   let opening = tipOf('run-0')
-  const ready = () => ({ ...opening, phase: 'ready' }) as never
+  const ready = () =>
+    ({ ...opening, phase: 'ready', pressedAt: Date.now() }) as never
   beforeEach(() => {
     opening = tipOf(`run-${++runs}`)
   })

@@ -511,10 +511,10 @@ export type TipController = {
    * against the price at the send.
    * `first`: the first tip's request from its gift ask, used only when this
    * send is that same tip.
-   * `at`: when the press began, on the wall clock, for a control that keeps
-   * it until the engine is ready. A busy page handles a press late, and one
-   * made before an earlier tip had its result is no tip
-   * (lib/payments/pressAfterResult.ts). Left out: now. */
+   * `at`: when the press began, on the wall clock. A busy page handles a
+   * press late, and one made before an earlier tip had its result is no tip
+   * (lib/payments/pressAfterResult.ts); a first tip's press can be minutes
+   * old, and an old press signs nothing (`pressTooOld`). Left out: now. */
   tip(options?: {
     pressPriceUsd?: number
     first?: FirstTipRequest

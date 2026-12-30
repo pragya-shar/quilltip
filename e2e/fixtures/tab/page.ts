@@ -452,7 +452,7 @@ const api = {
     if (result.kind !== 'signed')
       return {
         kind: result.kind,
-        reason: result.reason,
+        reason: 'reason' in result ? result.reason : null,
         prepared,
       }
     return {

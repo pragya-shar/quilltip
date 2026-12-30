@@ -527,7 +527,10 @@ describe('the real shell and engine', () => {
           { requestId: 'left-from-before', userId: 'user-a' },
         ])
       )
-      expect(createOutbox().list('user-a')[0]?.pressedFor).toBe(A_AGAIN)
+      const sent = createOutbox().list('user-a')[0]!
+      expect(sent.pressedFor).toBe(A_AGAIN)
+      // Its age counts from this press, not from the first one.
+      expect(sent.pressedAt).toBeGreaterThan(sent.createdAt)
     }
   )
 

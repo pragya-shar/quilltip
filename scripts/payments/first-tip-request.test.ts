@@ -9,6 +9,7 @@ import {
   firstPrepares,
   firstTipFor,
   freshForMs,
+  pressTooOld,
   sameFirstTip,
 } from '../../lib/payments/firstTipRequest'
 import type { FirstTipRequest, TipTarget } from '../../lib/payments/types'
@@ -157,5 +158,24 @@ describe('the prepare goes to one prepare of its id, with its key', () => {
     held.offer('r1', prepared(0))
     expect(held.take({ requestId: 'r1', keyId: 1 })).toBeNull()
     expect(held.take({ requestId: 'r1', keyId: 0 })).toBeNull()
+  })
+})
+
+describe('a press is too old to send anything by itself from four minutes on', () => {
+  const PRESSED = 1_800_000_000_000
+  it.each([
+    ['just made', 0, false],
+    ['a moment under four minutes', FIRST_TIP_FOR_MS - 1, false],
+    ['four minutes', FIRST_TIP_FOR_MS, true],
+    ['an hour', 60 * 60_000, true],
+    // The clock was set back since: its age is not known.
+    ['made after the time the clock shows now', -1, true],
+    ['at no known time', NaN, true],
+  ])('%s: %s ms, %s', (_, age, old) => {
+    expect(pressTooOld(PRESSED, PRESSED + age)).toBe(old)
+  })
+
+  it('with no time of the press at all, it is old', () => {
+    expect(pressTooOld(undefined as never, PRESSED)).toBe(true)
   })
 })
