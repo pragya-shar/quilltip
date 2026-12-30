@@ -2263,7 +2263,7 @@ describe('when another tab finishes between down and up, and the release comes l
     for (const who of ['same', 'other', 'none'] as const)
       for (const how of ['finger', 'Space'] as const)
         for (const held of [65, 650, 1150])
-          it(`${mode}, ${how} for ${held}ms, ${who} reader, allows only fresh tips`, async () => {
+          it(`${mode}, ${how} for ${held}ms, ${who} reader, allows only fresh tips after a later release`, async () => {
             if (mode === 'ready') await settled()
             else {
               await loads()
@@ -2586,7 +2586,11 @@ describe('a press that goes down before the bar is here and comes up on the bar'
   /** It goes down on the server's button, and the bar comes. React keeps
    * that button when it takes the page over; this file draws a new one, so
    * the script's record is pointed at it. What the script read stays. */
-  async function downThenTheBar(how: 'finger' | 'Space' | 'Enter') {
+  async function downThenTheBar(
+    how: 'finger' | 'Space' | 'Enter',
+    /** It comes up somewhere else on the page: no click follows. */
+    upElsewhere = false
+  ) {
     host.innerHTML = '<button data-early-tip="100">Tip Tomás $1</button>'
     const first = host.querySelector('button')!
     first.dispatchEvent(
@@ -2599,6 +2603,10 @@ describe('a press that goes down before the bar is here and comes up on the bar'
     )
     const began = kept()
     expect(began?.[0]).toBe(first)
+    if (upElsewhere)
+      document.body.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
+      )
     host.replaceChildren()
     await settled()
     if (began) began[0] = button()
@@ -2647,6 +2655,32 @@ describe('a press that goes down before the bar is here and comes up on the bar'
       expect(server.accepted).toHaveLength(1)
     })
   }
+
+  // A click is not judged by what stood when another kind of press, which
+  // came to nothing, went down.
+  it('a finger goes down on the server’s button while a tip of this reader stands in another tab and comes up somewhere else, the bar comes, the tip ends, and a click with no pointer comes on the bar: a press of its own, one tip', async () => {
+    const end = inOtherTab(server.user)
+    expect(await downThenTheBar('finger', true)).toContain(
+      `"userId":"${server.user}"`
+    )
+    end()
+    await tick(100)
+    await clickComes('Space')
+    expect(await toTheEnd()).toEqual([100])
+    expect(server.accepted).toHaveLength(1)
+    expect(kept()).toBeNull()
+  })
+
+  it('Space goes down on the server’s button while a tip of this reader stands in another tab, the bar comes, the tip ends, and a click of a pointer with no beginning comes on the bar: a press of its own, one tip', async () => {
+    const end = inOtherTab(server.user)
+    expect(await downThenTheBar('Space')).toContain(`"userId":"${server.user}"`)
+    end()
+    await tick(100)
+    await clickComes('finger')
+    expect(await toTheEnd()).toEqual([100])
+    expect(server.accepted).toHaveLength(1)
+    expect(kept()).toBeNull()
+  })
 
   it('the browser refuses the read as the key goes down, the bar comes, and the click comes on the bar: no tip, and the next press is one', async () => {
     const gives = refusesTheRead()
@@ -2982,6 +3016,37 @@ describe('a refusal with a button that only leaves it, and the tip button that c
               expect(server.accepted).toEqual([])
             })
 
+    // The same by the requests that left: a second one would carry an id of
+    // its own, and the stand-in accepts it.
+    const ids = () => new Set(server.sends.map((sent) => sent.requestId)).size
+    for (const [code, words] of [...BACK, LEAVES[3]])
+      for (const how of ['finger', 'Space'] as const) {
+        for (const after of [100, 200, 399, 600, 950])
+          it(`${code}, "${words}" left 1,100 ms after the result by ${how}, pressed again ${after} ms later: one request in all, none accepted`, async () => {
+            await refusedWith(code, words)
+            await tick(1_100)
+            await presses(how)
+            expect(says()).not.toBe(words)
+            await tick(after)
+            await presses(how)
+            expect(await sendsInAll()).toBe(1)
+            expect(ids()).toBe(1)
+            expect(server.accepted).toEqual([])
+          })
+
+        it(`${code}, "${words}" left 1,100 ms after the result by ${how}, pressed again 1,105 ms later: exactly one more request, with its own id, accepted`, async () => {
+          await refusedWith(code, words)
+          await tick(1_100)
+          await presses(how)
+          expect(says()).not.toBe(words)
+          await tick(1_105)
+          await presses(how)
+          expect(await sendsInAll()).toBe(2)
+          expect(ids()).toBe(2)
+          expect(server.accepted).toEqual([server.sends[1]?.requestId])
+        })
+      }
+
     for (const [code, words] of BACK)
       for (const how of ['finger', 'Enter', 'Space'] as const) {
         it(`${code}, left 1,100 ms after the result by ${how}, pressed again 1,000 ms later: exactly one tip`, async () => {
@@ -3114,6 +3179,24 @@ describe('a refusal with a button that only leaves it, and the tip button that c
         await tick(1_105)
         await presses(how, 60)
         expect(await sendsInAll()).toBe(2)
+      })
+
+      // It sends through the tip button's own press, so it asks the same
+      // question about a tip that ends while it is held.
+      it(`"Try again", held by ${how} while a tip of this reader gets its result in another tab: not sent again, and a fresh press sends it once`, async () => {
+        await refusedWith('NOT_SENT', AGAIN)
+        const end = inOtherTab(server.user)
+        await tick(1_105)
+        await goesDown(how)
+        await tick(85)
+        end()
+        await tick(15)
+        await comesUp(how)
+        await tick(0)
+        expect(await sendsInAll()).toBe(1)
+        await presses(how)
+        expect(await sendsInAll()).toBe(2)
+        expect(server.accepted).toHaveLength(1)
       })
     }
   })
