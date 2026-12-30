@@ -746,6 +746,8 @@ describe('due rules and ordering', () => {
     voucher: {} as SettleCandidate['voucher'],
     paidOnChain: '0',
     unsettledAmount: '1000000',
+    waitingTips: 1,
+    allTips: 1,
     oldestUnsettledAt: T0 - 10_000,
     accountStatus: 'OPEN',
     settleBy: LEDGER + 20 * DAY_LEDGERS,
@@ -887,6 +889,102 @@ describe('due rules and ordering', () => {
         unsettled: false,
       })
     }
+  })
+
+  /** Runs until nothing is due: the number of tips of each pair, by run. */
+  async function batches(t: T, tips: Map<string, number>) {
+    const fake = new FakeTab()
+    const seen: number[][] = []
+    for (;;) {
+      const r = await runSettlementCycle(depsFor(t, fake))
+      if (r.status === 'nothing_due') return seen
+      expect(r.status).toBe('confirmed')
+      const tx = [...fake.txs.values()].at(-1)!
+      seen.push(tx.vouchers.map((v) => tips.get(v.writer)!))
+      expect(r.remainingDue).toBe(tips.size - seen.flat().length)
+    }
+  }
+  /** Pairs with these numbers of tips; the first has the soonest window end. */
+  async function pairsOf(t: T, counts: number[]) {
+    const tips = new Map<string, number>()
+    for (const [i, count] of counts.entries()) {
+      const p = await seedPair(t, {
+        amounts: Array.from({ length: count }, () => BigInt(100_000)),
+        ageMs: OLD,
+        windowLedgers: 10 * DAY_LEDGERS + i,
+      })
+      tips.set(p.writer, count)
+    }
+    return tips
+  }
+
+  it('a settlement pays at most 150 tips, and the next run takes the rest', async () => {
+    const t = convexTest(schema, modules)
+    const tips = await pairsOf(t, Array(32).fill(5))
+    expect(await batches(t, tips)).toEqual([Array(30).fill(5), [5, 5]])
+  })
+
+  it('a pair goes alone when it alone is over the limit, and no pair is passed over', async () => {
+    const t = convexTest(schema, modules)
+    const tips = await pairsOf(t, [160, 100, 40, 20, 1, 100, 50, 1])
+    expect(await batches(t, tips)).toEqual([
+      [160],
+      [100, 40],
+      [20, 1, 100],
+      [50, 1],
+    ])
+  })
+
+  it('tips that are paid already take no place in a settlement', async () => {
+    const t = convexTest(schema, modules)
+    const tips = await pairsOf(t, [120, ...Array(31).fill(1)])
+    await run(t, async ({ db }) => {
+      const v = (await db.query('tabVouchers').collect()).find(
+        (row) => row.seq === 120
+      )!
+      await db.patch(v._id, { paidOnChain: String(100_000 * 100) })
+    })
+    const fake = new FakeTab()
+    expect(await runSettlementCycle(depsFor(t, fake))).toMatchObject({
+      submitted: 32,
+      remainingDue: 0,
+    })
+    expect(tips.size).toBe(32)
+  })
+
+  it('the choice among 600 pairs with long histories stays inside the limits', async () => {
+    const t = convexTest({ schema, modules, transactionLimits: true })
+    // One half has the soonest window ends, the other the oldest tips.
+    await seedPairs(t, 300, { ageMs: OLD, windowLedgers: 5 * DAY_LEDGERS })
+    await seedPairs(t, 300, { ageMs: 2 * OLD })
+    await run(t, async ({ db }) => {
+      for (const v of await db.query('tabVouchers').collect())
+        await db.patch(v._id, { seq: 200, paidOnChain: '1' })
+    })
+    const { candidates } = await t.query(
+      internal.tabSettlement.selectCandidates,
+      { ledger: LEDGER, now: T0 }
+    )
+    expect(candidates).toHaveLength(600)
+    // Counted or not, no pair has more waiting tips than it is taken for.
+    expect(new Set(candidates.map((c) => c.waitingTips))).toEqual(
+      new Set([200])
+    )
+  })
+
+  it('a settlement holds pairs of at most 800 tips, the paid ones too', async () => {
+    const t = convexTest(schema, modules)
+    const tips = await pairsOf(t, [250, 250, 250, 50, 1, 250])
+    await run(t, async ({ db }) => {
+      for (const v of await db.query('tabVouchers').collect()) {
+        const paidOnChain = String(100_000 * (v.seq - 1))
+        await db.patch(v._id, { paidOnChain })
+      }
+    })
+    expect(await batches(t, tips)).toEqual([
+      [250, 250, 250, 50],
+      [1, 250],
+    ])
   })
 })
 

@@ -43,15 +43,53 @@ import { extraBalanceContracts } from './tokens'
 
 /** Rows read from each selection source per run. */
 export const SELECTION_SCAN = 300
+/** Look-ups one selection spends to count waiting tips, for all its pairs. */
+export const WAITING_LOOKUPS = 500
 
 type Chain = Pick<ChainEnv, 'network' | 'chainEpoch'> & {
   tabContractId: string
 }
 
+/**
+ * How many tips of a pair are not paid. They are paid in their order, so it
+ * looks for the newest paid one: back from the newest tip in steps that
+ * double, then between the two it found. A pair with one waiting tip takes
+ * one look-up, and no pair more than 15. When `budget` ends it answers with
+ * the most there can be, so a batch is then smaller and never larger.
+ */
+export async function countWaitingTips(
+  ctx: QueryCtx,
+  v: Doc<'tabVouchers'>,
+  budget: { left: number }
+): Promise<number> {
+  const amount = BigInt(v.paidOnChain)
+  if (amount === BigInt(0)) return v.seq
+  let paid = 0
+  for (let open = v.seq, step = 1; open - paid > 1; ) {
+    if (budget.left-- <= 0) break
+    const seq = paid > 0 ? (open + paid) >> 1 : Math.max(1, open - step)
+    step *= 2
+    const receipt = await ctx.db
+      .query('tabReceipts')
+      .withIndex('by_pair_seq', (q) =>
+        q
+          .eq('tabAccountId', v.tabAccountId)
+          .eq('keyId', v.keyId)
+          .eq('writerAddress', v.writerAddress)
+          .eq('seq', seq)
+      )
+      .first()
+    if (receipt && BigInt(receipt.cumulativeAfter) <= amount) paid = seq
+    else open = seq
+  }
+  return v.seq - paid
+}
+
 function candidateOf(
   v: Doc<'tabVouchers'>,
   account: Doc<'tabAccounts'> | null,
-  publicKey: string | undefined
+  publicKey: string | undefined,
+  waitingTips: number
 ): SettleCandidate {
   return {
     voucherId: v._id,
@@ -59,6 +97,8 @@ function candidateOf(
     voucher: settlementVoucher(v, publicKey),
     paidOnChain: v.paidOnChain,
     unsettledAmount: pairOutstanding(v).toString(),
+    waitingTips,
+    allTips: v.seq,
     oldestUnsettledAt: v.oldestUnsettledAt ?? null,
     accountStatus: account?.status ?? null,
     settleBy: v.settleBy ?? 0,
@@ -125,6 +165,8 @@ export async function selectSettlementCandidates(
     rows.set(v._id, v)
   }
 
+  // `rows` holds the pairs about as a batch takes them, so these come first.
+  const budget = { left: WAITING_LOOKUPS }
   const candidates: SettleCandidate[] = []
   let oldestUnsettledAt: number | null = null
   let expiringCount = 0
@@ -144,7 +186,8 @@ export async function selectSettlementCandidates(
     if (owed === BigInt(0)) continue
     const account = await ctx.db.get(v.tabAccountId)
     const key = await tabKey(ctx, v.tabAccountId, v.keyId)
-    candidates.push(candidateOf(v, account, key?.publicKey))
+    const tips = await countWaitingTips(ctx, v, budget)
+    candidates.push(candidateOf(v, account, key?.publicKey, tips))
     if (
       v.oldestUnsettledAt !== undefined &&
       (oldestUnsettledAt === null || v.oldestUnsettledAt < oldestUnsettledAt)

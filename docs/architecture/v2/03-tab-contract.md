@@ -426,6 +426,12 @@ when any of these holds:
 2. Then by the soonest end of the key's settle window.
 3. Then by the age of the oldest unsettled receipt.
 
+A batch also ends before the pair that would bring its waiting tips above 150
+(`MAX_SETTLE_TIPS`), or all tips of its pairs, the paid ones too, above 800
+(`MAX_SETTLE_HISTORY`): Convex records a settlement in one mutation, and that
+mutation can look up and read only so much. The first pair always goes,
+whatever its counts. The next batch starts with the pair that found no room.
+
 **Pairs that cannot settle now.** They never take a place in a batch:
 
 - A pair skipped as `SHORTFALL`, or paid short (`paid_after < cumulative`:
