@@ -729,7 +729,15 @@ const client = {
   },
 }
 
-// No live Convex client in the read suite, unless a spec asks for supporter
-// numbers: the balance's live source reads this to tell whether one is
-// wired (lib/pocket/liveSource.ts).
-export const useConvex = () => (supporterMode ? client : null)
+// A wallet's tip signed out ends in a receipt that can make an account with a
+// passkey. That flow reads the address of the page's client as it loads
+// (lib/passkey/authLoader.ts), so this page has a client, as every page has.
+const address = { url: 'https://fixture.invalid' }
+const savesAnAccount =
+  params.has('wallet') && params.get('pay') === 'signed-out'
+
+// No other live Convex client in the read suite, unless a spec asks for
+// supporter numbers: the balance's live source reads this to tell whether
+// one is wired (lib/pocket/liveSource.ts).
+export const useConvex = () =>
+  supporterMode ? client : savesAnAccount ? address : null

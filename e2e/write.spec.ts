@@ -218,8 +218,23 @@ async function watchFor(page: Page, selector: string) {
  * that press, and for at least 100 ms after the change (a finger's second
  * tap). A button that asks a wallet or a passkey and comes by itself takes
  * no pointer's press for 400 ms, however long ago the last press was. A
- * deliberate tap comes later; so do the tests'. */
-const settle = (page: Page) => page.waitForTimeout(450)
+ * deliberate tap comes later; so do the tests'. That second hold counts from
+ * the frame that draws the button, which a busy machine draws late: so the
+ * wait begins with a frame, too. */
+async function settle(page: Page) {
+  await drawn(page)
+  await page.waitForTimeout(450)
+}
+
+/** Waits until the page has drawn what is in it now. Nobody presses a button
+ * before that, with a pointer or a key. */
+const drawn = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => setTimeout(done, 0))
+      )
+  )
 
 /** A deliberate tap on a sheet's control: once it is shown and the sheet
  * has settled. */
@@ -1547,6 +1562,92 @@ test.describe('a signed-in writer on a draft written signed out', () => {
       await expect(body(page)).toHaveText(WORDS)
     }
     expect(await saves()).toBe(0)
+  })
+
+  test('the sentence under the bar changes at her first letter and moves nothing, at any width and in large text', async ({
+    context,
+    page,
+  }) => {
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(line(page, GUESTS)).toBeVisible()
+    const first = page.viewportSize()!
+    /** How far the title, her text and the caret are under the start of the
+     * sentence, at each size. */
+    const places = async () => {
+      const found: string[] = []
+      for (const [width, text] of [
+        [320, 100],
+        [320, 200],
+        [360, 100],
+        [390, 200],
+        [430, 100],
+        [480, 100],
+        [540, 100],
+        [600, 100],
+        [1440, 100],
+        [1440, 200],
+      ] as const) {
+        await page.setViewportSize({ width, height: first.height })
+        const down = await page.evaluate(async (text) => {
+          document.documentElement.style.fontSize = `${text}%`
+          await document.fonts.ready
+          const top = (of: Element | Range) => of.getBoundingClientRect().top
+          const { anchorNode, anchorOffset } = getSelection()!
+          const letter = document.createRange()
+          letter.setStart(anchorNode!, anchorOffset - 1)
+          letter.setEnd(anchorNode!, anchorOffset)
+          const read = () => {
+            const from = top(document.querySelector('.qt-write__own')!)
+            return [
+              document.querySelector('.qt-write__title')!,
+              document.querySelector('.ProseMirror p')!,
+              letter,
+            ]
+              .map((of) => Math.round(top(of) - from))
+              .join(', ')
+          }
+          // The title's field takes its new height a little after the
+          // width changes: read a page that has been still for ten frames.
+          let last = read()
+          for (let still = 0; still < 10; still += 1) {
+            await new Promise((done) => requestAnimationFrame(done))
+            const now = read()
+            if (now !== last) still = -1
+            last = now
+          }
+          return last
+        }, text)
+        found.push(`${width} px, ${text}%: ${down}`)
+      }
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = ''
+      })
+      await page.setViewportSize(first)
+      return found
+    }
+    // In her first word, which stays on the first line at every size.
+    await toTheEnd(page)
+    await body(page).evaluate((el) => {
+      const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      getSelection()!.collapse(words.nextNode(), 3)
+    })
+    // The editor reads the caret a moment after the browser moves it.
+    await page.waitForTimeout(200)
+    const before = await places()
+    await page.keyboard.type('s')
+    await expect(page).toHaveURL(own)
+    await expect(line(page, HERS)).toBeVisible()
+    await expect(body(page)).toHaveText(WORDS.replace('Wri', 'Wris'))
+    await expect(body(page)).toBeFocused()
+    expect(await places()).toEqual(before)
+    // Undo takes her to the first draft again, and to its sentence.
+    await page.waitForTimeout(700)
+    await pressMod(page, 'z')
+    await expect(page).toHaveURL(address)
+    await expect(line(page, GUESTS)).toBeVisible()
+    expect(await places()).toEqual(before)
   })
 
   test('her first change in the title: the whole of it, and the page ends right after it', async ({
@@ -3269,16 +3370,42 @@ test.describe('the editor', () => {
       document.documentElement.style.fontSize = '200%'
     })
     const said = page.getByText(refused)
-    await said.scrollIntoViewIfNeeded()
-    await expect(said).toBeInViewport({ ratio: 1 })
-    expect(
-      await said.evaluate((el) => {
-        const words = document.createRange()
-        words.selectNodeContents(el)
-        const { left, right } = words.getBoundingClientRect()
-        return left >= 0 && right <= innerWidth
+    // The page may be at the caret by now or still at its top. From both, a
+    // writer who scrolls to the sentence has all of it between the two bars,
+    // and the page leaves it there.
+    for (const from of ['the top', 'the foot']) {
+      await said.evaluate((el, from) => {
+        const edge = (bar: string, side: 'top' | 'bottom') =>
+          document.querySelector(bar)!.getBoundingClientRect()[side]
+        scrollTo(0, from === 'the top' ? 0 : document.body.scrollHeight)
+        const { top, bottom } = el.getBoundingClientRect()
+        const middle =
+          (edge('.qt-write__top', 'bottom') + edge('.qt-write__dock', 'top')) /
+          2
+        scrollBy(0, (top + bottom) / 2 - middle)
+      }, from)
+      await page.waitForTimeout(500)
+      const room = await said.evaluate((el) => {
+        const { top, bottom } = el.getBoundingClientRect()
+        const bar = document.querySelector('.qt-write__top')!
+        const tools = document.querySelector('.qt-write__dock')!
+        return {
+          underTheBar: bar.getBoundingClientRect().bottom - top,
+          underTheTools: bottom - tools.getBoundingClientRect().top,
+        }
       })
-    ).toBe(true)
+      expect(room.underTheBar, from).toBeLessThanOrEqual(0)
+      expect(room.underTheTools, from).toBeLessThanOrEqual(0)
+      await expect(said).toBeInViewport({ ratio: 1 })
+      expect(
+        await said.evaluate((el) => {
+          const words = document.createRange()
+          words.selectNodeContents(el)
+          const { left, right } = words.getBoundingClientRect()
+          return left >= 0 && right <= innerWidth
+        })
+      ).toBe(true)
+    }
     await page.evaluate(() => {
       document.documentElement.style.fontSize = ''
     })
@@ -3928,7 +4055,7 @@ test.describe('publishing', () => {
     // site's address would lead to another deployment.
     await expect(card).toContainText(`${new URL(BASE).host}/noor_writes`)
     await expect(card).not.toContainText('quilltip.me')
-    await live.getByRole('button', { name: 'Copy line link' }).click()
+    await press(page, live.getByRole('button', { name: 'Copy line link' }))
     await expect(
       page
         .getByRole('button', { name: 'Line link copied', exact: true })
@@ -5801,7 +5928,7 @@ test.describe('turning tips on after publishing', () => {
         { subtree: true, childList: true, characterData: true }
       )
     })
-    await second.getByRole('button', { name: 'Turn on tips' }).click()
+    await press(page, second.getByRole('button', { name: 'Turn on tips' }))
     await chooseFreighter(page)
     await expect(
       second.getByText('The network fee is far above normal')
@@ -6327,6 +6454,7 @@ test.describe('turning tips on after publishing', () => {
     ).toHaveLength(1)
     const turnOn = sheet.getByRole('button', { name: 'Turn on tips' })
     await turnOn.focus()
+    await drawn(page)
     await page.keyboard.down('Enter')
     const row = page
       .getByRole('dialog', { name: 'Choose your wallet' })

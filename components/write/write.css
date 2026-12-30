@@ -516,6 +516,19 @@
     justify-items: start;
     gap: var(--qt-space-2);
   }
+  /* As tall as the taller of the two sentences it can say: the one not said
+   * now takes its room, is not seen and is not read out. */
+  .qt-write__status-line[data-other] {
+    display: grid;
+  }
+  .qt-write__status-line[data-other]::after {
+    content: attr(data-other);
+    visibility: hidden;
+  }
+  .qt-write__status-line[data-other] > span,
+  .qt-write__status-line[data-other]::after {
+    grid-area: 1 / 1;
+  }
   .qt-write__notice-actions {
     display: flex;
     flex-wrap: wrap;
