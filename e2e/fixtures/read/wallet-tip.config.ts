@@ -8,9 +8,11 @@ import { defineConfig, devices } from '@playwright/test'
 // (read-tips-stopped) set their own screens, 320 included, so they run once
 // in each engine. So does the bar while the page asks who is here
 // (read-bar-keeps-place): this is the build that has the bar's state for a
-// session not known yet.
+// session not known yet. That file reads `metadata.walletTip`: this build has
+// the wallet button, which comes after the rest of the bar.
 export default defineConfig({
   testDir: '../..',
+  metadata: { walletTip: true },
   testMatch:
     /read-(wallet-tip|bar-notes|tips-stopped|bar-keeps-place)\.spec\.ts/,
   globalSetup: '../../global-setup.ts',
