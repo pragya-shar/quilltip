@@ -1,21 +1,41 @@
 import type { FixtureSuite } from './types'
+import type { ReadProjectName } from '../fixtures/read/projects'
+
+// Another port for a run beside a server that is already up.
+const PORT = Number(process.env.READ_FIXTURE_PORT ?? 4220)
+
+const read = (
+  name: string,
+  port: number,
+  projects: readonly ReadProjectName[]
+): FixtureSuite => ({
+  name,
+  server: 'e2e/fixtures/read/server.mjs',
+  port,
+  spec: 'e2e/read.spec.ts',
+  config: 'e2e/fixtures/read/playwright.config.ts',
+  env: {
+    READ_FIXTURES: '1',
+    READ_FIXTURE_PORT: String(port),
+    READ_PROJECTS: projects.join(','),
+  },
+  serverEnv: { READ_FIXTURE_PORT: String(port) },
+  shard: name,
+})
 
 /** The read package's fixture suites. Owned by that package. */
 export const suites: readonly FixtureSuite[] = [
-  {
-    // The article view on a fake payments runtime: choosing a line, the
-    // tip bar by touch and keyboard, the tip exactly once across a reload,
-    // the receipt, the reader's place, and the shared sentence
-    // vectors in each engine. 390 with touch and 1440, in Chromium and
-    // WebKit (its own config).
-    name: 'read',
-    shard: 'read',
-    server: 'e2e/fixtures/read/server.mjs',
-    port: Number(process.env.READ_FIXTURE_PORT ?? 4220),
-    spec: 'e2e/read.spec.ts',
-    config: 'e2e/fixtures/read/playwright.config.ts',
-    env: { READ_FIXTURES: '1' },
-  },
+  // The article view on a fake payments runtime: choosing a line, the tip
+  // bar by touch and keyboard, the tip exactly once across a reload, the
+  // receipt, the reader's place, and the shared sentence vectors in each
+  // engine. 390 with touch and 1440 (its own config). Too long for one job on
+  // CI (31 to 35 minutes of 43 in release 74), so each engine is a suite of
+  // its own, on its own port and in its own shard. `--suite
+  // read-chromium,read-webkit` is the whole suite.
+  // scripts/ci/fixture-shards.test.ts holds the two to the config's projects
+  // (e2e/fixtures/read/projects.ts).
+  read('read-chromium', PORT, ['chromium-390', 'chromium-1440']),
+  read('read-webkit', PORT + 1, ['webkit-390', 'webkit-1440']),
   {
     // The article built with the first-tip path on: a passkey reader's
     // press on a phone without a live key for their practice money (the key
