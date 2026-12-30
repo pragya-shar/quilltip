@@ -23,6 +23,8 @@
  * 7. The Publish sheet stays covered until it has left the page.
  * 8. A key or a tap meant for the covered draft shows the notice at once, and
  *    goes nowhere. A letter still being composed as the cover comes is kept.
+ * 9. The session ends in the middle of a word: the page waits a moment before
+ *    it loads again, and no key opens the draft or gets into it meanwhile.
  */
 import { randomBytes } from 'crypto'
 import {
@@ -735,6 +737,78 @@ test.describe('R75 editor cover on sign-in re-check', () => {
     await page.reload()
     await expect(body).toBeVisible({ timeout: 15_000 })
     await expect.poll(() => wordsIn(page)).toBe('Un café')
+  })
+
+  test('the session ends in the middle of a word: no key gets into the draft before the page loads again, and its words come back', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000)
+    const account = await newAccount('Ended Writer')
+    const tokens = await sessionOf(account)
+    await seedTokens(page, tokens)
+    const gate = await holdNextRefresh(page)
+    await page.goto('/write/new')
+    const body = page.getByRole('textbox', { name: 'Article' })
+    await expect(body).toBeVisible({ timeout: 15_000 })
+    await body.click()
+    await page.keyboard.type('Before the end. ')
+    const status = page.locator('.qt-write__status-text')
+    await expect(status).toHaveText('Saved', { timeout: 15_000 })
+    const draftUrl = new URL(page.url()).pathname
+    await gate.waitForFreshToken()
+    gate.arm()
+
+    const server = new ConvexHttpClient(CONVEX_URL!)
+    server.setAuth(tokens.token)
+    const ended = server.action(api.auth.signOut, {})
+    let typed = 'Before the end. '
+    const covered = () => page.locator(PAGE_BODY).getAttribute('inert')
+    const until = Date.now() + 20_000
+    for (let i = 0; (await covered()) === null && Date.now() < until; i++) {
+      const letter = 'letter by letter, '[i % 18]!
+      await page.keyboard.type(letter)
+      typed += letter
+    }
+    const held = await wordsIn(page)
+    expect([typed, typed.slice(0, -1)]).toContain(held)
+
+    // The answer comes at once, while the last letter is still new: the
+    // session is over. Someone keeps at the keys and tries for the field.
+    await page.evaluate(() => {
+      ;(window as { __sameLoad?: boolean }).__sameLoad = true
+    })
+    await gate.reached
+    await gate.release()
+    await ended
+    const seen: (string | null)[] = []
+    for (let i = 0; i < 60; i++) {
+      const now = await page
+        .evaluate(() => {
+          const field = document.querySelector<HTMLElement>(
+            '.qt-write .ProseMirror'
+          )
+          field?.focus()
+          return {
+            same: !!(window as { __sameLoad?: boolean }).__sameLoad,
+            words: field ? field.textContent : null,
+          }
+        })
+        .catch(() => null)
+      if (!now?.same) break
+      if (now.words !== null) seen.push(now.words)
+      await page.keyboard.type('#')
+      await page.waitForTimeout(50)
+    }
+    console.log(`looks before the page loaded again: ${seen.length}`)
+    // The first look is before the first key.
+    expect(seen.length).toBeGreaterThan(1)
+    expect(seen.filter((words) => words !== held)).toEqual([])
+
+    await seedTokens(page, await sessionOf(account))
+    await page.goto(draftUrl)
+    await expect(body).toBeVisible({ timeout: 15_000 })
+    await expect.poll(() => wordsIn(page)).toBe(held)
+    await expect(status).toHaveText('Saved', { timeout: 15_000 })
   })
 
   test('signed out or switched to another account while covered unmounts editor and closes PublishSheet with zero leak', async ({
