@@ -184,6 +184,30 @@ describe('a press that slept 20 minutes, by the step it slept in', () => {
     expect(readies()).toBe(0)
   })
 
+  it('Try again long after the first press, answered at once: the tip is ready', async () => {
+    let n = 0
+    const r = rig({
+      retryAccount: vi.fn(async () => true),
+      grantGift: vi.fn(async (i: { sent?: () => void }) => {
+        i.sent?.()
+        return n++
+          ? { ok: true, prepared }
+          : { ok: false, reason: 'account-failed' }
+      }),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    expect(r.flow.get()).toMatchObject({ reason: 'account-failed' })
+    sleeps(SLEPT)
+    const again = Date.now()
+    r.flow.retry()
+    await flush()
+    expect(firstTip.get()).toMatchObject({ phase: 'ready', pressedAt: again })
+    expect(readies()).toBe(1)
+  })
+
   it('Try again, and the answer to its sign-in waited for the phone', async () => {
     const m = manual()
     let n = 0
@@ -344,6 +368,12 @@ describe('ages at the edge, and a clock that jumps', () => {
     sleeps(READY_WAIT_MS - 1_000)
     const taken = firstTip.handed(s.id)
     expect(taken && Date.now() - at >= FIRST_TIP_FOR_MS).toBe(false)
+    // Said at once, not when the timer of its wait runs out.
+    expect(firstTip.get()).toMatchObject({
+      phase: 'refused',
+      notSent: true,
+      unconfirmed: true,
+    })
   })
 
   it.each([

@@ -358,6 +358,27 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
       expect(firstTip.get()).toMatchObject({ phase: 'ready', id: 'p2' })
     })
 
+    it.each([
+      ['a second under four minutes', FIRST_TIP_FOR_MS - 1_000, 'ready', 1],
+      ['four minutes', FIRST_TIP_FOR_MS, 'refused', 0],
+      ['set back: made after the time the clock shows', -1, 'refused', 0],
+    ])(
+      'the step began late, and the press counts: %s old',
+      async (_, ms, phase, asked) => {
+        const { clock, services } = heardAfter(0)
+        const at = clock.now() - ms
+        opening('p1')
+        await tipFromPracticeHere(intent, services, { id: 'p1', at, clock })
+        expect(firstTip.get()).toMatchObject(
+          phase === 'ready'
+            ? { phase, pressedAt: at }
+            : { phase, notSent: true, unconfirmed: true }
+        )
+        // An old press asks for no key either.
+        expect(services.registerGiftKey).toHaveBeenCalledTimes(asked)
+      }
+    )
+
     it('the price came last, four minutes after the press: nothing is sent either', async () => {
       const clock = fakeClock()
       const services = {
