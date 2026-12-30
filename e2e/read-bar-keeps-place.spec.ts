@@ -220,31 +220,70 @@ const askAgain = (page: Page, ms = CHECK_MS) =>
       (window as unknown as { __askAgain(ms: number): void }).__askAgain(ms),
     ms
   )
-/** The middle of `needle` in the body, brought to the middle of the screen. */
+/** The middle of `needle` in the body, brought to the middle of the screen:
+ * the letter itself and not its paragraph, which at 320 px and 200% text is
+ * taller than the screen. Read when the fonts are there and the page is at
+ * rest (the same place in two frames), with the element that a tap there
+ * meets: '' when it is the element of these words. */
 async function tapLine(page: Page, needle: string) {
   const at = () =>
-    page.evaluate((needle) => {
+    page.evaluate(async (needle) => {
+      await document.fonts.ready
       const body = document.getElementById('read-body')!
       const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT)
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const start = node.textContent!.indexOf(needle)
         if (start < 0) continue
-        node.parentElement!.scrollIntoView({
-          block: 'center',
-          behavior: 'instant',
-        })
         const range = document.createRange()
         const middle = start + Math.floor(needle.length / 2)
         range.setStart(node, middle)
         range.setEnd(node, middle + 1)
-        const rect = range.getBoundingClientRect()
-        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+        const place = () => {
+          const rect = range.getBoundingClientRect()
+          return {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+          }
+        }
+        window.scrollBy({
+          top: place().y - window.innerHeight / 2,
+          behavior: 'instant',
+        })
+        const frame = () =>
+          new Promise((done) => requestAnimationFrame(() => done(null)))
+        let last = place()
+        for (let frames = 0; frames < 120; frames++) {
+          await frame()
+          const now = place()
+          if (now.x !== last.x || now.y !== last.y) {
+            last = now
+            continue
+          }
+          const met = document.elementFromPoint(now.x, now.y)
+          const named = met
+            ? `<${met.tagName.toLowerCase()} class="${met.getAttribute('class') ?? ''}">`
+            : 'nothing'
+          return {
+            ...now,
+            meets:
+              met === node.parentElement
+                ? ''
+                : met && body.contains(met)
+                  ? `other words of the body, ${named}`
+                  : `${named}, outside the body`,
+          }
+        }
+        throw new Error(`The page did not come to rest: ${needle}`)
       }
       throw new Error(`Not in the body: ${needle}`)
     }, needle)
   await at()
   await page.waitForTimeout(300)
-  const { x, y } = await at()
+  const { x, y, meets } = await at()
+  expect(
+    meets,
+    `A tap at ${Math.round(x)}, ${Math.round(y)} for "${needle}" meets ${meets}`
+  ).toBe('')
   await page.touchscreen.tap(x, y)
 }
 /** A signed-in reader's settled bar for a chosen line, its button past the
