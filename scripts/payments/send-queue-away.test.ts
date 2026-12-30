@@ -43,6 +43,8 @@ let signs: () => void
 let signed: () => void
 /** Whether this page load may still send its tips. */
 let mine: boolean
+/** How often the page saw the balance close. */
+let closings: number
 let outbox: Outbox
 let reports: [string, JobStatus][]
 let queue: SendQueue
@@ -120,6 +122,7 @@ beforeEach(() => {
   signs = () => {}
   signed = () => {}
   mine = true
+  closings = 1
   outbox = createOutbox()
   reports = []
   queue = createSendQueue(READER, {
@@ -142,11 +145,12 @@ beforeEach(() => {
         calls.push('submit')
         return answered('submit', { status: 'ACCEPTED' })
       }) as never,
-      releasePrepare: (async ({ prepareId }: { prepareId: string }) => {
-        calls.push(`release ${prepareId}`)
+      releasePrepare: async ({ requestId, prepareId }) => {
+        calls.push(`release ${prepareId ?? requestId}`)
         return true
-      }) as never,
+      },
     },
+    closings: () => closings,
     mine: () => mine,
     newRequestId: () => 'another',
     report: (id, job) => reports.push([id, job]),
@@ -209,6 +213,41 @@ describe('while the page asks whether its session holds', () => {
     expect(reports).toEqual([['a', { status: 'sent' }]])
   })
 
+  it('the answer to a tip that has left comes then: said once its reader is confirmed', async () => {
+    held.add('submit')
+    queue.enqueue(entry('a'))
+    await passes(0)
+    expect(calls.at(-1)).toBe('submit')
+    now('asking')
+    answers.submit[0]!()
+    await passes(5_000)
+    expect(reports).toEqual([])
+    now('yes')
+    await queue.idle()
+    expect(reports).toEqual([['a', { status: 'sent' }]])
+    expect(calls).toEqual(['lock', 'prepare a', 'sign', 'submit'])
+  })
+
+  it('a tip fails in this browser then: not sent, said once its reader is confirmed', async () => {
+    signs = () => {
+      now('asking')
+      throw new Error('the key could not be read')
+    }
+    queue.enqueue(entry('a'))
+    await passes(5_000)
+    expect({ reports, stored: stored() }).toEqual({
+      reports: [],
+      stored: ['a'],
+    })
+    now('yes')
+    await queue.idle()
+    expect(reports).toEqual([['a', { status: 'failed', code: 'NOT_SENT' }]])
+    expect({ calls, stored: stored() }).toEqual({
+      calls: ['lock', 'prepare a'],
+      stored: [],
+    })
+  })
+
   it('a queue that stops then ends its jobs: nothing is asked for or said, and the tip stays', async () => {
     now('asking')
     queue.enqueue(entry('a'))
@@ -245,6 +284,19 @@ describe('while the page asks whether its session holds', () => {
 })
 
 describe('a voucher that is saved, and has not left', () => {
+  it('leaves in the same step while the page knows its reader', async () => {
+    signed = () => void Promise.resolve().then(() => calls.push('a step later'))
+    queue.enqueue(entry('a'))
+    await queue.idle()
+    expect(calls).toEqual([
+      'lock',
+      'prepare a',
+      'sign',
+      'submit',
+      'a step later',
+    ])
+  })
+
   it('goes out once the reader is confirmed, not before', async () => {
     signed = () => now('asking')
     queue.enqueue(entry('a'))
@@ -281,6 +333,22 @@ describe('a voucher that is saved, and has not left', () => {
     expect(reports).toEqual([['a', { status: 'failed', code: 'NOT_SENT' }]])
     expect(stored()).toEqual([])
   })
+
+  it.each([1_000, 240_000])(
+    'somebody else is here after %i ms: it is put aside for its reader, and says nothing',
+    async (ms) => {
+      signed = () => now('asking')
+      queue.enqueue(entry('a'))
+      await passes(ms)
+      now('gone')
+      await queue.idle()
+      expect({ calls, reports }).toEqual({
+        calls: ['lock', 'prepare a', 'sign'],
+        reports: [],
+      })
+      expect(outbox.list(READER.userId)[0]).toMatchObject({ waiting: true })
+    }
+  )
 
   it('another tab has the tip by then: this page ends nothing of it', async () => {
     signed = () => {
@@ -362,7 +430,7 @@ describe('once the balance takes no tips', () => {
     queue.enqueue(entry('a'))
     await queue.idle()
     expect({ calls, reports, stored: stored() }).toEqual({
-      calls: ['lock'],
+      calls: ['lock', 'release a'],
       reports: [['a', { status: 'failed', code: 'NOT_SENT' }]],
       stored: [],
     })
@@ -380,5 +448,77 @@ describe('once the balance takes no tips', () => {
       reports: [],
       stored: ['a'],
     })
+  })
+})
+
+describe('the balance closes and is open again before the turn of a tip with a saved voucher', () => {
+  const submit = { prepareId: 'p-a', receipt, signature: 'signed' } as never
+  const closesInLine = async () => {
+    now('asking')
+    await passes(100)
+    closings += 1
+    now('yes')
+    await queue.idle()
+  }
+
+  it('its reader sends it now, so it has not left: it ends as not sent, its prepare closed', async () => {
+    queue.enqueue(entry('a', { submit }), closings)
+    await closesInLine()
+    expect({ calls, reports, stored: stored() }).toEqual({
+      calls: ['release a'],
+      reports: [['a', { status: 'failed', code: 'NOT_SENT' }]],
+      stored: [],
+    })
+  })
+
+  it('the closing came before that press: it goes out', async () => {
+    closings += 1
+    queue.enqueue(entry('a', { submit }), closings)
+    await queue.idle()
+    expect({ calls, reports, stored: stored() }).toEqual({
+      calls: ['lock', 'submit'],
+      reports: [['a', { status: 'sent' }]],
+      // Until the server lists it.
+      stored: ['a'],
+    })
+  })
+
+  it('the press was made before the closing, and the tip is queued after it: it ends', async () => {
+    const atPress = closings
+    closings += 1
+    queue.enqueue(entry('a'), atPress)
+    await queue.idle()
+    expect({ calls, reports, stored: stored() }).toEqual({
+      calls: ['release a'],
+      reports: [['a', { status: 'failed', code: 'NOT_SENT' }]],
+      stored: [],
+    })
+  })
+
+  it('it may have left: it is sent again, and the server says how it ended', async () => {
+    queue.enqueue(entry('a', { submit }))
+    await closesInLine()
+    expect({ calls, reports, stored: stored() }).toEqual({
+      calls: ['lock', 'submit'],
+      reports: [['a', { status: 'sent' }]],
+      // Until the server lists it.
+      stored: ['a'],
+    })
+  })
+
+  it('its submit left on this press, and had no answer: from then on it may have left', async () => {
+    held.add('submit')
+    const pressed = entry('a', { submit })
+    queue.enqueue(pressed, closings)
+    await passes(NO_ANSWER_MS)
+    await queue.idle()
+    expect(calls).toEqual(['lock', 'submit'])
+    expect(stored()).toEqual(['a'])
+    held.clear()
+    closings += 1
+    queue.enqueue(pressed)
+    await queue.idle()
+    expect(calls).toEqual(['lock', 'submit', 'lock', 'submit'])
+    expect(reports.at(-1)).toEqual(['a', { status: 'sent' }])
   })
 })

@@ -185,6 +185,8 @@ const kept: {
     context: QueueContext
     /** The reader's balance takes no tips now: a withdrawal was asked for. */
     closed: boolean
+    /** How often this page saw that begin. */
+    closings: number
     /** The jobs that wait to know who is here (`onAway`). */
     looks: Set<() => void>
     mutations: {
@@ -212,6 +214,7 @@ const kept: {
   live: {
     context: { binding: null, signer: null, keyId: null },
     closed: false,
+    closings: 0,
     looks: new Set(),
     mutations: null,
     onJobs: null,
@@ -638,7 +641,9 @@ export function PaymentsEngine() {
     signer,
     keyId: reading?.state === 'ready' ? reading.keyId : null,
   }
-  kept.live.closed = !!session && session.status !== 'open'
+  const isClosed = !!session && session.status !== 'open'
+  if (isClosed && !kept.live.closed) kept.live.closings += 1
+  kept.live.closed = isClosed
   kept.live.mutations = { prepareTip, releasePrepare, submitTip }
   const releaseMutation = useRef(releasePrepare)
   releaseMutation.current = releasePrepare
@@ -690,6 +695,7 @@ export function PaymentsEngine() {
           stop()
         }
       },
+      closings: () => kept.live.closings,
       mine: (entry) => pressedOn(entry, pageLoad.mark()),
       outbox,
       convex: {
@@ -709,10 +715,12 @@ export function PaymentsEngine() {
             })
           ).then((p) => ({ ...p, prepareId: p.prepareId as string }))
         },
-        releasePrepare: (args) =>
+        releasePrepare: ({ requestId, prepareId }) =>
           kept.live.mutations!.releasePrepare({
-            ...args,
-            prepareId: args.prepareId as Id<'tips'> | Id<'highlightTips'>,
+            requestId,
+            ...(prepareId
+              ? { prepareId: prepareId as Id<'tips'> | Id<'highlightTips'> }
+              : {}),
           }),
         submitTip: (args) =>
           sentOnce('tabs:submitTip', args.prepareId, () =>
@@ -1039,11 +1047,15 @@ export function PaymentsEngine() {
   // A press on Send for a waiting tip: sent once, now, for its reader.
   const waitingSends = useStoreValue((s) => s.waitingSends)
   useEffect(() => {
-    if (waitingSends.length === 0 || !queue || !userId || !pair) return
+    if (waitingSends.length === 0) return
+    // Not kept for a balance that opens again: the tip stays in Balance.
+    if (isClosed) return paymentsStore.set({ waitingSends: [] })
+    if (!queue || !userId || !pair) return
     paymentsStore.set({ waitingSends: [] })
     if (!paymentsActions.bound(pair)) return
     // This press sends it, so its age counts from now.
     const pressedAt = Date.now()
+    const { closings } = kept.live
     for (const { requestId, pair: pressedUnder } of waitingSends) {
       // A press made under another pair (or before a sign-out) sends nothing.
       if (pressedUnder !== pair) continue
@@ -1062,12 +1074,12 @@ export function PaymentsEngine() {
           pair,
           outbox,
           now,
-          written: (confirmed) => queue.enqueue(confirmed),
+          written: (confirmed) => queue.enqueue(confirmed, closings),
           // It stays in Balance as it was, with its button.
           letGo: () => {},
         })
     }
-  }, [waitingSends, queue, userId, pair, outbox])
+  }, [waitingSends, queue, userId, pair, outbox, isClosed])
 
   /** Sends the tip of a press on control `id`: `sending` from here on, also
    * while it waits for the lock of this load. */
@@ -1137,6 +1149,7 @@ export function PaymentsEngine() {
         // Saved before anything is sent, so every send of it carries it.
         ...(shareCode ? { shareCode } : {}),
       }
+      const { closings } = kept.live
       setJob(requestId, { status: 'sending' })
       // Written once this load holds its lock, so another tab that reads the
       // entry finds that lock taken (lib/payments/publishTip.ts).
@@ -1149,7 +1162,7 @@ export function PaymentsEngine() {
           // Kept in the outbox from here, under this request.
           leftTips.take(requestId)
           noteSent(binding.userId, requestId)
-          queue.enqueue(entry)
+          queue.enqueue(entry, closings)
         },
         letGo: (why) => {
           if (why === 'not-sent')

@@ -68,7 +68,10 @@
  *    the same session named again after nobody was takes the tip up again.
  *    A tip whose voucher never left ends here, as not sent and with its
  *    prepare closed, when the press is too old by then (`pressTooOld`) or
- *    when the reader's balance takes no tips any more (`closed`).
+ *    when the reader's balance takes no tips any more (`closed`). One closing
+ *    since the press is enough (`closings`), also when the balance is open
+ *    again by the time an answer comes: the reader asked to withdraw after
+ *    that press. The next press is a tip.
  */
 import { convexErrorCode, type TabTipOutcome } from '@/lib/tab-ui/tip-flow'
 import { tipOutcome } from '@/system/money/tipOutcome'
@@ -121,7 +124,13 @@ export type Away = 'asking' | 'closed' | 'gone'
 export type SendQueueDeps = {
   context(): QueueContext
   outbox: Pick<Outbox, 'list' | 'update' | 'remove'>
-  convex: Pick<BalanceTipDeps, 'prepareTip' | 'submitTip' | 'releasePrepare'>
+  convex: Pick<BalanceTipDeps, 'prepareTip' | 'submitTip'> & {
+    /** Without `prepareId`: whatever this session has open for the request. */
+    releasePrepare?(args: {
+      requestId: string
+      prepareId?: string
+    }): Promise<boolean>
+  }
   newRequestId(): string
   report(requestId: string, job: JobStatus): void
   /**
@@ -135,6 +144,8 @@ export type SendQueueDeps = {
   away?(): Away
   /** Calls `look` whenever `away` may have changed; returns the stop. */
   onAway?(look: () => void): () => void
+  /** How often this page has seen the balance stop taking tips. */
+  closings?(): number
   /** Whether this load of this page may still send the entry
    * (`pressedOn`, lib/payments/outbox.ts), read at each step. */
   mine?(entry: OutboxEntry): boolean
@@ -170,8 +181,10 @@ export const tipLockName = (entry: OutboxEntry) =>
 
 export type SendQueue = {
   binding: QueueBinding
-  /** Queues the entry; false when it is not this queue's or not runnable. */
-  enqueue(entry: OutboxEntry): boolean
+  /** Queues the entry; false when it is not this queue's or not runnable.
+   * `closings`: as they were at the press that sends it now. A voucher that
+   * the entry holds already (a kept tip) has then never left. */
+  enqueue(entry: OutboxEntry, closings?: number): boolean
   /** Resolves when every queued job has finished. Never rejects. */
   idle(): Promise<void>
   dispose(): void
@@ -191,6 +204,10 @@ export function createSendQueue(
   let disposed = false
   const queued = new Set<string>()
   const errors = new Map<string, number>()
+  /** Rule 8: how often the balance had closed as each press was made. */
+  const closingsAt = new Map<string, number>()
+  /** Rule 8: the presses whose saved voucher has never left. */
+  const unsent = new Set<string>()
   /** Rule 7: the drop of each prepare given up on, by its request id. */
   const drops = new Map<string, Promise<unknown>>()
 
@@ -231,6 +248,28 @@ export function createSendQueue(
   /** Rule 8: why no call may be made now, or null while one may. */
   const away = (): Away | null =>
     bound() ? null : disposed ? 'gone' : (deps.away?.() ?? 'gone')
+  const closings = () => deps.closings?.() ?? 0
+  /** One press of a tip: a kept tip that is sent again is another one. */
+  const pressOf = (entry: OutboxEntry) =>
+    `${entry.originId ?? entry.requestId} ${entry.pressedAt ?? entry.createdAt}`
+  /** Rule 8: the balance has closed since this press, and its reader is
+   * here to hear of it. */
+  const shut = (entry: OutboxEntry) =>
+    away() === 'closed' ||
+    (away() !== 'gone' && closings() !== closingsAt.get(pressOf(entry)))
+  /** A voucher of this tip may have left the device. */
+  const mayHaveLeft = (entry: OutboxEntry) =>
+    !!entry.submit && !unsent.has(pressOf(entry))
+  /** Closes what an earlier step prepared for this tip, if anything. Nothing
+   * waits for it here: a new press of the same tip does (rule 7). */
+  const dropPrepare = ({ requestId }: OutboxEntry) => {
+    const close = deps.convex.releasePrepare
+    if (close)
+      drops.set(
+        requestId,
+        close({ requestId }).catch(() => {})
+      )
+  }
   /** The jobs that wait for `known`, to look again when the queue stops. */
   const looks = new Set<() => void>()
   /** Resolves once the page knows who is here: at once when it does. */
@@ -284,20 +323,23 @@ export function createSendQueue(
     ((name: string, fn: () => Promise<void>) =>
       withCrossTabLock(name, fn, { ifAvailable: true }))
 
-  /** The balance stopped taking tips before this one's turn came: nothing
-   * was asked for it. A signed one waits for the server's answer. */
-  function closedFirst(entry: OutboxEntry) {
-    if (away() !== 'closed') return
+  /** Whether the balance stopped taking tips before this one's turn came: it
+   * ends here, its prepare closed. One that may have left does not. */
+  function closedFirst(entry: OutboxEntry): boolean {
+    if (!shut(entry)) return false
     const fresh = find(entry.requestId)
-    if (fresh && mine(fresh) && !fresh.submit)
-      if (deps.outbox.remove(fresh.requestId))
-        deps.report(fresh.requestId, { status: 'failed', code: NOT_SENT })
+    if (!fresh || !mine(fresh) || mayHaveLeft(fresh)) return false
+    if (deps.outbox.remove(fresh.requestId)) {
+      dropPrepare(fresh)
+      deps.report(fresh.requestId, { status: 'failed', code: NOT_SENT })
+    }
+    return true
   }
 
   /** One tip, run only by the tab that holds its lock (rule 5). */
   async function job(entry: OutboxEntry): Promise<void> {
     await known()
-    if (!bound()) return closedFirst(entry)
+    if (closedFirst(entry) || !bound()) return
     const held = await lock(tipLockName(entry), () => run(entry))
     if (held.ran) return
     // 'held': another tab owns this tip, not a failure; this tab says it is
@@ -326,9 +368,9 @@ export function createSendQueue(
 
   async function run(entry: OutboxEntry): Promise<void> {
     await known()
+    if (closedFirst(entry)) return
     const c = bound()
-    if (!c) return closedFirst(entry)
-    if (c.keyId === null) return
+    if (!c || c.keyId === null) return
     // Read again under the lock: another tab may have ended or renamed it.
     const fresh = find(entry.requestId)
     if (!fresh || !mine(fresh)) return
@@ -340,7 +382,7 @@ export function createSendQueue(
     let saved = !!fresh.submit
     // Whether a voucher of this tip may have left the device: one an
     // earlier page saved, or a submit call that got past the guard here.
-    let left = !!fresh.submit
+    let left = mayHaveLeft(fresh)
     // A prepare and a submit are made only while the tip is this load's.
     const guardOurs = <A extends unknown[], R>(
       call: (...args: A) => Promise<R>
@@ -410,9 +452,8 @@ export function createSendQueue(
     }
     /** Rule 8: why a tip whose voucher has not left goes no further. */
     const stops = () => {
-      const why = away()
-      if (left || why === 'gone' || !ours(current)) return null
-      if (why === 'closed') return closed()
+      if (left || away() === 'gone' || !ours(current)) return null
+      if (shut(fresh)) return closed()
       return pressTooOld(fresh.pressedAt ?? fresh.createdAt, Date.now())
         ? stoppedHere('TAB_PREPARE_EXPIRED')
         : null
@@ -458,6 +499,10 @@ export function createSendQueue(
           const { requestId } = args
           let asked: ReturnType<typeof prepare>
           await known()
+          if (shut(fresh)) {
+            dropPrepare(fresh)
+            throw closed()
+          }
           const prepared = await timed(
             () => (asked = prepare(args)),
             () => {
@@ -474,8 +519,8 @@ export function createSendQueue(
           )
           // No signature begins while the page does not know who is here.
           await known()
-          if (bound()) return prepared
           if (away() === 'gone') throw NOT_THIS_READER
+          if (!shut(fresh)) return prepared
           const { prepareId } = prepared
           if (releasePrepare)
             await timed(() => releasePrepare({ requestId, prepareId })).catch(
@@ -486,10 +531,14 @@ export function createSendQueue(
         releasePrepare:
           releasePrepare && ((args) => timed(() => releasePrepare(args))),
         submitTip: async (args) => {
-          await known()
+          // In the moment it is saved, before the page can ask about it.
+          if (away() === 'asking') await known()
           const why = stops()
           if (why) throw why
-          if (bound() && ours(current)) left = true
+          if (bound() && ours(current)) {
+            left = true
+            unsent.delete(pressOf(fresh))
+          }
           // Its voucher may be accepted: not known, said at once.
           return timed(
             () => submitTip(args),
@@ -611,9 +660,13 @@ export function createSendQueue(
 
   return {
     binding,
-    enqueue(entry) {
+    enqueue(entry, atPress) {
       if (disposed || entry.userId !== binding.userId) return false
-      if (!mine(entry) || queued.has(entry.requestId)) return false
+      if (!mine(entry)) return false
+      const press = pressOf(entry)
+      if (!closingsAt.has(press)) closingsAt.set(press, atPress ?? closings())
+      if (atPress !== undefined && entry.submit) unsent.add(press)
+      if (queued.has(entry.requestId)) return false
       if ((errors.get(entry.requestId) ?? 0) >= maxErrors) return false
       queued.add(entry.requestId)
       tail = tail
