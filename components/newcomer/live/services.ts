@@ -264,7 +264,22 @@ export function liveServices(): NewcomerServices {
   // The grant's key setup, kept while its grant may still land: the next
   // ask for the same key sends through it again (the server answers the
   // same grant), never a second key.
-  let grant: { key: string; maxTime: number; setup: KeySetup } | null = null
+  let grant: {
+    key: string
+    maxTime: number
+    setup: KeySetup
+    /** It sent the key: a grant with it may land. */
+    sent?: true
+  } | null = null
+  /** The last setup that sent its key and that no ask goes through any more
+   * (no time left for a send, say). Its key may still land, so it stays
+   * open, and this page sends no other key, until that shows or until the
+   * server refuses that key. */
+  let past: typeof grant = null
+  const letGo = () => {
+    if (grant?.sent) past = grant
+    grant = null
+  }
   /**
    * The server refused a gift ask for its first tip's fields (one from
    * before them): later asks from this page go without them. A failure
@@ -1247,7 +1262,7 @@ export function liveServices(): NewcomerServices {
       let freshSetup: KeySetup | null = null
       const ask = async (setup: KeySetup | null): Promise<GiftResult> => {
         const done = () => {
-          if (setup && grant?.setup === setup) grant = null
+          if (setup && grant?.setup === setup) letGo()
         }
         try {
           // Over plain HTTP when the session's token is known: the page's
@@ -1380,6 +1395,7 @@ export function liveServices(): NewcomerServices {
               key,
               reservation.storage()
             )
+            if (past?.key === key) past.setup.end()
           }
           done()
           if (startedHere) return { ok: true }
@@ -1409,7 +1425,7 @@ export function liveServices(): NewcomerServices {
         grant?.key === key && !grant.setup.signal.aborted ? grant : null
       if (!kept) {
         grant?.setup.leave()
-        grant = null
+        letGo()
         // This key was sent for this grant already, by this page or one
         // opened before it: its setup may have ended (the page bound the
         // landed key), and no new one opens while its note is there. The
@@ -1448,7 +1464,7 @@ export function liveServices(): NewcomerServices {
       const { setup, maxTime } = grant!
       if (!mine()) {
         setup.leave()
-        if (grant?.setup === setup) grant = null
+        if (grant?.setup === setup) letGo()
         return dropped
       }
       const sent = await setup.sent({
@@ -1458,9 +1474,10 @@ export function liveServices(): NewcomerServices {
       })
       if (sent !== 'sent') {
         setup.leave()
-        if (grant?.setup === setup) grant = null
+        if (grant?.setup === setup) letGo()
         return { ok: 'pending' }
       }
+      if (grant?.setup === setup) grant.sent = true
       return ask(setup)
     },
 
