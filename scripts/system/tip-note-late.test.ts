@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MoneyValue } from '@/system/money/figure'
@@ -52,21 +53,26 @@ afterEach(() => {
   vi.doUnmock(WORDS)
 })
 
-async function draw(state: TipControlPhase) {
+/** Draws `state`; `first` looks at the very first draw of it, before anything
+ * the control asks for can answer. */
+async function draw(state: TipControlPhase, first?: () => void) {
   const { TipControl } = await import('@/system/components/TipControl')
   await act(async () => {
-    root.render(
-      createElement(TipControl, {
-        state,
-        amount: one,
-        amounts: [one, two],
-        onAmountChange: () => {},
-        onTip: (amount) => pressed.push(amount),
-        onShowBalance: () => pressed.push(one),
-        onLeave: () => pressed.push(one),
-        recipient: 'Jo Bell',
-      })
+    flushSync(() =>
+      root.render(
+        createElement(TipControl, {
+          state,
+          amount: one,
+          amounts: [one, two],
+          onAmountChange: () => {},
+          onTip: (amount) => pressed.push(amount),
+          onShowBalance: () => pressed.push(one),
+          onLeave: () => pressed.push(one),
+          recipient: 'Jo Bell',
+        })
+      )
     )
+    first?.()
   })
 }
 const note = () => host.querySelector('.qt-tip__note')?.textContent ?? null
@@ -195,14 +201,20 @@ describe('a control whose words come after it is drawn', () => {
     }
   )
 
-  it('words another part of the page has loaded since are there at the next draw, with nothing asked again', async () => {
+  it('words the page has loaded since the control was mounted are in the first draw of a refusal', async () => {
     await draw({ phase: 'sending', amount: one })
     expect(asked).toBe(0)
     answer()
     await import(WORDS)
     expect(asked).toBe(1)
-    await draw({ phase: 'failed', code: 'TAB_SELF_TIP', amount: one })
-    expect(note()).toBe('That tip did not go through. You were not charged.')
+    const words = 'That tip did not go through. You were not charged.'
+    let first: unknown[] = []
+    await draw({ phase: 'failed', code: 'TAB_SELF_TIP', amount: one }, () => {
+      first = [note(), label()]
+    })
+    // Not "Checking this tip" and then the words: focus goes to the note once.
+    expect(first).toEqual([words, 'Try again $1'])
+    expect(note()).toBe(words)
     expect(asked).toBe(1)
   })
 
