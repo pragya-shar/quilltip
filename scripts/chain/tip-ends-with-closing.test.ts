@@ -80,7 +80,8 @@ async function world(passage: boolean) {
       ...(passage ? { highlight: HIGHLIGHT } : {}),
       ...(replacesRequestId ? { replacesRequestId } : {}),
     })) as Prepared
-  const release = (requestId: string, prepareId: Prepared['prepareId']) =>
+  /** By the request id alone, as a page does that never heard its prepare. */
+  const release = (requestId: string, prepareId?: Prepared['prepareId']) =>
     reader.mutation(api.tabs.releasePrepare, { requestId, prepareId })
   const row = (p: Prepared) => t.run(({ db }) => db.get(p.prepareId))
   /** Nothing was accepted and nothing is owed. */
@@ -203,8 +204,11 @@ describe.each(['article', 'passage'] as const)(
             1
         await w.read(step + 3, w.started(step + 1), w.cancelled(step + 2))
         await w.open()
-        if (state === 'released after the closing')
+        // The page hears that it is closed, also when it asks by the id alone.
+        if (state === 'released after the closing') {
+          expect(await w.release('before')).toBe(true)
           expect(await w.release('before', p.prepareId)).toBe(true)
+        }
         await w.refused('TAB_STALE_PREPARE', w.make('refresh', 'before'))
         await w.none()
         expect((await w.row(p))?.replacedByRequestId).toBeUndefined()
