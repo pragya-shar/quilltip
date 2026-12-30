@@ -36,6 +36,14 @@ export function receiptOf(submissionId: string): WalletTipReceiptView | null {
       uiState: 'failed',
       failureReason: 'wallet_rejected',
     }
+  // The network ran the payment, and it failed there.
+  if (txHash && localStorage.getItem(VERIFIED) === 'failed')
+    return {
+      ...base,
+      status: 'FAILED',
+      uiState: 'failed',
+      failureReason: 'transaction_failed',
+    }
   if (txHash && localStorage.getItem(VERIFIED) === '1')
     // $1 at the fixture's 10¢ price: 10 XLM, 2.5% to Quilltip.
     return {

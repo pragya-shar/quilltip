@@ -21,9 +21,9 @@
  * the wallet waits for its person until a case sets it false.
  *
  * The server's check of a sent tip is held until the spec verifies it:
- * `localStorage['fixture.walletTip.verified'] = '1'` (kept across a
- * reload, as the server's own record is). Until then the receipt reads
- * `checking`. The emulated server keeps every tip, by id, in local
+ * `localStorage['fixture.walletTip.verified'] = '1'`, or `'failed'` for a
+ * payment that failed on the network (kept across a reload, as the server's
+ * own record is). Until then the receipt reads `checking`. The emulated server keeps every tip, by id, in local
  * storage, so tabs share it as they share the real server; the page keeps
  * its own open tip in the tab's session storage, as the live page does.
  */

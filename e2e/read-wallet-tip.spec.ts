@@ -858,6 +858,57 @@ test('too little in the wallet: the way on opens the list, and a wallet from it 
   expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })
 })
 
+// The network can run a payment that then fails, and keeps its fee.
+for (const { width, height, text, wide } of [
+  { width: 390, height: 844, text: 100, wide: false },
+  { width: 320, height: 568, text: 200, wide: true },
+])
+  for (const reload of [false, true])
+    test(`a tip that failed on the network, ${width} by ${height} at ${text}% text${wide ? ' in a wide font' : ''}${reload ? ', read after a reload' : ''}: the words claim nothing about the fee, and the next press is one new tip`, async ({
+      page,
+    }, info) => {
+      test.skip(
+        info.project.name === 'chromium-320',
+        'chromium-390 sets the same sizes'
+      )
+      /** The page at this size, font and text size. */
+      const ready = async () => {
+        if (wide) await setInAWideFont(page)
+        await page.evaluate((text) => {
+          document.documentElement.style.fontSize = `${text}%`
+        }, text)
+      }
+      await page.setViewportSize({ width, height })
+      if (wide) await wideFromTheStart(page)
+      await open(page, '&wallet=connected')
+      await ready()
+      await tapLine(page, LINES.pesos)
+      await tap(page, action(page))
+      await stands(page, 'sending')
+      if (reload) {
+        await open(page, '&wallet=connected')
+        await ready()
+        await stands(page, 'sending')
+      }
+      await page.evaluate(() =>
+        localStorage.setItem('fixture.walletTip.verified', 'failed')
+      )
+      await stands(page, 'failed')
+      await expect(reason(page)).toHaveText(
+        'The tip did not go through. Your wallet may have paid a network fee.'
+      )
+      await expect(action(page)).toHaveText('Try again')
+      await stoppedWhole(page, height)
+      expect(await prepared(page)).toBe(1)
+      await page.evaluate(() =>
+        localStorage.removeItem('fixture.walletTip.verified')
+      )
+      await tap(page, action(page))
+      await stands(page, 'sending')
+      expect(await prepared(page)).toBe(2)
+      expect((await wallet(page)).approvals).toBe(reload ? 1 : 2)
+    })
+
 // At these sizes a wallet of the list comes right under the finger, after a
 // stop and after the first press alike.
 for (const { width, height } of [

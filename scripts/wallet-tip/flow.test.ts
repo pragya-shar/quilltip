@@ -22,7 +22,7 @@ import type {
   WalletTipRequest,
   WalletTipServices,
 } from '@/lib/walletTip/services'
-import { WORDS } from '@/lib/walletTip/words'
+import { WORDS, wayAfter } from '@/lib/walletTip/words'
 import { onWalletTipSent, type WalletTipSent } from '@/lib/walletTip/sent'
 
 const KEY = 'a'.repeat(64)
@@ -184,10 +184,43 @@ describe('receiptPhase', () => {
     expect(
       receiptPhase(receipt('failed', { failureReason: 'send_error' }), false)
     ).toEqual({ phase: 'not-sent', message: WORDS.failed })
-    expect(receiptPhase(receipt('expired'), true)).toEqual({
+    expect(receiptPhase(receipt('expired'), false)).toEqual({
       phase: 'not-sent',
       message: WORDS.notSent,
     })
+  })
+
+  // The network keeps the fee of a transaction that it ran and that failed.
+  it.each<[string, WalletTipReceiptView, boolean]>([
+    [
+      'the network ran it',
+      receipt('failed', { failureReason: 'transaction_failed', txHash: 'h' }),
+      true,
+    ],
+    [
+      'the network ran it, read in another tab',
+      receipt('failed', { failureReason: 'transaction_failed', txHash: 'h' }),
+      false,
+    ],
+    [
+      'sent, and found nowhere by its last ledger',
+      receipt('expired', { txHash: 'h' }),
+      false,
+    ],
+    ['sent, and the server was never told', receipt('expired'), true],
+  ])('never says that nothing was sent of a tip that was: %s', (_, r, seen) => {
+    expect(receiptPhase(r, seen)).toEqual({
+      phase: 'not-sent',
+      message: WORDS.failedAfterSend,
+    })
+    expect(WORDS.failedAfterSend).not.toMatch(/nothing was sent/i)
+    expect(wayAfter(WORDS.failedAfterSend)).toBe('again')
+  })
+
+  it('says it of a tip that the network refused, though this page has its hash', () => {
+    expect(
+      receiptPhase(receipt('failed', { failureReason: 'send_error' }), true)
+    ).toEqual({ phase: 'not-sent', message: WORDS.failed })
   })
 
   it('sends a mismatch to review, never to Sent', () => {
@@ -615,6 +648,30 @@ describe('the server clock and the server’s end', () => {
     expect(
       holdsBrowser({ ...kept, clockOffsetMs: 0 }, MAX_TIME * 1000 + ahead)
     ).toBe(false)
+  })
+
+  it('ends a tip that failed on the network, and lets the next one go', async () => {
+    const h = harness({ address: 'GREADER', pay: sendingPay })
+    await run(h).start()
+    h.push(receipt('checking', { txHash: 'hash-1' }))
+    h.push(
+      receipt('failed', {
+        failureReason: 'transaction_failed',
+        txHash: 'hash-1',
+      })
+    )
+    expect(h.last()).toEqual({
+      phase: 'not-sent',
+      message:
+        'The tip did not go through. Your wallet may have paid a network fee.',
+    })
+    expect(readPending(h.store)).toBeNull()
+    expect([h.recorded.length, h.unwatched()]).toEqual([0, 1])
+    // A late answer about it draws nothing, and the next press is one tip.
+    h.push(receipt('failed', { txHash: 'hash-1' }))
+    expect(h.last().phase).toBe('not-sent')
+    await run(h).start()
+    expect(h.payCalls.map((c) => c.requestId)).toEqual(['req-1', 'req-2'])
   })
 
   it('ends a followed tip as not sent once the server deleted it', async () => {
