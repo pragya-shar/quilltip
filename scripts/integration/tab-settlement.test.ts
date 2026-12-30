@@ -26,7 +26,7 @@ import { writeFileSync, mkdirSync } from 'fs'
 
 import { convexTest } from 'convex-test'
 import { Keypair, rpc } from '@stellar/stellar-sdk'
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import schema from '../../convex/schema'
 import { internal } from '../../convex/_generated/api'
@@ -34,6 +34,7 @@ import type { ActionCtx, MutationCtx } from '../../convex/_generated/server'
 import { createRpcClient, type RpcFetch } from '../../convex/lib/chain/rpc'
 import {
   MAX_SETTLE_BATCH,
+  MAX_SETTLE_TIPS,
   runSettlementCycle,
 } from '../../convex/lib/chain/settler'
 import { localKeySubmitter } from '../../convex/lib/chain/settlementSubmitter'
@@ -77,6 +78,8 @@ const localRpc = createRpcClient({
   fetch: fetch as unknown as RpcFetch,
 })
 let admin: Keypair, settler: Keypair, treasury: Keypair
+let tabHash: string
+/** The Tab of the case that runs. */
 let tabId: string
 const acceptorSeed = crypto.getRandomValues(new Uint8Array(32))
 const tab = (kp: Keypair) => new TabClient(h.opts(tabId, kp))
@@ -107,20 +110,26 @@ beforeAll(async () => {
     Keypair,
     Keypair,
   ]
-  const token = h.ensureNativeSac(admin)
-  const tabHash = h.uploadWasm(join(wasmDir, 'quilltip_tab.wasm'), admin)
-  tabId = h.deploy(tabHash, admin, {
+  h.ensureNativeSac(admin)
+  tabHash = h.uploadWasm(join(wasmDir, 'quilltip_tab.wasm'), admin)
+}, 600_000)
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
+const deployTab = () =>
+  h.deploy(tabHash, admin, {
     admin: admin.publicKey(),
     pauser: admin.publicKey(),
     upgrader: admin.publicKey(),
     settler: settler.publicKey(),
-    token,
+    token: h.nativeSac,
     treasury: treasury.publicKey(),
     max_balance: (BigInt(1_000) * XLM).toString(),
     min_deposit: XLM.toString(),
     acceptor_key: bytesToHex(publicKeyOf(acceptorSeed)),
   })
-}, 600_000)
 
 type Reader = { kp: Keypair; seed: Uint8Array; keyId: number }
 
@@ -139,10 +148,43 @@ async function openTab(deposit: bigint): Promise<Reader> {
   return { kp, seed, keyId: sent.result }
 }
 
+const measured: TxMetrics[] = []
+const logs: unknown[] = []
+
+/**
+ * 33 pairs: readers 0 to 7 each tip writers 0 to 3, and reader 0 also tips
+ * writer 4. `tips` says how many tips a pair waits with, `all` how many there
+ * are, `pairs` and `paid` how many pairs and tips each settlement has to pay.
+ * The settler takes the pairs by the end of their window, so these numbers
+ * hold in any order.
+ */
+const cases = [
+  [
+    'settles vouchers from several readers to several writers, to the stroop',
+    {
+      // 60 tips in all, so only the number of pairs ends the first settlement.
+      tips: (reader: number, writer: number) =>
+        reader === 7 || writer === 4 ? 1 : 1 + ((reader + writer) % 3),
+      all: MAX_SETTLE_TIPS,
+      pairs: [MAX_SETTLE_BATCH, 1],
+      paid: null,
+    },
+  ],
+  [
+    'pays more waiting tips than one settlement takes in the next one, each once',
+    {
+      tips: () => 3,
+      all: 99,
+      pairs: [20, 13],
+      paid: [MAX_SETTLE_TIPS, 39],
+    },
+  ],
+] as const
+
 describe('settleDue end to end', () => {
-  it('settles vouchers from several readers to several writers, to the stroop', async () => {
+  it.each(cases)('%s', async (_, { tips, all, pairs, paid }) => {
+    tabId = deployTab()
     const firstLedger = await h.latestLedger()
-    // Readers 0..7 each tip writers 0..3 (32 pairs); reader 0 also tips writer 4.
     const readers = await Promise.all(
       Array.from({ length: 8 }, () => openTab(BigInt(20) * XLM))
     )
@@ -190,22 +232,19 @@ describe('settleDue end to end', () => {
     const plan: Array<{ reader: Reader; writer: string; amounts: bigint[] }> =
       []
     readers.forEach((reader, i) =>
-      writers.slice(0, 4).forEach((w, j) =>
+      writers.slice(0, i === 0 ? 5 : 4).forEach((w, j) =>
         plan.push({
           reader,
           writer: w.publicKey(),
           amounts: Array.from(
-            { length: 1 + ((i + j) % 3) },
+            { length: tips(i, j) },
             (_, k) => XLM / BigInt(4) + BigInt(39 * (k + 1) + i * 7 + j)
           ),
         })
       )
     )
-    plan.push({
-      reader: readers[0]!,
-      writer: writers[4]!.publicKey(),
-      amounts: [BigInt(2) * XLM],
-    })
+    expect(plan).toHaveLength(33)
+    expect(plan.reduce((sum, p) => sum + p.amounts.length, 0)).toBe(all)
     const expectedPaid = new Map<string, bigint>()
     await run(t, async (ctx) => {
       for (const p of plan) {
@@ -342,7 +381,7 @@ describe('settleDue end to end', () => {
       }
     })
 
-    // Two settler runs with the real local-key submitter.
+    // Settler runs with the real local-key submitter.
     const server = new rpc.Server(h.net.rpcUrl, { allowHttp: true })
     const submitter = localKeySubmitter({
       keypair: settler,
@@ -357,7 +396,6 @@ describe('settleDue end to end', () => {
       runMutation: (ref: unknown, args: unknown) =>
         (t.mutation as (r: unknown, a: unknown) => Promise<unknown>)(ref, args),
     } as unknown as ActionCtx)
-    const logs: unknown[] = []
     const deps = {
       holder: 'local-settler',
       passphrase: LOCAL_PASSPHRASE,
@@ -377,24 +415,36 @@ describe('settleDue end to end', () => {
       sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
       pollAttempts: 12,
     }
-    const first = await runSettlementCycle(deps)
-    expect(first).toMatchObject({
-      status: 'confirmed',
-      submitted: MAX_SETTLE_BATCH,
-      rejected: 0,
-    })
-    const second = await runSettlementCycle(deps)
-    expect(second).toMatchObject({ status: 'confirmed', submitted: 1 })
+    for (const submitted of pairs) {
+      expect(await runSettlementCycle(deps)).toMatchObject({
+        status: 'confirmed',
+        submitted,
+        rejected: 0,
+      })
+    }
     expect((await runSettlementCycle(deps)).status).toBe('nothing_due')
 
     const settlements = await run(t, async (ctx) =>
       ctx.db.query('tabSettlements').collect()
     )
-    expect(settlements.map((s) => [s.status, s.settled, s.skipped])).toEqual([
-      ['CONFIRMED', 32, 0],
-      ['CONFIRMED', 1, 0],
-    ])
-    const measured: TxMetrics[] = []
+    expect(settlements.map((s) => [s.status, s.settled, s.skipped])).toEqual(
+      pairs.map((settled) => ['CONFIRMED', settled, 0])
+    )
+    // Each pair is in one settlement, and none pays more tips than the limit.
+    expect(new Set(settlements.flatMap((s) => s.voucherIds)).size).toBe(33)
+    const tipsPaid = await run(t, async (ctx) =>
+      Promise.all(
+        settlements.map(async (s) => {
+          const rows = await Promise.all(
+            s.voucherIds.map((id) => ctx.db.get(id))
+          )
+          return rows.reduce((sum, v) => sum + v!.seq, 0)
+        })
+      )
+    )
+    expect(tipsPaid.reduce((a, b) => a + b, 0)).toBe(all)
+    expect(Math.max(...tipsPaid)).toBeLessThanOrEqual(MAX_SETTLE_TIPS)
+    if (paid) expect(tipsPaid).toEqual(paid)
     for (const s of settlements) {
       const res = await server.getTransaction(s.txHash!)
       expect(res.status).toBe(rpc.Api.GetTransactionStatus.SUCCESS)
@@ -454,6 +504,12 @@ describe('settleDue end to end', () => {
         owed.get(w.publicKey())!.toString()
       )
       expect(earnings!.pendingBaseUnits?.[h.nativeSac] ?? '0').toBe('0')
+      // Each tip counted once, by the settler's record or by the index.
+      expect(earnings!.tipCount).toBe(
+        plan
+          .filter((p) => p.writer === w.publicKey())
+          .reduce((sum, p) => sum + p.amounts.length, 0)
+      )
     }
     const treasuryClaimable = (
       await tab(treasury).claimable({ owner: treasury.publicKey() })
@@ -500,6 +556,5 @@ describe('settleDue end to end', () => {
         }))
       )
     )
-    vi.unstubAllEnvs()
   })
 })
