@@ -124,7 +124,9 @@ async function pastItsSecond({ token }: Tokens) {
 }
 
 /** From a page that runs nothing: the sign-in page would see the token while
- * it starts, and leave for Today in the middle of the next step. */
+ * it starts, and leave for Today in the middle of the next step. Each browser
+ * gets a sign-in of its own: a session opened twice ends when the second one
+ * renews it more than 10 seconds after the first. */
 async function seedTokens(page: Page, tokens: Tokens) {
   await pastItsSecond(tokens)
   await page.goto('/icons.svg')
@@ -416,7 +418,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
 
     // --- 2. Phone (coarse pointer): no scripted focus when cover lifts ---
     await installClockOffset(context)
-    await seedTokens(page, tokens)
+    await seedTokens(page, await sessionOf(account))
     const phoneRefresh = await holdNextRefresh(page)
     await page.goto('/write/new')
     const phoneBody = page.getByRole('textbox', { name: 'Article' })
@@ -564,7 +566,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
     try {
       await installClockOffset(ctxSwitch)
       const pSw = await ctxSwitch.newPage()
-      await seedTokens(pSw, tokensA)
+      await seedTokens(pSw, await sessionOf(accA))
       const gate = await holdNextRefresh(pSw)
 
       await pSw.goto('/write/new')
@@ -699,7 +701,7 @@ test.describe('R75 editor cover on sign-in re-check', () => {
     try {
       await installClockOffset(ctx2)
       const p2 = await ctx2.newPage()
-      await seedTokens(p2, tokens)
+      await seedTokens(p2, await sessionOf(account))
       const refreshGate = await holdNextRefresh(p2)
 
       let publishHit!: () => void
