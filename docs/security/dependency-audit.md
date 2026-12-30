@@ -59,6 +59,14 @@ Two high advisories were published on 2026-12-22. No project code imports either
 - [GHSA-mc5p-3gj7-h877](https://github.com/advisories/GHSA-mc5p-3gj7-h877) affects `es-toolkit` from 1.26.0 below 1.53.1: its `template` compiles options from the caller as code. Recharts, WalletConnect and commitlint install it, and none of them imports `template`. WalletConnect's built files do not import the package at all. An override moves the three installed copies (1.39.3, 1.44.0 and 1.52.0) to one, **1.53.2**, published on 2026-11-06.
 - The lockfile diff changes only the `axios` and `es-toolkit` entries. No audit code, thresholds or exceptions changed.
 
+## 2026-12-30 remediation
+
+Three high advisories were published on 2026-12-30.
+
+- [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234) and [GHSA-w7p6-25gg-jppr](https://github.com/advisories/GHSA-w7p6-25gg-jppr) affect `ws` from 7.0.0 below 7.5.15 and from 8.0.0 below 8.23.2: a peer can exhaust memory through retained buffers, or end the process with a crafted frame. The version-scoped overrides move `ws@^7` from 7.5.14 to **7.5.16** and `ws@^8` from 8.23.0 to **8.23.4**, the current release of each major line. Quilltip runs no `ws` server; the package reaches it through Convex, the wallet and storage SDKs, and development tools.
+- [GHSA-2xrw-5p2q-h55j](https://github.com/advisories/GHSA-2xrw-5p2q-h55j) affects `js-yaml` from 4.0.0 below 4.3.3: crafted YAML can use up the processor. Only development tools install it, and they read the repository's own configuration. The lockfile moves it from 4.3.2 to **4.3.3**, inside the range its consumers declare.
+- The new releases have the same dependencies and no install-time scripts. The lockfile diff changes only the `ws` and `js-yaml` entries. No audit code, thresholds or exceptions changed.
+
 ## Reproduce and enforce
 
 Use Bun 1.4.4, pinned in `packageManager` and CI. A local global upgrade is unnecessary: `npm exec --yes --package=bun@1.4.4 -- bun run security:audit` works with an older global Bun. Run `bun install --frozen-lockfile` first. Version-scoped overrides produce Bun lockfile version 3, which older Bun installers cannot read.
@@ -76,7 +84,7 @@ Stellar Wallets Kit 2.8 no longer installs `query-string`, so its patch and the 
 | elliptic 6.6.1                                    | Patch within 6.x; replaces the old exact 6.5.4 Ethers pin. Keeps elliptic's public API.                                                                                           | App uses RSA/Ed25519, not ECDSA private keys. Typecheck, build and signing-adapter mocks validate integration; no real transactions.                                                                                                                                              |
 | protobufjs 7.6.6                                  | Remains on 7.x, beyond all audited high/critical affected ranges. Trezor's 7.4.0 exact pin is deliberately overridden.                                                            | Reflection/codegen is not called by app code; wallet adapter mocks do not validate physical Trezor firmware. Reassess upstream Trezor pin on SDK updates.                                                                                                                         |
 | secp256k1 5.0.2                                   | Patch within 5.x; replaces 5.0.0's ECDH implementation.                                                                                                                           | Stellar wallet path uses Ed25519 and no app ECDH call. No native ECDH/key material was exercised.                                                                                                                                                                                 |
-| ws@^7 to 7.5.14; ws@^8 to 8.23.0                  | Bun 1.4.4 applies selectors to declared ranges. Keeps both existing major APIs and covers exact vulnerable pins without moving 7.x callers to 8.x.                                | Inspected final lock; wallet/SDK adapter mocks, build and test suite check integration. These are not live hardware-wallet or production-network tests.                                                                                                                           |
+| ws@^7 to 7.5.16; ws@^8 to 8.23.4                  | Bun 1.4.4 applies selectors to declared ranges. Keeps both existing major APIs and covers exact vulnerable pins without moving 7.x callers to 8.x.                                | Inspected final lock; wallet/SDK adapter mocks, build and test suite check integration. These are not live hardware-wallet or production-network tests.                                                                                                                           |
 | cross-spawn@^6 to 6.0.10; cross-spawn@^7 to 7.1.2 | Same major line for each consumer (`npm-run-all` declares ^6, ESLint ^7). The `spawn` and `sync` API is unchanged; the new escaping runs only when `process.platform` is `win32`. | Inspected final lock. Run locally on macOS: `bun run check` (lint, the unit set and a production build), `eslint --env-info`, and `run-s` and `run-p` through `npm-run-all`. CI skipped its build and browser jobs for this change. Windows batch-file spawning is not exercised. |
 | vite 8.3.7                                        | Patch within 8.3.x and inside Vitest's declared `^8.0.0` range. Peer dependencies and engines are unchanged.                                                                      | Development only. Every Vitest suite runs on it, so `bun run check` exercises it. Remove the override when Vitest requires a fixed Vite.                                                                                                                                          |
 | axios 1.21.1                                      | Same major line; replaces the SDK's exact 1.20.0 pin. Quilltip's SDK imports do not load it.                                                                                      | Typecheck, build, chain and network tests, and the Turbo adapter mocks. No real upload. Remove the override when the SDK pins a fixed release.                                                                                                                                    |
@@ -325,13 +333,14 @@ Affected function(s): merge key and !!omap resolution. Development ESLint/config
 
 - Dev manifest, installed `4.1.1` (`js-yaml`): `@eslint/eslintrc@3.3.4` → `js-yaml@4.1.1`
 
-Resolved after: `4.3.2`
+Resolved after: `4.3.3`
 
 | Advisory                                                                 | Severity | Affected range   | Affected installed before | Still affected after | Affected operation / record title                                                                         |
 | ------------------------------------------------------------------------ | -------- | ---------------- | ------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------- |
 | [GHSA-52cp-r559-cp3m](https://github.com/advisories/GHSA-52cp-r559-cp3m) | high     | `>=4.0.0 <4.3.0` | 4.1.1                     | Removed              | js-yaml: YAML merge-key chains can force quadratic CPU consumption                                        |
 | [GHSA-5p4m-2wfm-xmqj](https://github.com/advisories/GHSA-5p4m-2wfm-xmqj) | high     | `>=4.0.0 <4.3.1` | 4.1.1                     | Removed              | JS-YAML: Quadratic CPU consumption in !!omap resolution (3.x and 4.x) — CVE-2026-59870 fix not backported |
 | [GHSA-2883-xcg3-v3hh](https://github.com/advisories/GHSA-2883-xcg3-v3hh) | high     | `>=4.0.0 <4.3.2` | 4.1.1                     | Removed              | js-yaml: maxTotalMergeKeys does not limit CPU use for empty merge sources                                 |
+| [GHSA-2xrw-5p2q-h55j](https://github.com/advisories/GHSA-2xrw-5p2q-h55j) | high     | `>=4.0.0 <4.3.3` | 4.3.2                     | Removed              | js-yaml: Uncontrolled Resource Consumption                                                                |
 
 ### linkify-it
 
@@ -638,7 +647,7 @@ Affected function(s): server header handling and fragment/chunk buffering. Runti
 - Runtime manifest, installed `7.5.10` (`@reown/appkit-utils/@walletconnect/universal-provider/@walletconnect/sign-client/@walletconnect/core/@walletconnect/jsonrpc-ws-connection/ws`): `@ardrive/turbo-sdk@1.41.0` → `x402-fetch@1.1.0` → `x402@1.1.0` → `wagmi@2.19.5` → `@wagmi/connectors@6.2.0` → `@walletconnect/ethereum-provider@2.21.1` → `@reown/appkit@1.7.8` → `@reown/appkit-utils@1.7.8` → `@walletconnect/universal-provider@2.21.0` → `@walletconnect/sign-client@2.21.0` → `@walletconnect/core@2.21.0` → `@walletconnect/jsonrpc-ws-connection@1.0.16` → `ws@7.5.10`
 - Runtime manifest, installed `7.5.10` (`@reown/appkit/@walletconnect/universal-provider/@walletconnect/sign-client/@walletconnect/core/@walletconnect/jsonrpc-ws-connection/ws`): `@ardrive/turbo-sdk@1.41.0` → `x402-fetch@1.1.0` → `x402@1.1.0` → `wagmi@2.19.5` → `@wagmi/connectors@6.2.0` → `@walletconnect/ethereum-provider@2.21.1` → `@reown/appkit@1.7.8` → `@walletconnect/universal-provider@2.21.0` → `@walletconnect/sign-client@2.21.0` → `@walletconnect/core@2.21.0` → `@walletconnect/jsonrpc-ws-connection@1.0.16` → `ws@7.5.10`
 
-Resolved after: `7.5.14`, `8.23.0`
+Resolved after: `7.5.16`, `8.23.4`
 
 | Advisory                                                                 | Severity | Affected range    | Affected installed before      | Still affected after | Affected operation / record title                                   |
 | ------------------------------------------------------------------------ | -------- | ----------------- | ------------------------------ | -------------------- | ------------------------------------------------------------------- |
@@ -647,6 +656,10 @@ Resolved after: `7.5.14`, `8.23.0`
 | [GHSA-96hv-2xvq-fx4p](https://github.com/advisories/GHSA-96hv-2xvq-fx4p) | high     | `>=7.0.0 <7.5.11` | 7.4.6, 7.5.10                  | Removed              | ws: Memory exhaustion DoS from tiny fragments and data chunks       |
 | [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) | high     | `>=8.0.0 <8.23.0` | 8.21.0                         | Removed              | ws: Memory exhaustion DoS via unbounded automatic pong responses    |
 | [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) | high     | `>=7.0.0 <7.5.14` | 7.5.13                         | Removed              | ws: Memory exhaustion DoS via unbounded automatic pong responses    |
+| [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234) | high     | `>=8.0.0 <8.23.2` | 8.23.0                         | Removed              | ws: Memory exhaustion DoS via retained backing buffers              |
+| [GHSA-rx28-c24h-x234](https://github.com/advisories/GHSA-rx28-c24h-x234) | high     | `>=7.0.0 <7.5.15` | 7.5.14                         | Removed              | ws: Memory exhaustion DoS via retained backing buffers              |
+| [GHSA-w7p6-25gg-jppr](https://github.com/advisories/GHSA-w7p6-25gg-jppr) | high     | `>=8.0.0 <8.23.2` | 8.23.0                         | Removed              | ws: DoS via uncaught TypeError when parsing WebSocket frames        |
+| [GHSA-w7p6-25gg-jppr](https://github.com/advisories/GHSA-w7p6-25gg-jppr) | high     | `>=7.0.0 <7.5.15` | 7.5.14                         | Removed              | ws: DoS via uncaught TypeError when parsing WebSocket frames        |
 
 ## Verification
 
