@@ -2050,6 +2050,9 @@ describe('the key step is handed the press as it began: its two clocks, the read
   })
   const passes = (ms: number) =>
     act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+  /** Both clocks now, as the record names them. The page's clock runs on
+   * the test's clock here, so each case asks for the exact moment. */
+  const clocks = () => ({ at: Date.now(), steady: performance.now() })
   /** The button is held for 300 ms, and `between` happens before it is let
    * go. A finger's click says that it is one (`detail`), as in a browser. */
   const holds = async (how: 'finger' | 'Space', between: () => void) => {
@@ -2098,53 +2101,55 @@ describe('the key step is handed the press as it began: its two clocks, the read
   })
 
   for (const how of ['finger', 'Space'] as const)
-    it(`${how} on the button, and a new number comes before it is let go: the time it went down, the same moment on the page’s clock, and the number the page knew then`, async () => {
+    it(`${how} on the button, and a new number comes before it is let go: both clocks as it went down, not as it was let go 300 ms later, and the number the page knew then`, async () => {
       const tip = controller()
       render({ live: knows(tip) })
       await flush()
-      const wentDown = Date.now()
+      const wentDown = clocks()
       await holds(how, () => learns('b'))
+      expect(clocks()).toEqual({
+        at: wentDown.at + 300,
+        steady: wentDown.steady + 300,
+      })
       expect(keyStepPress.given).toEqual([
-        expect.objectContaining({
-          at: wentDown,
-          steady: expect.any(Number),
-          seenRevision: 'a',
-        }),
+        expect.objectContaining({ ...wentDown, seenRevision: 'a' }),
       ])
       expect(keyStepPress.given[0]).not.toHaveProperty('waited')
     })
 
-  it('pressed before the money layer loaded: the time of that press, no number, and marked as one that waited', async () => {
+  it('pressed before the money layer loaded: both clocks of that press, not of the hand-over 400 ms later, no number, and marked as one that waited', async () => {
     render({ live: null })
     await flush()
-    const pressedAt = Date.now()
+    const pressed = clocks()
     await firstPaintPress()
     await passes(400)
     render({ live: knows(controller()) })
     await flush()
+    expect(clocks().steady).toBe(pressed.steady + 400)
     expect(keyStepPress.given).toEqual([
       expect.objectContaining({
-        at: pressedAt,
+        ...pressed,
         seenRevision: null,
         waited: true,
       }),
     ])
   })
 
-  it('the press waits for the key check, and a new number comes meanwhile: the time and the number of the press, marked as one that waited', async () => {
+  it('the press waits for the key check, and a new number comes meanwhile: both clocks and the number of the press, not of the check’s answer 300 ms later, marked as one that waited', async () => {
     const tip = controller()
     render({ live: knows(tip, RENEWING, 'checking') })
     await flush()
-    const pressedAt = Date.now()
+    const pressed = clocks()
     await press(/^Tip this line \$1$/)
     learns('b')
     await passes(300)
     expect(keyStepPress.given).toEqual([])
     render({ live: knows(tip, RENEWING, 'unknown') })
     await flush()
+    expect(clocks().steady).toBe(pressed.steady + 300)
     expect(keyStepPress.given).toEqual([
       expect.objectContaining({
-        at: pressedAt,
+        ...pressed,
         seenRevision: 'a',
         waited: true,
       }),
