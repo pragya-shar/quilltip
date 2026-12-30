@@ -3523,6 +3523,158 @@ test('an account that did not open: the bar offers the first tip signed in, and 
   expect((await page.evaluate(() => window.__firstTip!)).creates).toBe(0)
 })
 
+// The reader gave the first tip in another tab while this one was asleep,
+// and this tab's first answer after that is an account with money on it: the
+// usual button comes in one draw where the first tip offered again stood.
+// That button opened a sheet. This one sends.
+for (const how of ['Space', 'a pointer'] as const)
+  test(`the usual button comes by itself where the first tip offered again stood: ${how} held on the first and let go 1,200 ms after the change is no tip, and the next press is one`, async ({
+    page,
+  }, info) => {
+    const run = runOf(info)
+    await openSaved(page, run, { more: '&firstTip=fixture' })
+    await page.evaluate(() =>
+      (
+        window as unknown as { __firstTipAgain: (now: boolean) => void }
+      ).__firstTipAgain(true)
+    )
+    const offer = bar(page).locator('button[data-tips]')
+    const usual = bar(page).locator(
+      'button.qt-tip__button:not([data-wallet-tip-action])'
+    )
+    await expect(offer).toHaveText('Tip $1')
+    await expect(usual).toHaveCount(0)
+    // It came by itself: its first second takes no press.
+    await page.waitForTimeout(1_100)
+    const sent = () =>
+      page.evaluate(
+        (run) =>
+          (
+            JSON.parse(
+              localStorage.getItem(`read-fixture:outbox:${run}`) ?? '[]'
+            ) as unknown[]
+          ).length,
+        run
+      )
+    // Each click the page gets from here on, by what it is on.
+    await page.evaluate(() => {
+      const clicks: string[] = []
+      Object.assign(window, { __clicks: clicks })
+      addEventListener(
+        'click',
+        (event) => {
+          const on = event.target as HTMLElement
+          const button = on.closest('button')
+          clicks.push(
+            button
+              ? `the button "${button.innerText.trim()}"`
+              : on.tagName.toLowerCase()
+          )
+        },
+        true
+      )
+    })
+    const box = (await offer.boundingBox())!
+    if (how === 'Space') {
+      await offer.focus()
+      await page.keyboard.down('Space')
+    } else {
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await page.mouse.down()
+    }
+    await page.waitForTimeout(80)
+    await page.evaluate(() =>
+      (window as unknown as { __moneyArrives: () => void }).__moneyArrives()
+    )
+    await expect(usual).toContainText('Tip')
+    await expect(offer).toHaveCount(0)
+    await page.waitForTimeout(1_200)
+    if (how === 'Space') await page.keyboard.up('Space')
+    else await page.mouse.up()
+    await page.waitForTimeout(700)
+    const clicks = await page.evaluate(
+      () => (window as unknown as { __clicks: string[] }).__clicks
+    )
+    // What this engine does with the click of a press whose button went.
+    info.annotations.push({
+      type: `the click of ${how}`,
+      description: clicks.join(', ') || 'none',
+    })
+    expect(await sent()).toBe(0)
+    await expect(bar(page)).not.toContainText(/Sending|Sent/)
+    await expect(start(page)).toHaveCount(0)
+    await page.screenshot({ path: info.outputPath('after-the-held-press.png') })
+    // A press of its own, after that: one tip.
+    if (how === 'Space') {
+      await usual.focus()
+      await page.keyboard.press('Space')
+    } else await usual.click()
+    await expect.poll(sent).toBe(1)
+    await page.waitForTimeout(700)
+    expect(await sent()).toBe(1)
+  })
+
+for (const after of [0, 300, 900])
+  test(`the usual button comes by itself where the first tip offered again stood: a tap ${after} ms after it is no tip, and one a full second after it is`, async ({
+    page,
+  }, info) => {
+    const run = runOf(info)
+    await openSaved(page, run, { more: '&firstTip=fixture' })
+    await page.evaluate(() =>
+      (
+        window as unknown as { __firstTipAgain: (now: boolean) => void }
+      ).__firstTipAgain(true)
+    )
+    const offer = bar(page).locator('button[data-tips]')
+    const usual = bar(page).locator(
+      'button.qt-tip__button:not([data-wallet-tip-action])'
+    )
+    await expect(offer).toHaveText('Tip $1')
+    await page.waitForTimeout(1_100)
+    const box = (await offer.boundingBox())!
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    const sent = () =>
+      page.evaluate(
+        (run) =>
+          (
+            JSON.parse(
+              localStorage.getItem(`read-fixture:outbox:${run}`) ?? '[]'
+            ) as unknown[]
+          ).length,
+        run
+      )
+    // The change and the tap are timed in the page: the tap's place is the
+    // first button's, and what stands there by then takes it.
+    await page.evaluate(
+      ({ after }) => {
+        ;(window as unknown as { __moneyArrives: () => void }).__moneyArrives()
+        Object.assign(window, { __changed: performance.now(), __after: after })
+      },
+      { after }
+    )
+    await expect(usual).toContainText('Tip')
+    const changed = await page.evaluate(
+      () => (window as unknown as { __changed: number }).__changed
+    )
+    const waited = await page.evaluate(() => performance.now())
+    await page.waitForTimeout(Math.max(0, after - (waited - changed)))
+    await page.touchscreen.tap(at.x, at.y)
+    const tapped = await page.evaluate(() => performance.now())
+    info.annotations.push({
+      type: 'the tap came after the change by',
+      description: `${Math.round(tapped - changed)} ms`,
+    })
+    await page.waitForTimeout(700)
+    // Only a tap inside the second counts as a proof.
+    expect(tapped - changed).toBeLessThan(1_000)
+    expect(await sent()).toBe(0)
+    await expect(bar(page)).not.toContainText(/Sending|Sent/)
+    await expect(start(page)).toHaveCount(0)
+    await page.waitForTimeout(Math.max(0, 1_100 - (tapped - changed) - 700))
+    await page.touchscreen.tap(at.x, at.y)
+    await expect.poll(sent).toBe(1)
+  })
+
 for (const [reason, said, tries] of [
   ['account-failed', 'could not open your account', ['account', 'gift']],
   ['account-fee', 'fees are higher than Quilltip can pay', ['account', 'gift']],

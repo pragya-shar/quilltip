@@ -1829,6 +1829,9 @@ export function TipBar({
         was.cents !== cents &&
         picked.current !== cents) ||
       (tipDrawn && !tipStood.current) ||
+      // The first tip offered again stood here: a tip button too, but its
+      // press opens a sheet, and this one sends.
+      (tipDrawn && !shortDrawn && shortUntil.current === Infinity) ||
       (tipDrawn &&
         beside !== null &&
         besideStood.current !== null &&
