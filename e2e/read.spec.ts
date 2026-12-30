@@ -1472,6 +1472,7 @@ async function selectText(
 test('selected words tip the same passage on two deliberate presses', async ({
   page,
 }) => {
+  await page.clock.install()
   await open(page)
   await expect(page.locator('#read-body')).toHaveAttribute(
     'aria-describedby',
@@ -1487,16 +1488,47 @@ test('selected words tip the same passage on two deliberate presses', async ({
   )
   expect(await page.evaluate(() => window.scrollY)).toBe(top)
   expect((await server(page)).requests).toBe(0)
-  await press(page, tipButton(page))
-  await expect.poll(async () => (await server(page)).requests).toBe(1)
-  await expect(receiptIn(page)).toBeVisible()
+  await settled(page)
+  // The page's clock stands, and goes on in steps, so the press half a
+  // second after the first tip's end is that early on any machine.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+  const comes = (what: () => Promise<void>) =>
+    expect(async () => {
+      await page.clock.runFor(20)
+      await what()
+    }).toPass({ intervals: [50], timeout: 15_000 })
+  const tapNow = async () => {
+    const box = (await tipButton(page).boundingBox())!
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    if (touch(page)) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+  }
+  await tapNow()
+  await comes(async () => {
+    expect((await server(page)).requests).toBe(1)
+    expect(await receiptIn(page).isVisible()).toBe(true)
+  })
 
+  // The same words again: the first tip's "Sent" goes with this choice, and
+  // from there the button takes no press for a second.
   await selectText(page, 'een', 'cloth')
+  await comes(() =>
+    expect(tipButton(page)).toHaveAccessibleName('Tip this line $1', {
+      timeout: 1,
+    })
+  )
+  await page.clock.runFor(500)
+  await tapNow()
+  await page.clock.runFor(300)
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
-  // The same words, so the button waits out the first tip's result.
-  await pastTheResult(page)
+  expect((await server(page)).requests).toBe(1)
+  // Past that second, one press is one more tip.
+  await page.clock.runFor(SELF_CLOSE_HOLD_MS)
+  await page.clock.resume()
   await press(page, tipButton(page))
   await expect.poll(async () => (await server(page)).accepted.length).toBe(2)
+  expect((await server(page)).requests).toBe(2)
   const targets = (await server(page)).accepted.map((entry) => entry.target)
   const start = LINES.opening.length + ' It was a '.length
   expect(targets).toEqual(
