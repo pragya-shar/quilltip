@@ -34,7 +34,7 @@ import {
 import { takeEarlyDown, takeEarlyTip } from '@/shell/earlyTip'
 import { cameWithPage, showingArticle } from './pageShown'
 // The store only (a first load may hold it): the session a press is made in.
-import { labelAmount, quickPicks } from '@/system/money/tip'
+import { labelAmount, pressHoldAfter, quickPicks } from '@/system/money/tip'
 import { paymentsStore } from '@/lib/payments/store'
 import { VisiblePair } from '@/lib/auth/privateView'
 // The target key alone (no runtime): which target a controller sends for.
@@ -1564,6 +1564,9 @@ export function TipBar({
   let held: React.ReactNode
   /** The tip button itself stands in the slot, and tipping is on. */
   let tipDrawn = false
+  // The control's button only leaves a refusal ("Keep reading", "Choose
+  // another amount"): a press on it sends nothing and opens nothing.
+  let leavesOnly = false
   /** What a reader short of money has in the slot: a way to more, or a line. */
   let shortDrawn = false
   if (newcomerOpening) {
@@ -1676,6 +1679,11 @@ export function TipBar({
     // Off for a reason of its own (paused, not available, today's limit):
     // there is no tip button to press until that ends.
     tipDrawn = !words
+    // By the state the control is drawn with: the button's own meaning.
+    leavesOnly =
+      shownState.phase === 'failed' &&
+      !live?.refusal?.way &&
+      (!!shownState.final || !!live?.refusal?.leave)
     held = (
       <TipControl
         refusal={live?.refusal}
@@ -1684,6 +1692,9 @@ export function TipBar({
         // be refused for it. Another amount or another line is another tip.
         earlier={live?.heldChoice}
         onLeave={() => {
+          // The button that tips comes back under the same finger: it takes
+          // no press for a moment, as after anything that comes by itself.
+          tipFrom.current = performance.now() + SELF_CLOSE_HOLD_MS
           tip.reset()
           ways?.followWay(live?.refusal?.way, need)
         }}
@@ -1862,10 +1873,16 @@ export function TipBar({
       // Another control was here a moment ago (holdTips.ts).
       const dock = event.currentTarget.closest<HTMLElement>('.qt-read__dock')
       const after = resultFrom.current
+      // After its own tip's result the button waits a full second: it may
+      // send again, or open a way to money. One that only leaves the
+      // refusal waits as long as the control itself holds it.
+      const result = leavesOnly
+        ? after.until - SELF_CLOSE_HOLD_MS + pressHoldAfter('failed')
+        : after.until
       const until = Math.max(
         from.current,
         +(dock?.dataset.tipsFrom ?? 0),
-        from === tipFrom && (!passage || after.line === line) ? after.until : 0
+        from === tipFrom && (!passage || after.line === line) ? result : 0
       )
       return (
         at < until &&

@@ -272,13 +272,18 @@ vi.mock('@/hooks/payments/usePracticeAsk', () => {
   })
   return { usePracticeAsk: () => ask }
 })
+/** Whether the reader's account was made with a passkey. One made with a
+ * wallet can add money and can set this device up from the bar. */
+const account = vi.hoisted(() => ({ passkey: true }))
 vi.mock('@/hooks/profile/useProfile', () => {
   const saved = { username: 'reader', name: 'Reader', bio: '', avatar: null }
   const profile = {
     status: 'ready',
     saved,
     profile: saved,
-    passkeyAccount: true,
+    get passkeyAccount() {
+      return account.passkey
+    },
   }
   return { useProfile: () => profile }
 })
@@ -2876,5 +2881,240 @@ describe('a press on the server’s HTML, and the page becomes hidden before the
     await theBarComes()
     expect(tips()).toEqual([100])
     expect(server.accepted).toHaveLength(1)
+  })
+})
+
+// After a tip's result its button takes no press for a full second: it may
+// send again or open a way to money, and a tap meant for the old button must
+// not do that. A button that only leaves the refusal sends nothing and opens
+// nothing, so it waits only as long as the control itself holds it. The tip
+// button that then comes back under the same finger waits the full second.
+describe('a refusal with a button that only leaves it, and the tip button that comes back', () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: false }))
+  const KEEP = 'Keep reading'
+  const ANOTHER = 'Choose another amount'
+  const TIP = 'Tip this line $1'
+  const AGAIN = 'Try again $1'
+  const says = () => button()?.textContent?.trim() ?? ''
+  /** A tip of $1, refused with this code 300 ms after its press. */
+  async function refusedWith(code: string, words: string) {
+    await settled()
+    await press()
+    await tick(300)
+    await answers({ kind: 'refused', code })
+    await tick(0)
+    expect(says()).toBe(words)
+    expect(server.sends).toHaveLength(1)
+  }
+  /** One press: down, held for `held` ms, up. */
+  async function presses(how: How, held = 0) {
+    await goesDown(how)
+    if (held) await tick(held)
+    await comesUp(how)
+    await tick(0)
+  }
+  /** To the end of every wait: how many tips left in all. The first one
+   * was refused; any other is accepted. */
+  async function sendsInAll() {
+    await tick(400)
+    await answers()
+    await tick(PAST_EVERY_WAIT)
+    return server.sends.length
+  }
+  const LEAVES = [
+    ['TAB_TIP_PENDING', KEEP],
+    ['TAB_GIFT_TOPPING_UP', KEEP],
+    ['TAB_DAILY_LIMIT', KEEP],
+    ['TAB_ABOVE_TIP_MAX', ANOTHER],
+  ] as const
+
+  describe('the button that only leaves is judged by when the press went down', () => {
+    for (const [code, words] of LEAVES)
+      for (const how of ['finger', 'Space'] as const) {
+        for (const [down, up] of [
+          [150, 200],
+          [485, 1_040],
+          [499, 560],
+        ] as const)
+          it(`${code}, "${words}", ${how} down ${down} ms after the result and up at ${up}: it stays, and nothing more is sent`, async () => {
+            await refusedWith(code, words)
+            await tick(down)
+            await presses(how, up - down)
+            expect(says()).toBe(words)
+            expect(await sendsInAll()).toBe(1)
+          })
+        for (const [down, up] of [
+          [500, 560],
+          [600, 650],
+          [950, 1_000],
+          [1_100, 1_150],
+        ] as const)
+          it(`${code}, "${words}", ${how} down ${down} ms after the result and up at ${up}: it leaves, and nothing more is sent`, async () => {
+            await refusedWith(code, words)
+            await tick(down)
+            await presses(how, up - down)
+            expect(says()).not.toBe(words)
+            expect(await sendsInAll()).toBe(1)
+            expect(server.accepted).toEqual([])
+          })
+      }
+  })
+
+  // The tip button is back where "Keep reading" was. The second tap of a
+  // double tap, or a key that is still down, is no tip.
+  describe('after the leave the tip button takes no press for a full second', () => {
+    const BACK = [
+      ['TAB_TIP_PENDING', KEEP],
+      ['TAB_GIFT_TOPPING_UP', KEEP],
+    ] as const
+    for (const [code, words] of BACK)
+      for (const leave of [500, 600, 950, 1_100])
+        for (const how of ['finger', 'Enter', 'Space'] as const)
+          for (const after of [120, 200, 300, 600, 900, 999])
+            it(`${code}, left ${leave} ms after the result by ${how}, pressed again ${after} ms later: no tip`, async () => {
+              await refusedWith(code, words)
+              await tick(leave)
+              await presses(how)
+              expect(says()).toBe(TIP)
+              await tick(after)
+              await presses(how)
+              expect(await sendsInAll()).toBe(1)
+              expect(server.accepted).toEqual([])
+            })
+
+    for (const [code, words] of BACK)
+      for (const how of ['finger', 'Enter', 'Space'] as const) {
+        it(`${code}, left 1,100 ms after the result by ${how}, pressed again 1,000 ms later: exactly one tip`, async () => {
+          await refusedWith(code, words)
+          await tick(1_100)
+          await presses(how)
+          expect(says()).toBe(TIP)
+          await tick(1_000)
+          await presses(how)
+          expect(await sendsInAll()).toBe(2)
+          expect(server.accepted).toHaveLength(1)
+        })
+
+        it(`${code}, left 600 ms after the result by ${how}, a press that goes down 990 ms later and comes up at 1,100: no tip, and the next press is one`, async () => {
+          await refusedWith(code, words)
+          await tick(600)
+          await presses(how)
+          expect(says()).toBe(TIP)
+          await tick(990)
+          await presses(how, 110)
+          expect(await sendsInAll()).toBe(1)
+          await presses(how)
+          expect(await sendsInAll()).toBe(2)
+          expect(server.accepted).toHaveLength(1)
+        })
+      }
+
+    for (const [code, words] of BACK)
+      it(`${code}, Enter goes down on "${words}" 600 ms after the result and stays down: it leaves, and the key that repeats is no tip`, async () => {
+        await refusedWith(code, words)
+        await tick(600)
+        await goesDown('Enter')
+        await tick(0)
+        expect(says()).toBe(TIP)
+        for (const at of [30, 60, 120, 300, 600]) {
+          await tick(at)
+          await comesUp('Enter')
+        }
+        expect(await sendsInAll()).toBe(1)
+        expect(server.accepted).toEqual([])
+      })
+
+    for (const after of [120, 200, 300])
+      it(`TAB_ABOVE_TIP_MAX, "${ANOTHER}" left 600 ms after the result, pressed again ${after} ms later: no tip`, async () => {
+        await refusedWith('TAB_ABOVE_TIP_MAX', ANOTHER)
+        await tick(600)
+        await presses('finger')
+        expect(says()).not.toBe(ANOTHER)
+        await tick(after)
+        await presses('finger')
+        expect(await sendsInAll()).toBe(1)
+        expect(server.accepted).toEqual([])
+      })
+
+    for (const after of [120, 300, 1_200])
+      it(`TAB_DAILY_LIMIT, "${KEEP}" left 600 ms after the result, pressed again ${after} ms later: tipping stays closed, no tip`, async () => {
+        await refusedWith('TAB_DAILY_LIMIT', KEEP)
+        await tick(600)
+        await presses('finger')
+        await tick(after)
+        await presses('finger')
+        expect(await sendsInAll()).toBe(1)
+        expect(server.accepted).toEqual([])
+      })
+  })
+
+  // So does a button that opens a way to money: a reader whose account
+  // was made with a wallet can add money, or set this device up.
+  describe('a button that opens a way to money keeps the full second', () => {
+    beforeEach(() => void (account.passkey = false))
+    afterEach(() => void (account.passkey = true))
+    for (const [code, words] of [
+      ['TAB_OVER_BALANCE', 'Add money'],
+      ['TAB_KEY_EXPIRED', 'Set it up'],
+    ] as const)
+      for (const how of ['finger', 'Space'] as const) {
+        for (const [down, up] of [
+          [505, 575],
+          [608, 1_110],
+          [990, 1_100],
+        ] as const)
+          it(`"${words}", ${how} down ${down} ms after the result and up at ${up}: it stays, and nothing is sent`, async () => {
+            await refusedWith(code, words)
+            await tick(down)
+            await presses(how, up - down)
+            expect(says()).toBe(words)
+            expect(await sendsInAll()).toBe(1)
+          })
+
+        it(`"${words}", ${how} down 1,105 ms after the result: it is taken, and nothing is sent`, async () => {
+          await refusedWith(code, words)
+          await tick(1_105)
+          await presses(how, 60)
+          expect(says()).not.toBe(words)
+          expect(await sendsInAll()).toBe(1)
+        })
+
+        for (const after of [120, 200, 300, 600, 900])
+          it(`"${words}", taken by ${how} 1,105 ms after the result, pressed again ${after} ms later: no tip`, async () => {
+            await refusedWith(code, words)
+            await tick(1_105)
+            await presses(how)
+            expect(says()).not.toBe(words)
+            await tick(after)
+            await presses(how)
+            expect(await sendsInAll()).toBe(1)
+            expect(server.accepted).toEqual([])
+          })
+      }
+  })
+
+  // A button that sends again keeps the full second after the result.
+  describe('a button that sends again keeps the full second', () => {
+    for (const how of ['finger', 'Space'] as const) {
+      for (const [down, up] of [
+        [505, 575],
+        [608, 1_110],
+        [990, 1_100],
+      ] as const)
+        it(`"Try again", ${how} down ${down} ms after the result and up at ${up}: it stays, and nothing is sent`, async () => {
+          await refusedWith('NOT_SENT', AGAIN)
+          await tick(down)
+          await presses(how, up - down)
+          expect(says()).toBe(AGAIN)
+          expect(await sendsInAll()).toBe(1)
+        })
+
+      it(`"Try again", ${how} down 1,105 ms after the result: the tip is sent again, once`, async () => {
+        await refusedWith('NOT_SENT', AGAIN)
+        await tick(1_105)
+        await presses(how, 60)
+        expect(await sendsInAll()).toBe(2)
+      })
+    }
   })
 })
