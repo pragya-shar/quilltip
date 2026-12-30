@@ -451,6 +451,32 @@ describe.each(['article', 'passage'] as const)(
       await w.read(3, w.cancelled(2))
       await same()
     })
+
+    it.each(['no reader', 'another reader'])(
+      'an open tip that names %s is not ended, taken over or sent by this one',
+      async (whose) => {
+        const w = await begin()
+        const p = await w.make('before')
+        await w.t.run(async ({ db }) => {
+          const { _id, _creationTime, ...user } = (await db.get(w.s.readerId))!
+          const other = await db.insert('users', { ...user })
+          const tipperId = whose === 'no reader' ? undefined : other
+          await db.patch(p.prepareId, { tipperId })
+        })
+        const before = await w.row(p)
+        await missed(w)
+        await w.refused('TAB_PREPARE_NOT_FOUND', w.send(p))
+        expect(await errorCode(w.make('again', 'before'))).toBe(
+          'TAB_TIP_PENDING'
+        )
+        expect(await w.row(p)).toEqual(before)
+        await w.none()
+        // This reader's own next press is one tip.
+        const next = await w.make('next')
+        await w.send(next)
+        await w.one(next)
+      }
+    )
   }
 )
 
