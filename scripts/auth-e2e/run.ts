@@ -101,6 +101,21 @@ function readEnvLocal(): Record<string, string> {
   return out
 }
 
+/**
+ * A temporary folder for the backend, removed when this process ends. The
+ * backend keeps the functions and the code that runs them in a folder of
+ * about 34 MB there, and a backend that is stopped leaves it behind. The
+ * name is short: a socket lies in that folder, and macOS takes no socket
+ * path over 103 characters.
+ */
+export function backendTemporaryFolder(): string {
+  const folder = mkdtempSync(join(tmpdir(), 'qt-'))
+  process.once('exit', () =>
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
+  )
+  return folder
+}
+
 function runOrFail(args: string[], env: NodeJS.ProcessEnv) {
   const result = spawnSync(process.execPath, args, {
     cwd: repoRoot,
@@ -451,6 +466,7 @@ async function main(): Promise<number> {
     ...process.env,
     CONVEX_AGENT_MODE: 'anonymous',
     CONVEX_DEPLOYMENT: DEPLOYMENT,
+    TMPDIR: backendTemporaryFolder(),
     // Testnet settings for the app; the backend is local (checked below).
     QUILLTIP_NETWORK_GUARD_OPT_IN: 'testnet',
   }

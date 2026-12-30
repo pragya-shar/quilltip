@@ -117,6 +117,53 @@ test('it serves this build, and kill stops the server', async () => {
   await expectGone(app.port)
 })
 
+test.each(['SIGINT', 'end'] as const)(
+  'the backend keeps its files in a folder of the run, which goes with it (%s)',
+  async (how) => {
+    const writer = join(dir, `writer-${how}.mjs`)
+    writeFileSync(
+      writer,
+      `import { mkdtempSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+const own = mkdtempSync(join(tmpdir(), '.tmp'))
+writeFileSync(join(own, 'local.cjs'), 'x')
+console.log('READY')
+setInterval(() => {}, 1000)
+`
+    )
+    const parent = join(dir, `run-${how}.ts`)
+    writeFileSync(
+      parent,
+      `import { readdirSync } from 'fs'
+import { backendTemporaryFolder, startUntil } from ${JSON.stringify(join(__dirname, 'run.ts'))}
+const folder = backendTemporaryFolder()
+const backend = await startUntil([${JSON.stringify(writer)}], { ...process.env, TMPDIR: folder }, /READY/, 'backend')
+console.log('FOLDER ' + folder + ' ' + readdirSync(folder).length)
+if (${JSON.stringify(how)} === 'end') {
+  backend.kill()
+  process.exit(0)
+}
+setInterval(() => {}, 1000)
+`
+    )
+    const run = spawn('bun', [parent])
+    cleanups.push(() => run.kill('SIGKILL'))
+    const line = await new Promise<string>((done) => {
+      let text = ''
+      run.stdout.on('data', (part) => {
+        text += String(part)
+        const found = /FOLDER (.+) 1\n/.exec(text)
+        if (found) done(found[1]!)
+      })
+    })
+    const ended = new Promise((done) => run.once('exit', done))
+    if (how === 'SIGINT') run.kill('SIGINT')
+    await ended
+    expect(existsSync(line)).toBe(false)
+  }
+)
+
 test('an interrupted run stops its backend and its app', async () => {
   // The runner's start-up steps in their own process, given SIGINT alone.
   const parent = join(dir, 'interrupted-run.ts')
