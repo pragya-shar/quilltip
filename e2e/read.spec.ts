@@ -4010,6 +4010,182 @@ test('a refusal no retry can change: Keep reading alone, then tipping stays off 
   await offStaysSteady(page)
 })
 
+/** How many tips the page has sent, accepted or refused: the fixture asks
+ * the server once for each (`/api/wait` for a tip it refuses). */
+function countSends(page: Page) {
+  let sends = 0
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url())
+    if (
+      pathname === '/api/wait' ||
+      (pathname === '/api/tips' && request.method() === 'POST')
+    )
+      sends++
+  })
+  return () => sends
+}
+/** The page's clock stands and goes on in steps, so that a press comes at
+ * its time on any machine. `now`: the page's clock. `until`: on to that
+ * time. `comes`: on in small steps until the check holds. */
+async function steppedClock(page: Page) {
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+  const now = () => page.evaluate(() => performance.now())
+  return {
+    now,
+    until: async (at: number) => {
+      const left = at - (await now())
+      if (left > 0) await page.clock.runFor(left)
+    },
+    comes: (what: () => Promise<void>) =>
+      expect(async () => {
+        await page.clock.runFor(5)
+        await what()
+      }).toPass({ intervals: [20], timeout: 15_000 }),
+  }
+}
+/** The middle of what is drawn there. */
+async function middleOf(target: Locator) {
+  const box = (await target.boundingBox())!
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+}
+/** A tap (touch) or a click (mouse) on that point, wherever the page has
+ * what under it. */
+const pointAtPlace = (page: Page, { x, y }: { x: number; y: number }) =>
+  touch(page) ? page.touchscreen.tap(x, y) : page.mouse.click(x, y)
+
+// A refusal whose button only leaves it. A press on "Keep reading" is taken
+// from 500 ms after the refusal. The tip button then stands in its place,
+// and takes no press for a full second from the leave: the second tap of a
+// double tap, or a second Space, is no tip. With the leave 1,100 ms after
+// the refusal and the second press 200 ms later, releases 75 and 76 send a
+// second request.
+for (const code of ['TAB_TIP_PENDING', 'TAB_GIFT_TOPPING_UP'] as const)
+  for (const how of ['a pointer', 'Space'] as const)
+    for (const [leave, again] of [
+      [600, 120],
+      [1_100, 200],
+    ] as const)
+      test(`${code}: "Keep reading" pressed by ${how} ${leave} ms after the refusal, and the same place again ${again} ms later: the refusal goes, no second request leaves, and a press after the full second is one`, async ({
+        page,
+      }) => {
+        const sends = countSends(page)
+        await page.clock.install()
+        await open(page, `&pay=failed&code=${code}`)
+        await settled(page)
+        const clock = await steppedClock(page)
+        const dock = page.locator('.qt-read__dock')
+        const keep = dock.getByRole('button', { name: 'Keep reading' })
+        await pointAtPlace(page, await middleOf(tipButton(page)))
+        await clock.comes(async () => expect(await keep.isVisible()).toBe(true))
+        // At most one step after the refusal was drawn.
+        const refused = await clock.now()
+        expect(sends()).toBe(1)
+        // A frame that is drawn late must not count as time of the hold:
+        // this wait is the machine's, and the page's clock stands.
+        await page.waitForTimeout(100)
+        await clock.until(refused + leave)
+        const place = await middleOf(keep)
+        if (how === 'Space') {
+          await keep.focus()
+          await page.keyboard.press('Space')
+        } else await pointAtPlace(page, place)
+        const left = await clock.now()
+        await expect(keep).toHaveCount(0)
+        const button = tipButton(page)
+        await expect(button).toHaveAccessibleName(/^Tip Tomás/)
+        await expect(button).not.toHaveAttribute('aria-disabled', 'true')
+
+        // The same place again: the button that sends stands there now.
+        await clock.until(left + again)
+        if (how === 'Space') {
+          await expect(button).toBeFocused()
+          await page.keyboard.press('Space')
+        } else {
+          const box = (await button.boundingBox())!
+          expect(
+            place.x >= box.x &&
+              place.x <= box.x + box.width &&
+              place.y >= box.y &&
+              place.y <= box.y + box.height,
+            `The tip button stands at ${JSON.stringify(box)}, and the first press was at ${JSON.stringify(place)}`
+          ).toBe(true)
+          await pointAtPlace(page, place)
+        }
+        await clock.until(left + again + 400)
+        expect(sends()).toBe(1)
+        await expect(button).toHaveAccessibleName(/^Tip Tomás/)
+        await expect(keep).toHaveCount(0)
+
+        // Past the full second, one press is one more tip.
+        await clock.until(left + SELF_CLOSE_HOLD_MS + 105)
+        if (how === 'Space') await page.keyboard.press('Space')
+        else await pointAtPlace(page, await middleOf(button))
+        await clock.comes(async () => expect(sends()).toBe(2))
+        await page.clock.runFor(1_000)
+        expect(sends()).toBe(2)
+      })
+
+// A refusal whose button opens a way to money keeps the full second. Its
+// press then opens a sheet over the bar. The second tap of a double tap
+// comes in the same place, into the sheet or onto the bar before the sheet
+// is drawn: it opens no second sheet, presses nothing in the sheet (the
+// sheet stays as it opened) and sends no tip. An account a wallet funds.
+for (const [code, words] of [
+  ['TAB_OVER_BALANCE', 'Add money'],
+  ['TAB_KEY_EXPIRED', 'Set it up'],
+] as const)
+  for (const again of [120, 300])
+    test(`${code}: "${words}" pressed after its full second, and the same place again ${again} ms later: one sheet stays open, and no tip leaves`, async ({
+      page,
+    }, info) => {
+      const sends = countSends(page)
+      await page.clock.install()
+      await open(page, `&pay=failed&code=${code}`)
+      await settled(page)
+      const clock = await steppedClock(page)
+      const dock = page.locator('.qt-read__dock')
+      const way = dock.getByRole('button', { name: words })
+      const sheets = page.getByRole('dialog')
+      await pointAtPlace(page, await middleOf(tipButton(page)))
+      await clock.comes(async () => expect(await way.isVisible()).toBe(true))
+      const refused = await clock.now()
+      expect(sends()).toBe(1)
+      await expect(sheets).toHaveCount(0)
+      await page.waitForTimeout(100)
+      await clock.until(refused + SELF_CLOSE_HOLD_MS + 105)
+      const place = await middleOf(way)
+      await pointAtPlace(page, place)
+      const pressed = await clock.now()
+
+      await clock.until(pressed + again)
+      // For a reader of the result: what the second tap met.
+      info.annotations.push({
+        type: 'the second tap met',
+        description: await page.evaluate(({ x, y }) => {
+          const met = document.elementFromPoint(x, y)
+          if (!met) return 'nothing'
+          const name = `<${met.tagName.toLowerCase()} class="${met.getAttribute('class') ?? ''}">`
+          return met.closest('dialog, [role="dialog"]')
+            ? `${name}, in the sheet`
+            : `${name}, outside a sheet`
+        }, place),
+      })
+      await pointAtPlace(page, place)
+
+      await clock.comes(async () => expect(await sheets.count()).toBe(1))
+      // Past every hold of the bar and of the sheet.
+      for (let step = 0; step < 15; step++) await page.clock.runFor(100)
+      await expect(sheets).toHaveCount(1)
+      await expect(sheets).toBeVisible()
+      if (code === 'TAB_KEY_EXPIRED')
+        // Its one button would set this device up and close the sheet.
+        await expect(
+          sheets.getByRole('button', { name: 'Back to your tip' })
+        ).toBeVisible()
+      expect(sends()).toBe(1)
+      expect((await server(page)).requests).toBe(0)
+    })
+
 test('a refusal no retry can change stops the article at once: a line chosen before Keep reading sends nothing', async ({
   page,
 }) => {

@@ -37,6 +37,7 @@ export type Scenario =
   | 'signed-out'
   | 'no-balance'
   | 'unavailable'
+  /** Refused with today's limit (`TAB_DAILY_LIMIT`), or with `code=<code>`. */
   | 'failed'
   /** Refused as while no tip is accepted for now (`TAB_NOT_READY`). */
   | 'not-ready'
@@ -397,7 +398,7 @@ async function tip(target: TipTarget, first?: FirstTipRequest) {
                   phase: 'failed',
                   code:
                     scenario === 'failed'
-                      ? 'TAB_DAILY_LIMIT'
+                      ? (params.get('code') ?? 'TAB_DAILY_LIMIT')
                       : scenario === 'not-ready'
                         ? 'TAB_NOT_READY'
                         : scenario === 'pending-own'
