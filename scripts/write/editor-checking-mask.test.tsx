@@ -1268,6 +1268,48 @@ describe('R75 editor cover during sign-in re-check', () => {
   })
 
   it.each([
+    ['still where it was', false],
+    ['somewhere else', true],
+  ])(
+    'gives the focus back and leaves the page where it was, the caret %s',
+    async (_name, moved) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Words')
+      const render = await open(localId)
+      const surface = main().querySelector<HTMLElement>(
+        '[data-testid="writing-surface"]'
+      )!
+      Object.defineProperty(surface, 'isContentEditable', { value: true })
+      const words = surface.appendChild(document.createTextNode('A caret'))
+      surface.focus()
+      const selection = window.getSelection()!
+      selection.setBaseAndExtent(words, 3, words, 3)
+      // The writer reads on, away from the caret.
+      window.scrollTo(0, 220)
+
+      hoisted.auth = CHECKING
+      await render()
+      surface.blur()
+      if (moved) selection.removeAllRanges()
+      const written = vi.spyOn(selection, 'setBaseAndExtent')
+      written.mockClear()
+      // What WebKit does at focus, with `preventScroll` too.
+      const focus = surface.focus.bind(surface)
+      surface.focus = (options) => {
+        focus(options)
+        window.scrollTo(0, 1_270)
+      }
+      hoisted.auth = as(WRITER)
+      await render()
+      expect(covered(main())).toBe(false)
+      expect(document.activeElement).toBe(surface)
+      expect(window.scrollY).toBe(220)
+      expect(written).toHaveBeenCalledTimes(moved ? 1 : 0)
+      expect([selection.anchorNode, selection.anchorOffset]).toEqual([words, 3])
+    }
+  )
+
+  it.each([
     ['a sign-in made in this browser waits for its answer', true],
     ['the account behind the sign-in is not known yet', false],
   ])(

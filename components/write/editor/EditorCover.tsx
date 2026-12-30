@@ -98,9 +98,11 @@ export function EditorCover({
       el.removeAttribute('inert')
       wasCovered.current = false
       // Not when the writer moved the focus meanwhile (Close, a sheet).
-      const now = document.activeElement
+      const holder = document.activeElement
       const target =
-        !now || now === document.body || now.contains(savedFocus.current)
+        !holder ||
+        holder === document.body ||
+        holder.contains(savedFocus.current)
           ? savedFocus.current
           : null
       const range = savedSelection.current
@@ -116,25 +118,36 @@ export function EditorCover({
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(pointer: fine)').matches
       ) {
+        // The writer may have scrolled away from the caret: the page stays
+        // where they had it. WebKit scrolls to the caret at focus, whatever
+        // `preventScroll` says, and a selection written again counts as a
+        // move of the caret, which the editor follows (WritingToolbar).
+        const { scrollX: left, scrollY: top } = window
         target.focus({ preventScroll: true })
+        const now = window.getSelection()
         if (
           range &&
           range.anchorNode.isConnected &&
-          range.focusNode.isConnected
+          range.focusNode.isConnected &&
+          now &&
+          (now.anchorNode !== range.anchorNode ||
+            now.anchorOffset !== range.anchorOffset ||
+            now.focusNode !== range.focusNode ||
+            now.focusOffset !== range.focusOffset)
         ) {
           try {
-            window
-              .getSelection()
-              ?.setBaseAndExtent(
-                range.anchorNode,
-                range.anchorOffset,
-                range.focusNode,
-                range.focusOffset
-              )
+            now.setBaseAndExtent(
+              range.anchorNode,
+              range.anchorOffset,
+              range.focusNode,
+              range.focusOffset
+            )
           } catch {
             // Selection nodes changed while covered; keep the editor's own caret.
           }
         }
+        if (window.scrollY !== top || window.scrollX !== left)
+          window.scrollTo({ top, left, behavior: 'instant' })
       }
       return
     }

@@ -123,9 +123,11 @@ async function pastItsSecond({ token }: Tokens) {
   if (left > 0) await new Promise((resolve) => setTimeout(resolve, left))
 }
 
+/** From a page that runs nothing: the sign-in page would see the token while
+ * it starts, and leave for Today in the middle of the next step. */
 async function seedTokens(page: Page, tokens: Tokens) {
   await pastItsSecond(tokens)
-  await page.goto('/signin')
+  await page.goto('/icons.svg')
   await page.evaluate(
     ([tk, rk, value]) => {
       localStorage.setItem(tk, value.token)
