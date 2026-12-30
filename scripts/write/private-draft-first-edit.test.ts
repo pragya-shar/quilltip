@@ -1004,6 +1004,43 @@ describe('adding it to her account', () => {
     expect(await ownDrafts(at)).toEqual([])
   })
 
+  it('and published with her change: the other stays as it was, and opens for anyone here', async () => {
+    const at = await guests()
+    const ada = people.uA()
+    const page = await open(at, 'uA', ada)
+    typed(page, 'private')
+    await tick(1_000)
+    const hers = page.localId
+    expect(await page.addToAccount({ forAccount: 'uA' })).toBe(true)
+    ada.publish(page.serverId!)
+    // What Publish does here once the account has the article.
+    await page.forget()
+    await tick(60_000)
+    expect(await at.store.get(at.localId)).toEqual(at.before)
+    expect(await at.store.get(hers)).toBeNull()
+    expect(await at.store.get(draftIdOf(hers))).toBeNull()
+
+    for (const who of [null, 'uB', 'uA'] as const) {
+      const account = who ? people[who]() : null
+      const rows = deskDrafts(
+        [],
+        await deviceRecords(at.store, at.storage),
+        who
+      )
+      expect(rows.map((r) => r.localId)).toEqual([at.localId])
+      const again = await open(at, who, account)
+      expect(again.notice).toBeNull()
+      expect(again.record.title).toBe('Letters')
+      expect(linesOf(again.editorDoc)).toEqual([GUEST])
+      await again.close()
+    }
+    expect(await at.store.get(at.localId)).toEqual(at.before)
+    expect([...ada.rows.values()].map((r) => linesOf(r.content))).toEqual([
+      [GUEST, 'private'],
+    ])
+    expect(ada.calls.map((c) => c.clientId)).not.toContain(at.localId)
+  })
+
   it('with none: that draft itself is hers, as before', async () => {
     const at = await guests()
     const ada = people.uA()
