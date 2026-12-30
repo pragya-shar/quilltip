@@ -566,7 +566,9 @@ such pages stand open, end their new tips:
    keeps that time.
 
 What goes on: a tip that such a page prepared, signed or saved, and one that it
-saves later.
+saves later. A tip that has to be prepared anew does not: when it is not signed
+in time, the page asks under a new id, and hears one of the first two answers
+below.
 
 What a reader on such a page hears:
 

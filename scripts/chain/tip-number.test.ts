@@ -77,6 +77,8 @@ const SECOND = 1000
 const MINUTE = 60 * SECOND
 const DAY = 24 * 60 * MINUTE
 const START = `${START_TEXT}:0`
+/** The longest line that a tip can name, in letters of three bytes. */
+const LONGEST = 'अ'.repeat(5_000)
 /** The reader's second key: another device. */
 const OTHER_SEED = new Uint8Array(32).fill(77)
 const OTHER_PUBLIC = bytesToHex(publicKeyOf(OTHER_SEED))
@@ -3706,7 +3708,10 @@ describe('the command after an older release ran for a while', () => {
     w: World,
     p: Made,
     count: number,
-    { pressed = false, ...as }: { pressed?: boolean; channel?: 'direct' } = {}
+    {
+      pressed = false,
+      ...as
+    }: { pressed?: boolean; channel?: 'direct'; highlightText?: string } = {}
   ) =>
     w.t.run(async ({ db }) => {
       const { _id, _creationTime, ...row } = (await db.get(p.prepareId))!
@@ -3722,6 +3727,33 @@ describe('the command after an older release ran for a while', () => {
       }
     })
   const WALLET = { channel: 'direct' } as const
+
+  it.each([false, true])(
+    'reads the longest lines up to what one transaction may read, and says that there are more (after a renewal: %s)',
+    async (after) => {
+      const w = await world({ transactionLimits: true })
+      const p = await w.make({ kind: 'line' })
+      expect(await w.release(p.id, p.press)).toBe(true)
+      held()
+      if (after) {
+        await w.pass(SECOND)
+        expect(await run(w)).toEqual(DONE)
+      }
+      await w.pass(SECOND)
+      const status = after ? 'EXPIRED' : 'PREPARED'
+      await w.t.run(({ db }) => db.patch(p.prepareId, { status }))
+      const highlightText = LONGEST
+      for (let i = 0; i < 12; i++)
+        await more(w, p, 100, { ...WALLET, highlightText })
+      // Before: it waits until they are over. After: it renews once more.
+      expect(await run(w, {})).toEqual({
+        ...{ ...NOT_YET, ...NONE },
+        more: !after,
+      })
+      await w.pass(TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + SECOND)
+      expect(await run(w)).toEqual(DONE)
+    }
+  )
 
   it.each(
     KINDS.flatMap((kind) =>
@@ -3874,7 +3906,9 @@ describe('the command after an older release ran for a while', () => {
         const seen = await w.number()
         const rows = () =>
           w.t.run(({ db }) => db.query('tipRevisions').collect())
-        const [{ _id, _creationTime, ...was }] = await rows()
+        const [now] = await rows()
+        if (!now) throw new Error('the reader has no number')
+        const { _id, _creationTime, ...was } = now
         await w.started()
         await w.pass(MINUTE)
         await w.read(end)
@@ -4003,6 +4037,27 @@ describe('pages of an earlier release make no new tip any more', () => {
     await gone(w, { kind, cents: 11, replaces: released.id })
     expect(await w.tips()).toEqual(['ACCEPTED'])
   })
+
+  it.each(KINDS)(
+    'a tip that such a page has to prepare anew does not go on: checking while the first can be accepted, then refused (%s)',
+    async (kind) => {
+      const w = await world()
+      const p = await w.make({ kind, press: null })
+      await end(w)
+      // What that page sends once its prepare is too old to sign.
+      const anew = () => ({ kind, id: newPress(), replaces: p.id })
+      await names(w, p, anew())
+      await w.pass(TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS)
+      await names(w, p, anew())
+      await w.pass(1)
+      await gone(w, anew())
+      expect(await w.question(p.id)).toMatchObject({ state: 'closed' })
+      expect(await w.tips()).toEqual([])
+      // The reader's page, loaded again: one tip.
+      await w.send(await w.make({ kind }))
+      expect(await w.tips()).toEqual(['ACCEPTED'])
+    }
+  )
 
   it.each(KINDS)(
     'a tip that their reader may mean is named first, for the refusal says "not charged": %s',
@@ -4222,6 +4277,24 @@ describe('pages of an earlier release make no new tip any more', () => {
       expect((await end(w, {})).lastDay).toEqual({ ...all, more: false })
       await more(both[1]!, 1)
       expect((await end(w, {})).lastDay).toEqual({ ...all, more: true })
+    })
+
+    it('counts the longest lines up to what one transaction may read', async () => {
+      const w = await world({ transactionLimits: true })
+      const p = await w.make({ press: null, kind: 'line' })
+      for (let i = 0; i < 12; i++)
+        await w.t.run(async ({ db }) => {
+          const { _id, _creationTime, ...row } = (await db.get(p.prepareId))!
+          for (let j = 0; j < 100; j++)
+            await db.insert('highlightTips', {
+              ...row,
+              highlightText: LONGEST,
+            } as never)
+        })
+      const { lastDay } = await end(w, {})
+      expect(lastDay).toMatchObject({ new: 0, more: true })
+      expect(lastDay!.old).toBeGreaterThan(500)
+      expect(await end(w)).toMatchObject({ changed: true, lastDay: null })
     })
   })
 })

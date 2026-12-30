@@ -265,6 +265,9 @@ function positiveCents(env: EnvLike, name: string, fallback: number): number {
 
 /** The most rows of one kind that a look at the tips of all readers reads. */
 export const MOST_TIP_ROWS = 2_000
+/** What such a look leaves of the bytes one transaction may read. A row holds
+ * its line, so a few hundred can be as long as thousands of others. */
+const TIP_BYTES_LEFT = 4 * 1024 * 1024
 
 /**
  * The tips from a balance in this list, `most` of them at most. A wallet tip
@@ -272,6 +275,7 @@ export const MOST_TIP_ROWS = 2_000
  * the rows alone. `more`: the list was not read to its end.
  */
 async function balanceTips(
+  ctx: QueryCtx,
   list: AsyncIterable<TipRow>,
   most: number
 ): Promise<{ tips: TipRow[]; more: boolean }> {
@@ -281,6 +285,10 @@ async function balanceTips(
     const counts = row.channel === 'tab'
     if (rows === MOST_TIP_ROWS || (counts && tips.length === most))
       return { tips, more: true }
+    if (rows % 32 === 0) {
+      const { bytesRead } = await ctx.meta.getTransactionMetrics()
+      if (bytesRead.remaining < TIP_BYTES_LEFT) return { tips, more: true }
+    }
     rows += 1
     if (counts) tips.push(row)
   }
@@ -302,6 +310,7 @@ export async function preparesByPage(
   const found = { old: 0, new: 0, more: false }
   for (const table of ['tips', 'highlightTips'] as const) {
     const { tips, more } = await balanceTips(
+      ctx,
       ctx.db
         .query(table)
         .withIndex('by_creation_time', (q) => q.gte('_creationTime', since))
@@ -334,6 +343,7 @@ export async function openPrepares(
   const found = { open: 0, more: false, lastEndsAt: null as number | null }
   for (const table of ['tips', 'highlightTips'] as const) {
     const { tips, more } = await balanceTips(
+      ctx,
       ctx.db
         .query(table)
         .withIndex('by_status_created', (q) =>
@@ -360,7 +370,9 @@ const MOST_WITHDRAWAL_ENDS = 50
  * one here: it changes none, and keeps nothing of a press. A tip it prepared
  * has no row in `tipPresses`, and one it accepted has no acceptance there. The
  * end of a withdrawal does not say which release read it, so after one the
- * numbers do not stand. Nor do they where the tips since then are too many.
+ * numbers do not stand. Only the newest ends by ledger are read: one that was
+ * read late can stand behind them unseen. Nor do the numbers stand where the
+ * tips since then are too many.
  */
 export async function renewalStands(ctx: QueryCtx): Promise<boolean> {
   const { renewedAt } = (await renewalOf(ctx)) ?? {}
@@ -375,6 +387,7 @@ export async function renewalStands(ctx: QueryCtx): Promise<boolean> {
   }
   for (const table of ['tips', 'highlightTips'] as const) {
     const { tips, more } = await balanceTips(
+      ctx,
       ctx.db
         .query(table)
         .withIndex('by_creation_time', (q) =>

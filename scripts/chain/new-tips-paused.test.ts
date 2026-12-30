@@ -401,6 +401,7 @@ describe.each([
     expect(await w.refusal(gift)).toEqual(PAUSED)
     paused('false')
     const made = await gift()
+    if (!('prepareId' in made)) throw new Error('no tip was prepared')
     paused()
     expect(await gift()).toMatchObject({ prepareId: made.prepareId })
     await w.send((await w.make('first')) as Prepared)

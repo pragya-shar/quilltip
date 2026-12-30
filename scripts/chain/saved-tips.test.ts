@@ -3770,7 +3770,7 @@ describe('the page’s own part, against these functions', () => {
     expect([rows.saved, rows.tips, rows.receipts]).toEqual([[], [], []])
     // Once that is over, the money is there to tip with.
     vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'false')
-    expect((await next()).receipt.seq).toBe(1)
+    expect(await next()).toMatchObject({ receipt: { seq: 1 } })
   })
 
   it('new tips are held back: a second tab hears of the first tip that waits, is held or went out, and only without one that nothing was sent', async () => {
