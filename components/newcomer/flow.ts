@@ -1871,6 +1871,9 @@ export function createFlow(deps: Deps) {
         // against it, never against the price now. With none known, the
         // tip is never handed: not sent, not charged, the account ready.
         const priceUsd = await pressPrice.catch(() => null)
+        // Nor when the press is old by now: a phone that slept in the wait
+        // hears this answer as it wakes, and the reader has moved on.
+        const tooLate = now() - startedAt >= FIRST_TIP_FOR_MS
         releaseAtEnd = false
         // The run is over once the bar has its ready tip (or its end, which
         // clears the reload record): only then may another tab start a
@@ -1881,7 +1884,7 @@ export function createFlow(deps: Deps) {
           lock.drop?.()
         }
         if (id !== runId) return over()
-        if (!priceUsd) barUnpriced()
+        if (!priceUsd || tooLate) barUnpriced()
         else
           barReady(priceUsd, {
             ...firstRequest,
