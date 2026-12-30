@@ -38,6 +38,11 @@ function memoryStore() {
   }
 }
 
+/** When every tip here was made, unless a case says otherwise. One time for
+ * the file: the queue knows a press by its id and its time, so a tip that is
+ * stored and one that is queued must carry the same. */
+const MADE_AT = Date.now()
+
 const tip = (o: Partial<OutboxEntry> = {}): OutboxEntry => ({
   requestId: 'pressed-1',
   userId: READER.userId,
@@ -46,7 +51,7 @@ const tip = (o: Partial<OutboxEntry> = {}): OutboxEntry => ({
   passage: null,
   amountCents: 100,
   estimate: '1',
-  createdAt: Date.now(),
+  createdAt: MADE_AT,
   meta: { articleTitle: 'T', writerName: 'W', href: null },
   ...o,
 })
