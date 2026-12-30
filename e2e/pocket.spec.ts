@@ -75,9 +75,36 @@ async function saysSignedOut(sheet: Locator, words: string) {
   await expect(content).not.toContainText(/GABC|XLM|\$/)
 }
 
+/**
+ * Until the page has drawn what it holds now. A button that asks a wallet or
+ * sends money takes no press, by a key too, before the frame that draws it,
+ * and a pointer's only `SETTLE_MS` after that frame (`useFreshAction`). A
+ * slow machine draws it long after the button is in the page, so a time
+ * counted from the button is over too early. An observer's first answer comes
+ * with a drawn frame, also where a case holds the page's clock.
+ */
+const drawnFrame = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        const frame = new IntersectionObserver(() => {
+          frame.disconnect()
+          done()
+        })
+        frame.observe(document.documentElement)
+      })
+  )
+
+/** Enter on a money button that has the focus, once it is drawn. */
+async function enterOnceDrawn(page: Page) {
+  await drawnFrame(page)
+  await page.keyboard.press('Enter')
+}
+
 async function settledPress(target: Locator) {
   await expect(target).toBeVisible()
   await expect(target).toBeEnabled()
+  await drawnFrame(target.page())
   await target.page().waitForTimeout(SETTLE_MS + 50)
   await press(target)
 }
@@ -87,6 +114,7 @@ async function settledPress(target: Locator) {
 async function pressAfterCheck(target: Locator) {
   await expect(target).toBeVisible()
   await expect(target).toBeEnabled()
+  await drawnFrame(target.page())
   await target.page().waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
   await press(target)
 }
@@ -108,6 +136,7 @@ async function pressTwice(target: Locator) {
 async function settledDoublePress(target: Locator) {
   await expect(target).toBeVisible()
   await expect(target).toBeEnabled()
+  await drawnFrame(target.page())
   await target.page().waitForTimeout(SETTLE_MS + 50)
   await pressTwice(target)
 }
@@ -171,16 +200,7 @@ const settled = async (page: Page) => {
   // is measured far from its place: so one more frame. An observer's first
   // answer comes with a frame that was drawn. `requestAnimationFrame` is only
   // a timer where a case holds the page's clock.
-  await page.evaluate(
-    () =>
-      new Promise<void>((done) => {
-        const frame = new IntersectionObserver(() => {
-          frame.disconnect()
-          done()
-        })
-        frame.observe(document.documentElement)
-      })
-  )
+  await drawnFrame(page)
 }
 
 async function openFromBar(page: Page) {
@@ -4245,7 +4265,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       await page.keyboard.press(tabKey(browserName))
     }
     expect((await focused(page)).text).toBe('Withdraw 20 XLM')
-    await page.keyboard.press('Enter')
+    await enterOnceDrawn(page)
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')
     ).toContainText('Withdrawn.')
@@ -6652,7 +6672,7 @@ test.describe('starting the withdrawal of an open balance', () => {
       await page.keyboard.press(tabKey(browserName))
     }
     expect((await focused(page)).text).toBe(CONFIRM)
-    await page.keyboard.press('Enter')
+    await enterOnceDrawn(page)
     await expect(status(sheet)).toContainText('Withdrawal started.')
     expect(
       await sheet.evaluate((el) => el.contains(document.activeElement))
@@ -7935,6 +7955,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
   async function press(target: Locator) {
     await expect(target).toBeVisible()
     await expect(target).toBeEnabled()
+    await drawnFrame(target.page())
     await target.page().waitForTimeout(450)
     if (hasTouch()) await target.tap()
     else await target.click()
@@ -8686,11 +8707,11 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     )
       await page.keyboard.press(tabKey(browserName))
     await expect(go).toBeFocused()
-    await page.keyboard.press('Enter')
+    await enterOnceDrawn(page)
     const freighter = sheet.getByRole('button', { name: /Freighter/ })
     await expect(freighter).toBeVisible()
     await freighter.focus()
-    await page.keyboard.press('Enter')
+    await enterOnceDrawn(page)
     await expect(
       sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
@@ -10599,6 +10620,7 @@ test.describe('the earnings wallet', () => {
     await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
     const confirm = sheet.getByRole('button', { name: 'Confirm wallet' })
     await expect(confirm).toBeVisible()
+    await drawnFrame(page)
     await page.waitForTimeout(450)
     // Two presses in one task, before React can re-render the busy state:
     // only the flow's own guard stops the second from signing again.
