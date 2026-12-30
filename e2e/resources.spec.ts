@@ -256,6 +256,7 @@ test.describe('with script', () => {
   // focus follows them only for a reader who has not gone on.
   for (const at of [
     'still at the form',
+    'at the page itself, as after a click in Safari',
     'at the address in the notice',
     'at another link since before the notice',
     'at another link since the notice',
@@ -277,12 +278,16 @@ test.describe('with script', () => {
         const moved = at.startsWith('at another')
         if (at === 'at another link since before the notice')
           await elsewhere.focus()
+        if (at.startsWith('at the page itself'))
+          await page.getByRole('main').focus()
         await page.clock.fastForward(16_000)
         await expect(notice).toContainText('Still saving.')
         if (at === 'at another link since before the notice')
           await expect(elsewhere).toBeFocused()
         else await expect(notice).toBeFocused()
         if (at === 'at another link since the notice') await elsewhere.focus()
+        if (at.startsWith('at the page itself'))
+          await page.getByRole('main').focus()
         if (at === 'at the address in the notice')
           await notice.getByRole('link').focus()
 

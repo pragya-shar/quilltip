@@ -54,17 +54,20 @@ export function VolunteerForm({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!done && !error && !slow) return
     // Disabling the fieldset while saving takes focus from its controls. WebKit
-    // still names the disabled control for a moment before the body. Someone
-    // who went on to another link meanwhile keeps their place there: the words
-    // are in a region that a screen reader says by itself.
+    // still names the disabled control for a moment before the body. Safari on
+    // a Mac focuses no pressed button: the focus is then on what the form
+    // stands in, the page's main part. Someone who went on to another link
+    // meanwhile keeps their place there: the words are in a region that a
+    // screen reader says by itself.
     const at = document.activeElement
+    const words = outcome.current
     const here =
       !at ||
-      at === document.body ||
       at.matches(':disabled') ||
+      at.contains(words) ||
       form.current?.contains(at) ||
-      outcome.current?.contains(at)
-    if (here) outcome.current?.focus()
+      words?.contains(at)
+    if (here) words?.focus()
   }, [done, error, slow])
 
   async function submit(event: FormEvent<HTMLFormElement>) {
