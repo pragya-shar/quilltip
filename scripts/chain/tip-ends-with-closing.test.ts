@@ -579,7 +579,9 @@ describe.each(['article', 'passage'] as const)(
         await w.refused('TAB_PREPARE_NOT_FOUND', w.send(oldest))
         await w.refused('TAB_PREPARE_NOT_FOUND', w.send(oldest))
         await w.none()
-        await w.refused('TAB_STALE_PREPARE', w.make('refresh', 'oldest'))
+        // Beside 100 and more in a few minutes no tip is made at all.
+        const code = many > 100 ? 'TAB_NOT_READY' : 'TAB_STALE_PREPARE'
+        await w.refused(code, w.make('refresh', 'oldest'))
         await w.none()
       }
     )

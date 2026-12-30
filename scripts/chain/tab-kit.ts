@@ -482,9 +482,12 @@ export type Seeded = Awaited<ReturnType<typeof seed>>
 
 export const as = (t: T, userId: Id<'users'>) => testReader(t, userId)
 
-/** Makes `newClientRefHex` return the vector client refs in order. */
+/** Makes `newClientRefHex` return the vector client refs in order, and gives
+ * the texts of a reader's number (24 random bytes) in an order of their own:
+ * two runs of one script then write the same rows. */
 export function useVectorClientRefs() {
   const queue = VECTOR_RECEIPTS.map((r) => hexToBytes(r.client_ref))
+  let texts = 0
   const original = crypto.getRandomValues.bind(crypto)
   vi.spyOn(crypto, 'getRandomValues').mockImplementation(((
     array: Uint8Array
@@ -492,6 +495,10 @@ export function useVectorClientRefs() {
     if (array instanceof Uint8Array && array.length === 16 && queue.length) {
       array.set(queue.shift()!)
       return array
+    }
+    if (array instanceof Uint8Array && array.length === 24) {
+      texts++
+      return array.map((_, i, all) => (all[i] = (texts * 7 + i) % 252))
     }
     return original(array as Uint8Array)
   }) as typeof crypto.getRandomValues)

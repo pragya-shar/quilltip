@@ -54,6 +54,7 @@ const typed = {
   'walletLink/verifyWalletChallenge': true,
   'walletLink/getMyWalletLink': true,
   'balance/session': true,
+  'balance/tipRevision': true,
   'balance/tipContext': true,
   'balance/acceptedRequests': true,
   'balance/depositReceipt': true,

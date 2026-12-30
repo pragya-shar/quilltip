@@ -10,6 +10,8 @@
  *   have both closed. A closed receipt may have been partly paid.
  * - `none`: nothing was prepared under this id (yet).
  * - `unknown`: the id belongs to someone else's row. Nothing is concluded.
+ *   Also while tips are off, and for a tip from before the database was put
+ *   back to a copy: then `why` says so (`whyUnknown`).
  */
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { HighlightInput } from './tipPrepare'
@@ -17,6 +19,19 @@ import type { QueryCtx } from '../../_generated/server'
 import { creditOf } from '../articleCredit'
 import { CREDITED_PAYEE } from '../creditedPayee'
 import {
+  BY_WITHDRAWAL,
+  pressRowOf,
+  renewalOf,
+  textOfId,
+  textOfPrepare,
+  whyUnknown,
+  type WhyUnknown,
+  type RevisionStep,
+} from './tipRevision'
+import {
+  type AcceptedAsk,
+  type PreparedTabTip,
+  type PressAnswer,
   TAB_NOT_ACCEPTED,
   TAB_PREPARE_TTL_MS,
   TIP_CLOSED_MARGIN_MS,
@@ -48,7 +63,15 @@ export type AcceptedTipFacts = {
 
 export type TipRequestState =
   | { requestId: string; state: 'accepted'; receipt: AcceptedTipFacts }
-  | { requestId: string; state: 'open' | 'unknown' }
+  | { requestId: string; state: 'open' }
+  | {
+      requestId: string
+      state: 'unknown'
+      why?: WhyUnknown
+      /** How long ago the database was put back, for an id made by a page
+       * that knew no number: the page knows how old its press is. */
+      restoredAgoMs?: number
+    }
   | {
       requestId: string
       state: 'closed'
@@ -56,6 +79,8 @@ export type TipRequestState =
       replacedByRequestId?: string
       /** The original press may still replace its unsigned prepare. */
       mayRefresh?: true
+      /** The end of the reader's withdrawal closed it. */
+      because?: 'withdrawal'
     }
   | { requestId: string; state: 'none'; checkedAt: number }
 
@@ -91,7 +116,14 @@ export async function tipRequestStates(
       .query('tabReceipts')
       .withIndex('by_request', (q) => q.eq('requestId', requestId))
       .first()
-    out.push(await stateOf(ctx, args, requestId, row, receipt))
+    out.push(
+      await toldState(
+        ctx,
+        args,
+        await stateOf(ctx, args, requestId, row, receipt),
+        row
+      )
+    )
   }
   for (const prepareId of prepares) {
     const key = `${PREPARE_KEY}${prepareId}`
@@ -113,9 +145,97 @@ export async function tipRequestStates(
             .take(10)
         ).find((r) => r.tipRowId === row._id) ?? null)
       : null
-    out.push(await stateOf(ctx, args, key, row, receipt))
+    out.push(
+      await toldState(
+        ctx,
+        args,
+        await stateOf(ctx, args, key, row, receipt),
+        row
+      )
+    )
   }
   return out
+}
+
+/** The state as a page is told it. Without an accepted receipt it is not the
+ * tip's end while this database may lack that receipt. */
+async function toldState(
+  ctx: QueryCtx,
+  { now }: { now: number },
+  found: TipRequestState,
+  row: TipRow | null
+): Promise<TipRequestState> {
+  if (
+    found.state === 'accepted' ||
+    found.state === 'unknown' ||
+    (found.state === 'closed' && found.code)
+  )
+    return found
+  const { requestId } = found
+  const press = row && (await pressRowOf(ctx, row._id))
+  const text = row ? textOfPrepare(press) : textOfId(requestId)
+  const why = await whyUnknown(ctx, text)
+  if (!why)
+    return found.state === 'closed' && press?.endedBy
+      ? { ...found, ...BY_WITHDRAWAL }
+      : found
+  const restoredAt =
+    why === 'not-here' && !row && requestId.startsWith('none-')
+      ? (await renewalOf(ctx))?.restoredAt
+      : undefined
+  return {
+    requestId,
+    state: 'unknown',
+    why,
+    ...(restoredAt === undefined
+      ? {}
+      : { restoredAgoMs: Math.max(0, now - restoredAt) }),
+  }
+}
+
+/** The answer to a prepare whose tip was accepted: there is nothing to sign. */
+export type AcceptedAnswer = {
+  accepted: true
+  requestId: string
+  receipt: AcceptedTipFacts
+  revision: RevisionStep | null
+}
+
+/** What a prepare tells the page. */
+export async function prepareAnswer(
+  ctx: QueryCtx,
+  prepared: PreparedTabTip | (PreparedTabTip & PressAnswer) | AcceptedAsk
+): Promise<PreparedTabTip | (PreparedTabTip & PressAnswer) | AcceptedAnswer> {
+  if (!('accepted' in prepared)) return prepared
+  const { row, receipt, revision } = prepared.accepted
+  return {
+    accepted: true,
+    requestId: row.requestId!,
+    receipt: await acceptedFacts(ctx, row, receipt),
+    revision,
+  }
+}
+
+async function acceptedFacts(
+  ctx: QueryCtx,
+  owner: TipRow,
+  receipt: Doc<'tabReceipts'>
+): Promise<AcceptedTipFacts> {
+  const line =
+    'startOffset' in owner && typeof owner.startOffset === 'number'
+      ? { startOffset: owner.startOffset, endOffset: owner.endOffset }
+      : null
+  return {
+    receiptId: receipt._id,
+    articleId: receipt.articleId,
+    amountCents: receipt.amountCents ?? owner.amountCents ?? null,
+    passage: line,
+    // Who is paid: Quilltip for a text it put up itself.
+    writerName: (await creditOf(ctx, receipt.articleId))
+      ? CREDITED_PAYEE
+      : (owner.authorName ?? null),
+    articleTitle: owner.articleTitle ?? null,
+  }
 }
 
 async function stateOf(
@@ -141,24 +261,10 @@ async function stateOf(
     if (!result) return { requestId, state: 'unknown' }
     if (result.state === 'failed')
       return { requestId, state: 'closed', code: TAB_NOT_ACCEPTED }
-    const line =
-      'startOffset' in owner && typeof owner.startOffset === 'number'
-        ? { startOffset: owner.startOffset, endOffset: owner.endOffset }
-        : null
     return {
       requestId,
       state: 'accepted',
-      receipt: {
-        receiptId: receipt._id,
-        articleId: receipt.articleId,
-        amountCents: receipt.amountCents ?? owner.amountCents ?? null,
-        passage: line,
-        // Who is paid: Quilltip for a text it put up itself.
-        writerName: (await creditOf(ctx, receipt.articleId))
-          ? CREDITED_PAYEE
-          : (owner.authorName ?? null),
-        articleTitle: owner.articleTitle ?? null,
-      },
+      receipt: await acceptedFacts(ctx, owner, receipt),
     }
   }
   if (!row) return { requestId, state: 'none', checkedAt: args.now }
@@ -188,7 +294,6 @@ async function stateOf(
       next.articleId !== row.articleId ||
       next.amountCents !== row.amountCents ||
       next.tabPrepare?.tabAccountId !== row.tabPrepare.tabAccountId ||
-      next.tabPrepare.keyId !== row.tabPrepare.keyId ||
       next.tabPrepare.contentHash !== row.tabPrepare.contentHash ||
       next.expectedAuthorAddress !== row.expectedAuthorAddress ||
       next.expectedTipperAddress !== row.expectedTipperAddress ||

@@ -12,6 +12,7 @@ import type { Infer } from 'convex/values'
 import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import type { savedEndReason } from '../../schema/savedTips'
+import { isPageId } from './tipRevision'
 
 const MINUTE_MS = 60_000
 /** Days a signed tip waits, at most. */
@@ -43,32 +44,14 @@ export function savedTipsEnabled(
   return env.FIRST_TIP_SAVED_ENABLED?.trim() === 'true'
 }
 
-/** The UUID the page makes for a press (`crypto.randomUUID()`, version 4,
- * lowercase). */
-const PRESS_ID =
-  '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
-const SAVED_ID = new RegExp(`^${PRESS_ID}$`)
-const ENDS_ID = new RegExp(`^(?:(?:none|[0-9a-z]{16})-)?${PRESS_ID}$`)
-
 /**
- * Whether `id` is a saved tip's request id: the page's UUID, and nothing
- * before or after it. It is asked before any read: whoever knows the id can
- * end the tip (`savedTips.signedOut`), so no tip is saved under an id that
- * could be guessed.
+ * Whether `id` is a saved tip's request id: the page's random UUID in full,
+ * alone or after the text a page puts before it. It is asked before any read:
+ * whoever knows the id can end the tip (`savedTips.signedOut`), so no tip is
+ * saved under an id that could be guessed.
  */
 export function isSavedTipId(id: string): boolean {
-  return SAVED_ID.test(id)
-}
-
-/**
- * Whether `id` may end a tip (`savedTips.signedOut`). Also the ids of a later
- * release: the same UUID after `none-`, or after sixteen lowercase letters and
- * digits and a hyphen. `save` takes none of those here. But a tip saved under
- * one still waits, and is sent, when this release runs again after a later
- * one, and its reader's sign-out has to end it.
- */
-export function mayEndSavedTip(id: string): boolean {
-  return ENDS_ID.test(id)
+  return isPageId(id)
 }
 
 /** How long a tip waits after its `tries`th try that could not finish. */

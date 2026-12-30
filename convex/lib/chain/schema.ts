@@ -223,6 +223,64 @@ export const tabTables = {
      * however late the event was read. */
     ledgerCloseTime: v.number(),
   }).index('by_account', ['tabAccountId']),
+  /**
+   * A reader's number (`tipRevision.ts`): a new random text with each
+   * prepared tip, each accepted one and each end of a withdrawal. One row for
+   * each reader, not for each balance: a reader can have one in each asset.
+   */
+  tipRevisions: defineTable({
+    userId: v.id('users'),
+    text: v.string(),
+    changedAt: v.number(),
+    /** The press whose prepare changed it last, if one did. */
+    changedBy: v.optional(v.string()),
+    /** The last change that `changedBy` did not make. */
+    otherChangedAt: v.optional(v.number()),
+  }).index('by_user', ['userId']),
+  /**
+   * One row for everybody, none before the first renewal: the text that every
+   * number and every request id begins with (`renewRevisions`).
+   */
+  tipRenewals: defineTable({
+    /** Sixteen lowercase letters and digits. */
+    text: v.string(),
+    renewedAt: v.number(),
+    /** When the database was last put back to a copy. */
+    restoredAt: v.optional(v.number()),
+    /** The texts written since then, the present one included. */
+    texts: v.array(v.string()),
+  }),
+  /**
+   * What a prepared tip keeps of the press that has it. Apart from the tip
+   * rows, so an older release still accepts the rows it finds. A release, a
+   * replacement and an acceptance leave it in place.
+   */
+  tipPresses: defineTable({
+    prepareId: v.union(v.id('tips'), v.id('highlightTips')),
+    /** Missing: a page of an earlier release, or the server itself. */
+    pressId: v.optional(v.string()),
+    /** What the call that made the prepare sent as `seenRevision`: a number,
+     * null, or nothing. `server`: the server sent a held or saved tip. */
+    seen: v.union(
+      v.literal('number'),
+      v.literal('null'),
+      v.literal('none'),
+      v.literal('server')
+    ),
+    /** The change of the number that this press's prepare made. */
+    step: v.object({ from: v.string(), to: v.string() }),
+    steppedAt: v.number(),
+    /** The last change by another press before that step. */
+    beforeAt: v.union(v.number(), v.null()),
+    /** The press's own first step: the end of a withdrawal is asked for it. */
+    firstAt: v.number(),
+    /** The change of the number that the acceptance made. */
+    acceptance: v.optional(
+      v.object({ from: v.string(), to: v.string(), at: v.number() })
+    ),
+    /** The end of the reader's withdrawal closed the tip, unsent. */
+    endedBy: v.optional(v.literal('withdrawal')),
+  }).index('by_prepare', ['prepareId']),
   tabAccounts: defineTable({
     network: chainNetworkValidator,
     chainEpoch: v.string(),

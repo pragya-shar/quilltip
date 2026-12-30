@@ -31,12 +31,17 @@ import {
 } from './no-list-scenarios'
 
 /**
- * The handlers ask for a `moneyMoves` row, and the index asks for a
- * `ledgerMarks` row, which the code the traces are from did not. A row more
- * moves the ids and times of all later rows, so each ask is noted here and
- * writes nothing.
+ * The handlers ask for a `moneyMoves` row, the index asks for a
+ * `ledgerMarks` row, and a tip and the end of a withdrawal ask for a new
+ * number of the reader, which the code the traces are from did not. A row
+ * more moves the ids and times of all later rows, so each ask is noted here
+ * and writes nothing.
  */
-const asked = vi.hoisted(() => ({ moves: [] as string[], marks: 0 }))
+const asked = vi.hoisted(() => ({
+  moves: [] as string[],
+  marks: 0,
+  numbers: 0,
+}))
 vi.mock('../../convex/lib/chain/moneyMoves', () => ({
   recordMoneyMove: async (...of: [unknown, unknown, { eventId: string }]) => {
     asked.moves.push(of[2].eventId)
@@ -46,6 +51,15 @@ vi.mock('../../convex/lib/chain/ledgerMark', async (original) => ({
   ...(await original<object>()),
   markLedger: async () => {
     asked.marks++
+  },
+}))
+
+vi.mock('../../convex/lib/chain/tipRevision', async (original) => ({
+  ...(await original<object>()),
+  keepPress: async () => {},
+  changeRevision: async () => {
+    asked.numbers++
+    return { step: { from: '', to: '' }, at: 0, otherAt: null }
   },
 }))
 
@@ -71,6 +85,7 @@ function paidAnyone(value: unknown): boolean {
 async function trace(name: string): Promise<Outline> {
   asked.moves = []
   asked.marks = 0
+  asked.numbers = 0
   const whole = await all[name]!()
   // A run stores the end of a hold on the row of a signed transaction of
   // another contract that is open past its time, and on no other row. The
@@ -86,6 +101,11 @@ async function trace(name: string): Promise<Outline> {
   // Each deposit and withdrawal that was applied asks for its row, once, and
   // nothing else does.
   expect(asked.moves.sort()).toEqual(capture ? [] : whole.moved)
+  // The reader's number changes only while the scenario is set up, with its two
+  // tips: each as it is prepared and as it is accepted. No job changes it.
+  expect(asked.numbers).toBe(
+    !capture && 'tips' in (whole.start as object) ? 4 : 0
+  )
   // The index asks for the mark where it writes its own row, and only there.
   const outlined = outline(whole)
   expect(asked.marks > 0).toBe(

@@ -611,9 +611,10 @@ describe('reader recovery and writer evidence on another device', () => {
         })
       // The request and receipt, plus the highlight table for a line.
       const lookups = Array(kind === 'article' ? 2 : 3).fill('by_request')
+      // The last look: under which text of the numbers it was prepared.
       expect(await measure()).toEqual({
-        indexes: [...lookups, 'by_pair'],
-        documents: 2,
+        indexes: [...lookups, 'by_pair', 'by_prepare'],
+        documents: 3,
         takes: [],
       })
       const next = await reader.mutation(api.tabs.prepareTip, {
@@ -632,8 +633,8 @@ describe('reader recovery and writer evidence on another device', () => {
         replacedByRequestId: 'fresh',
       })
       expect(await measure()).toEqual({
-        indexes: [...lookups, 'by_request'],
-        documents: 2,
+        indexes: [...lookups, 'by_request', 'by_prepare'],
+        documents: 3,
         takes: [],
       })
       expect(

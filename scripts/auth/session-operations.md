@@ -50,7 +50,7 @@ Live for account management, signer and address changes. First registration, reg
 
 Live for personal balances, activity, receipts and withdrawals. Public terms remain public.
 
-- `balance` — session, tipContext, acceptedRequests, depositReceipt, publicTipTerms
+- `balance` — session, tipRevision, tipContext, acceptedRequests, depositReceipt, publicTipTerms
 - `earnings` — mine
 - `activity` — mine, mineOnArticle, mineDirect, sent, tippedWords, wordsNow
 - `supporters` — mine

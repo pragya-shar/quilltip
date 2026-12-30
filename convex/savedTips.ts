@@ -85,13 +85,21 @@ import {
   endSavedTip,
   isSavedTipId,
   isWaiting,
-  mayEndSavedTip,
   retryDelayMs,
   savedTipsEnabled,
   savedTipsOf,
   type SavedEndReason,
   type SavedRow,
 } from './lib/chain/savedTip'
+import {
+  callerOf,
+  isPresentId,
+  oldId,
+  presentRevision,
+  textOfId,
+  whyUnknown,
+  type WhyUnknown,
+} from './lib/chain/tipRevision'
 import { checkSavedTip } from './lib/chain/savedChecks'
 import { readerEnded, settledSavedTip } from './lib/chain/savedReader'
 import { firstGate, localDeployment } from './lib/practiceConnection'
@@ -279,6 +287,8 @@ export const save = mutation({
     articleId: v.id('articles'),
     amountCents: v.number(),
     highlight: v.optional(v.union(highlightValidator, v.null())),
+    /** The press, for an id made before the page knew a number. */
+    pressId: v.optional(v.string()),
     /** The reader who pressed: another caller is refused with nothing
      * written (`lib/forAccount.ts`). */
     forAccount: forAccountArg,
@@ -333,6 +343,16 @@ export const save = mutation({
     }
     if (await tipRowByRequest(ctx, args.requestId))
       savedError('SAVED_TIP_INVALID', 'requestId belongs to another request.')
+    const present = await presentRevision(ctx, userId)
+    const caller = callerOf(args)
+    if (
+      !isPresentId(
+        args.requestId,
+        present.text,
+        caller && { ...caller, seen: null }
+      )
+    )
+      oldId(present)
     if (
       !Number.isInteger(args.amountCents) ||
       args.amountCents < 1 ||
@@ -604,7 +624,8 @@ async function startsAgain(
  * reader has seen how it ended. After that, or when a save was never signed,
  * `again` while the account can still have its first tip, else null. A tip that waits in
  * the row and that the reader or the time ended is told as ended at once; any
- * other end is told once it is written.
+ * other end is told once it is written. Nothing is told of one that may have
+ * been sent although this database has no receipt (`whyUnknown`).
  */
 export const mine = query({
   args: {},
@@ -630,6 +651,10 @@ export const mine = query({
         state = 'ended'
         reason = ended
       }
+    }
+    if (state !== 'sent') {
+      const why = await whyUnknown(ctx, row.createdAt)
+      if (why === 'not-here' || (why && state === 'ended')) return null
     }
     const article = await ctx.db.get(row.articleId)
     const author = article?.published
@@ -687,6 +712,8 @@ async function toldOutcome(ctx: QueryCtx, row: SavedRow): Promise<Outcome> {
 export type Dropped =
   | { state: 'ended'; reason: SavedEndReason }
   | { state: 'sent'; sentAt: number }
+  /** Ended here, but it may have been sent (`whyUnknown`). */
+  | { state: WhyUnknown }
 
 /**
  * The reader takes the tip back, from any browser they are signed in to. It
@@ -701,9 +728,12 @@ export const drop = mutation({
     const tip = await ownTip(ctx, args.requestId)
     await endSavedTip(ctx, tip, 'dropped', now)
     const row = (await ctx.db.get(tip._id))!
+    const how = await toldOutcome(ctx, row)
+    const why =
+      row.status === 'sent' ? null : await whyUnknown(ctx, row.createdAt)
+    if (why) return { state: why }
     if (row.reason === 'dropped' && row.seenAt === undefined)
       await ctx.db.patch(row._id, { seenAt: now })
-    const how = await toldOutcome(ctx, row)
     return how.status === 'sent'
       ? { state: 'sent', sentAt: how.sentAt }
       : { state: 'ended', reason: how.reason }
@@ -721,23 +751,36 @@ export const drop = mutation({
  *   have signed that.
  * - `signed`: it was signed first. `mine` tells the reader of it.
  * - `told`: the reader has read how it ended.
+ * - `not-yet`, `not-here`: it is not saved from here on, but it may have been
+ *   sent before (`whyUnknown`).
  *
  * It works with the switch off, as `drop` does.
  */
 export const release = mutation({
   args: { requestId: v.string() },
-  handler: async (ctx, args): Promise<'none' | 'signed' | 'told'> => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<'none' | 'signed' | 'told' | WhyUnknown> => {
     const userId = await requireUserId(ctx)
     const row = await tipOf(ctx, args.requestId)
-    if (!row) return 'none'
-    if (row.userId !== userId)
+    if (row && row.userId !== userId)
       savedError('SAVED_TIP_NOT_FOUND', 'Saved tip not found.')
-    if (row.signedAt !== undefined)
-      return row.seenAt === undefined ? 'signed' : 'told'
+    const why = await whyUnknown(
+      ctx,
+      row?.createdAt ?? textOfId(args.requestId)
+    )
+    if (!row) return why ?? 'none'
+    if (row.signedAt !== undefined) {
+      if (row.seenAt !== undefined) return 'told'
+      // One that waits is as it was, also while tips are off.
+      const open = row.status === 'saved' && why === 'not-yet'
+      return row.status === 'sent' || open ? 'signed' : (why ?? 'signed')
+    }
     const now = Date.now()
     const over = now >= row.expiresAt
     await endSavedTip(ctx, row, over ? 'expired' : 'dropped', now)
-    return 'none'
+    return why ?? 'none'
   },
 })
 
@@ -751,22 +794,26 @@ export const release = mutation({
  *   change the same row, so it is ended or sent, never in between.
  * - `sent`: it was accepted before this.
  * - `none`: no tip has this id, or the time of one that is over has passed.
+ *   Also after ending one here that may have been sent (`whyUnknown`): the
+ *   page then says nothing and forgets its note.
  *
  * It works with the switch off, as `drop` does: a tip may still wait then.
  */
 export const signedOut = mutation({
   args: { requestId: v.string() },
   handler: async (ctx, args): Promise<'ended' | 'sent' | 'none'> => {
-    if (!mayEndSavedTip(args.requestId)) return 'none'
+    if (!isSavedTipId(args.requestId)) return 'none'
     const row = await tipOf(ctx, args.requestId)
     if (!row) return 'none'
     const now = Date.now()
     if (row.status === 'unsigned' || row.status === 'saved') {
       const over = now >= row.expiresAt
       await endSavedTip(ctx, row, over ? 'expired' : 'signed-out', now)
-      return 'ended'
+      return (await whyUnknown(ctx, row.createdAt)) ? 'none' : 'ended'
     }
     if (now >= row.expiresAt) return 'none'
+    if (row.status !== 'sent' && (await whyUnknown(ctx, row.createdAt)))
+      return 'none'
     return (await toldOutcome(ctx, row)).status
   },
 })

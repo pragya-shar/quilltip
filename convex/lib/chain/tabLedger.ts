@@ -52,6 +52,24 @@ import {
 } from './ids'
 import { firstTipHoldsEnabled, liveHoldOf } from './firstTipHold'
 import { liveSavedTip } from './savedReader'
+import { originLive } from '../liveSession'
+import {
+  BY_WITHDRAWAL,
+  changeRevision,
+  isPresentId,
+  keepPress,
+  noteEndedByWithdrawal,
+  oldId,
+  presentRevision,
+  pressRowOf,
+  standingOf,
+  textOfPrepare,
+  type PresentRevision,
+  type RenewalRow,
+  type RevisionStep,
+  type TipPress,
+  type TipPressRow,
+} from './tipRevision'
 import { savedTipsEnabled } from './savedTip'
 import {
   canonicalPassage,
@@ -85,6 +103,14 @@ export const MAX_KEY_LIFETIME_LEDGERS = 30 * DAY_LEDGERS
 /** A prepared tab tip must be submitted within this time. */
 export const TAB_PREPARE_TTL_MS = 300_000
 export const TIP_CLOSED_MARGIN_MS = 60_000
+/**
+ * Prepares of one kind (articles, or lines) a reader can have in the time in
+ * which one can still be accepted. A prepare reads them all, so they have a
+ * limit. Far above what a person can press.
+ */
+export const MOST_PREPARES = 100
+/** In `otherOpen`: more tips than one read takes, so some may be open. */
+export const MORE_OPEN = 'more'
 /** A cached XLM price older than this is not used to price a tab tip. */
 export const TAB_PRICE_MAX_AGE_MS = 30 * 60 * 1000
 /**
@@ -136,8 +162,8 @@ export const DEFAULT_DEBIT_DELETE_BUDGET = 2000
  * Prepares the end of a withdrawal looks at (`noteClosingEnd`): the reader's
  * newest of each kind, and all of them in one mutation. A reader can hold
  * thousands open, and a page that needs more look-ups than Convex allows
- * (4,096) is not stored at all. One prepare takes up to 4, and 250 ends of a
- * withdrawal take 3,250. An older one is refused at its submit.
+ * (4,096) is not stored at all. One prepare takes up to 5, and 250 ends of a
+ * withdrawal take 3,501. An older one is refused at its submit.
  */
 export const CLOSING_PREPARES = 25
 export const DEFAULT_CLOSING_BUDGET = 100
@@ -147,6 +173,8 @@ export type DebitBudget = {
   deletes: number
   /** Prepares looked at when a withdrawal ends. */
   closings: number
+  /** Read by the first end of a withdrawal, for every other one. */
+  renewal?: RenewalRow | null
 }
 
 /** A fresh budget for one mutation. */
@@ -170,8 +198,29 @@ export const DEBIT_PRUNE_STEP = 8
 const ZERO = BigInt(0)
 const STROOPS_PER_XLM = 10_000_000
 
-export function tabError(code: string, message: string): never {
-  throw new ConvexError({ code, message })
+export function tabError(
+  code: string,
+  message: string,
+  more: { because?: 'withdrawal' } = {}
+): never {
+  throw new ConvexError({ code, message, ...more })
+}
+
+/** A refusal writes nothing, so it brings the reader's present number. */
+function revisionError(
+  code: string,
+  message: string,
+  present: PresentRevision,
+  more: { because?: 'withdrawal' } = {}
+): never {
+  const { revision: tipRevision } = present
+  throw new ConvexError({ code, message, tipRevision, ...more })
+}
+
+/** The tip under this id belongs to another press, which this call does not
+ * name. Nothing was changed. */
+export function anotherPress(): never {
+  tabError('TAB_ANOTHER_PRESS', 'Another press has this tip.')
 }
 
 // ---------------------------------------------------------------------------
@@ -1182,7 +1231,8 @@ export async function releaseTabPrepare(ctx: MutationCtx, row: TipRow) {
 async function pressedBeforeClosing(
   ctx: QueryCtx,
   row: TipRow,
-  readerId: Id<'users'>
+  readerId: Id<'users'>,
+  press: TipPressRow | null
 ) {
   const closing = await ctx.db
     .query('tabClosings')
@@ -1192,6 +1242,9 @@ async function pressedBeforeClosing(
     .unique()
   if (!closing) return false
   const until = (closing.ledgerCloseTime + 1) * 1000
+  // A press that names itself keeps the moment of its first prepare. It is
+  // asked for that alone: it can have taken over the tip of an older press.
+  if (press?.pressId !== undefined) return press.firstAt < until
   if (row.createdAt < until) return true
   const highlight =
     'startOffset' in row
@@ -1246,6 +1299,10 @@ export async function noteClosingEnd(
       tabAccountId: account._id,
       ledgerCloseTime,
     })
+  // A press that waited through the withdrawal is no tip after it.
+  const present = await presentRevision(ctx, account.userId, budget.renewal)
+  budget.renewal = present.renewal
+  await changeRevision(ctx, account.userId, now, undefined, present)
   // An older prepare has ended by its own time limit.
   for (const table of ['tips', 'highlightTips'] as const) {
     const most = Math.min(CLOSING_PREPARES, budget.closings)
@@ -1262,13 +1319,20 @@ export async function noteClosingEnd(
       .order('desc')
       .take(most)
     budget.closings -= newest.length
-    for (const row of newest)
+    for (const row of newest) {
       if (
-        row.status === 'PREPARED' &&
-        row.tabPrepare?.tabAccountId === account._id &&
-        (await pressedBeforeClosing(ctx, row, account.userId))
+        row.status !== 'PREPARED' ||
+        row.tabPrepare?.tabAccountId !== account._id
       )
-        await releaseTabPrepare(ctx, row)
+        continue
+      const press = await pressRowOf(ctx, row._id)
+      if (
+        (await pressedBeforeClosing(ctx, row, account.userId, press)) &&
+        (await releaseTabPrepare(ctx, row)) &&
+        press
+      )
+        await noteEndedByWithdrawal(ctx, press)
+    }
   }
 }
 
@@ -1360,33 +1424,212 @@ export function tabChoiceRows(
         .take(limit)
 }
 
-export async function prepareTabTip(
-  ctx: MutationCtx,
+/** The tip's own reader, article, amount and line: what the reader chose. */
+function isChoice(
+  row: TipRow,
   args: {
-    sessionId: Id<'authSessions'> | undefined
     userId: Id<'users'>
-    requestId: string
-    replacesRequestId?: string
     articleId: Id<'articles'>
-    keyId: number
     amountCents: number
     highlight?: HighlightInput | null
-    /**
-     * Only a held first tip's acceptance (`firstTips.accept`): the hold it
-     * accepts, with the price and client reference the reader signed. The
-     * price must still be fresh; every other rule applies as for any tip.
-     */
-    held?: HeldQuote
-    /**
-     * Only a saved first tip's acceptance (`savedTips.accept`): the same,
-     * except that its price is the one of the day the reader signed it. The
-     * amount stays exactly that; every limit still applies to it.
-     */
-    saved?: SavedQuote
-    now: number
-    env?: EnvLike
   }
-): Promise<PreparedTabTip> {
+): boolean {
+  return (
+    row.tipperId === args.userId &&
+    row.channel === 'tab' &&
+    row.articleId === args.articleId &&
+    row.amountCents === args.amountCents &&
+    (args.highlight
+      ? 'startOffset' in row &&
+        row.startOffset === args.highlight.startOffset &&
+        row.endOffset === args.highlight.endOffset &&
+        row.highlightText === args.highlight.text
+      : !('startOffset' in row))
+  )
+}
+
+/** Whether a submit can still accept this prepared tip: the submit's own
+ * limit and session, not the row's status alone. */
+async function canBeAccepted(
+  ctx: QueryCtx,
+  row: TipRow,
+  now: number
+): Promise<boolean> {
+  if (row.status !== 'PREPARED' || now > row.createdAt + TAB_PREPARE_TTL_MS)
+    return false
+  const owner = await prepareOwner(ctx, row._id)
+  return (
+    !!owner &&
+    originLive(ctx, { userId: row.tipperId, sessionId: owner.sessionId })
+  )
+}
+
+/** Whether a submit was accepted for this row, also where its receipt cannot
+ * be read. */
+function wasAccepted(row: TipRow): boolean {
+  return (
+    !!row.tabReceiptId ||
+    !['PREPARED', 'EXPIRED', 'FAILED'].includes(row.status)
+  )
+}
+
+/** The reader's newest tips of one kind, up to the limit of one read. */
+async function newestTips(
+  ctx: QueryCtx,
+  table: 'tips' | 'highlightTips',
+  userId: Id<'users'>,
+  since: number
+): Promise<TipRow[]> {
+  // No filter: it would read every row and not count them.
+  return ctx.db
+    .query(table)
+    .withIndex('by_tipper_channel_created', (q) =>
+      q.eq('tipperId', userId).eq('channel', 'tab').gte('createdAt', since)
+    )
+    .order('desc')
+    .take(MOST_PREPARES)
+}
+
+/**
+ * The reader's other tips that stood at the step of this tip's press: made
+ * before it, and still open now or accepted at or after it. A press that
+ * waited is no tip beside one of them. A later tip is not named: it was
+ * compared with this one. The moment of a tip is the one of its press, not of
+ * its row, which can be a later prepare of the same press.
+ */
+async function otherOpenTips(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  own: { rowId: TipRow['_id']; steppedAt: number },
+  now: number
+): Promise<string[]> {
+  const since = own.steppedAt - TAB_PREPARE_TTL_MS - TIP_CLOSED_MARGIN_MS
+  const open: string[] = []
+  for (const table of ['tips', 'highlightTips'] as const) {
+    const rows = await newestTips(ctx, table, userId, since)
+    // Older ones may be open too.
+    if (rows.length === MOST_PREPARES) open.push(MORE_OPEN)
+    for (const row of rows) {
+      if (row._id === own.rowId || !row.requestId) continue
+      const accepted = wasAccepted(row)
+      if (!accepted && !(await canBeAccepted(ctx, row, now))) continue
+      const press = await pressRowOf(ctx, row._id)
+      if ((press?.steppedAt ?? row.createdAt) > own.steppedAt) continue
+      if (accepted) {
+        const id =
+          row.tabReceiptId &&
+          ctx.db.normalizeId('tabReceipts', row.tabReceiptId)
+        const at =
+          press?.acceptance?.at ?? (id && (await ctx.db.get(id))?.acceptedAt)
+        // No known moment: it counts as open.
+        if (typeof at === 'number' && at < own.steppedAt) continue
+      }
+      open.push(row.requestId)
+    }
+  }
+  return open
+}
+
+/** Only the original reader can reach this row. The other tab needs its exact
+ * id, never a guess based on the latest similar receipt. */
+function earlierTip(row: TipRow): never {
+  throw new ConvexError({
+    code: 'TAB_TIP_PENDING',
+    message: 'Checking the earlier tip.',
+    ...(row.requestId ? { earlierRequestId: row.requestId } : {}),
+  })
+}
+
+/** What a page that names its press gets with a prepared tip. */
+export type PressAnswer = {
+  /** The change of the number that this press's prepare made. */
+  revision: RevisionStep
+  /** How long ago the last change by another press was, before this one. */
+  otherChangeAgoMs: number | null
+  /** The request ids of the reader's other tips that may still be sent. */
+  otherOpen: string[]
+}
+
+async function pressResponse(
+  ctx: QueryCtx,
+  row: TipRow,
+  press: Pick<TipPressRow, 'step' | 'steppedAt' | 'beforeAt'>,
+  existing: boolean,
+  now: number
+): Promise<PreparedTabTip & PressAnswer> {
+  return {
+    ...(await prepareResponse(ctx, row, existing)),
+    revision: press.step,
+    otherChangeAgoMs:
+      press.beforeAt === null ? null : Math.max(0, now - press.beforeAt),
+    otherOpen: await otherOpenTips(
+      ctx,
+      row.tipperId!,
+      { rowId: row._id, steppedAt: press.steppedAt },
+      now
+    ),
+  }
+}
+
+/** The press asked under the id of a tip that was accepted: it is that tip. */
+export type AcceptedAsk = {
+  accepted: {
+    row: TipRow
+    receipt: Doc<'tabReceipts'>
+    /** The step its acceptance made. Null: accepted by an earlier release. */
+    revision: RevisionStep | null
+  }
+}
+
+export type PrepareArgs = {
+  sessionId: Id<'authSessions'> | undefined
+  userId: Id<'users'>
+  requestId: string
+  replacesRequestId?: string
+  articleId: Id<'articles'>
+  keyId: number
+  amountCents: number
+  highlight?: HighlightInput | null
+  /**
+   * Only a held first tip's acceptance (`firstTips.accept`): the hold it
+   * accepts, with the price and client reference the reader signed. The
+   * price must still be fresh; every other rule applies as for any tip.
+   */
+  held?: HeldQuote
+  /**
+   * Only a saved first tip's acceptance (`savedTips.accept`): the same,
+   * except that its price is the one of the day the reader signed it. The
+   * amount stays exactly that; every limit still applies to it.
+   */
+  saved?: SavedQuote
+  /** Missing for a page of an earlier release: nothing is compared then. */
+  press?: TipPress
+  now: number
+  env?: EnvLike
+}
+
+/**
+ * A press is no tip when another tip was prepared or accepted, or a
+ * withdrawal ended, between its finger and its prepare, and its page did not
+ * know of that (`TAB_TIP_CROSSED`). The comparison and the new row are one
+ * mutation, so of two tips at the same moment only one passes.
+ *
+ * A row belongs to one press. The same press gets its row again, as after a
+ * lost answer, and is not compared twice. Another one takes it over only by
+ * naming that press, and is compared like any press.
+ */
+export async function prepareTabTip(
+  ctx: MutationCtx,
+  args: PrepareArgs & { press?: undefined }
+): Promise<PreparedTabTip>
+export async function prepareTabTip(
+  ctx: MutationCtx,
+  args: PrepareArgs
+): Promise<PreparedTabTip | (PreparedTabTip & PressAnswer) | AcceptedAsk>
+export async function prepareTabTip(
+  ctx: MutationCtx,
+  args: PrepareArgs
+): Promise<PreparedTabTip | (PreparedTabTip & PressAnswer) | AcceptedAsk> {
   // While the user's first tip is held (signed), no other tip is prepared:
   // one press, one tip, and the bar offers no second tip before it is sent.
   // A hold not signed yet blocks nothing: the page may never sign it, and
@@ -1446,31 +1689,125 @@ export async function prepareTabTip(
   ) {
     tabError('INVALID_PREPARE', 'Invalid key id.')
   }
+  const { press, now } = args
+  const signed = args.held ?? args.saved
+  const replacing = args.replacesRequestId !== undefined
   const existing = await tipRowByRequest(ctx, args.requestId)
-  if (existing) {
-    if (
-      existing.tipperId !== args.userId ||
-      existing.channel !== 'tab' ||
-      existing.articleId !== args.articleId ||
-      existing.amountCents !== args.amountCents ||
-      existing.tabPrepare?.keyId !== args.keyId ||
-      (args.highlight
-        ? !('startOffset' in existing) ||
-          existing.startOffset !== args.highlight.startOffset ||
-          existing.endOffset !== args.highlight.endOffset ||
-          existing.highlightText !== args.highlight.text
-        : 'startOffset' in existing)
-    ) {
-      tabError('INVALID_PREPARE', 'requestId belongs to another request.')
+  if (
+    existing &&
+    (!isChoice(existing, args) ||
+      // A page that names its press hears first how that tip ended.
+      (!press && existing.tabPrepare?.keyId !== args.keyId))
+  )
+    tabError('INVALID_PREPARE', 'requestId belongs to another request.')
+
+  const present = await presentRevision(ctx, args.userId)
+  // The tip this press has or takes: the one under its id, else the one it
+  // replaces. A tip that was replaced once is nothing to replace again.
+  let own: TipRow | null = existing
+  /** The moments of this press, where the tip it names was replaced already. */
+  let kept: TipPressRow | null = null
+  if (!existing && press && replacing) {
+    const named = await tipRowByRequest(ctx, args.replacesRequestId!)
+    if (named && !isChoice(named, args))
+      tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
+    if (named?.replacedByRequestId === undefined) own = named
+    else {
+      const last = await pressRowOf(ctx, named._id)
+      if (last?.pressId === press.id) kept = last
     }
-    if (existing.status === 'EXPIRED')
-      tabError('TAB_PREPARE_EXPIRED', 'The prepared tip expired.')
-    if (existing.status === 'PREPARED')
-      await requireOriginatingSession(ctx, existing._id, args.sessionId)
-    return prepareResponse(ctx, existing, true)
+  }
+  const ownPress = own ? await pressRowOf(ctx, own._id) : null
+  const standing = own ? standingOf(ownPress?.pressId, press) : 'other'
+  if (own && standing === 'other') anotherPress()
+  const again = standing === 'same'
+
+  if (press && own) {
+    const receipt = await ctx.db
+      .query('tabReceipts')
+      .withIndex('by_client_ref', (q) => q.eq('clientRef', own.clientRef!))
+      .first()
+    if (receipt || wasAccepted(own)) {
+      const result = receipt && (await tabReceiptEvidence(ctx, own, receipt))
+      if (!result)
+        tabError('TAB_TIP_PENDING', 'Checking the original acceptance.')
+      if (result.state === 'failed')
+        tabError(TAB_NOT_ACCEPTED, 'This tip did not go through.')
+      return {
+        accepted: {
+          row: own,
+          receipt: receipt!,
+          revision: acceptanceOf(ownPress),
+        },
+      }
+    }
   }
 
-  const signed = args.held ?? args.saved
+  // An id from before a renewal makes no tip and takes none over: this
+  // database may have lost the tip that was sent under it. The server's own
+  // rows are not asked, and an accepted tip is answered as it always was.
+  if (
+    !signed &&
+    !(existing
+      ? wasAccepted(existing) || textOfPrepare(ownPress) === present.text
+      : isPresentId(args.requestId, present.text, press))
+  )
+    oldId(present)
+
+  /** Whether the press's own tip still stands. A replacement for another key
+   * does not go on under the first one's comparison. */
+  const stands =
+    !!press &&
+    !!own &&
+    (await canBeAccepted(ctx, own, now)) &&
+    (await preparedInSession(ctx, own._id, args.sessionId))
+  const sameKey = own?.tabPrepare?.keyId === args.keyId
+  /** The only change since that tip was prepared is its own prepare. */
+  const only = !again && ownPress?.step.to === present.revision
+  if (press) {
+    const crossed = again
+      ? !(stands && (existing || sameKey)) &&
+        ownPress!.step.to !== present.revision
+      : press.seen !== null &&
+        press.seen !== present.revision &&
+        !(only && press.seen === ownPress!.step.from)
+    if (crossed)
+      revisionError(
+        'TAB_TIP_CROSSED',
+        'Another tip was made after this press. Press again.',
+        present,
+        again && ownPress!.endedBy ? BY_WITHDRAWAL : {}
+      )
+  }
+
+  if (existing) {
+    if (existing.status === 'EXPIRED' || (press && !(stands && sameKey)))
+      revisionError('TAB_PREPARE_EXPIRED', 'The prepared tip expired.', present)
+    if (existing.status === 'PREPARED')
+      await requireOriginatingSession(ctx, existing._id, args.sessionId)
+    if (!press) return prepareResponse(ctx, existing, true)
+    if (again) return pressResponse(ctx, existing, ownPress!, true, now)
+    const change = await changeRevision(
+      ctx,
+      args.userId,
+      now,
+      press.id,
+      present
+    )
+    if (!change) throw new ConvexError('SESSION_RETIRED')
+    const taken = {
+      pressId: press.id,
+      step: change.step,
+      steppedAt: change.at,
+      beforeAt: only ? ownPress!.beforeAt : change.otherAt,
+      firstAt: change.at,
+    }
+    if (ownPress) await ctx.db.patch(ownPress._id, taken)
+    else
+      await keepPress(ctx, { prepareId: existing._id, seen: 'none', ...taken })
+    return pressResponse(ctx, existing, taken, true, now)
+  }
+
   const price = signed
     ? {
         priceUsd: signed.priceUsd,
@@ -1480,8 +1817,8 @@ export async function prepareTabTip(
     : await ctx.db.query('xlmPriceCache').first()
   if (
     !price ||
-    (!args.saved && args.now - price.fetchedAt > TAB_PRICE_MAX_AGE_MS) ||
-    (args.held && !tabPriceIsFresh(price, args.now))
+    (!args.saved && now - price.fetchedAt > TAB_PRICE_MAX_AGE_MS) ||
+    (args.held && !tabPriceIsFresh(price, now))
   ) {
     tabError('TAB_PRICE_UNAVAILABLE', 'No current XLM price is available.')
   }
@@ -1493,7 +1830,7 @@ export async function prepareTabTip(
     amount,
     amountCents: args.amountCents,
     priceUsd: price.priceUsd,
-    now: args.now,
+    now,
     env: args.env,
   })
 
@@ -1503,34 +1840,33 @@ export async function prepareTabTip(
   const line = args.highlight
     ? await tipPassage(check.article, args.highlight)
     : null
-  const pending = await ctx.db
-    .query(line ? 'highlightTips' : 'tips')
-    .withIndex('by_tipper_channel_created', (q) =>
-      q
-        .eq('tipperId', args.userId)
-        .eq('channel', 'tab')
-        .gte('createdAt', args.now - TAB_PREPARE_TTL_MS - TIP_CLOSED_MARGIN_MS)
-    )
-    .order('desc')
-    .filter((q) =>
-      q.and(
-        q.eq(q.field('status'), 'PREPARED'),
-        q.eq(q.field('articleId'), args.articleId),
-        q.eq(q.field('amountCents'), args.amountCents),
-        q.eq(q.field('tokenContractId'), check.chain.tokenContractId),
-        q.eq(q.field('chainEpoch'), check.chain.chainEpoch),
-        q.eq(q.field('tabPrepare.tabAccountId'), check.account._id),
-        q.eq(q.field('tabPrepare.contentHash'), check.chainArticle.contentHash),
-        q.eq(q.field('chainHighlightKey'), line?.highlightKey)
-      )
-    )
-    .take(2)
+  /** The same words of the same article, from the same balance. */
+  const isSame = (row: TipRow) =>
+    row.articleId === args.articleId &&
+    row.amountCents === args.amountCents &&
+    row.tokenContractId === check.chain.tokenContractId &&
+    row.chainEpoch === check.chain.chainEpoch &&
+    row.tabPrepare?.tabAccountId === check.account._id &&
+    row.tabPrepare.contentHash === check.chainArticle.contentHash &&
+    row.chainHighlightKey === line?.highlightKey
+  const newest = await newestTips(
+    ctx,
+    line ? 'highlightTips' : 'tips',
+    args.userId,
+    now - TAB_PREPARE_TTL_MS - TIP_CLOSED_MARGIN_MS
+  )
+  const pending = newest.filter(
+    (row) =>
+      row.status === 'PREPARED' &&
+      isSame(row) &&
+      // A page that names its press replaces the tip it names, no other.
+      (!press || row._id !== own?._id)
+  )
   // The caller may replace its own unsigned prepare once the ledger asks
   // for a refresh. The same mutation invalidates it and creates its successor.
   // An accepted predecessor or a different press must never be superseded.
   let prior: TipRow | undefined = pending[0]
-  const replacing = args.replacesRequestId !== undefined
-  if (replacing && !prior) {
+  if (!press && replacing && !prior) {
     // A reload can arrive after the original unsigned prepare expired or
     // was released. Only the newest identical choice may be replaced.
     // The new row supersedes it atomically, so two resumes cannot win.
@@ -1540,47 +1876,64 @@ export async function prepareTabTip(
       last.requestId === args.replacesRequestId &&
       (last.status === 'EXPIRED' ||
         (last.status === 'PREPARED' &&
-          args.now >
-            last.createdAt + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS)) &&
-      last.tabPrepare?.tabAccountId === check.account._id &&
-      last.tabPrepare.contentHash === check.chainArticle.contentHash &&
-      last.tokenContractId === check.chain.tokenContractId &&
-      last.chainEpoch === check.chain.chainEpoch &&
-      last.chainHighlightKey === line?.highlightKey &&
+          now > last.createdAt + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS)) &&
+      isSame(last) &&
       (!args.highlight ||
         ('highlightText' in last && last.highlightText === args.highlight.text))
     )
       prior = last
   }
-  if (pending.length > 1 || (replacing && !prior)) {
+  const full = newest.length >= MOST_PREPARES
+  if (pending.length > 1 || (!press && replacing && !prior && !full)) {
     tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
   }
-  if (prior) {
-    if (replacing && prior.status === 'PREPARED')
-      await requireOriginatingSession(ctx, prior._id, args.sessionId)
-    const canRetire = replacing
-      ? prior.requestId === args.replacesRequestId &&
-        prior.replacedByRequestId === undefined &&
-        prior.tabPrepare?.keyId === args.keyId &&
-        prior.expectedAuthorAddress === check.writerAddress &&
-        prior.expectedTipperAddress === check.readerAddress
-      : await sequenceTaken(ctx, prior)
-    if (!canRetire || !(await releaseTabPrepare(ctx, prior))) {
-      // Only the original reader can reach this row. The other tab needs
-      // its exact id, never a guess based on the latest similar receipt.
-      throw new ConvexError({
-        code: 'TAB_TIP_PENDING',
-        message: 'Checking the earlier tip.',
-        ...(prior.requestId ? { earlierRequestId: prior.requestId } : {}),
-      })
-    }
+  /** The tip that this one replaces, and the press row it had. */
+  const replaced = press ? own : replacing ? (prior ?? null) : null
+  let replacedPress = press ? ownPress : null
+  if (!press && replaced) {
+    replacedPress = await pressRowOf(ctx, replaced._id)
+    if (replacedPress?.pressId !== undefined) anotherPress()
+  }
+  if (
+    prior &&
+    prior !== replaced &&
+    (!(await sequenceTaken(ctx, prior)) ||
+      !(await releaseTabPrepare(ctx, prior)))
+  )
+    earlierTip(prior)
+  // Not all of them were read, so nothing more is said of an earlier one.
+  if (full)
+    throw new ConvexError({
+      code: 'TAB_NOT_READY',
+      message: 'Quick tips are unavailable right now.',
+      reason: 'too_many_prepares',
+    })
+  if (replaced) {
+    // Nobody can send a tip of a session that ended.
+    if (
+      replaced.status === 'PREPARED' &&
+      (!press || (await canBeAccepted(ctx, replaced, now)))
+    )
+      await requireOriginatingSession(ctx, replaced._id, args.sessionId)
+    const canRetire =
+      replaced.requestId === args.replacesRequestId &&
+      replaced.replacedByRequestId === undefined &&
+      (press ? isSame(replaced) : replaced.tabPrepare?.keyId === args.keyId) &&
+      replaced.expectedAuthorAddress === check.writerAddress &&
+      replaced.expectedTipperAddress === check.readerAddress
+    if (!canRetire || !(await releaseTabPrepare(ctx, replaced)))
+      earlierTip(replaced)
     // The page makes this prepare again by itself. A press from before the
     // reader's withdrawal ends with it; only a new press tips after it. Not
     // TAB_PREPARE_EXPIRED: a page answers that with one more prepare.
-    if (replacing && (await pressedBeforeClosing(ctx, prior, args.userId)))
+    if (
+      (!press || again) &&
+      (await pressedBeforeClosing(ctx, replaced, args.userId, replacedPress))
+    )
       tabError(
         'TAB_STALE_PREPARE',
-        'The balance was closing after this tip was pressed. Press again.'
+        'The balance was closing after this tip was pressed. Press again.',
+        BY_WITHDRAWAL
       )
   }
 
@@ -1623,10 +1976,10 @@ export async function prepareTabTip(
     requestId: args.requestId,
     chainEpoch: check.chain.chainEpoch,
     stellarNetwork: check.chain.network,
-    maxTime: Math.floor((args.now + TAB_PREPARE_TTL_MS) / 1000),
+    maxTime: Math.floor((now + TAB_PREPARE_TTL_MS) / 1000),
     tabPrepare,
-    createdAt: args.now,
-    updatedAt: args.now,
+    createdAt: now,
+    updatedAt: now,
   }
 
   let rowId: Id<'tips'> | Id<'highlightTips'>
@@ -1647,10 +2000,50 @@ export async function prepareTabTip(
   })
   // Only the explicit pre-sign refresh continues this press. A stale
   // sequence retired for a different press must not point at that press.
-  if (replacing && prior) {
-    await patchTipRow(ctx, prior._id, { replacedByRequestId: args.requestId })
+  if (replaced) {
+    await patchTipRow(ctx, replaced._id, {
+      replacedByRequestId: args.requestId,
+    })
   }
-  return prepareResponse(ctx, (await ctx.db.get(rowId))!, false)
+
+  // The same press goes on: its step, its moments and what stood then stay.
+  // Every other new tip changes the reader's number.
+  let of: Omit<TipPressRow, '_id' | '_creationTime' | 'prepareId' | 'seen'>
+  if (replacedPress && (again || !press)) {
+    const { pressId, step, steppedAt, beforeAt, firstAt } = replacedPress
+    of = { pressId, step, steppedAt, beforeAt, firstAt }
+  } else {
+    const change = await changeRevision(
+      ctx,
+      args.userId,
+      now,
+      press?.id,
+      present
+    )
+    if (!change) throw new ConvexError('SESSION_RETIRED')
+    of = {
+      pressId: press?.id,
+      step: change.step,
+      steppedAt: kept?.steppedAt ?? change.at,
+      beforeAt: only ? ownPress!.beforeAt : change.otherAt,
+      firstAt: kept?.firstAt ?? change.at,
+    }
+  }
+  await keepPress(ctx, {
+    prepareId: rowId,
+    seen: signed
+      ? 'server'
+      : !press
+        ? 'none'
+        : press.seen === null
+          ? 'null'
+          : 'number',
+    ...of,
+  })
+  const row = (await ctx.db.get(rowId))!
+  return press
+    ? pressResponse(ctx, row, of, false, now)
+    : prepareResponse(ctx, row, false)
 }
 
 // ---------------------------------------------------------------------------
@@ -1677,6 +2070,9 @@ export type SubmittedTabTip = {
   voucher: AcceptedVoucher
   /** True when an earlier identical submit accepted it. */
   alreadyAccepted: boolean
+  /** The change of the reader's number that this acceptance made, also when a
+   * repeat asks. Null: an earlier release prepared or accepted the tip. */
+  revision: RevisionStep | null
 }
 
 function sameReceipt(a: StoredReceipt, b: StoredReceipt): boolean {
@@ -1772,7 +2168,8 @@ export async function tabReceiptEvidence(
 
 async function replayAccepted(
   ctx: QueryCtx,
-  receipt: Doc<'tabReceipts'>
+  receipt: Doc<'tabReceipts'>,
+  press: TipPressRow | null
 ): Promise<SubmittedTabTip> {
   const account = await ctx.db.get(receipt.tabAccountId)
   const key = await tabKey(ctx, receipt.tabAccountId, receipt.keyId)
@@ -1797,7 +2194,13 @@ async function replayAccepted(
       acceptanceSignature: receipt.acceptanceSignature,
     },
     alreadyAccepted: true,
+    revision: acceptanceOf(press),
   }
+}
+
+function acceptanceOf(press: TipPressRow | null): RevisionStep | null {
+  const step = press?.acceptance
+  return step ? { from: step.from, to: step.to } : null
 }
 
 function isReceiptShape(value: unknown): value is StoredReceipt {
@@ -1822,6 +2225,9 @@ export async function submitTabTip(
     prepareId: Id<'tips'> | Id<'highlightTips'>
     receipt: StoredReceipt
     signature: string
+    /** The press that signed. A page can leave it out: it does so while an
+     * earlier release answers it. */
+    pressId?: string
     now: number
     env?: EnvLike
   }
@@ -1840,6 +2246,10 @@ export async function submitTabTip(
     tabError('TAB_INVALID_SIGNATURE', 'The voucher signature is malformed.')
   }
 
+  // The voucher of a press whose tip another one took over is not accepted
+  // for it, also when the other one's was.
+  const press = await pressRowOf(ctx, row._id)
+  const isOther = args.pressId !== undefined && args.pressId !== press?.pressId
   // Idempotency on the client reference: the same submit returns the same
   // acceptance; any other voucher for an accepted reference is refused.
   const accepted = await ctx.db
@@ -1860,7 +2270,9 @@ export async function submitTabTip(
       isReceiptShape(args.receipt) &&
       sameReceipt(args.receipt, storedReceiptOf(accepted))
     ) {
-      return replayAccepted(ctx, accepted)
+      // One tip has one voucher. A call that names no press gets its receipt.
+      if (isOther && press?.pressId !== undefined) anotherPress()
+      return replayAccepted(ctx, accepted, press)
     }
     tabError('TAB_DUPLICATE_REFERENCE', 'This tip was already accepted.')
   }
@@ -1869,8 +2281,14 @@ export async function submitTabTip(
     ['ACCEPTED', 'SETTLED', 'SHORTFALL'].includes(row.status)
   )
     tabError('TAB_TIP_PENDING', 'Checking the original acceptance.')
+  if (isOther || (args.pressId === undefined && press?.pressId !== undefined))
+    anotherPress()
   if (row.status !== 'PREPARED') {
-    tabError('TAB_PREPARE_NOT_FOUND', 'Prepared tip not found.')
+    tabError(
+      'TAB_PREPARE_NOT_FOUND',
+      'Prepared tip not found.',
+      press?.endedBy ? BY_WITHDRAWAL : {}
+    )
   }
   const owner = await requireOriginatingSession(ctx, row._id, args.sessionId)
   if (args.now > row.createdAt + TAB_PREPARE_TTL_MS) {
@@ -1883,9 +2301,9 @@ export async function submitTabTip(
   // asked here too. A held or saved first tip is prepared in this mutation.
   if (
     row.createdAt < args.now &&
-    (await pressedBeforeClosing(ctx, row, args.userId))
+    (await pressedBeforeClosing(ctx, row, args.userId, press))
   )
-    tabError('TAB_PREPARE_NOT_FOUND', 'Prepared tip not found.')
+    tabError('TAB_PREPARE_NOT_FOUND', 'Prepared tip not found.', BY_WITHDRAWAL)
 
   const receipt = expectedReceipt(row)
   if (!isReceiptShape(args.receipt) || !sameReceipt(args.receipt, receipt)) {
@@ -2046,6 +2464,13 @@ export async function submitTabTip(
   })
   await recomputePairEarnings(ctx, voucherId, now)
   await syncReceiptMoneyFor(ctx, receiptId, now)
+  // A tip that an earlier release prepared keeps no step: its page knows of
+  // none, and none is made up for it later.
+  const change = await changeRevision(ctx, args.userId, now)
+  if (press && change)
+    await ctx.db.patch(press._id, {
+      acceptance: { ...change.step, at: change.at },
+    })
 
   return {
     status: 'ACCEPTED',
@@ -2065,6 +2490,7 @@ export async function submitTabTip(
       acceptanceSignature,
     },
     alreadyAccepted: false,
+    revision: press && change ? change.step : null,
   }
 }
 

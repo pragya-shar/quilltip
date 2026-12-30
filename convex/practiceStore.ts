@@ -100,6 +100,8 @@ import {
   tabKey,
 } from './lib/chain/tabLedger'
 import { tipFieldsValidator } from './lib/chain/tipArgs'
+import { prepareAnswer } from './lib/chain/tipRequestState'
+import { pressOf } from './lib/chain/tipRevision'
 import { failHoldsOfGift, signedHoldOfGift } from './lib/chain/firstTipHold'
 import {
   endSavedTip,
@@ -1891,11 +1893,16 @@ export const prepareFirstTip = internalMutation({
     const caller = await liveIdentity(ctx)
     if (!caller || caller.userId !== args.userId)
       throw new Error('Not authenticated')
-    return prepareTabTip(ctx, {
-      ...args,
-      sessionId: caller.sessionId,
-      now: Date.now(),
-    })
+    const { seenRevision, pressId, ...tip } = args
+    return prepareAnswer(
+      ctx,
+      await prepareTabTip(ctx, {
+        ...tip,
+        press: pressOf({ seenRevision, pressId }),
+        sessionId: caller.sessionId,
+        now: Date.now(),
+      })
+    )
   },
 })
 

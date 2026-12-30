@@ -544,6 +544,64 @@ describe('heldEnd', () => {
   })
 })
 
+// A server that cannot tell the end of a tip yet says so with a word of its
+// own. A page that does not know the word reads on, as with no answer.
+describe.each(['not-yet', 'not-here', 'a-later-word'])(
+  'a hold the server answers with "%s"',
+  (status) => {
+    const held: HeldFirstTip = {
+      holdId: 'h1',
+      requestId: 'req-1',
+      endsAt: 600_000,
+      writer: 'GWRITER',
+      leafHash: 'leaf-1',
+    }
+    /** All that a page does in one wait. */
+    const wait = async (answers: Answer[]) => {
+      const r = rig({ 'firstTips:state': answers })
+      const end = await heldEnd(r.deps, held)
+      const slept = (r.deps.sleep as ReturnType<typeof vi.fn>).mock.calls.map(
+        (c) => c[0]
+      )
+      return { end, slept, names: r.names(), forgotten: r.forgotten }
+    }
+
+    it('is read on to the end of its life, as with no row, and never let go', async () => {
+      const seen = await wait([{ status }])
+      expect(seen).toEqual(await wait([null]))
+      expect(seen.end).toBe('ended')
+      expect(new Set(seen.names)).toEqual(new Set(['firstTips:state']))
+      expect(seen.forgotten).toEqual([])
+    })
+
+    it.each(['accepted', 'failed'])(
+      'is followed to a later "%s"',
+      async (later) => {
+        const seen = await wait([{ status }, { status }, { status: later }])
+        expect(seen).toEqual(await wait([null, null, { status: later }]))
+        expect(seen.end).toBe(later)
+        expect(seen.names).toHaveLength(3)
+      }
+    )
+
+    it('gives no answer to a release, and its signed leaf stays', async () => {
+      const r = rig({ 'firstTips:release': { status } })
+      expect(await releaseHeld(r.deps, held)).toBe('unknown')
+      expect(r.forgotten).toEqual([])
+    })
+
+    it('is left alone after a hold whose answer was lost', async () => {
+      const r = rig({
+        'firstTips:hold': new Error('timeout'),
+        'firstTips:state': { status },
+      })
+      expect(await holdFirstTip(r.deps, input())).toBeNull()
+      expect(r.names()).toEqual(['firstTips:hold', 'firstTips:state'])
+      expect(sign.calls).toEqual([])
+    })
+  }
+)
+
 describe('the hold’s life is counted on the page’s own clock', () => {
   const SERVER_NOW = 1_800_000_000_000
   const LIFE = 600_000

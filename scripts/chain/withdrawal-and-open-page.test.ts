@@ -440,6 +440,42 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
     await nextIsOneTip()
   })
 
+  it('the same beside more open tips than the end of a withdrawal closes', async () => {
+    await opens()
+    page.late['tabs:submitTip'] = 2_000
+    await tap()
+    await runs(1_000)
+    // The end closes the newest first: these, and not the one pressed here.
+    const own = await t.run(async ({ db }) => {
+      const table = of === 'line' ? 'highlightTips' : 'tips'
+      const { _id, _creationTime, ...row } = (await db.query(table).first())!
+      for (let i = 1; i <= 30; i++)
+        await db.insert(
+          table as never,
+          {
+            ...row,
+            requestId: `more-${i}`,
+            clientRef: i.toString(16).padStart(32, '0'),
+            amountCents: 200 + i,
+            createdAt: row.createdAt + i,
+          } as never
+        )
+      return { _id, _creationTime }
+    })
+    const status = () =>
+      t.run(async ({ db }) => (await db.get(own._id as Id<'tips'>))!.status)
+    await withdrawalUnseen()
+    expect(await status()).toBe('PREPARED')
+    await runs(5_000)
+    expect(await accepted()).toBe(0)
+    expect(words()).toMatch(NOT_CHARGED)
+    // The page released it.
+    expect(await status()).toBe('EXPIRED')
+    page.late['tabs:submitTip'] = 100
+    await nothingGoesByItself()
+    await nextIsOneTip()
+  })
+
   it('a press that takes the id of an earlier ask from before the withdrawal: not sent, nothing goes by itself, and the next press is one tip', async () => {
     const requestId = crypto.randomUUID()
     const choice = {

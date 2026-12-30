@@ -1105,6 +1105,60 @@ describe(
       })
     })
 
+    // A server that cannot tell the end of a tip yet says so with a word of
+    // its own (`not-yet`, `not-here`). A page that does not know the word goes
+    // on checking, as with no row.
+    describe.each(['state', 'release'] as const)(
+      'a word this page does not know, from %s',
+      (method) => {
+        /** All that one reloaded page says and asks for 15 minutes, then once
+         * the tip was accepted. */
+        async function watched(answer: Reply) {
+          await pressedAndHeld()
+          const answers = (last: Reply) => ({
+            'firstTips:state': [
+              method === 'state' ? last : { holdId: 'h1', status: 'unsigned' },
+            ],
+            'firstTips:release': [last],
+          })
+          const calls = server(answers(answer))
+          const r = await reloaded()
+          await r.step(15 * 60_000)
+          const checking = {
+            said: [...r.said],
+            calls: [...calls],
+            state: r.after.firstTip.get(),
+            kept: record() !== null,
+            toasts: r.toasts(),
+          }
+          server(answers({ status: 'accepted' }))
+          await r.step(30_000)
+          return { checking, toasts: r.toasts(), record: record() }
+        }
+
+        it.each(['not-yet', 'not-here', 'a-later-word'])(
+          '"%s": checking, with no press and no "not sent", then sent',
+          async (status) => {
+            const seen = await watched({ status })
+            expect(seen.checking.state).toMatchObject({
+              phase: 'opening',
+              words: 'Checking',
+            })
+            expect(seen.checking.said).not.toContain('not sent')
+            expect(
+              seen.checking.said.every((s) => s.startsWith('Checking'))
+            ).toBe(true)
+            expect(seen.checking.kept).toBe(true)
+            expect(seen.checking.toasts).toEqual([])
+            expect(seen.toasts).toEqual(['Sent $1 to Deniz Kaya.'])
+            expect(seen.record).toBeNull()
+            window.localStorage.clear()
+            expect(seen).toEqual(await watched(null))
+          }
+        )
+      }
+    )
+
     it('an outage longer than the hold keeps checking until a receipt arrives', async () => {
       await pressedAndHeld()
       server({ 'firstTips:state': [NO_ANSWER] })
