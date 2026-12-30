@@ -100,6 +100,7 @@ export function usePasswordReset() {
     (details: { email: string; code: string; password: string }) =>
       once(async (): Promise<ResetFailure | 'done'> => {
         setSaving(true)
+        let moved = false
         try {
           await signIn('password', {
             email: details.email.trim(),
@@ -118,30 +119,55 @@ export function usePasswordReset() {
               }
             return verifyFailure(codeOf(error))
           }
+          moved = true
         } finally {
           setSaving(false)
         }
-        await import('@/shell/signOut/session').then(
-          (m) => {
-            try {
-              m.recordSignOutTurn(window.localStorage)
-            } catch {
-              // Storage unavailable.
-            }
-          },
-          () => {}
-        )
+        const session = await import('@/shell/signOut/session')
+        const resetSession = session.takeResetSession()
+        try {
+          session.recordSignOutTurn(window.localStorage)
+        } catch {
+          // Storage unavailable.
+        }
+        // End the reset's own session over plain HTTP too so it never stays
+        // alive on the server when `retire(gate)` already closed the socket
+        // (`moved`) or before a same-account socket re-authenticates.
+        const dropOnServer = resetSession
+          ? session
+              .endDroppedSession(resetSession.url, resetSession.jwt)
+              .catch(() => false)
+          : Promise.resolve(false)
         let timer: ReturnType<typeof setTimeout> | undefined
-        await Promise.race([
-          signOut().catch(() => undefined),
-          new Promise((done) => {
-            timer = setTimeout(done, SIGN_OUT_SERVER_LIMIT_MS)
-          }),
+        const signOutLimitMs =
+          moved && resetSession ? 300 : SIGN_OUT_SERVER_LIMIT_MS
+        await Promise.all([
+          dropOnServer,
+          Promise.race([
+            signOut().catch(() => undefined),
+            new Promise((done) => {
+              timer = setTimeout(done, signOutLimitMs)
+            }),
+          ]),
         ])
         clearTimeout(timer)
+        // Verify the reset's own session was erased under Convex Auth's
+        // refresh lock (never touching a different session stored elsewhere).
+        if (resetSession) {
+          try {
+            await session.eraseUnderRefreshLock(
+              window.localStorage,
+              undefined,
+              undefined,
+              resetSession.subject
+            )
+          } catch {
+            // Storage unavailable.
+          }
+        }
         // Retire the page's client alongside signOut so no client-side return
         // to /signin reuses a bound client (lib/auth/accountMove.ts).
-        await import('@/shell/signOut/session').then((m) => m.signedOut())
+        session.signedOut()
         forgetResetEmail()
         return 'done'
       }),

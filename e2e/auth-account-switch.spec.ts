@@ -2283,6 +2283,88 @@ test.describe('session ends by itself and password reset return', () => {
 
     await page.reload()
     expect(await storedAccount(page)).toBeNull()
+
+    // B's password really changed on the server (old rejected, new accepted).
+    const http = new ConvexHttpClient(CONVEX_URL!)
+    await expect(
+      http.action(api.auth.signIn, {
+        provider: 'password',
+        params: { email: accB.email, password: accB.password, flow: 'signIn' },
+      })
+    ).rejects.toThrow()
+    const signedInNew = (await http.action(api.auth.signIn, {
+      provider: 'password',
+      params: { email: accB.email, password: newPassword, flow: 'signIn' },
+    })) as { tokens?: { token?: string } }
+    expect(accountOf(signedInNew?.tokens?.token)).toBeTruthy()
+  })
+
+  test('(e) signed in as X, X resets X own password: completes without hanging, ends X sessions, and signs out', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000)
+    const accX = await newAccount()
+    const newPassword = `NewPassX1${randomBytes(6).toString('hex')}`
+    const code = String(
+      10_000_000 + (randomBytes(4).readUInt32BE(0) % 90_000_000)
+    )
+
+    await page.goto('/signin?returnTo=%2Fpocket')
+    await signInWithForm(page, accX)
+    await page.waitForURL((url) => url.pathname === '/pocket', {
+      timeout: 20_000,
+    })
+    const initialRefreshX = await page.evaluate(
+      (key) => localStorage.getItem(key),
+      refreshKey()
+    )
+    expect(initialRefreshX).toBeTruthy()
+    if (!initialRefreshX) throw new Error('missing initial refresh token')
+
+    await page.goto('/signin/reset')
+    issueLocalResetCode(accX.email, code)
+    await page.getByRole('button', { name: 'Enter it' }).click()
+    await page.getByLabel('Email', { exact: true }).fill(accX.email)
+    await page.getByLabel('Code from the email').fill(code)
+    await page.getByLabel('New password').fill(newPassword)
+    await page.getByRole('button', { name: 'Change password' }).click()
+    await expect(
+      page.getByText('Your password is changed. Sign in with it.')
+    ).toBeVisible({ timeout: 20_000 })
+
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            ({ jwtKey, refKey }) => [
+              localStorage.getItem(jwtKey),
+              localStorage.getItem(refKey),
+            ],
+            { jwtKey: tokenKey(), refKey: refreshKey() }
+          ),
+        { timeout: 10_000 }
+      )
+      .toEqual([null, null])
+
+    await page.reload()
+    expect(await storedAccount(page)).toBeNull()
+
+    const http = new ConvexHttpClient(CONVEX_URL!)
+    const refreshedOld = (await http.action(api.auth.signIn, {
+      refreshToken: initialRefreshX,
+    })) as { tokens?: unknown }
+    expect(refreshedOld.tokens).toBeNull()
+    await expect(
+      http.action(api.auth.signIn, {
+        provider: 'password',
+        params: { email: accX.email, password: accX.password, flow: 'signIn' },
+      })
+    ).rejects.toThrow()
+    const signedInNew = (await http.action(api.auth.signIn, {
+      provider: 'password',
+      params: { email: accX.email, password: newPassword, flow: 'signIn' },
+    })) as { tokens?: { token?: string } }
+    expect(accountOf(signedInNew?.tokens?.token)).toBeTruthy()
   })
 
   // A draft's last words, typed while this browser's store waits for another

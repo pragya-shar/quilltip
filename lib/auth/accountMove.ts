@@ -106,8 +106,37 @@ type Gate = Pick<
   | 'settleSignInQueue'
 >
 
-type EnterFlight = { active: number; overlapped: boolean }
+type EnterFlight = {
+  active: number
+  overlapped: boolean
+  done: Promise<void>
+  resolve: () => void
+  onResetRetired: (() => void) | null
+}
 const enterFlights = new WeakMap<Gate, EnterFlight>()
+
+/** Maximum time an ended-session refresh or cross-tab sign-out waits while an
+ * `auth:signIn` reset action is open on this client's WebSocket. */
+export const SIGN_IN_ENDED_HOLD_MS = 5_000
+
+/** Session returned by this page's most recent `reset-verification` call so
+ * `usePasswordReset` can end ONLY that session over plain HTTP and verify its
+ * removal under the refresh lock even after `retire(gate)` closes the socket. */
+let lastResetSession: {
+  readonly url: string
+  readonly jwt: string
+  readonly subject: string
+} | null = null
+
+export function takeResetSession(): {
+  readonly url: string
+  readonly jwt: string
+  readonly subject: string
+} | null {
+  const taken = lastResetSession
+  lastResetSession = null
+  return taken
+}
 
 /** A sign-in return augmented with the authoritative account id from that
  * `auth:signIn` server answer when known and non-overlapping. */
@@ -178,6 +207,12 @@ function retire(
   let closed!: (none: null) => void
   gate.retiring = new Promise<null>((done) => (closed = done))
   gate.retired = true
+  const retiringFlight = enterFlights.get(gate)
+  if (retiringFlight?.onResetRetired) {
+    const rejectReset = retiringFlight.onResetRetired
+    retiringFlight.onResetRetired = null
+    rejectReset()
+  }
   if (page === gate) {
     sessionEnds.clearAwaiting(tokenSubject(gate.handed))
     stopMonitoring()
@@ -944,8 +979,18 @@ export async function enter<T>(
   // this tab's press once in its own tab.
   const intentSnapshot = snapshotUnsignedIntent()
   let flight = enterFlights.get(gate)
-  if (!flight) {
-    flight = { active: 0, overlapped: false }
+  if (!flight || flight.active === 0) {
+    let resolve!: () => void
+    const done = new Promise<void>((r) => {
+      resolve = r
+    })
+    flight = {
+      active: 0,
+      overlapped: false,
+      done,
+      resolve,
+      onResetRetired: null,
+    }
     enterFlights.set(gate, flight)
   }
   flight.active += 1
@@ -954,6 +999,14 @@ export async function enter<T>(
     clearIntent()
   }
   gate.signInAccount = undefined
+  let resetRetired: Promise<never> | null = null
+  if (flow === 'reset-verification') {
+    lastResetSession = null
+    resetRetired = new Promise<never>((_resolve, reject) => {
+      flight.onResetRetired = () =>
+        reject(new TypeError('Connection lost while resetting password'))
+    })
+  }
 
   let settledOutcome: SettleOutcome | null = null
   const lock: { release: (() => void) | null } = { release: null }
@@ -1058,7 +1111,28 @@ export async function enter<T>(
           // after `@convex-dev/auth`'s `setToken` finishes its two writes.
           return res
         }
-      : async (res: unknown): Promise<unknown> => res
+      : flow === 'reset-verification'
+        ? async (res: unknown): Promise<unknown> => {
+            const answer = res as TokensAnswer | null | undefined
+            const jwt =
+              typeof answer?.tokens?.token === 'string'
+                ? answer.tokens.token
+                : null
+            const sessionId = sessionIdOfJwt(jwt)
+            const subject = tokenSubject(jwt)
+            if (gate.retired) {
+              // The page already gave way after the hold: drop late reset
+              // tokens so nothing is written to storage, and end the session.
+              if (jwt) await endDroppedSession(gate.url, jwt)
+              return {}
+            }
+            if (jwt && sessionId && subject) {
+              gateStoredSession.set(gate, sessionId)
+              lastResetSession = { url: gate.url, jwt, subject }
+            }
+            return res
+          }
+        : async (res: unknown): Promise<unknown> => res
 
   const settleQueue = (gate.settleSignInQueue ??= [])
   settleQueue.push(mySettle)
@@ -1067,7 +1141,14 @@ export async function enter<T>(
   let overlapped = false
   let captured: string | null | undefined
   try {
-    result = await signIn(provider, params)
+    const pendingSignIn = signIn(provider, params)
+    if (resetRetired) {
+      // Avoid unhandled rejection if `retire(gate)` won the race after the hold.
+      void pendingSignIn.catch(() => undefined)
+      result = await Promise.race([pendingSignIn, resetRetired])
+    } else {
+      result = await pendingSignIn
+    }
     overlapped = flight.overlapped
     captured = gate.signInAccount
     gate.signInAccount = undefined
@@ -1170,10 +1251,13 @@ export async function enter<T>(
     if (idx !== -1) settleQueue.splice(idx, 1)
     lock.release?.()
     lock.release = null
+    if (flow === 'reset-verification') flight.onResetRetired = null
     flight.active -= 1
     if (flight.active <= 0) {
       flight.active = 0
       flight.overlapped = false
+      flight.onResetRetired = null
+      flight.resolve()
       // If another tab signed in while this unbound tab had `enter()` in
       // flight, `checked()` held off authenticating this socket. Now that our
       // `auth:signIn` is done, bind cleanly to the stored account.
@@ -1230,9 +1314,28 @@ const originalOnChange = new WeakMap<
 //    `quilltip:shell:signed-in` to `'retired'`.
 // 3. Only when the server actually ends the session (clearing storage) does
 //    `checkedWithHold` write `'retired'` before retirement/reload.
-export async function refreshEndedSession(pair: string) {
+export async function refreshEndedSession(
+  pair: string,
+  holdMs = SIGN_IN_ENDED_HOLD_MS
+) {
   const gate = page
   if (!gate?.config || gate.retired) return
+  // Postpone while an `auth:signIn` action (for example `reset-verification`)
+  // is open on this client: the server ends the prior session before answering,
+  // and retiring mid-flight would close the socket before ActionResponse arrives.
+  // Bounded by `holdMs` so a hung action never leaves an ended session on screen.
+  const flight = enterFlights.get(gate)
+  if (flight && flight.active > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      flight.done,
+      new Promise<void>((done) => {
+        timer = setTimeout(done, holdMs)
+      }),
+    ])
+    clearTimeout(timer)
+  }
+  if (!gate.config || gate.retired) return
   await refreshMatching(
     pair,
     () => (gate.retired ? null : gate.handed),
