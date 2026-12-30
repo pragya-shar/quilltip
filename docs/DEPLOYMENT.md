@@ -522,7 +522,10 @@ What a reader hears:
 
 To see that it holds, press one tip from a balance that nobody gave before: it
 is refused, and no tip is prepared. A release from before this setting ignores
-it, so check again after a step back.
+it, so check again after a step back. Without a reader at hand, ask the backend
+that runs now: `npx convex run tabs:newTipsPause` prints the time and whether a
+new tip is held back, and writes nothing. A release that does not know this
+command gives an error, which says nothing about the pause.
 
 ## Soroban contracts
 

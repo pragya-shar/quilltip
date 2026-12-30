@@ -43,6 +43,7 @@ import {
   insertTabAccount,
   listedKeys,
   listedPairs,
+  newTipsPaused,
   pairOutstanding,
   prepareTabTip,
   preparedInSession,
@@ -1135,4 +1136,15 @@ export const voidResetEpoch = internalMutation({
       now: Date.now(),
     })
   },
+})
+
+/**
+ * Whether this backend holds back new tips, by the question that each prepare
+ * asks. For the operator, after a step back or forward: the setting alone
+ * does not say that the release that runs now reads it. Writes nothing. A
+ * mutation, because a query may answer from its cache.
+ */
+export const newTipsPause = internalMutation({
+  args: {},
+  handler: async () => ({ at: Date.now(), paused: newTipsPaused() }),
 })
