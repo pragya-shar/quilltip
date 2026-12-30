@@ -9,7 +9,9 @@ export const cleanups: readonly SignOutCleanup[] = [
     name: 'reading places',
     run: () =>
       Promise.all([
-        import('@/hooks/read/readingPlace').then((m) => m.clearReadingPlaces()),
+        import('@/hooks/read/readingPlace').then((m) =>
+          m.clearReadingPlaces('continue')
+        ),
         import('@/hooks/read/visit').then((m) => m.clearVisits()),
       ]).then(() => {}),
   },

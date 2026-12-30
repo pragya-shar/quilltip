@@ -912,7 +912,8 @@ export async function settleRedirectSignIn(
       await endDroppedSession(gate.url, jwt)
       return {}
     }
-    if (replacingSession && store) clearBrowserReadingAtSignOut(store)
+    if (replacingSession && store)
+      clearBrowserReadingAtSignOut(store, { continuing: true })
     clearLegacyTips(store)
     const permit: WritePermit = {
       turn,
@@ -1004,7 +1005,7 @@ export async function enter<T>(
   // the incoming reader's kept sign-in intent intact.
   const store = readableStorage()
   if (store && marked(store) && !hasAuthToken(store))
-    clearBrowserReadingAtSignOut(store)
+    clearBrowserReadingAtSignOut(store, { continuing: true })
   // Allocate the press turn once at entry (or take one allocated at a passkey
   // tap). For reset-verification or environments without readable storage on a
   // non-create sign-in, proceed without throwing storage-unavailable if store
@@ -1152,7 +1153,7 @@ export async function enter<T>(
           }
 
           if ((replacingSession || replacingRejectedToken) && liveStore)
-            clearBrowserReadingAtSignOut(liveStore)
+            clearBrowserReadingAtSignOut(liveStore, { continuing: true })
           clearLegacyTips(liveStore)
 
           permitRef.current = {

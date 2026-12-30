@@ -7,6 +7,7 @@ import {
   type ReadingPosition,
 } from '@/lib/articles/readingProgress'
 import { movedFromPut } from '@/components/read/landedBefore'
+import { readingStopped } from './clearReading'
 import { FINISHED_AT } from './readingPlace'
 import { atTop } from './atTop'
 import { ownScroll } from './ownScroll'
@@ -16,7 +17,7 @@ import {
   scrollDeltaFor,
   shouldRestore,
 } from './readingPosition'
-import { clearVisits, noteVisit, visit } from './visit'
+import { pruneVisits, noteVisit, visit } from './visit'
 import {
   readingGeneration,
   readingWasCleared,
@@ -191,6 +192,7 @@ export function useReadingPosition(
     let closing = false
     const root = body()
 
+    const stopped = readingStopped()
     let generation = readingGeneration()
     // A restored page or a closing sheet can scroll itself. Only resume
     // saving when the reader moves the article again after a reset.
@@ -207,7 +209,7 @@ export function useReadingPosition(
       stay = undefined
       on = undefined
       cancelRestore()
-      if (all) clearVisits()
+      if (all) pruneVisits()
     }
     function current(checkPlace = false) {
       if (generation !== readingGeneration()) {
@@ -220,7 +222,7 @@ export function useReadingPosition(
         discard(false)
         return false
       }
-      return true
+      return !stopped()
     }
     const forget = (event: StorageEvent) => {
       if (event.key === READING_PLACE_KEY) current(true)
@@ -373,9 +375,13 @@ export function useReadingPosition(
     const off = new AbortController()
     const passive = { passive: true, signal: off.signal }
     const onMove = () => {
-      if (moved && !waitingForReader) return
+      // A sheet can close over this article after replacing the account.
+      // No storage or pageshow event fires here. Retire the old gesture
+      // before treating this one as a continuation.
+      if (moved && !waitingForReader && current()) return
       if (document.querySelector('dialog[open]')) return
       if (!moved) current(true)
+      if (stopped()) return
       waitingForReader = false
       moved = true
       moveFrom = visit()?.put

@@ -11,12 +11,14 @@ import { TIP_ACCEPTED_ATTR, forgetTipAcceptedHere } from '../prePaint'
  * server-ended session retires, or before a new sign-in takes over an unsettled
  * signed-out browser). Runs before any `await` so another account signing in
  * meanwhile neither inherits them nor has its own newer places cleared later.
- * Never touches the kept sign-in intent.
+ * Never touches the kept sign-in intent. When signing in on an article,
+ * the sheet closes without a reload. Only that page can continue to save.
  */
 export function clearBrowserReadingAtSignOut(
-  storage: Pick<Storage, 'removeItem'> | null = null
+  storage: Pick<Storage, 'removeItem'> | null = null,
+  { continuing = false }: { continuing?: boolean } = {}
 ): void {
-  clearReadingPlaces()
+  clearReadingPlaces(continuing ? 'continue' : 'sign-out')
   clearVisits()
   clearReturnTop()
   let target = storage
