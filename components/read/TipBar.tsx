@@ -751,7 +751,7 @@ export function TipBar({
   // the page's clock: a press is as old as its beginning.
   const downAt = useRef<number | null>(null)
   const pointerDownAt = useRef<number | null>(null)
-  const keyDownAt = useRef<number | null>(null)
+  const keyDown = useRef<{ at: number; on: EventTarget } | null>(null)
   // The article's edition, and the one a kept press was made on.
   const edition = article.version.contentVersion
   const keptEdition = useRef(edition)
@@ -1758,23 +1758,30 @@ export function TipBar({
       // A key's press begins when it first goes down: a held Enter repeats,
       // and Space presses when it comes up.
       onKeyDownCapture: (event: React.KeyboardEvent<HTMLElement>) => {
-        if (!event.repeat) keyDownAt.current = pressedAt(event)
+        if (!event.repeat)
+          keyDown.current = { at: pressedAt(event), on: event.target }
       },
       onKeyUpCapture: () => {
         // After the click that Space makes as it comes up.
-        setTimeout(() => (keyDownAt.current = null))
+        setTimeout(() => (keyDown.current = null))
       },
       onBlurCapture: () => {
-        keyDownAt.current = null
+        keyDown.current = null
       },
       onClickCapture: (event: React.MouseEvent<HTMLElement>) => {
         const made = pressedAt(event)
         madeAt.current = made
         // A press is judged by when it began: a finger or a key that went
         // down before the button changed was not for what it says now.
+        // A click with no pointer and no key of its own (a screen reader's)
+        // began when it was made; a key on another control is not its key.
         const down = Math.min(
           made,
-          (event.detail ? pointerDownAt : keyDownAt).current ?? made
+          (event.detail
+            ? pointerDownAt.current
+            : keyDown.current?.on === event.target
+              ? keyDown.current.at
+              : null) ?? made
         )
         downAt.current = down
         if (waits(event, down)) {

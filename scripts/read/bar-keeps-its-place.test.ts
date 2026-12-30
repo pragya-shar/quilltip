@@ -35,6 +35,7 @@ import {
 } from '../../lib/auth/privateView'
 import { earlierEnds } from '../../lib/payments/earlierEnds'
 import type { OutboxEntry } from '../../lib/payments/outbox'
+import { forgetResults } from '../../lib/payments/pressAfterResult'
 import { paymentsStore } from '../../lib/payments/store'
 import { BalanceSourceContext } from '../../shell/balance'
 import { useLiveBalance } from '../../shell/liveBalance'
@@ -541,6 +542,7 @@ beforeEach(async () => {
   page.rereads = false
   server.waiting = []
   server.accepted = []
+  forgetResults()
   document.documentElement.setAttribute(SESSION_ATTR, 'held')
   tokenNames(page.pair)
   host = document.createElement('div')

@@ -25,7 +25,8 @@ import { pageLoad } from '@/lib/payments/pageLoad'
 import { leftTips } from '@/lib/payments/leftTips'
 import { earlierEnds } from '@/lib/payments/earlierEnds'
 import { targetKey } from '@/lib/payments/target'
-import { paymentsStore, requestEngine } from '@/lib/payments/store'
+import { mayBecomeTip } from '@/lib/payments/pressAfterResult'
+import { paymentsStore, readerOf, requestEngine } from '@/lib/payments/store'
 import { useFirstTip } from '@/shell/firstTipState'
 import { labelAmount } from '@/system/money/tip'
 import { useProfile } from '@/hooks/profile/useProfile'
@@ -229,6 +230,12 @@ const short = (amount: Money): Money => ({
   ...amount,
   display: formatMoney(amount.cents, { short: true }),
 })
+
+/** `LiveTipValue.mayTip`, for the reader this browser holds now. */
+const mayTip = (at: number) => {
+  const reader = readerOf(paymentsStore.get().session)
+  return reader === null || mayBecomeTip(reader, at)
+}
 
 /**
  * The tip bar's money layer: `useTip` and `useBalance` for the article or
@@ -482,6 +489,7 @@ export function LiveTip({
       tip,
       balance,
       short,
+      mayTip,
       outcome,
       refusal:
         tip.state.phase === 'failed' && outcome === 'refused'
