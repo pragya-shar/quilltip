@@ -73,8 +73,15 @@ import { resetKeyAsks } from '@/components/newcomer/practiceHere'
 import { WITH_PAGE_MS } from '@/components/read/pageShown'
 import { FIRST_TIP_FOR_MS } from '@/lib/payments/firstTipRequest'
 import { formatMoney } from '@/lib/payments/money'
+import { createOutbox } from '@/lib/payments/outbox'
 import { pageLoad } from '@/lib/payments/pageLoad'
-import { paymentsStore } from '@/lib/payments/store'
+import {
+  endedUnderPress,
+  forgetResults,
+  mayBecomeTip,
+} from '@/lib/payments/pressAfterResult'
+import { paymentsStore, readerOf } from '@/lib/payments/store'
+import { OUTBOX_KEY } from '@/lib/payments/storedTips'
 import type { BalanceView, Money } from '@/lib/payments/types'
 import { ADD_MONEY_LATER } from '@/lib/pocket/addMoneyWay'
 import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
@@ -1723,6 +1730,289 @@ describe('a press that waited while the phone slept', () => {
       await flush()
       await answered()
       await end(tip)
+    })
+  })
+})
+
+// Where practice money covers the press, this button is a ready tip button:
+// its press has two ends, as on the usual one. A tip of the same reader that
+// another tab sent can get its result while the button is held. The reader
+// has not seen that end, so the press is no tip, and nothing of the key step
+// begins.
+describe('a press held on it while a tip of its reader gets its result in another tab', () => {
+  /** The payments code's two answers, as the bar's live part gives them
+   * (components/read/LiveTip.tsx), for the reader this browser holds. */
+  const asked = (tip: TipController, ...more: [Account?, 'checking'?]) => ({
+    ...live(tip, ...more),
+    mayTip: (at: number, stood: string | null) => {
+      const reader = readerOf(paymentsStore.get().session)
+      return reader === null || mayBecomeTip(reader, at, stood)
+    },
+    endedUnder: (at: number, down: string | null, up: string | null) => {
+      const reader = readerOf(paymentsStore.get().session)
+      return reader !== null && endedUnderPress(reader, at, down, up)
+    },
+  })
+  /** A tip that another tab of this browser sent for `userId`, with no
+   * result yet. Called, it has its result: it leaves the stored tips. */
+  function inOtherTab(userId: string) {
+    const other = createOutbox()
+    other.put(
+      {
+        requestId: 'first',
+        userId,
+        articleId: ARTICLE_ID,
+        passage: null,
+        amountCents: 100,
+        estimate: '1',
+        pressedFor: `${userId}|s1`,
+        createdAt: Date.now(),
+        load: 'other-tab',
+        meta: { articleTitle: 'The Ledger', writerName: 'Tomás', href: null },
+      },
+      true
+    )
+    expect(other.list(userId)).toHaveLength(1)
+    return () => {
+      other.remove('first')
+      expect(other.list(userId)).toHaveLength(0)
+    }
+  }
+  type How = 'finger' | 'Space'
+  const tipButton = () =>
+    host.querySelector<HTMLButtonElement>('[data-when="held"] button')!
+  /** The finger or the key goes down on the button. */
+  const goesDown = (how: How) =>
+    act(() => {
+      tipButton().dispatchEvent(
+        how === 'finger'
+          ? new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
+          : new KeyboardEvent('keydown', { bubbles: true, key: ' ' })
+      )
+    })
+  /** It comes up, and the click follows. A finger's click says that it is
+   * one (`detail`), as in a browser. */
+  const comesUp = async (how: How) => {
+    act(() => {
+      const on = tipButton()
+      if (how === 'finger') {
+        on.dispatchEvent(
+          new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
+        )
+        on.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            cancelable: true,
+            detail: 1,
+          })
+        )
+      } else {
+        on.dispatchEvent(
+          new KeyboardEvent('keyup', { bubbles: true, key: ' ' })
+        )
+        on.click()
+      }
+    })
+    await flush()
+  }
+  const passes = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  /** The button is held for 300 ms, and `between` happens 15 ms before it
+   * is let go. */
+  const holds = async (how: How, between: () => void = () => {}) => {
+    await goesDown(how)
+    await passes(285)
+    between()
+    await passes(15)
+    await comesUp(how)
+  }
+  let prices: { mock: { calls: unknown[] } }
+  /** Everything the key step would begin, and what the bar says. */
+  const now = (tip: TipController) => ({
+    keyAsks: keys.asks,
+    pricesRead: prices.mock.calls.length,
+    firstTip: firstTip.get().phase,
+    sheets: opened.map((o) => o.id),
+    tips: vi.mocked(tip.tip).mock.calls.length,
+    button: tipButton()?.textContent,
+  })
+  const NOTHING = {
+    keyAsks: 0,
+    pricesRead: 0,
+    firstTip: 'idle',
+    sheets: [],
+    tips: 0,
+  }
+  /** A press made afresh, a second later: one key request, and one tip. */
+  const freshPressIsOneTip = async (tip: TipController) => {
+    await passes(1_000)
+    await comesUp('finger')
+    expect(keys.asks).toBe(1)
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
+      asks: 1,
+      tips: [[{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }]],
+    })
+  }
+  beforeEach(() => {
+    forgetResults()
+    prices = vi.spyOn(services, 'notePress')
+  })
+
+  for (const how of ['finger', 'Space'] as const) {
+    it(`held by ${how} while that tip gets its result: no key request, no price read, no sheet, no tip, the button says that no new tip was sent, and a fresh press is one key request and one tip`, async () => {
+      const tip = controller()
+      render({ live: asked(tip) })
+      await flush()
+      await holds(how, inOtherTab(READER))
+      expect(now(tip)).toEqual({
+        ...NOTHING,
+        button: 'No new tip. Tap to tip $1',
+      })
+      await freshPressIsOneTip(tip)
+    })
+
+    it(`held by ${how} with no other tip in this browser: one key request, and one tip with the time the ${how} went down`, async () => {
+      const tip = controller()
+      render({ live: asked(tip) })
+      await flush()
+      const wentDown = Date.now()
+      await holds(how)
+      expect(keys.asks).toBe(1)
+      await answerKey({ ok: true })
+      await deviceReady(tip)
+      expect(Date.now()).toBe(wentDown + 300)
+      expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
+        asks: 1,
+        tips: [[{ pressPriceUsd: PRESS_USD, at: wentDown }]],
+      })
+    })
+
+    it(`held by ${how} while a tip of another reader gets its result: that holds nothing back, one key request and one tip`, async () => {
+      const tip = controller()
+      render({ live: asked(tip) })
+      await flush()
+      await holds(how, inOtherTab('reader-2'))
+      expect(keys.asks).toBe(1)
+      await answerKey({ ok: true })
+      await deviceReady(tip)
+      expect({
+        asks: keys.asks,
+        tips: vi.mocked(tip.tip).mock.calls.length,
+      }).toEqual({ asks: 1, tips: 1 })
+    })
+
+    it(`held by ${how} while that tip still has no result as it comes up: a tip of its own, one key request and one tip`, async () => {
+      const tip = controller()
+      render({ live: asked(tip) })
+      await flush()
+      inOtherTab(READER)
+      await holds(how)
+      expect(keys.asks).toBe(1)
+      await answerKey({ ok: true })
+      await deviceReady(tip)
+      expect({
+        asks: keys.asks,
+        tips: vi.mocked(tip.tip).mock.calls.length,
+      }).toEqual({ asks: 1, tips: 1 })
+    })
+  }
+
+  // Enter presses as it goes down: its click has no time between its two
+  // ends. Kept down, it repeats.
+  it('Enter goes down while that tip has no result, and is kept down past the result: the one tip of its own, and its repeats ask for nothing more', async () => {
+    const tip = controller()
+    render({ live: asked(tip) })
+    await flush()
+    const ended = inOtherTab(READER)
+    const enter = (repeat: boolean) =>
+      act(() => {
+        const on = tipButton()
+        on?.dispatchEvent(
+          new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', repeat })
+        )
+        on?.click()
+      })
+    enter(false)
+    await flush()
+    expect(keys.asks).toBe(1)
+    await passes(285)
+    ended()
+    for (let more = 0; more < 4; more++) {
+      await passes(40)
+      enter(true)
+      await flush()
+    }
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+    }).toEqual({ asks: 1, tips: 1 })
+  })
+
+  it('the press waits for the key check: held while that tip gets its result, it does not wait, and the check’s answer begins nothing', async () => {
+    const tip = controller()
+    render({ live: asked(tip, RENEWING, 'checking') })
+    await flush()
+    await holds('finger', inOtherTab(READER))
+    expect(tipButton().getAttribute('aria-busy')).not.toBe('true')
+    render({ live: asked(tip) })
+    await flush()
+    expect(now(tip)).toEqual({
+      ...NOTHING,
+      button: 'No new tip. Tap to tip $1',
+    })
+    await freshPressIsOneTip(tip)
+  })
+
+  it('another reader’s session comes to this browser while the button is held: no key request for anybody, no tip', async () => {
+    const tip = controller()
+    render({ live: asked(tip) })
+    await flush()
+    await holds('finger', () => paymentsStore.setSession('reader-2|s9'))
+    expect(now(tip)).toEqual({
+      ...NOTHING,
+      button: 'Nothing sent. Tap to tip $1',
+    })
+  })
+
+  it('the browser refuses the read of the stored tips as the finger goes down: nobody knows, no key request, no tip, and a fresh press is one tip', async () => {
+    const tip = controller()
+    render({ live: asked(tip) })
+    await flush()
+    const read = localStorage.getItem.bind(localStorage)
+    const refused = vi
+      .spyOn(window.localStorage, 'getItem')
+      .mockImplementation((key) => {
+        if (key === OUTBOX_KEY)
+          throw new DOMException('Unavailable', 'SecurityError')
+        return read(key)
+      })
+    await goesDown('finger')
+    refused.mockRestore()
+    await passes(300)
+    await comesUp('finger')
+    expect(now(tip)).toEqual({
+      ...NOTHING,
+      button: 'Nothing sent. Tap to tip $1',
+    })
+    await freshPressIsOneTip(tip)
+  })
+
+  // A button that only opens the set-up sends nothing: it asks nothing.
+  it('a wallet account’s "Renew to tip", held while that tip gets its result: the sheet to renew opens once, as before', async () => {
+    const tip = controller()
+    render({ live: asked(tip, { ...RENEWING, passkey: false }) })
+    await flush()
+    await holds('finger', inOtherTab(READER))
+    expect(now(tip)).toEqual({
+      ...NOTHING,
+      sheets: ['quick-tips'],
+      button: 'Renew to tip $1',
     })
   })
 })

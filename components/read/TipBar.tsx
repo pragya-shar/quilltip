@@ -814,15 +814,15 @@ export function TipBar({
   // The article's edition, and the one a kept press was made on.
   const edition = article.version.contentVersion
   const keptEdition = useRef(edition)
-  /** A press on the tip button, with the amount the button stated. */
-  const press = (stated: { cents: number }) => {
+  /** The click now being handled, taken once: its two ends, for a button
+   * whose press is a tip, with the amount the button stated. */
+  const ends = (cents: number) => {
     const now = Date.now()
     const made = madeAt.current ?? performance.now()
     madeAt.current = null
     // When the finger or the key went down for it, on the wall clock.
     const down = now - Math.max(0, performance.now() - (downAt.current ?? made))
     downAt.current = null
-    lastPress.current = null
     // The tips with no answer at both ends of the press, each as it was
     // read: as the finger or the key went down, and now. One read for both
     // where the bar saw no beginning (an assistive press).
@@ -832,7 +832,7 @@ export function TipBar({
     const kept = {
       at: down,
       line: passage,
-      cents: stated.cents,
+      cents,
       pair: pairNow(),
       stood,
       down: start ? start.stood : stood,
@@ -841,6 +841,12 @@ export function TipBar({
     // Another reader, or another session, since it went down: the press
     // was made for the first one.
     const moved = !!start && start.pair !== kept.pair
+    return { now, made, down, stood, kept, moved }
+  }
+  /** A press on the tip button, with the amount the button stated. */
+  const press = (stated: { cents: number }) => {
+    const { now, made, down, stood, kept, moved } = ends(stated.cents)
+    lastPress.current = null
     // A press already taken waits; a second one does nothing.
     if (early.pending) return
     // Nothing new while the article's state is unknown (a "Try again"
@@ -1513,9 +1519,12 @@ export function TipBar({
     stated: Pick<Stated, 'cents' | 'line'> = {
       cents: deviceAmount?.cents,
       line: linePassage,
-    }
+    },
+    /** When it was made, on the wall clock: for a press of now, when its
+     * finger or its key went down. */
+    at = Date.now()
   ) => {
-    const tap = { ...stated, made, load: live?.load?.(), at: Date.now() }
+    const tap = { ...stated, made, load: live?.load?.(), at }
     if (keyHold === 'checking' && !(deviceWay === true && withPage(made)))
       waitForKey(tap)
     else if (keyHold === 'no') openNoKeyChoices()
@@ -1624,7 +1633,22 @@ export function TipBar({
       cannot: keyHold === 'no',
       waiting: waitingKey,
       setUp: live?.setUp?.words,
-      onPress: (opener) => deviceEnd(madeAt.current, opener),
+      onPress: (opener) => {
+        const made = madeAt.current
+        const { down, stood, kept, moved } = ends(deviceAmount?.cents ?? 0)
+        // Where its press sends, it is a ready tip button: a tip of its
+        // reader that ended while it was held is no tip here either, and no
+        // key is asked for (`press`).
+        if (
+          deviceWay === true &&
+          (moved || live?.endedUnder?.(down, kept.down, stood))
+        ) {
+          lastPress.current = down
+          if (!seenSince(down)) early.miss(kept)
+          return
+        }
+        deviceEnd(made, opener, undefined, down)
+      },
     })
     shortDrawn = !!deviceWay && deviceWay !== true
   } else if (
