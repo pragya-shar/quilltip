@@ -18,7 +18,11 @@ import { LineActsPart } from './lineActsPart'
 import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { TipControl } from '@/system/components/TipControl'
 import { watchFocusSlot } from '@/system/focusSlot'
-import { SELF_CLOSE_HOLD_MS, pressedAt } from '@/system/pressGuard'
+import {
+  SELF_CLOSE_HOLD_MS,
+  isPointerClick,
+  pressedAt,
+} from '@/system/pressGuard'
 import { Dock } from '@/shell/Dock'
 import { sheetStack } from '@/shell/sheetStack'
 import { openSignIn } from '@/shell/openSignIn'
@@ -1875,9 +1879,25 @@ export function TipBar({
     early.missed,
     underWayNow,
   ])
+  // The amounts beside the button, as they are drawn, and until when they
+  // take no press: they came, or others stand at their places, by
+  // themselves. A press meant for what stood there would choose an amount,
+  // and the next press on the button would send it. A choice of the reader
+  // changes none of them, and holds nothing. Nor is a key held, or an
+  // assistive tool's click: neither is aimed at a place.
+  const picksStood = useRef<string | null>(null)
+  const picksFrom = useRef(0)
+  const picksDrawn = () => {
+    const drawn =
+      controlBox.current?.querySelector('.qt-tip__picks')?.textContent ?? ''
+    if (drawn && drawn !== (picksStood.current ?? drawn))
+      picksFrom.current = performance.now() + SELF_CLOSE_HOLD_MS
+    picksStood.current = drawn
+  }
   // With each draw of a tip of its own: a press that was not sent has its
   // answer now, and its "Nothing sent" goes.
   useLayoutEffect(() => {
+    picksDrawn()
     if (underWayNow) tipSeen.current = Infinity
     else if (tipSeen.current === Infinity) tipSeen.current = Date.now()
     if (early.missed && lastPress.current && seenSince(lastPress.current))
@@ -1910,10 +1930,16 @@ export function TipBar({
         +(dock?.dataset.tipsFrom ?? 0),
         from === tipFrom && (!passage || after.line === line) ? result : 0
       )
-      return (
-        at < until &&
-        !!(event.target as Element).closest('.qt-tip__button, [data-tips]')
-      )
+      const on = event.target as Element
+      // An amount: the control can draw them anew without the bar.
+      if (on.closest('.qt-tip__picks')) {
+        picksDrawn()
+        return (
+          at < picksFrom.current &&
+          isPointerClick(event.nativeEvent as PointerEvent, at)
+        )
+      }
+      return at < until && !!on.closest('.qt-tip__button, [data-tips]')
     }
     return {
       onPointerDownCapture: (event: React.PointerEvent<HTMLElement>) => {
