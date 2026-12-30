@@ -3189,16 +3189,174 @@ test.describe('Release 72: kept press bound to its account', () => {
       await page.goto('about:blank')
       await storeFromAnotherPage(context, tokensB)
 
+      // Record every Publish dialog opening and every `write:saveDraft` sent
+      // on this page's WebSocket from before the draft page loads.
+      let saveDraftCalls = 0
+      await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+        const server = ws.connectToServer()
+        ws.onMessage((message) => {
+          if (
+            typeof message === 'string' &&
+            message.includes('"udfPath":"write:saveDraft"')
+          ) {
+            saveDraftCalls += 1
+          }
+          server.send(message)
+        })
+        server.onMessage((message) => ws.send(message))
+      })
+      await page.addInitScript(() => {
+        const w = window as unknown as {
+          __publishDialogOpenings?: number
+          __seenPublishNodes?: WeakSet<Element>
+        }
+        w.__publishDialogOpenings = 0
+        w.__seenPublishNodes = new WeakSet<Element>()
+        const scan = () => {
+          const seen = w.__seenPublishNodes!
+          for (const el of document.querySelectorAll(
+            'dialog[open], [role="dialog"]'
+          )) {
+            if (seen.has(el)) continue
+            const label = el.getAttribute('aria-label') ?? el.textContent ?? ''
+            if (/\bPublish\b/.test(label)) {
+              seen.add(el)
+              w.__publishDialogOpenings = (w.__publishDialogOpenings ?? 0) + 1
+            }
+          }
+        }
+        const observer = new MutationObserver(scan)
+        const start = () => {
+          scan()
+          if (document.documentElement) {
+            observer.observe(document.documentElement, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['open', 'role', 'aria-label'],
+            })
+          }
+        }
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', start, { once: true })
+        } else {
+          start()
+        }
+      })
+
       await page.goto(draftPath)
-      await expect(page.locator('.qt-write__status-text')).toHaveText(
-        'On this device',
-        { timeout: 15_000 }
-      )
       await expect
         .poll(() =>
           page.evaluate(() => sessionStorage.getItem('quilltip:sign-in-intent'))
         )
         .toBeNull()
+      expect(await storedAccount(page)).toBe(accountOf(tokensB.token))
+
+      const readPublishDialogs = () =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __publishDialogOpenings?: number })
+              .__publishDialogOpenings ?? 0
+        )
+      // Fail immediately on this assertion (never on a click timeout) if a
+      // mismatched publish intent opened the Publish dialog.
+      expect(await readPublishDialogs()).toBe(0)
+
+      // Type one more word so IndexedDB must complete a full save cycle AFTER
+      // B's auth settled and the mismatched intent was handled. If a fault
+      // opened the Publish modal mid-click, fall through to the named
+      // assertions below instead of failing on a click timeout.
+      const articleBox = page.getByRole('textbox', { name: 'Article' })
+      await expect(articleBox).toBeVisible({ timeout: 15_000 })
+      if ((await readPublishDialogs()) === 0 && saveDraftCalls === 0) {
+        await articleBox.click({ timeout: 3_000 }).catch(() => {})
+        if ((await readPublishDialogs()) === 0 && saveDraftCalls === 0) {
+          await page.keyboard.type(' Still unowned.')
+        }
+      }
+
+      const readDraftRecords = () =>
+        page.evaluate(async (id) => {
+          const openDb = () =>
+            new Promise<IDBDatabase>((resolve, reject) => {
+              const req = indexedDB.open('quilltip-drafts', 1)
+              req.onsuccess = () => resolve(req.result)
+              req.onerror = () => reject(req.error)
+            })
+          const db = await openDb()
+          try {
+            const tx = db.transaction('drafts', 'readonly')
+            const store = tx.objectStore('drafts')
+            const getAll = () =>
+              new Promise<
+                Array<{
+                  localId?: string
+                  ownerId?: string | null
+                  serverId?: string | null
+                  doc?: unknown
+                }>
+              >((resolve, reject) => {
+                const req = store.getAll()
+                req.onsuccess = () =>
+                  resolve(
+                    (req.result ?? []) as Array<{
+                      localId?: string
+                      ownerId?: string | null
+                      serverId?: string | null
+                      doc?: unknown
+                    }>
+                  )
+                req.onerror = () => reject(req.error)
+              })
+            const all = await getAll()
+            const uuid = id.replace(/^[lp]-/, '')
+            const guest = all.find((r) => r.localId === id) ?? null
+            const matching = all.filter(
+              (r) =>
+                r.localId === id ||
+                (uuid.length > 0 && r.localId === `p-${uuid}`)
+            )
+            return {
+              guest,
+              typedSaved: matching.some((r) =>
+                JSON.stringify(r.doc ?? null).includes('Still unowned.')
+              ),
+            }
+          } finally {
+            db.close()
+          }
+        }, draftId)
+
+      let idbState: Awaited<ReturnType<typeof readDraftRecords>> = {
+        guest: null,
+        typedSaved: false,
+      }
+      let dialogsSeen = 0
+      await expect
+        .poll(
+          async () => {
+            dialogsSeen = await readPublishDialogs()
+            idbState = await readDraftRecords()
+            return (
+              dialogsSeen > 0 ||
+              saveDraftCalls > 0 ||
+              idbState.guest?.ownerId !== null ||
+              idbState.typedSaved
+            )
+          },
+          { timeout: 15_000 }
+        )
+        .toBe(true)
+
+      expect(dialogsSeen).toBe(0)
+      expect(saveDraftCalls).toBe(0)
+      expect(idbState.guest?.ownerId).toBeNull()
+      expect(idbState.guest?.serverId).toBeNull()
+      expect(idbState.typedSaved).toBe(true)
+      await expect(page.locator('.qt-write__status-text')).toHaveText(
+        'On this device',
+        { timeout: 15_000 }
+      )
       // Reload once more: reload writes nothing by itself into B.
       await page.reload()
       await expect(page.locator('.qt-write__status-text')).toHaveText(
