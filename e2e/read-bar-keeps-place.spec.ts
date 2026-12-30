@@ -57,7 +57,12 @@ type Box = {
 /**
  * From the first frame: the text size, and a record of each place the bar's
  * amounts and its button stood at (`window.barPlaces`, one entry for each
- * change, with the page's time).
+ * change, with the page's time and the text size it was drawn at). An empty
+ * record takes the places as they stand, so a bar that does not move gives
+ * one entry after the record is emptied.
+ *
+ * A case counts only at its size: the page's text is 16 px at 100% and 32 px
+ * at 200%, and the first entry of the record was made at that size.
  */
 async function open(page: Page, size: Size, query: string) {
   await page.setViewportSize({ width: size.width, height: size.height })
@@ -66,12 +71,21 @@ async function open(page: Page, size: Size, query: string) {
     route.abort()
   )
   await page.addInitScript((text) => {
-    const set = () => {
-      document.documentElement.style.fontSize = `${text}%`
-    }
-    if (text !== 100) set()
-    const record: { at: number; boxes: unknown[] }[] = []
+    // The record first: the page has no root element yet when this runs.
+    const record: { at: number; text: number; boxes: unknown[] }[] = []
     ;(window as unknown as { barPlaces: typeof record }).barPlaces = record
+    // The size as soon as the root element is there, before its first frame.
+    const set = () => {
+      const root = document.documentElement
+      if (root) root.style.fontSize = `${text}%`
+      return !!root
+    }
+    if (text !== 100 && !set()) {
+      const rootComes = new MutationObserver(() => {
+        if (set()) rootComes.disconnect()
+      })
+      rootComes.observe(document, { childList: true })
+    }
     let last = ''
     const look = () => {
       const dock = document.querySelector('.qt-read__dock')
@@ -103,9 +117,15 @@ async function open(page: Page, size: Size, query: string) {
           bottom: Math.round(bar.bottom),
         })
         const now = JSON.stringify(boxes)
-        if (now !== last) {
+        if (now !== last || record.length === 0) {
           last = now
-          record.push({ at: performance.now(), boxes })
+          record.push({
+            at: performance.now(),
+            text: parseFloat(
+              getComputedStyle(document.documentElement).fontSize
+            ),
+            boxes,
+          })
         }
       }
       requestAnimationFrame(look)
@@ -116,13 +136,32 @@ async function open(page: Page, size: Size, query: string) {
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
   ).toBeVisible()
+  const px = (16 * size.text) / 100
+  expect(
+    await page.evaluate(() =>
+      parseFloat(getComputedStyle(document.documentElement).fontSize)
+    ),
+    `the page's text size at ${size.text}%`
+  ).toBe(px)
+  await expect
+    .poll(async () => (await places(page)).length, {
+      message: 'the bar has a first record',
+    })
+    .toBeGreaterThan(0)
+  expect(
+    (await places(page))[0]!.text,
+    `the text size of the bar's first record at ${size.text}%`
+  ).toBe(px)
 }
 
 const places = (page: Page) =>
   page.evaluate(
     () =>
-      (window as unknown as { barPlaces: { at: number; boxes: Box[] }[] })
-        .barPlaces
+      (
+        window as unknown as {
+          barPlaces: { at: number; text: number; boxes: Box[] }[]
+        }
+      ).barPlaces
   )
 /** Each different set of places the bar has stood at, in order, with no
  * time: what a failure prints. */
