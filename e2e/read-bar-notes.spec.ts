@@ -11,7 +11,7 @@ import {
   TIP_FINAL_REFUSAL_SHORT,
   TIP_FINAL_REFUSAL_WORDS,
   TIP_UNCONFIRMED_WORDS,
-} from '../system/money/tip'
+} from '../system/money/tipNote'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import { stillBox, tap, tapLine, wideFromTheStart } from './helpers/articleBar'

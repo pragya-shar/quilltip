@@ -1,7 +1,7 @@
 import type { MoneyValue } from './figure'
-import type { TipOutcome } from './tipOutcome'
-// The outcome table and `phaseAfterFailure` are in ./tipOutcome, which this
-// file never imports: the table stays out of a page's first load.
+// The outcome table is in ./tipOutcome and the words for a refusal in
+// ./tipNote. This file imports neither: they stay out of a page's first load
+// and come with the money layer (./outcomeRegistry).
 import { firstName } from './firstName'
 
 /**
@@ -253,88 +253,24 @@ export function quickPicks<T extends MoneyValue>(amounts: readonly T[]): T[] {
 }
 
 /**
- * Refusal codes that make no promise about a charge, so no surface may say
- * "You were not charged." for them. `TAB_NOT_ACCEPTED`: a receipt accepted
- * earlier closed unpaid, rejected or reset, and a partial payment may have
- * come before the closure. The one list: the tip outcome table
- * (`tipOutcome.ts`) and the reader's words (`refusalWords.ts`) follow it.
+ * The phase the control draws while the words for a refusal are not there
+ * (./tipNote, with the outcome table): a phase that has words of its own
+ * above the button reads as checking, which says nothing about money and takes
+ * no press. Every other phase is drawn as given, the same object. With the
+ * words: `phaseShown` (./tipNote).
  */
-export const CHARGE_NOT_CLAIMED: ReadonlySet<string> = new Set([
-  'TAB_NOT_ACCEPTED',
-])
-
-/** The line that explains a refusal (it takes focus), if any. */
-export function tipNote(state: TipControlPhase): string | null {
-  if (state.phase === 'failed' && state.noChargeClaim)
-    return state.final ? TIP_FINAL_REFUSAL_SHORT : NOT_COMPLETED.press
-  if (state.phase === 'failed')
-    return state.final ? TIP_FINAL_REFUSAL_WORDS : TIP_REFUSED_WORDS
-  if (state.phase === 'found') {
-    const { amount, writerName, targetLabel } = state.receipt
-    return `Previous tip found: ${labelAmount(amount)} to ${writerName}${
-      targetLabel ? `, for ${targetLabel}` : ''
-    }. Nothing more was sent.`
-  }
-  if (state.phase === 'unconfirmed') return TIP_UNCONFIRMED_WORDS
-  return null
-}
-
-/** A refused tip, with no claim about a charge. */
-export const TIP_NOT_THROUGH_WORDS = 'That tip did not go through.'
-
-/**
- * A tip that did not complete, for a code or an end that makes no promise
- * about a charge: part of it may have been paid before it closed. No words
- * about a charge or an amount. The one place for them: the press refused
- * (`CHARGE_NOT_CLAIMED`), an earlier tip for the same choice that ended as
- * failed, and this page's own request that ended so while the bar held it.
- */
-export const NOT_COMPLETED = {
-  press: 'That tip did not complete.',
-  earlier: 'Your earlier tip did not complete.',
-  own: 'Your tip did not complete.',
-} as const
-
-/** The note for a refused tip the reader can try again. */
-export const TIP_REFUSED_WORDS = `${TIP_NOT_THROUGH_WORDS} You were not charged.`
-
-/** A refusal no retry can change (`final`), in short: what a page shows
- * after the reader moved on (Keep reading), in its own place. */
-export const TIP_FINAL_REFUSAL_SHORT = 'Tips on this article are not working.'
-
-/** The note for a refusal no retry can change (`final`): true whether the
- * browser stopped it before signing or the server refused it after. */
-export const TIP_FINAL_REFUSAL_WORDS = `${TIP_FINAL_REFUSAL_SHORT} You were not charged.`
-
-/** The note for a tip whose outcome could not be confirmed here. */
-export const TIP_UNCONFIRMED_WORDS =
-  'Not confirmed. If it went through, Balance lists it.'
-
-/**
- * The phase the control draws: a `failed` phase that carries a code is
- * drawn by that code's outcome, so `state` can be the money layer's phase
- * as is and never says "not charged" for a tip that may have been accepted.
- * `outcomeOf` is `tipOutcome` (system/money/tipOutcome.ts), passed in so
- * the table stays out of a page's first load; until it is given, a coded
- * failure is not known, and reads as checking. Every other phase is drawn
- * as given.
- */
-export function phaseShown(
+export function phaseUntilKnown(
   state: TipControlPhase,
-  outcomeOf: ((code: string) => TipOutcome) | null
+  amount: MoneyValue | null
 ): TipControlPhase {
-  if (state.phase !== 'failed' || state.code === undefined) return state
-  const outcome = outcomeOf ? outcomeOf(state.code) : 'unknown'
-  return outcome === 'refused'
-    ? {
-        phase: 'failed',
-        amount: state.amount,
-        ...(state.final ? { final: state.final } : {}),
-        ...(CHARGE_NOT_CLAIMED.has(state.code)
-          ? { noChargeClaim: true as const }
-          : {}),
-      }
-    : outcome === 'sent'
-      ? { phase: 'sent', amount: state.amount }
-      : { phase: 'checking', amount: state.amount }
+  switch (state.phase) {
+    case 'failed':
+    case 'unconfirmed':
+      return { phase: 'checking', amount: state.amount }
+    // The receipt's amount may be another tip's: the chosen one first.
+    case 'found':
+      return { phase: 'checking', amount: amount ?? state.receipt.amount }
+    default:
+      return state
+  }
 }

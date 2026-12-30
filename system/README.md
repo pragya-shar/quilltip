@@ -123,7 +123,12 @@ from one table, `tipOutcome` in system/money/tipOutcome.ts: refused or not known
 a code with no row is not known. Pass the money layer's `failed` phase as
 `state` as it is: the control draws a coded failure by its outcome
 (`phaseShown`), so a code that is not a confirmed refusal reads "Checking your
-tip", never "not charged". No code reads a not-known tip's outcome back yet,
+tip", never "not charged". The words for a refused, found or unconfirmed tip
+are in system/money/tipNote.ts and come with that table, never with a page's
+first load: the money layer loads both before it reports such a phase, and on
+a page without it the control loads them itself. Until they are there such a
+phase reads as checking and takes no press (`phaseUntilKnown`); a short sentence
+in their place could invite a second payment. No code reads a not-known tip's outcome back yet,
 so it stays "Checking your tip" until the page changes it. A duplicate
 reference is not known until the receipt accepted for it is read
 (`phaseAfterReceipt`, which no page calls yet): the same tip reads

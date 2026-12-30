@@ -4,12 +4,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TipControl } from '@/system/components/TipControl'
 import {
-  TIP_UNCONFIRMED_WORDS,
   buttonAmount,
   pressHoldAfter,
-  tipNote,
   type TipControlPhase,
 } from '@/system/money/tip'
+import { TIP_UNCONFIRMED_WORDS, tipNote } from '@/system/money/tipNote'
 import { phaseAfterReceipt } from '@/system/money/tipReceipt'
 import { phaseAfterFailure } from '@/system/money/tipOutcome'
 ;(

@@ -207,6 +207,7 @@
   },
   "patchedDependencies": {
     "@ardrive/turbo-sdk@2.1.2": "patches/@ardrive%2Fturbo-sdk@2.1.2.patch",
-    "convex@1.48.0": "patches/convex@1.48.0.patch"
+    "convex@1.48.0": "patches/convex@1.48.0.patch",
+    "next@16.4.6": "patches/next@16.4.6.patch"
   }
 }

@@ -8,7 +8,7 @@ import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import {
   TIP_FINAL_REFUSAL_SHORT,
   TIP_FINAL_REFUSAL_WORDS,
-} from '../system/money/tip'
+} from '../system/money/tipNote'
 import {
   PRICE_PAUSE_AT_PRESS,
   PRICE_PAUSE_FIGURE,
