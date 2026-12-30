@@ -3,6 +3,7 @@
 import { lazyPart } from '@/system/lazyPart'
 import { useRouter } from 'next/navigation'
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -31,6 +32,7 @@ import { cameWithPage, showingArticle } from './pageShown'
 // The store only (a first load may hold it): the session a press is made in.
 import { labelAmount } from '@/system/money/tip'
 import { paymentsStore } from '@/lib/payments/store'
+import { VisiblePair } from '@/lib/auth/privateView'
 // The target key alone (no runtime): which target a controller sends for.
 import { targetsShown } from './targetsShown'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
@@ -386,18 +388,36 @@ export function TipBar({
   const layerAmounts = live
     ? tip.amounts.map(live.short)
     : (firstPaint.picks ?? [])
-  const pairHere = paymentsStore.get().session
+  // The session pair now (a refresh keeps it): a press that waits is
+  // dropped when it changes (below), and a receipt shown for another goes.
+  const session = useSyncExternalStore(
+    paymentsStore.subscribe,
+    () => paymentsStore.get().session,
+    () => null
+  )
+  // The pair this bar may keep something for: the one the page shows and
+  // the store holds. The page hears of another token a render before the
+  // store does, so while the two differ it is nobody's.
+  const shownPair = useContext(VisiblePair)
+  const pairHere =
+    shownPair === undefined || shownPair === session ? session : null
+  // Both are written when the bar is drawn (the layout effect below), not
+  // in a render: a render that is thrown away showed nobody anything.
   const shownLast = useRef<{
-    pair: string | null | undefined
+    pair: string | undefined
     amounts: Money[]
     amount: Money | null
   } | null>(null)
-  if (!asking)
-    shownLast.current = {
-      pair: live ? pairHere : undefined,
-      amounts: layerAmounts,
-      amount: tip.amount,
-    }
+  // The layer's amounts are one session's; with no session there is none to
+  // keep them for, so they are not kept.
+  const shownNow =
+    asking || (live && pairHere === null)
+      ? null
+      : {
+          pair: live ? (pairHere ?? undefined) : undefined,
+          amounts: layerAmounts,
+          amount: tip.amount,
+        }
   const keptAmounts =
     asking &&
     shownLast.current &&
@@ -407,7 +427,7 @@ export function TipBar({
       : null
   const amounts = keptAmounts ? keptAmounts.amounts : layerAmounts
   /** The amount the button states. */
-  const stating = keptAmounts ? keptAmounts.amount : tip.amount
+  const stating = keptAmounts?.amount ?? tip.amount
   const state = tip.state
   // A failure is drawn by its outcome (`tipOutcome`, worked out by the
   // lazy code, `live.outcome`): only a confirmed refusal says nothing was
@@ -472,14 +492,20 @@ export function TipBar({
   // figure in them: who is here is not known while the page asks. Another
   // session, or none, by the token: nothing is kept.
   const drawnFor = useRef<string | null>(null)
-  if (readingNow.auth === 'signed-in') drawnFor.current = pairHere
-  else if (readingNow.auth === 'signed-out') drawnFor.current = null
+  const drawnNow =
+    readingNow.auth === 'signed-in'
+      ? pairHere
+      : readingNow.auth === 'signed-out'
+        ? null
+        : drawnFor.current
   const reading =
-    readingNow.auth === 'loading' &&
-    drawnFor.current !== null &&
-    drawnFor.current === pairHere
+    readingNow.auth === 'loading' && drawnNow !== null && drawnNow === pairHere
       ? ASKING_AGAIN
       : readingNow
+  useLayoutEffect(() => {
+    if (shownNow) shownLast.current = shownNow
+    drawnFor.current = drawnNow
+  })
   const auth = reading.auth
   // Signed in: the balance caption loads now, before the reading arrives,
   // so it is normally here with the first amount.
@@ -821,13 +847,6 @@ export function TipBar({
   // The pair signed in when a line came to stand in the button's place
   // (`lineHere`).
   const lineFor = useRef<string | null | undefined>(undefined)
-  // The session pair now (a refresh keeps it): a press that waits is
-  // dropped when it changes (below), and a receipt shown for another goes.
-  const session = useSyncExternalStore(
-    paymentsStore.subscribe,
-    () => paymentsStore.get().session,
-    () => null
-  )
   // Report each accepted tip once, with the line captured at the press.
   const reported = useRef<string | null>(null)
   /** A tip was accepted. In one frame the button that sent it says Sent and
@@ -1268,8 +1287,8 @@ export function TipBar({
   else if (FIRST_TIP && newcomer?.held && priceRefused)
     priceEndHidden.current = true
   const hidePriceEnd = priceRefused && priceEndHidden.current
-  const shownAmount = tip.amount
-    ? short(tip.amount)
+  const shownAmount = stating
+    ? short(stating)
     : (firstPaint.offer?.short ?? NO_AMOUNT)
   const shownState:
     | TipController['state']
@@ -1586,6 +1605,9 @@ export function TipBar({
   // And so does the usual button when the amounts beside it come, go or
   // change by themselves (the layer's are not the first paint's, or less is
   // left to spend): it moves or grows to where an amount stood.
+  // And so does the button that says nothing was sent, when a press waited
+  // too long: it takes the amounts' places by itself. Not when those words
+  // answer a press at once: there they ask for the next tap.
   // And so does the device's button that sends (`deviceWay`), where money
   // that landed takes away the way to more, also when something else stood
   // there for a moment in between: it is not `tipDrawn`, since it also comes
@@ -1612,6 +1634,7 @@ export function TipBar({
   const painted = tip === firstTip
   const tipStood = useRef(tipDrawn)
   const besideStood = useRef(beside)
+  const pendingStood = useRef(early.pending)
   // Until when what stood there counts: no end while it stands.
   const shortUntil = useRef(shortDrawn ? Infinity : 0)
   const pauseStood = useRef(pausing)
@@ -1636,12 +1659,14 @@ export function TipBar({
         beside !== null &&
         besideStood.current !== null &&
         besideStood.current !== beside) ||
+      (early.missed && pendingStood.current) ||
       (sendsHere && now < shortUntil.current) ||
       (!reads && readFor.current === line)
     )
       tipFrom.current = from
     tipStood.current = tipDrawn
     besideStood.current = beside
+    pendingStood.current = early.pending
     if (shortDrawn) shortUntil.current = Infinity
     else if (sendsHere) shortUntil.current = 0
     else if (shortUntil.current === Infinity) shortUntil.current = from
@@ -1663,6 +1688,8 @@ export function TipBar({
     aligned,
     painted,
     beside,
+    early.pending,
+    early.missed,
   ])
   /** For a slot of the bar: a press on its tip button that waits (`from`)
    * goes no further; any other goes on. */
