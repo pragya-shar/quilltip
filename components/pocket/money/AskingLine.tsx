@@ -30,7 +30,7 @@ export function AskingLine({
   if (words.length > longest.current.length) longest.current = words
   return (
     <Held
-      className="qt-add__body"
+      className="qt-add__body qt-add__asking"
       room={longest.current}
       role={quiet ? undefined : 'status'}
     >

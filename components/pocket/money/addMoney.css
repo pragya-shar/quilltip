@@ -269,6 +269,18 @@
     flex-direction: column;
     gap: var(--qt-space-2);
   }
+  /* The button under the sentence that says what the sheet waits for
+   * (`AskingLine`). Too narrow for its busy mark beside the words (large text
+   * on a small phone), it goes without: the words have the room they keep
+   * once the wallet can be asked, so none breaks and nothing moves then. */
+  .qt-add__asking ~ .qt-add__actions {
+    container: qt-add-asking / inline-size;
+  }
+  @container qt-add-asking (width < 15rem) {
+    .qt-button > .qt-spinner {
+      display: none;
+    }
+  }
   .qt-add__done {
     display: flex;
     align-items: center;
