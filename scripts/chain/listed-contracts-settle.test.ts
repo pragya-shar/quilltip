@@ -40,6 +40,7 @@ import {
   PARKED_SCAN,
   SELECTION_SCAN,
   openSettlements,
+  sweepEndedPairs,
 } from '../../convex/lib/chain/settlementStore'
 import { localKeySubmitter } from '../../convex/lib/chain/settlementSubmitter'
 import { extraBalanceContracts } from '../../convex/lib/chain/tokens'
@@ -644,20 +645,21 @@ describe('the sweep of ended windows', () => {
         })
       )
     } while (calls.at(-1)!.more && calls.length < 20)
-    // At most the limit from each of the two queues.
-    for (const { closed } of calls) expect(closed).toBeLessThanOrEqual(4)
-    expect(calls.reduce((sum, { closed }) => sum + closed, 0)).toBe(10)
-    expect(calls.at(-1)!.more).toBe(false)
+    expect(calls).toEqual([
+      ...Array(4).fill({ closed: 2, more: true }),
+      { closed: 2, more: false },
+    ])
     expect((await voucherOf(t, usdc)).state).toBe('ACTIVE')
   })
 
-  // Two from each queue: neither is at the limit, and nothing is left of it.
+  // Two from each queue of each epoch: eight pairs.
   it.each([
-    ['over', 3],
-    ['exactly at', 4],
+    [3, [3, 3, 2]],
+    [4, [4, 4]],
+    [5, [5, 3]],
   ])(
-    'of XLM ends a call that the two queues of one epoch filled together, %s the limit, and says that more is left',
-    async (_where, limit) => {
+    'of XLM share one limit of %i over both queues and all epochs, and a call says whether more is left',
+    async (limit, closed) => {
       const t = await deployment()
       for (const over of [{}, older]) {
         const pair = await addPair(t, TAB, { ...ended, voucher: over })
@@ -669,9 +671,46 @@ describe('the sweep of ended windows', () => {
           ledger: LEDGER,
           limit,
         })
-      expect(await call()).toEqual({ closed: 4, more: true })
-      expect(await call()).toEqual({ closed: 4, more: true })
+      for (const [i, count] of closed.entries())
+        expect(await call()).toEqual({
+          closed: count,
+          more: i < closed.length - 1,
+        })
       expect(await call()).toEqual({ closed: 0, more: false })
+    }
+  )
+
+  it('of XLM says that more is left when a later epoch has nothing to close', async () => {
+    const t = await deployment()
+    await copies(t, await addPair(t, TAB, ended), 2)
+    await addPair(t, TAB, { voucher: { chainEpoch: 'z-epoch' } })
+    const call = () =>
+      t.mutation(internal.tabSettlement.sweepExpired, {
+        ledger: LEDGER,
+        limit: 2,
+      })
+    expect(await call()).toEqual({ closed: 2, more: true })
+    expect(await call()).toEqual({ closed: 1, more: false })
+  })
+
+  it.each([
+    ['XLM', TAB, null],
+    ['USDC', USDC_TAB, USDC_TAB],
+  ])(
+    'of %s counts its own pairs only, after another contract in the same mutation',
+    async (_asset, contract, extra) => {
+      const t = await deployment()
+      await copies(t, await addPair(t, contract, ended), 2)
+      const swept = await run(t, (ctx) =>
+        sweepEndedPairs(ctx, {
+          extra,
+          ledger: LEDGER,
+          limit: 4,
+          now: Date.now(),
+          done: { pairs: 2, tips: 2 },
+        })
+      )
+      expect(swept).toMatchObject({ closed: 2, more: true })
     }
   )
 

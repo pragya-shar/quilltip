@@ -43,6 +43,21 @@ import { withinMs } from './rpc'
 import { networkIdOf, verifyEd25519, voucherPayloadBytes } from './voucher'
 
 export const MAX_SETTLE_BATCH = 32
+/**
+ * Waiting tips one batch pays at most, over all its pairs. The index and the
+ * settler's own record each mark every one of them in one Convex mutation,
+ * which can read 16 MiB. With the largest rows the app can store, a batch at
+ * both limits reads about 13.4 (`scripts/chain/waiting-tips.test.ts`). A pair
+ * that is over it alone still goes, alone (`MAX_WAITING_TIPS` keeps a pair
+ * at it).
+ */
+export const MAX_SETTLE_TIPS = 60
+/**
+ * Tips of one batch's pairs at most, the paid ones too. The same mutations
+ * read each of them twice, about 4 KB together: 32 pairs that had 128 tips
+ * each would pass 16 MiB with one waiting tip in each pair.
+ */
+export const MAX_SETTLE_HISTORY = 500
 /** Final state of a settlement record (not a tip status). */
 export const SETTLEMENT_CONFIRMED = 'CONFIRMED' as const
 /**
@@ -196,6 +211,10 @@ export type SettleCandidate = {
   paidOnChain: string
   /** `cumulative − paidOnChain`. */
   unsettledAmount: string
+  /** The tips that amount is of. Never fewer than there are. */
+  waitingTips: number
+  /** Every tip of the pair, the paid ones too. */
+  allTips: number
   oldestUnsettledAt: number | null
   accountStatus: 'OPEN' | 'CLOSING' | 'CLOSED' | null
   /** Last ledger the contract settles this pair (`valid_until + SETTLE_GRACE`). */
@@ -1401,10 +1420,18 @@ async function settleDuePairs(
   let checked: SettleCandidate[] = []
   let good: SettleCandidate[]
   let reached = 0
+  /** Whether a pair still has a place in the batch. The first always has. */
+  const fits = (next: SettleCandidate) =>
+    checked.length === 0 ||
+    (checked.length < MAX_SETTLE_BATCH &&
+      checked.reduce((sum, c) => sum + c.waitingTips, next.waitingTips) <=
+        MAX_SETTLE_TIPS &&
+      checked.reduce((sum, c) => sum + c.allTips, next.allTips) <=
+        MAX_SETTLE_HISTORY)
   let again: boolean
   do {
     // 4. Due pairs, pre-checked with the shared encoder.
-    while (checked.length < MAX_SETTLE_BATCH && reached < ordered.length) {
+    while (reached < ordered.length && fits(ordered[reached]!)) {
       const c = ordered[reached++]!
       const reason = precheck(c, deps)
       if (reason === 'stale') continue

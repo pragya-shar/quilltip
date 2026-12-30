@@ -224,10 +224,27 @@ lag alert.
    otherwise it stops, because the ledgers in between would be marked as
    indexed without being read.
 
+   The tool does not write a chunk in parts. If Convex refuses one for its
+   size ("in a single function execution (limit"), run the same command again
+   with a smaller `--chunk`, down to 1.
+
 5. Reconcile, then set `CHAIN_V2_ENABLED=true`. Records that no source can
    resolve stay flagged for manual review. A tab settlement whose
    `TabSettled` no source has keeps its reserve; correct it with
    [Stale settlement reserves](#stale-settlement-reserves).
+
+### Events that do not fit in one mutation
+
+One settled pair can mark many tips, so a chunk of events can pass one of
+Convex's limits for a mutation. The indexer then stores the chunk in two
+parts, and each part again if it must. It cuts between two transactions, and
+inside a transaction only between two vouchers of a settlement. The position
+moves with the last part only.
+
+| Log line                                                     | Meaning and next step                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHAIN_INDEXER_CHUNK_SPLIT`                                  | A chunk was stored in parts, with the number of events of each. There is nothing to do.                                                                                                                                                                                                                     |
+| `CHAIN_INDEXER_RUN_FAILED` with "do not fit in one mutation" | What is left cannot be cut: one event alone is too large, or a deposit and its gift. The line names the event and its transaction. The position stays before it and every run tries it again. Do not move the position past it: its tips would stay open. The code must first need less for that one event. |
 
 ## Read-only operations on the live deployment
 
@@ -1446,8 +1463,8 @@ a backfill or a replay, and after the contract leaves the list.
 ### Settler
 
 After the cycle of `TAB_CONTRACT_ID`, each other contract gets a short one, with
-at most one transaction of 32 pairs. `TAB_SETTLE_DUE_AGE_MS` is the rule for
-every contract; `TAB_SETTLE_DUE_AMOUNT` is for `TAB_CONTRACT_ID` alone. "Last
+at most one transaction of 32 pairs, 60 waiting tips and 500 tips with the paid
+ones. `TAB_SETTLE_DUE_AGE_MS` is the rule for every contract; `TAB_SETTLE_DUE_AMOUNT` is for `TAB_CONTRACT_ID` alone. "Last
 settler run" is of `TAB_CONTRACT_ID` alone.
 
 All contracts and withdrawals send from one Stellar account, so one open
@@ -1829,9 +1846,10 @@ the set, and the contract instances are gone. The indexer stops with
    bunx convex run tabs:voidResetEpoch '{"chainEpoch":"<old epoch>"}'
    ```
 
-   Each call closes up to 100 pairs. Repeat it until `more` is `false`. The
-   unpaid receipts of the old epoch become `VOID_RESET` and leave the writers'
-   "on its way" amounts.
+   Each call closes up to 100 pairs, with at most 100 tips together (a pair
+   with more goes alone). Repeat it until `more` is `false`. The unpaid receipts
+   of the old epoch become `VOID_RESET` and leave the writers' "on its way"
+   amounts.
 
 6. Run the TTL extension within 3 days.
 7. Prompt authors to enable tips again.
