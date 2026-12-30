@@ -222,13 +222,14 @@ function heldController(id: string, seen: TipController): TipController {
     ready && !unavailable && !TAKES_NO_PRESS.has(seen.state.phase) && amount
   return {
     ...seen,
+    held: true,
     // What this press came to is said, not how the one before it ended.
     state: queued || missed ? IDLE : seen.state,
     tip: async (options) => {
       paymentsStore.readSession()
-      // No first tip may come this way: this queue drops a press older
-      // than 3 seconds, and the shell would go on saying that it is on its
-      // way.
+      // No first tip comes this way: this queue drops a press older than 3
+      // seconds, and the shell would go on saying that it is on its way. The
+      // hand-over waits while `held` is set (FirstTipHandoff.tsx).
       if (takes && readerIn(paymentsStore.get()) === reader)
         pressEarly(id, takes.cents, options?.at)
     },

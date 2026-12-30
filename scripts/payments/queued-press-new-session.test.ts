@@ -15,6 +15,7 @@ import {
   PaymentsEngine,
   forgetEngineMemory,
 } from '../../components/payments/PaymentsEngine'
+import FirstTipHandoff from '../../components/read/FirstTipHandoff'
 import { pageOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import { leftTips } from '../../lib/payments/leftTips'
 import { noteResult } from '../../lib/payments/pressAfterResult'
@@ -22,7 +23,12 @@ import { shellRuntime } from '../../lib/payments/runtime'
 import { holdFigures } from '../../lib/payments/sameReader'
 import { paymentsStore } from '../../lib/payments/store'
 import { paymentsActions } from '../../lib/payments/storeActions'
-import type { TipController, TipTarget } from '../../lib/payments/types'
+import type {
+  FirstTipRequest,
+  TipController,
+  TipTarget,
+} from '../../lib/payments/types'
+import { firstTip, firstTipWriter, READY_WAIT_MS } from '../../shell/firstTip'
 import { tokenNames } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
@@ -47,6 +53,7 @@ const fake = vi.hoisted(() => ({
     priceUsd?: number
     priceToken?: string
     payTo?: string
+    pressedAt?: number
   }[],
 }))
 
@@ -193,6 +200,7 @@ vi.mock('@/lib/payments/live/signer', () => ({
         priceUsd: entry.priceUsd,
         priceToken: entry.priceToken,
         payTo: entry.payTo,
+        pressedAt: entry.pressedAt,
       })
       const voucher = {
         prepareId: `prepare-${entry.requestId}`,
@@ -236,6 +244,10 @@ function start() {
 const pairOfReader = () => `${fake.user}|session-${fake.user}`
 
 afterEach(async () => {
+  vi.useRealTimers()
+  firstTipWriter.set({ phase: 'idle' })
+  handing = false
+  handed = 0
   release()
   release = () => {}
   forgetEngineMemory()
@@ -259,13 +271,42 @@ afterEach(async () => {
 
 const A = line('Line A', 0)
 const B = line('Line B', 20)
+const PASSAGE = (A as { passage: NonNullable<OutboxEntry['passage']> }).passage
 let release: () => void = () => {}
 /** What each control shows, as a surface reads it. */
 const shows: Record<string, TipController> = {}
 
+/** Whether line A's control also takes a first tip, as the tip bar does, and
+ * how often it took one. */
+let handing = false
+let handed = 0
+
 function Control({ id, target }: { id: string; target: TipTarget }) {
-  shows[id] = shellRuntime.useTip(target, meta as never, id)
-  return null
+  const tip = shellRuntime.useTip(target, meta as never, id)
+  shows[id] = tip
+  if (!handing || id !== 'a') return null
+  return h(FirstTipHandoff, {
+    article: { id: ARTICLE } as never,
+    onState: () => {},
+    ready: tip.ready,
+    passage: PASSAGE as never,
+    lineOf: () => undefined as never,
+    tip,
+    // As the bar asks (`sendable`, components/read/TipBar.tsx).
+    sendable:
+      tip.unavailable === null &&
+      tip.blocked === null &&
+      tip.amount !== null &&
+      tip.state.phase === 'idle',
+    off: false,
+    priceStopped: false,
+    send: (_line, pressPriceUsd, first, at) =>
+      void tip.tip({ pressPriceUsd, first, at }),
+    onHanded: () => void handed++,
+    phase: tip.state.phase,
+    checking: false,
+    onSaid: () => {},
+  })
 }
 const draw = () =>
   act(async () =>
@@ -618,4 +659,103 @@ describe('what must stay as it is', () => {
     expect(tipsOn('Line A')).toBe(1)
     expect(tipsOn('Line B')).toBe(1)
   })
+})
+
+describe('a first tip that is ready while its reader gets a new session', () => {
+  /** The price at its press: not the session's price now. */
+  const PRESS_USD = 0.125
+  /** The page draws the button as it was, for a session that is over, when
+   * the account of a first tip pressed `age` ago is ready. */
+  async function readyInBetween(age: number, before = () => {}) {
+    handing = true
+    await opened()
+    release = holdFigures(fake.user)
+    await newSession()
+    expect(shows.a).toMatchObject({ ready: true, unavailable: null })
+    before()
+    const at = Date.now() - age
+    const first: FirstTipRequest = {
+      requestId: 'first-tip-request',
+      articleId: ARTICLE,
+      amountCents: 100,
+      highlight: PASSAGE,
+      madeAt: { wall: at, steady: null },
+    }
+    await act(async () =>
+      firstTipWriter.set({
+        phase: 'ready',
+        id: 'first-tip-1',
+        articleId: ARTICLE,
+        passage: PASSAGE as never,
+        amount: { cents: 100, display: '$1.00', short: '$1' } as never,
+        detail: 'Opening your account',
+        account: fake.user,
+        priceUsd: PRESS_USD,
+        pressedAt: at,
+        first,
+      })
+    )
+    return at
+  }
+
+  for (const [age, ms] of [
+    ['a second', 1_000],
+    ['a minute', 60_000],
+  ] as const) {
+    it(`pressed ${age} ago: it waits for the new session's button, then goes once, as it was pressed`, async () => {
+      const pressedAt = await readyInBetween(ms)
+      await settle()
+      expect({ phase: firstTip.get().phase, handed }).toEqual({
+        phase: 'ready',
+        handed: 0,
+      })
+      expect(paymentsStore.get()).toMatchObject({
+        queuedTaps: {},
+        missedTaps: {},
+      })
+      await sessionAnswers()
+      await toTheEnd()
+      expect(fake.sends).toEqual([
+        expect.objectContaining({
+          requestId: 'first-tip-request',
+          amountCents: 100,
+          passage: PASSAGE,
+          priceUsd: PRESS_USD,
+          pressedAt,
+        }),
+      ])
+      expect(handed).toBe(1)
+      expect(firstTip.get().phase).toBe('idle')
+    })
+
+    it(`pressed ${age} ago, and the new session never answers: it ends as not sent, and was never on its way`, async () => {
+      const phases = new Set<string>()
+      const stop = firstTip.subscribe(() => phases.add(firstTip.get().phase))
+      await readyInBetween(ms, () =>
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      )
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(READY_WAIT_MS - 1)
+      })
+      expect(firstTip.get().phase).toBe('ready')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
+      stop()
+      expect([...phases]).toEqual(['ready', 'refused'])
+      expect(fake.sends).toEqual([])
+      expect(shows.a!.missed).toBe(false)
+    })
+
+    it(`pressed ${age} ago, and another reader signs in: nothing is sent`, async () => {
+      await readyInBetween(ms)
+      fake.user = `reader-${++users}`
+      await act(async () => tokenNames(pairOfReader()))
+      await draw()
+      await toTheEnd()
+      expect(fake.sends).toEqual([])
+      expect(handed).toBe(0)
+    })
+  }
 })
