@@ -2388,6 +2388,11 @@ test.describe('session ends by itself and password reset return', () => {
     }) => {
       test.setTimeout(90_000)
       const author = await newAccount()
+      // From before the first page, so that no socket of it is missed.
+      const sent: string[] = []
+      page.on('websocket', (socket) =>
+        socket.on('framesent', ({ payload }) => sent.push(String(payload)))
+      )
 
       await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
       await signInWithForm(page, author)
@@ -2469,10 +2474,6 @@ test.describe('session ends by itself and password reset return', () => {
       // session ends on the server, types on, and moves to /signin inside the
       // app. The answer to the page's own question is held meanwhile, so the
       // cover stands until the test has looked.
-      const sent: string[] = []
-      page.on('websocket', (socket) =>
-        socket.on('framesent', ({ payload }) => sent.push(String(payload)))
-      )
       let answer = () => {}
       const released = new Promise<void>((resolve) => (answer = resolve))
       await page.route('**/api/action', async (route) => {
@@ -2534,10 +2535,16 @@ test.describe('session ends by itself and password reset return', () => {
       expect([typed, typed.slice(0, -1)]).toContain(held)
 
       await page.keyboard.type(' NOWHERE')
+      // The one that is drawn: a closed sheet of the editor has its own.
       await expect(
-        page.getByText('Checking your sign-in', { exact: true })
+        page.getByRole('status').filter({ hasText: 'Checking your sign-in' })
       ).toBeVisible()
-      expect(await body.evaluate((el) => el.textContent)).toBe(held)
+      // By its class: a covered field has no role.
+      expect(
+        await page
+          .locator('.qt-write .ProseMirror')
+          .evaluate((el) => el.textContent)
+      ).toBe(held)
       expect(
         await page.evaluate(() => (window as { __since?: number }).__since)
       ).toBe(0)
@@ -2594,6 +2601,7 @@ test.describe('session ends by itself and password reset return', () => {
         .poll(() => body.evaluate((el) => el.textContent), { timeout: 15_000 })
         .toBe(held)
       expect(asked).toBe(0)
+      expect(sent.join('\n')).toContain('First words.')
       expect(sent.join('\n')).not.toContain('NOWHERE')
     })
 
