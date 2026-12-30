@@ -174,8 +174,13 @@ export const EARLY_PRESS_WORDS_MS = 10_000
 /** No pending tips (a stable empty list for the store read). */
 const NO_PENDING: readonly (readonly string[])[] = []
 
-/** What the status region says for a press that was not sent. */
+/** What the status region says for a press that was not sent; and for one
+ * that a tip of this reader with no result yet stopped. */
 const MISSED_SAID = 'Nothing was sent. Tap to tip again.'
+const EARLIER_SAID =
+  'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
+const saidFor = (missed: boolean | 'earlier') =>
+  missed === 'earlier' ? EARLIER_SAID : missed ? MISSED_SAID : ''
 /** The pair this browser's sign-in token names now, read again (a render
  * can carry an older one). */
 const pairNow = () => {
@@ -235,6 +240,11 @@ const PRICE_REFUSALS = new Set([
 
 /** The words after a press that waited too long for the money layer. */
 const MISSED_WORDS = 'Nothing sent. Tap to tip'
+/** And after a press that an earlier tip stopped: that one may have gone
+ * through, so the button does not say that nothing was sent. */
+const EARLIER_WORDS = 'No new tip. Tap to tip'
+const wordsFor = (missed: boolean | 'earlier') =>
+  missed === 'earlier' ? EARLIER_WORDS : MISSED_WORDS
 
 /**
  * The controller the bar draws before the money layer has loaded: the
@@ -245,7 +255,7 @@ const MISSED_WORDS = 'Nothing sent. Tap to tip'
  */
 function firstPaintTip(
   firstPaint: TipFirstPaint,
-  missed: boolean
+  missed: boolean | 'earlier'
 ): TipController {
   const offer = firstPaint.offer?.amount ?? null
   return {
@@ -768,6 +778,15 @@ export function TipBar({
   const tipSeen = useRef(0)
   const lastPress = useRef<number | null>(null)
   const seenSince = (at: number) => tipSeen.current >= at
+  // Whether a tip of its reader had no result when a press was made: the
+  // payments code's answer, or before it is here the outbox's text as the
+  // press found it, which names its readers. Not where the browser refused
+  // that read: then nobody knows of an earlier tip.
+  early.earlier.current = ({ at, pair, stood }) =>
+    stood !== null &&
+    (live?.mayTip
+      ? !live.mayTip(at, stood)
+      : !!pair && stood.includes(`"userId":"${pair.split('|')[0]}"`))
   // The article's edition, and the one a kept press was made on.
   const edition = article.version.contentVersion
   const keptEdition = useRef(edition)
@@ -798,7 +817,14 @@ export function TipBar({
       lastPress.current = down
       if (live?.mayTip?.(down, stood) === false) {
         // Said only where the bar has shown no tip since the press.
-        if (!seenSince(down)) early.miss()
+        if (!seenSince(down))
+          early.miss({
+            at: down,
+            line: passage,
+            cents: stated.cents,
+            pair,
+            stood,
+          })
         return
       }
       // With the time it was made: the hand-over judges it by that, on the
@@ -1380,7 +1406,7 @@ export function TipBar({
           : (early.missed || tip.missed) && state.phase === 'idle'
             ? {
                 phase: 'other',
-                words: MISSED_WORDS,
+                words: wordsFor(early.missed || tip.missed),
                 amount: shownAmount,
                 busy: false,
               }
@@ -1484,7 +1510,7 @@ export function TipBar({
     stopLine &&
     live?.stop?.(
       walletTip,
-      early.missed || early.pending || state.phase === 'failed'
+      !!early.missed || early.pending || state.phase === 'failed'
     )
   let held: React.ReactNode
   /** The tip button itself stands in the slot, and tipping is on. */
@@ -1538,7 +1564,8 @@ export function TipBar({
   } else if (!underWay && !showDisabledTip && tip.unavailable === 'device') {
     held = ways?.device({
       // A press that sent nothing is said on the button that would send.
-      label: deviceWay === true && early.missed ? MISSED_WORDS : label,
+      label:
+        deviceWay === true && early.missed ? wordsFor(early.missed) : label,
       amount: deviceAmount ? short(deviceAmount).display : undefined,
       way: deviceWay,
       addMoney: live?.addMoney,
@@ -1662,9 +1689,9 @@ export function TipBar({
   // meant for one amount never sends another. An amount the reader picks, or
   // another line, is their own choice, and its tip is ready at once. (A new
   // line and what is known of it can come in two commits: `aligned`.)
-  // And so does the usual button when the amounts beside it come, go or
-  // change by themselves (the layer's are not the first paint's, or less is
-  // left to spend): it moves or grows to where an amount stood.
+  // And so does the usual button when fewer amounts stand beside it than
+  // before (less is left to spend, say): it grows to where an amount stood.
+  // Not when as many or more stand there: the button only gives room.
   // And so does the button that says nothing was sent, when a press waited
   // too long: it takes the amounts' places by itself. Not when those words
   // answer a press at once: there they ask for the next tap.
@@ -1892,8 +1919,8 @@ export function TipBar({
       live.mayTip?.(kept.at, kept.stood) !== false
     // A kept press that is not sent: said only where the bar has shown no
     // tip of its own since the press.
-    const notSent = (kept: { at: number }) => {
-      if (!seenSince(kept.at)) early.miss()
+    const notSent = (kept: Parameters<typeof holds>[0]) => {
+      if (!seenSince(kept.at)) early.miss(kept)
     }
     // This device is not set up: the press was the device button's, so it
     // gets that button's one end (a wait for the key check, the choices, or
@@ -2055,7 +2082,7 @@ export function TipBar({
         lineFor.current = undefined
         if (other) early.clearMissed()
       }
-      setSaid(early.missed && !other ? MISSED_SAID : '')
+      setSaid(other ? '' : saidFor(early.missed))
     },
     // A build without the first-tip path has no such line.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2112,9 +2139,7 @@ export function TipBar({
       // Its words go with it, so the next accepted tip (the same words, the
       // same amount) changes the region again and is said. A press here
       // that was not sent is still not sent: its words return.
-      setSaid((now) =>
-        now.startsWith('Sent ') ? (early.missed ? MISSED_SAID : '') : now
-      )
+      setSaid((now) => (now.startsWith('Sent ') ? saidFor(early.missed) : now))
     }
     // Once per accepted tip.
     // eslint-disable-next-line react-hooks/exhaustive-deps

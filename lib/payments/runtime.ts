@@ -226,6 +226,9 @@ function heldController(id: string, seen: TipController): TipController {
     state: queued || missed ? IDLE : seen.state,
     tip: async (options) => {
       paymentsStore.readSession()
+      // No first tip may come this way: this queue drops a press older
+      // than 3 seconds, and the shell would go on saying that it is on its
+      // way.
       if (takes && readerIn(paymentsStore.get()) === reader)
         pressEarly(id, takes.cents, options?.at)
     },

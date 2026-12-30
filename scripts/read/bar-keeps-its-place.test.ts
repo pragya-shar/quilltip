@@ -1606,19 +1606,29 @@ describe('a double tap whose first tap the hold took', () => {
 
 describe('a press that is not sent, and the tip the bar shows since', () => {
   const NOT_SENT = 'Nothing sent. Tap to tip $1'
+  // The press was made while an earlier tip of the reader had no result.
+  const NO_NEW_TIP = 'No new tip. Tap to tip $1'
+  const NO_NEW_TIP_SAID =
+    'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
   /** What happens, and when, in ms from the first press. */
   type Step = [at: number, what: () => Promise<unknown> | unknown]
+  /** What the bar said for a screen reader in the last `shows`, as it
+   * changed. */
+  let said: string[] = []
   /** One press on the settled bar at 0 ms, then the steps: the button's
    * words as they change, to `until`. */
   async function shows(steps: Step[], until: number) {
     await settled()
     await press()
     const words: string[] = []
+    said = []
     for (let at = 0; at <= until; at += STEP_MS) {
       for (const [when, what] of steps) if (when === at) await what()
       await tick(STEP_MS)
       const now = button().textContent ?? ''
       if (words.at(-1) !== now) words.push(now)
+      const says = host.querySelector('.qt-read__said')?.textContent ?? ''
+      if (says && said.at(-1) !== says) said.push(says)
     }
     return words
   }
@@ -1644,12 +1654,13 @@ describe('a press that is not sent, and the tip the bar shows since', () => {
         9_000
       )
       expect(words).not.toContain(NOT_SENT)
+      expect(words).not.toContain(NO_NEW_TIP)
       expect(words.filter((now) => now === 'Sent $1')).toHaveLength(2)
       expect(words.at(-1)).toBe('Tip this line $1')
       expect(tips()).toEqual([100, 100])
     })
 
-  it('the bar is drawn anew while the page asks who is here, and pressed: it says that nothing was sent until it shows the first tip, and not after "Sent"', async () => {
+  it('the bar is drawn anew while the page asks who is here, and pressed: it says that no new tip was sent until it shows the first tip, and not after "Sent"', async () => {
     const words = await shows(
       [
         [
@@ -1666,19 +1677,23 @@ describe('a press that is not sent, and the tip the bar shows since', () => {
       7_000
     )
     expect(tips()).toEqual([100])
-    expect(words.slice(words.indexOf(NOT_SENT))).toEqual([
-      NOT_SENT,
+    expect(words).not.toContain(NOT_SENT)
+    expect(words.slice(words.indexOf(NO_NEW_TIP))).toEqual([
+      NO_NEW_TIP,
       'Sending $1',
       'Sent $1',
       'Tip this line $1',
     ])
+    // The sentence goes when the bar shows that tip, and does not come
+    // back after its "Sent".
+    expect(said).toEqual([NO_NEW_TIP_SAID, 'Sent $1. You tipped Tomás.'])
   })
 
   for (const [where, line, offer] of [
     ['another line', OTHER_LINE, 'Tip this line $1'],
     ['the whole article', null, 'Tip Tomás $1'],
   ] as const)
-    it(`the bar is drawn anew on ${where} and pressed: no tip of that press, and the button keeps saying that nothing was sent`, async () => {
+    it(`the bar is drawn anew on ${where} and pressed: no tip of that press, and the button keeps saying that no new tip was sent`, async () => {
       const words = await shows(
         [
           [200, () => drawnAnew({ liveCode: false, line })],
@@ -1689,7 +1704,8 @@ describe('a press that is not sent, and the tip the bar shows since', () => {
         7_000
       )
       expect(tips()).toEqual([100])
-      expect(words).toEqual(['Sending $1', offer, NOT_SENT])
+      expect(words).toEqual(['Sending $1', offer, NO_NEW_TIP])
+      expect(said.at(-1)).toBe(NO_NEW_TIP_SAID)
     })
 })
 
@@ -1827,35 +1843,35 @@ describe('a press is judged by its own beginning', () => {
     })
 })
 
+// Another page shares storage but has its own outbox and engine memory.
+function inOtherTab(userId: string) {
+  const other = createOutbox()
+  other.put(
+    {
+      requestId: 'first',
+      userId,
+      articleId: ARTICLE.id,
+      passage: null,
+      amountCents: 100,
+      estimate: '1',
+      pressedFor: `${userId}|session-${userId}`,
+      createdAt: Date.now(),
+      load: 'other-tab',
+      meta: { articleTitle: ARTICLE.title, writerName: 'Tomás', href: null },
+    },
+    true
+  )
+  expect(other.list(userId)).toHaveLength(1)
+  return () => {
+    other.remove('first')
+    expect(other.list(userId)).toHaveLength(0)
+  }
+}
+
 describe('a press in a second tab before its payments code loads', () => {
   beforeAll(() => {
     new Function(EARLY_TIP_SCRIPT)()
   })
-
-  // Another page shares storage but has its own outbox and engine memory.
-  function inOtherTab(userId: string) {
-    const other = createOutbox()
-    other.put(
-      {
-        requestId: 'first',
-        userId,
-        articleId: ARTICLE.id,
-        passage: null,
-        amountCents: 100,
-        estimate: '1',
-        pressedFor: `${userId}|session-${userId}`,
-        createdAt: Date.now(),
-        load: 'other-tab',
-        meta: { articleTitle: ARTICLE.title, writerName: 'Tomás', href: null },
-      },
-      true
-    )
-    expect(other.list(userId)).toHaveLength(1)
-    return () => {
-      other.remove('first')
-      expect(other.list(userId)).toHaveLength(0)
-    }
-  }
 
   for (const time of ['before hydration', 'after hydration']) {
     const inline = time === 'before hydration'
@@ -1910,7 +1926,10 @@ describe('a press in a second tab before its payments code loads', () => {
       end()
       await finish()
       expect(tips()).toEqual([])
-      expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
+      expect(button().textContent).toBe('No new tip. Tap to tip $1')
+      expect(host.querySelector('.qt-read__said')?.textContent).toBe(
+        'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
+      )
       await press()
       await tick(PAST_EVERY_WAIT)
       await expectOneTip()
@@ -1956,6 +1975,73 @@ describe('a press in a second tab before its payments code loads', () => {
       await click()
       await finish()
       await expectOneTip()
+    })
+  }
+})
+
+describe('a press that waited too long says whether an earlier tip stood', () => {
+  const MISSED = 'Nothing sent. Tap to tip $1'
+  const MISSED_SAID = 'Nothing was sent. Tap to tip again.'
+  const EARLIER = 'No new tip. Tap to tip $1'
+  const EARLIER_SAID =
+    'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
+  const says = () => host.querySelector('.qt-read__said')?.textContent ?? ''
+  /** A press on the first paint, 300 ms after the load, with the session
+   * not answered: it waits 3 seconds and is dropped. `code`: when the
+   * payments code comes, in ms after the press. The button's words, and
+   * what the bar said, when the press was dropped. */
+  async function dropped(stands: string | null, code: number | null) {
+    await loads()
+    await tick(300)
+    const end = stands === null ? null : inOtherTab(stands)
+    await press()
+    for (let at = 0; at <= EARLY_PRESS_LIMIT_MS + 500; at += STEP_MS) {
+      if (at === code) await liveCodeComes()
+      await tick(STEP_MS)
+    }
+    expect(tips()).toEqual([])
+    // The button has the whole row.
+    expect(picks()).toEqual([])
+    const shown = { button: button().textContent, said: says() }
+    // The other tab's tip has its result. The words stay until the next
+    // press, which is one tip.
+    end?.()
+    await tick(1_100)
+    expect(button().textContent).toBe(shown.button)
+    await press()
+    await tick(500)
+    if (code === null) await liveCodeComes()
+    await tick(600)
+    await answersSame()
+    await tick(PAST_EVERY_WAIT)
+    expect(tips()).toEqual([100])
+    expect(button().textContent).not.toBe(shown.button)
+    return shown
+  }
+
+  for (const [when, code] of [
+    ['the payments code never came before the drop', null],
+    ['the payments code came 500 ms after the press', 500],
+  ] as const) {
+    it(`a tip of this reader stood in another tab at the press, ${when}: "No new tip", and the next press is one tip`, async () => {
+      expect(await dropped(server.user, code)).toEqual({
+        button: EARLIER,
+        said: EARLIER_SAID,
+      })
+    })
+
+    it(`a tip of another reader stood in this browser at the press, ${when}: "Nothing sent", and the next press is one tip`, async () => {
+      expect(await dropped('another-reader', code)).toEqual({
+        button: MISSED,
+        said: MISSED_SAID,
+      })
+    })
+
+    it(`no tip stood at the press, ${when}: "Nothing sent", and the next press is one tip`, async () => {
+      expect(await dropped(null, code)).toEqual({
+        button: MISSED,
+        said: MISSED_SAID,
+      })
     })
   }
 })

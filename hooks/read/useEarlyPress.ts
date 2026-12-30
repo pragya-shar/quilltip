@@ -53,15 +53,30 @@ export function useEarlyPress<Line>() {
   const recorded = useRef<EarlyPress<Line> | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [pending, setPending] = useState(false)
-  const [missed, setMissed] = useState(false)
+  // Whether a press was not sent, and `'earlier'` when a tip of its reader
+  // had no result as it was made: the words then do not say that nothing
+  // was sent, since that tip may have gone through.
+  const [missed, setMissed] = useState<boolean | 'earlier'>(false)
+  /** Whether an earlier tip stopped a press: the bar's answer, asked in
+   * the one place where a miss is marked. */
+  const earlier = useRef<((press: EarlyPress<Line>) => boolean) | null>(null)
+  const mark = useCallback(
+    (press?: EarlyPress<Line> | null) =>
+      setMissed(press && earlier.current?.(press) ? 'earlier' : true),
+    []
+  )
 
-  const drop = useCallback((miss = false) => {
-    clearTimeout(timer.current)
-    if (!recorded.current) return
-    recorded.current = null
-    setPending(false)
-    if (miss) setMissed(true)
-  }, [])
+  const drop = useCallback(
+    (miss = false) => {
+      clearTimeout(timer.current)
+      const press = recorded.current
+      if (!press) return
+      recorded.current = null
+      setPending(false)
+      if (miss) mark(press)
+    },
+    [mark]
+  )
 
   /** Records a press; false when one is already recorded. `at` is when
    * it was made: a press the shell held before the page scripts ran
@@ -115,8 +130,9 @@ export function useEarlyPress<Line>() {
 
   const clearMissed = useCallback(() => setMissed(false), [])
   /** A press taken but not sent (another amount or line by then): the bar
-   * says nothing was sent. */
-  const miss = useCallback(() => setMissed(true), [])
+   * says nothing was sent, or, for `press` with an earlier tip, that no
+   * new tip was. */
+  const miss = mark
 
   // A path change: the press was for the page the reader left.
   const pathname = usePathname()
@@ -157,6 +173,7 @@ export function useEarlyPress<Line>() {
     take,
     drop,
     miss,
+    earlier,
     clearMissed,
     waitingPair,
   }

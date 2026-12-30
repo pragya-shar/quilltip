@@ -8601,16 +8601,19 @@ for (const when of [
       .poll(
         async () =>
           (await server(page)).requests > 0 ||
-          (await barButton(page).filter({ hasText: 'Nothing sent' }).count()) >
-            0
+          (await barButton(page).filter({ hasText: 'No new tip' }).count()) > 0
       )
       .toBeTruthy()
     expect(await totals()).toEqual({ requests: [1, 0], accepted: [[100], []] })
-    await expect(barButton(page)).toHaveText('Nothing sent. Tap to tip $1')
+    // The first tab's tip went through: the words do not say "Nothing sent".
+    await expect(barButton(page)).toHaveText('No new tip. Tap to tip $1')
+    await expect(page.locator('.qt-read__dock .qt-read__said')).toHaveText(
+      'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
+    )
     // Even where the page counted as new at hydration, it is now old
     // enough to accept a new press.
     await page.waitForTimeout(WITH_PAGE_MS + 200)
-    await expect(barButton(page)).toHaveText('Nothing sent. Tap to tip $1')
+    await expect(barButton(page)).toHaveText('No new tip. Tap to tip $1')
     await press(page, barButton(page))
     await expect
       .poll(totals)
