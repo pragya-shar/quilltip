@@ -373,6 +373,7 @@ describe('the set-up button of a passkey account whose practice money covers the
     render({ live: live(tip) })
     await flush()
     const words = button(/^Tip this line/)?.textContent
+    const pressedAt = Date.now()
     await press(/^Tip this line/)
     const during = heldText()
     await answerKey({ ok: true })
@@ -388,7 +389,9 @@ describe('the set-up button of a passkey account whose practice money covers the
       during: expect.stringContaining('Sending'),
       quickTips: false,
       asks: 1,
-      tips: [[{ pressPriceUsd: PRESS_USD }]],
+      // With the time of the press, not of the key's answer: the signature
+      // asks how old it is.
+      tips: [[{ pressPriceUsd: PRESS_USD, pressedAt }]],
     })
   })
 
@@ -415,7 +418,7 @@ describe('the set-up button of a passkey account whose practice money covers the
       await flush()
       expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
         asks: 1,
-        tips: [[{ pressPriceUsd: PRESS_USD }]],
+        tips: [[{ pressPriceUsd: PRESS_USD, pressedAt: expect.any(Number) }]],
       })
     }
   )
@@ -432,7 +435,7 @@ describe('the set-up button of a passkey account whose practice money covers the
     await answerKey({ ok: true })
     await deviceReady(tip)
     expect(vi.mocked(tip.tip).mock.calls).toEqual([
-      [{ pressPriceUsd: PRESS_USD }],
+      [{ pressPriceUsd: PRESS_USD, pressedAt: expect.any(Number) }],
     ])
   })
 

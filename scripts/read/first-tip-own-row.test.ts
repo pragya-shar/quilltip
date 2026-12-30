@@ -185,6 +185,13 @@ const READY = {
     madeAt: { steady: 0, wall: 0 },
   } as never,
 }
+/** What the bar's send gets: the price and the time of the press, and the
+ * gift ask's request. */
+const SENT = {
+  pressPriceUsd: 0.12,
+  first: READY.first,
+  pressedAt: expect.any(Number),
+}
 /** A tip for the same line and amount, with no outcome yet. */
 const open = (requestId: string, blocksForMs = 360_000) => ({
   requestId,
@@ -282,7 +289,7 @@ describe('a first tip whose row the server made with the gift', () => {
     await read(open('this-press'))
     expect(backend.sends).toEqual([])
     await write(READY)
-    expect(backend.sends).toEqual([{ pressPriceUsd: 0.12, first: READY.first }])
+    expect(backend.sends).toEqual([SENT])
     await wait(READY_WAIT_MS)
     expect(backend.sends).toHaveLength(1)
     expect(text()).not.toContain(FIRST_TIP_NOT_SENT)
@@ -381,7 +388,7 @@ describe('a first tip whose row the server made with the gift', () => {
     await write(READY)
     await read(open('this-press'))
     await wait(READY_WAIT_MS)
-    expect(backend.sends).toEqual([{ pressPriceUsd: 0.12, first: READY.first }])
+    expect(backend.sends).toEqual([SENT])
     expect(text()).not.toContain(FIRST_TIP_NOT_SENT)
   })
 
