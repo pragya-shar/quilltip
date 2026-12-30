@@ -238,17 +238,22 @@ export const tabTables = {
     otherChangedAt: v.optional(v.number()),
   }).index('by_user', ['userId']),
   /**
-   * One row for everybody, none before the first renewal: the text that every
-   * number and every request id begins with (`renewRevisions`).
+   * One row for everybody, none before the first renewal or the end of old
+   * pages: the text that every number and every request id begins with
+   * (`renewRevisions`).
    */
   tipRenewals: defineTable({
     /** Sixteen lowercase letters and digits. */
     text: v.string(),
-    renewedAt: v.number(),
+    /** Missing: never renewed. */
+    renewedAt: v.optional(v.number()),
     /** When the database was last put back to a copy. */
     restoredAt: v.optional(v.number()),
     /** The texts written since then, the present one included. */
     texts: v.array(v.string()),
+    /** Since when pages of an earlier release make no new tip
+     * (`tabs.endOldPages`). Missing: they do. */
+    oldPagesEndedAt: v.optional(v.number()),
   }),
   /**
    * What a prepared tip keeps of the press that has it. Apart from the tip

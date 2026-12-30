@@ -76,6 +76,24 @@ export function savedTipsOf(ctx: QueryCtx, userId: Id<'users'>) {
     .take(SAVES_PER_DAY * 2)
 }
 
+/** Whether a saved tip is for this article, amount and line. */
+export function isSavedChoice(
+  row: Pick<SavedRow, 'articleId' | 'amountCents' | 'highlight'>,
+  choice: {
+    articleId: Id<'articles'>
+    amountCents: number
+    highlight?: { text: string; startOffset: number; endOffset: number } | null
+  }
+): boolean {
+  return (
+    row.articleId === choice.articleId &&
+    row.amountCents === choice.amountCents &&
+    row.highlight?.text === choice.highlight?.text &&
+    row.highlight?.startOffset === choice.highlight?.startOffset &&
+    row.highlight?.endOffset === choice.highlight?.endOffset
+  )
+}
+
 /**
  * The user's signed tip that waits, if any: there is at most one, and it is
  * the newest (`savedTips.save` refuses while one waits).

@@ -171,6 +171,36 @@ export async function renewRevisions(
   return { text }
 }
 
+/**
+ * Pages of an earlier release make no new tip from here on (`ended`), or do so
+ * again. True when that changed something: once ended, the time stays.
+ */
+export async function endOldPages(
+  ctx: MutationCtx,
+  { now, ended }: { now: number; ended: boolean }
+): Promise<boolean> {
+  const row = await renewalOf(ctx)
+  if (ended === (row?.oldPagesEndedAt !== undefined)) return false
+  const oldPagesEndedAt = ended ? now : undefined
+  if (row) await ctx.db.patch(row._id, { oldPagesEndedAt })
+  else
+    await ctx.db.insert('tipRenewals', {
+      text: START_TEXT,
+      texts: [],
+      oldPagesEndedAt,
+    })
+  return true
+}
+
+/** Whether a call that would make a new tip is refused for its page: that page
+ * names no number, so its press is compared with nothing. */
+export function isEndedPage(
+  renewal: RenewalRow | null,
+  press: TipPress | undefined
+): boolean {
+  return !press && renewal?.oldPagesEndedAt !== undefined
+}
+
 /** The renewal text at the beginning of a number. */
 export function generationOf(revision: string): string {
   return revision.split(':')[0]!

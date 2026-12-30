@@ -5,7 +5,8 @@
  * of it. The reader pressed before; the withdrawal began and was cancelled
  * while nobody looked. That tip is never sent, the page says so, nothing goes
  * by itself after it, and the next press is one tip. A tip that was accepted
- * before is still told as sent.
+ * before is still told as sent. The same for a server where an operator holds
+ * back new tips (`TAB_NEW_TIPS_PAUSED`).
  *
  * The real bar, engine, queue and tip flow in a page, against the real public
  * functions (`noteClosingEnd` in convex/lib/chain/tabLedger.ts): each answer
@@ -20,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
+import { firstTipKit } from '../../components/read/firstTipKit'
 import { TipBar } from '../../components/read/TipBar'
 import { tipStops } from '../../components/read/tipStops'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -28,6 +30,7 @@ import {
   DAY_LEDGERS,
   LEDGER_SECONDS,
   TAB_PREPARE_TTL_MS,
+  TIP_CLOSED_MARGIN_MS,
 } from '../../convex/lib/chain/tabLedger'
 import { bytesToHex } from '../../convex/lib/chain/ids'
 import { START_TEXT, renewRevisions } from '../../convex/lib/chain/tipRevision'
@@ -48,6 +51,7 @@ import { paymentsActions } from '../../lib/payments/storeActions'
 import { OUTBOX_KEY } from '../../lib/payments/storedTips'
 import { sendBalanceTip } from '../../lib/payments/tip'
 import { publicKeyOf } from '../../lib/stellar/v2/tab/encoding'
+import { firstTip, firstTipWriter } from '../../shell/firstTip'
 import { freshWebLocks } from '../payments/freshLocks'
 import { writeToken } from '../payments/sessionToken'
 import { lineActsFirst, noKeep } from '../read/lineActsFirst'
@@ -75,6 +79,8 @@ import {
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
+/** As the live site is built: a newcomer's first tip is on. */
+vi.hoisted(() => (process.env.NEXT_PUBLIC_FIRST_TIP = 'passkey'))
 /** The page's side of the wire. */
 const page = vi.hoisted(() => ({
   /** The server's functions, called as this page's session. */
@@ -150,6 +156,7 @@ vi.mock('@/components/read/pageShown', () => ({
   showingArticle: () => {},
 }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/components/read/firstTipNote.css', () => ({}))
 vi.mock('@/components/newcomer/newcomer.css', () => ({}))
 vi.mock('@/shell/Dock', () => ({
   Dock: ({ children }: { children: unknown }) => children,
@@ -226,6 +233,7 @@ function Bar({ target }: { target: Target }) {
     h(TipBar, {
       key: 'bar',
       ...{ article, passage, live, keep: noKeep },
+      newcomerKit: firstTipKit,
       firstPaint: {
         control: true,
         known: true,
@@ -616,7 +624,11 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
           ...{ prepareId, receipt, signature },
           ...(isNamed ? { pressId } : {}),
         }),
-      release: () => mutate(api.tabs.releasePrepare, { requestId, pressId }),
+      release: () =>
+        mutate(api.tabs.releasePrepare, {
+          requestId,
+          ...(isNamed ? { pressId } : {}),
+        }),
       /** Its button still offers that tip. */
       pressesAgain: () =>
         mutate(api.tabs.prepareTip, {
@@ -783,13 +795,14 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
         expect(asks()).toEqual([2, 0, 0])
         expect(await accepted()).toBe(1)
         // The next deliberate press is one of its own. With a new number this
-        // page tips no more on this article, and that press was not charged.
+        // page makes no tip any more, and names the one that there is.
         await keepReading()
         await runs(2_000)
         await tap()
         await runs(5_000)
-        if (number === 'renewed') expect(words()).toMatch(PAGE_OLD)
-        else expect(words()).not.toMatch(NOT_CHARGED)
+        if (number === 'renewed')
+          expect(words()).toMatch(/Checking your earlier tip for this/)
+        expect(words()).not.toMatch(NOT_CHARGED)
         expect(await accepted()).toBe(1 + more)
         await nothingGoesByItself()
       }
@@ -811,12 +824,32 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
       await nothingGoesByItself()
     })
 
-    it.each(['open', 'released', 'over its time'])(
+    it.each([
+      ['open', 0],
+      ['only just over its time', TAB_PREPARE_TTL_MS + 1],
+    ])(
+      'that is %s, and the number is new: checking, never not charged, and no tip',
+      async (_, age) => {
+        await theirs({ isNamed: false })
+        await later(age)
+        await renewed()
+        await opens()
+        await tap()
+        await runs(5_000)
+        expect(words()).toMatch(/Checking your (earlier )?tip for this/)
+        expect(words()).not.toMatch(NOT_CHARGED)
+        await runs(TIP_CLOSED_MARGIN_MS, 500)
+        expect(await accepted()).toBe(0)
+        await nothingGoesByItself()
+      }
+    )
+
+    it.each(['released', 'over its time'])(
       'that is %s, and the number is new: this page tips no more on this article, after one call',
       async (how) => {
         const it = await theirs({ isNamed: false })
-        if (how === 'released') await it.release()
-        if (how === 'over its time') await later(TAB_PREPARE_TTL_MS + 1)
+        if (how === 'released') expect(await it.release()).toBe(true)
+        else await later(TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + 1)
         await renewed()
         await opens()
         await tap()
@@ -890,3 +923,247 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
     }
   )
 })
+
+describe.each(Object.keys(TARGETS) as Target[])(
+  'new tips are held back: a tip on the %s',
+  (of) => {
+    beforeEach(() => void (target = of))
+    const holdBack = (on = true) =>
+      vi.stubEnv('TAB_NEW_TIPS_PAUSED', String(on))
+    /** Time passes, and at no moment is the reader told "not charged". */
+    const neverNotCharged = async (ms: number) => {
+      for (let gone = 0; gone < ms; gone += 500) {
+        await runs(500, 250)
+        expect(words()).not.toMatch(NOT_CHARGED)
+      }
+    }
+    /** What a tab of this session asked the server for, outside this page. */
+    const elsewhere = async (o: { accepted?: boolean } = {}) => {
+      const { api } = await import('../../convex/_generated/api')
+      const requestId = crypto.randomUUID()
+      const prepared = (await page.send!.mutation(
+        api.tabs.prepareTip as never,
+        {
+          ...{ requestId, keyId: 0, amountCents: 100 },
+          articleId: page.ids[1],
+          ...(TARGETS[of] ? { highlight: HIGHLIGHT } : {}),
+        } as never
+      )) as Prepared
+      const { prepareId, receipt } = prepared
+      const submit = () =>
+        page.send!.mutation(
+          api.tabs.submitTip as never,
+          { prepareId, receipt, signature: signed(prepared) } as never
+        )
+      if (o.accepted) await submit()
+      return { requestId, submit }
+    }
+    /** This page's next press goes under that id, and asks for a new one: the
+     * request is over four minutes old. */
+    const left = (requestId: string) =>
+      leftTips.leave(pair, {
+        requestId,
+        articleId: ARTICLE,
+        amountCents: 100,
+        highlight: TARGETS[of] ? HIGHLIGHT : null,
+        madeAt: { wall: Date.now() - 270_000, steady: null },
+      } as never)
+
+    it('each press is one call and says that nothing was charged, nothing goes by itself, and once it is over a press is one tip', async () => {
+      holdBack()
+      await opens()
+      for (const presses of [1, 2, 3]) {
+        await tap()
+        await runs(3_000)
+        expect(asks()).toEqual([presses, 0, 0])
+        expect(words()).toMatch(/Tipping is busy right now/)
+        expect(words()).toMatch(NOT_CHARGED)
+        expect(stored()).toEqual([])
+      }
+      await nothingGoesByItself()
+      await loadsAgain()
+      await nothingGoesByItself()
+      expect(await accepted()).toBe(0)
+      holdBack(false)
+      await nothingGoesByItself()
+      await nextIsOneTip()
+    })
+
+    it('begun just before: signed and accepted once', async () => {
+      await opens()
+      page.late.sign = 1_000
+      await tap()
+      await runs(500)
+      expect(asks()).toEqual([1, 1, 0])
+      holdBack()
+      await neverNotCharged(5_000)
+      expect(await accepted()).toBe(1)
+      expect(stored()).toEqual([])
+    })
+
+    it('begun just before, and the answer to its prepare was lost: asked again under its id, and accepted once', async () => {
+      await opens()
+      page.lost.answer.set('tabs:prepareTip', 'fails')
+      await tap()
+      await runs(200)
+      holdBack()
+      page.lost.answer.clear()
+      await neverNotCharged(5_000)
+      expect(asks()).toEqual([2, 1, 1])
+      expect(await accepted()).toBe(1)
+    })
+
+    it('the tip that this press goes on with was accepted, and the page never heard: only that it is checked', async () => {
+      await opens()
+      asleep = true
+      const { requestId } = await elsewhere({ accepted: true })
+      left(requestId)
+      holdBack()
+      await tap()
+      await neverNotCharged(5_000)
+      // Under its own id, then once for a new tip in its place.
+      expect(asks()).toEqual([2, 0, 0])
+      expect(words()).toMatch(/Checking/)
+      asleep = false
+      await neverNotCharged(5_000)
+      await nothingGoesByItself()
+      expect(await accepted()).toBe(1)
+    })
+
+    it('the tip that this press goes on with can still be sent: only that it is checked, and no second one is made', async () => {
+      await opens()
+      asleep = true
+      const { requestId, submit } = await elsewhere()
+      left(requestId)
+      holdBack()
+      await tap()
+      await neverNotCharged(5_000)
+      expect(asks()).toEqual([2, 0, 0])
+      expect(words()).toMatch(/Checking/)
+      await submit()
+      asleep = false
+      await neverNotCharged(5_000)
+      expect(await accepted()).toBe(1)
+      await nothingGoesByItself()
+      expect(await accepted()).toBe(1)
+    })
+
+    it('a newcomer whose gift came with no tip prepared: the same words, and it never goes by itself', async () => {
+      holdBack()
+      const line = TARGETS[of]
+      const parts = await import('../../components/read/firstTipParts')
+      if (line) parts.pressedOn(line as never)
+      // The page was loaded again while the account opened, so its bar takes
+      // the part of a first tip that it did not start itself.
+      localStorage.setItem('qt:first-tip:started', '1')
+      await act(async () => root.unmount())
+      root = createRoot(host)
+      await opens()
+      await act(async () =>
+        firstTipWriter.set({
+          phase: 'ready',
+          ...{ id: 'first', articleId: ARTICLE, passage: line, priceUsd: 1 },
+          amount: { ...dollar, short: '$1' },
+          detail: 'Opening your account',
+          account: pair.split('|')[0]!,
+          pressedAt: Date.now(),
+        } as never)
+      )
+      await runs(5_000)
+      // The bar took it and sent it by itself: one call, and that is over.
+      expect(firstTip.get()).toEqual({ phase: 'idle' })
+      expect(asks()).toEqual([1, 0, 0])
+      expect(words()).toMatch(/Tipping is busy right now/)
+      expect(words()).toMatch(NOT_CHARGED)
+      await nothingGoesByItself()
+      expect(await accepted()).toBe(0)
+      holdBack(false)
+      await nextIsOneTip()
+    })
+
+    it.each(
+      [1, 7, 16].flatMap((minutes) =>
+        [true, false].map((held) => ({ minutes, held }))
+      )
+    )(
+      'closed with a press that never arrived, the same tip accepted from another tab, opened again $minutes minutes later: one tip while held back ($held), else two',
+      async ({ minutes, held }) => {
+        await opens()
+        page.late['tabs:prepareTip'] = 3_600_000
+        page.lost.call.add('tabs:prepareTip')
+        await tap()
+        await runs(1_000)
+        await act(async () => root.unmount())
+        leavesPage()
+        page.late['tabs:prepareTip'] = 100
+        page.lost.call.clear()
+        await elsewhere({ accepted: true })
+        if (held) holdBack()
+        await vi.advanceTimersByTimeAsync(minutes * 60_000)
+        root = createRoot(host)
+        await opens()
+        expect(asks()).toEqual([1, 0, 0])
+        await tap()
+        if (held) {
+          await neverNotCharged(5_000)
+          expect(asks()).toEqual([2, 0, 0])
+          expect(words()).toMatch(/Checking/)
+          await nothingGoesByItself()
+        } else await runs(5_000)
+        expect(await accepted()).toBe(held ? 1 : 2)
+      }
+    )
+
+    it('this page kept an id that the server never saw, and the tip was accepted under another: only that it is checked, now and after a load', async () => {
+      await opens()
+      asleep = true
+      await elsewhere({ accepted: true })
+      left(crypto.randomUUID())
+      holdBack()
+      await tap()
+      await neverNotCharged(5_000)
+      expect(asks()).toEqual([1, 0, 0])
+      expect(words()).toMatch(/Checking/)
+      await nothingGoesByItself()
+      asleep = false
+      await loadsAgain()
+      await nothingGoesByItself()
+      expect(words()).not.toMatch(NOT_CHARGED)
+      expect(await accepted()).toBe(1)
+    })
+
+    it('a second tip like one that was sent: told that the earlier one is checked, and it can be made once this is over', async () => {
+      await opens()
+      await tap()
+      await runs(3_000)
+      expect(await accepted()).toBe(1)
+      await runs(10_000, 500)
+      holdBack()
+      const before = asks()
+      await tap()
+      await neverNotCharged(5_000)
+      expect(asks()).toEqual([before[0]! + 1, before[1], before[2]])
+      expect(words()).toMatch(/Checking/)
+      await nothingGoesByItself()
+      expect(await accepted()).toBe(1)
+      holdBack(false)
+      await loadsAgain()
+      await nextIsOneTip()
+    })
+
+    it('another tab has the same tip on its way: only that it is checked, and that one is accepted', async () => {
+      await opens()
+      asleep = true
+      const { submit } = await elsewhere()
+      holdBack()
+      await tap()
+      await neverNotCharged(5_000)
+      expect(asks()).toEqual([1, 0, 0])
+      expect(words()).toMatch(/Checking/)
+      await submit()
+      asleep = false
+      await neverNotCharged(5_000)
+      expect(await accepted()).toBe(1)
+    })
+  }
+)

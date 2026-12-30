@@ -44,13 +44,17 @@ import {
   insertTabAccount,
   listedKeys,
   listedPairs,
+  newTipsPaused,
+  openPrepares,
   pairOutstanding,
   prepareTabTip,
   preparedInSession,
+  preparesByPage,
   requireOriginatingSession,
   releaseTabPrepare,
   tipRowByRequest,
   requireFreshPrice,
+  renewalStands,
   requireTabChain,
   reservedOf,
   readerSpendable,
@@ -72,9 +76,11 @@ import {
 } from './lib/chain/tipArgs'
 import {
   callerOf,
+  endOldPages as setOldPages,
   pressOf,
   pressRowOf,
   renewRevisions,
+  renewalOf,
   standingOf,
   textOfPrepare,
   whyUnknown,
@@ -493,20 +499,60 @@ export const checkTipRequests = mutation({
 })
 
 /**
- * After an older release ran for a while and this one runs again, before tips
- * go on: every number and every request id of an open page is an old one from
- * here on, so each press from before is refused once (`tipRevision.ts`). Run
- * by the operator, with tips off for ten minutes before. Without `apply`
- * nothing is written. After the database was put back to a copy it is not
- * this one: `renewRevisions` with `restored` then belongs to that step.
+ * After an older release ran for a while and this one runs again, before new
+ * tips go on (docs/DEPLOYMENT.md, "Renew the tip numbers"): every number and
+ * every request id of an open page is an old one from here on, so each press
+ * from before is refused once (`tipRevision.ts`). Run by the operator while
+ * new tips are held back.
+ *
+ * `complete` is the answer to wait for. It writes nothing while a tip can
+ * still be accepted: a page of an earlier release would call that one not
+ * charged. A run after it is complete changes nothing, until a withdrawal
+ * ends. Without `apply` nothing is written at all. After the database was put
+ * back to a copy it is not this one: `renewRevisions` with `restored` then
+ * belongs to that step.
  */
 export const renewNumbers = internalMutation({
   args: { apply: v.optional(v.boolean()) },
   handler: async (ctx, { apply }) => {
-    if (process.env.SETTLEMENT_ENABLED?.trim() === 'true')
-      tabError('TIPS_ARE_ON', 'Set tips off first, ten minutes before this.')
-    if (apply) await renewRevisions(ctx, { now: Date.now(), restored: false })
-    return { applied: apply === true }
+    const now = Date.now()
+    if (!newTipsPaused())
+      tabError('TIPS_ARE_ON', 'Hold back new tips first (TAB_NEW_TIPS_PAUSED).')
+    const { open, more, lastEndsAt } = await openPrepares(ctx, now)
+    const ended = open === 0 && !more
+    const stands = ended && (await renewalStands(ctx))
+    const renews = apply === true && ended && !stands
+    if (renews) await renewRevisions(ctx, { now, restored: false })
+    return {
+      complete: stands || renews,
+      renewed: renews,
+      open,
+      more,
+      lastEndsAt: lastEndsAt && new Date(lastEndsAt).toISOString(),
+    }
+  },
+})
+
+/**
+ * Ends new tips from pages of an earlier release, which name no number: their
+ * press can be one from before another tab's tip (docs/DEPLOYMENT.md, "End new
+ * tips from old pages"). What such a page prepared, signed or saved goes on.
+ * Run by the operator. Without `ended` it writes nothing and counts the tips
+ * of the last day, by the page that prepared them.
+ */
+export const endOldPages = internalMutation({
+  args: { ended: v.optional(v.boolean()) },
+  handler: async (ctx, { ended }) => {
+    const now = Date.now()
+    const isLook = ended === undefined
+    const changed = !isLook && (await setOldPages(ctx, { now, ended }))
+    const since = (await renewalOf(ctx))?.oldPagesEndedAt
+    return {
+      since: since === undefined ? null : new Date(since).toISOString(),
+      changed,
+      // A look alone: a long count never stands in the way of the switch.
+      lastDay: isLook ? await preparesByPage(ctx, now - 86_400_000) : null,
+    }
   },
 })
 
