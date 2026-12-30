@@ -684,6 +684,104 @@ describe('a page loaded again after a passkey whose answer was lost', () => {
   })
 })
 
+describe('"sign in again" of a passkey made on this page', () => {
+  /** The grant's answers in turn; the last one stays. */
+  const answers = (...all: GiftResult[]) => {
+    let n = 0
+    return vi.fn(
+      async (): Promise<GiftResult> => all[Math.min(n++, all.length - 1)]
+    )
+  }
+  const wantsSignIn: GiftResult = { ok: false, reason: 'sign-in-again' }
+
+  it('has its challenge asked for as the sheet says so, before any tap: the first tap signs in and tips', async () => {
+    const readySignIn = vi.fn()
+    // As live: a tap opens the prompt only with the challenge here.
+    const signInWithPasskey = vi.fn(async () => {
+      if (!readySignIn.mock.calls.length) throw new NewcomerError('not-ready')
+      return { account: 'acct' }
+    })
+    const r = rig({
+      grantGift: answers(wantsSignIn, { ok: true }),
+      readySignIn,
+      signInWithPasskey,
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 6; i++) await flush()
+    const told = r.flow.get()
+    const readied = readySignIn.mock.calls.map((c) => c[0])
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({ told, readied, tip: firstTip.get().phase }).toEqual({
+      told: { name: 'refused', reason: 'sign-in-again' },
+      readied: ['acct'],
+      tip: 'ready',
+    })
+  })
+
+  it('the same for a run that ends signed out in another tab, and for its reader who comes back', async () => {
+    let who: string | null = 'acct'
+    const readySignIn = vi.fn()
+    const r = rig(
+      {
+        grantGift: answers({ ok: 'pending' }),
+        readySignIn,
+        signInWithPasskey: vi.fn(async () => ({ account: 'acct' })),
+      },
+      { sessionUser: () => who }
+    )
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    await flush()
+    who = null
+    await vi.advanceTimersByTimeAsync(PENDING_RETRY_MS + 100)
+    const signedOut = {
+      view: r.flow.get(),
+      readied: readySignIn.mock.calls.map((c) => c[0]),
+    }
+    who = 'acct'
+    readySignIn.mockClear()
+    r.flow.open(one)
+    await flush()
+    expect({
+      signedOut,
+      back: r.flow.get(),
+      readied: readySignIn.mock.calls.map((c) => c[0]),
+    }).toEqual({
+      signedOut: {
+        view: { name: 'refused', reason: 'sign-in-again', why: 'signed-out' },
+        readied: ['acct'],
+      },
+      back: { name: 'refused', reason: 'sign-in-again', why: 'back' },
+      readied: ['acct'],
+    })
+  })
+
+  it('a passkey that was never named asks for none', async () => {
+    const readySignIn = vi.fn()
+    const r = rig({
+      openAccount: vi.fn(async () => ({ account: 'passkey', user: 'acct' })),
+      grantGift: answers(wantsSignIn),
+      readySignIn,
+      signInWithPasskey: vi.fn(async () => ({ account: 'acct' })),
+    })
+    r.flow.open(one)
+    await flush()
+    r.flow.create()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({
+      view: r.flow.get(),
+      readied: readySignIn.mock.calls.length,
+    }).toEqual({
+      view: { name: 'refused', reason: 'sign-in-again' },
+      readied: 0,
+    })
+  })
+})
+
 describe('the waits and their races', () => {
   it('the bar ends the opening tip (tipping went off there): the run writes no more of it, the slow words and ready included', async () => {
     const oa = manual<OpenedAccount>()

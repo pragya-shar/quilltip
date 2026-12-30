@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getFunctionName } from 'convex/server'
 import { grantOverHttp, readerToken } from './grantHttp'
 import { browser, freeze, type Page } from '../add-money/stand-ins'
@@ -303,6 +303,110 @@ describe('the grant, when the page binds its key first', () => {
       held.keys = []
       held.session = null
     }
+  })
+})
+
+describe('the grant, refused once its setup had no time left', () => {
+  /** A definite answer of the server. */
+  const refusal = (code: string) =>
+    Object.assign(new Error(code), { data: { code, message: code } })
+  /** The grant sent with the key and never answered, then ten quiet minutes:
+   * its setup takes no other send, and its key may still land. */
+  async function sentAndLost(quietMs = 601_000) {
+    const b = browser()
+    pages.current = b.open()
+    const other = b.open()
+    const { live: m, keys } = await load()
+    let answer = async (): Promise<unknown> => {
+      throw new Error('fetch failed')
+    }
+    const c = convexWith(() => answer())
+    m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+    const live = m.liveServices()
+    const ask = (publicKey = KEY, signal?: AbortSignal) =>
+      live
+        .grantGift({ extractable: false, devicePublicKey: publicKey, signal })
+        .catch(() => 'no answer')
+    expect(await ask()).toBe('no answer')
+    vi.setSystemTime(Date.now() + quietMs)
+    return {
+      /** Another tab of the same browser. */
+      other,
+      ask,
+      answers: (next: () => Promise<unknown>) => (answer = next),
+      requests: () => c.convex.action.mock.calls.length,
+      /** Whether this page still holds the reader's setup. */
+      held: async () => {
+        const opened = await keys.openKeySetup(keys.browserReservationDeps(), {
+          tab: 'CTAB',
+          reader: 'CREADER',
+          maxTime: Math.floor(Date.now() / 1000) + 60,
+          ledgerOffset: 0,
+          bound: async () => new Set<string>(),
+        })
+        if (typeof opened === 'string') return opened
+        opened.leave()
+        return 'free'
+      },
+    }
+  }
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }))
+  afterEach(() => void vi.useRealTimers())
+
+  it('"sign in again", then the same press signed in: the grant is asked for and given', async () => {
+    const page = await sentAndLost()
+    page.answers(async () => {
+      throw refusal('SIGN_IN_AGAIN')
+    })
+    // The setup has no time left for a send: the next ask goes without it.
+    expect(await page.ask()).toEqual({ ok: 'pending' })
+    expect(await page.ask()).toEqual({ ok: false, reason: 'sign-in-again' })
+    // The reader signs in: a session of now.
+    page.answers(async () => ({ txHash: 't' }))
+    const before = page.requests()
+    expect({
+      answer: await page.ask(),
+      requests: page.requests() - before,
+    }).toEqual({ answer: { ok: true }, requests: 1 })
+  })
+
+  it('the same after an ask in between whose run ended before its request left', async () => {
+    const page = await sentAndLost(0)
+    const { readerKeysLock } = await import('@/lib/addMoney/keyReservation')
+    // Another tab holds the reader's key lock: the ask waits at its send.
+    const thaw = freeze(page.other, readerKeysLock('CTAB', 'CREADER'))
+    const run = new AbortController()
+    const before = page.requests()
+    const asked = page.ask(KEY, run.signal)
+    await new Promise((r) => setTimeout(r, 50))
+    run.abort()
+    thaw()
+    expect({
+      answer: await asked,
+      requests: page.requests() - before,
+    }).toEqual({ answer: { ok: 'pending' }, requests: 0 })
+    page.answers(async () => {
+      throw refusal('SIGN_IN_AGAIN')
+    })
+    expect(await page.ask()).toEqual({ ok: false, reason: 'sign-in-again' })
+    page.answers(async () => ({ txHash: 't' }))
+    expect(await page.ask()).toEqual({ ok: true })
+  })
+
+  it('while the server only says to wait, the setup stays: no second key is sent', async () => {
+    const page = await sentAndLost()
+    page.answers(async () => {
+      throw waiting()
+    })
+    expect(await page.ask()).toEqual({ ok: 'pending' })
+    expect(await page.held()).toBe('this-page')
+    const before = page.requests()
+    // Another key while the first may still land: nothing is sent.
+    expect({
+      other: await page.ask('cd'.repeat(32)),
+      requests: page.requests() - before,
+      held: await page.held(),
+    }).toEqual({ other: { ok: 'pending' }, requests: 0, held: 'this-page' })
   })
 })
 
