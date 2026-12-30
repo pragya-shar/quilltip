@@ -171,6 +171,13 @@ export function newDebitBudget(): DebitBudget {
  */
 export const MAX_WAITING_TIPS = 60
 
+/**
+ * Tips of the pairs that one mutation closes unpaid at most, the paid ones
+ * too. A pair that is over it alone still goes, alone. With the largest rows
+ * the app can store, 100 waiting tips read about 13 of the 16 MiB.
+ */
+export const MAX_CLOSE_TIPS = 100
+
 /** Covered debit rows deleted per absolute balance (`pruneBalanceDebits`). */
 export const DEBIT_PRUNE_BATCH = 500
 /** Covered debit rows deleted with each new debit, so a backlog drains. */
@@ -3390,6 +3397,36 @@ export async function rejectPair(
   return true
 }
 
+/** What one mutation closed so far, over all its queries and contracts. */
+export type ClosedSoFar = { pairs: number; tips: number }
+
+/**
+ * Closes these pairs in their order while they fit in one mutation: at most
+ * `limit` pairs and `MAX_CLOSE_TIPS` tips, but always the first. Returns
+ * whether a pair is left.
+ */
+async function closeWhatFits(
+  ctx: MutationCtx,
+  pairs: AsyncIterable<Doc<'tabVouchers'>>,
+  state: ClosedState,
+  args: { limit: number; now: number; done: ClosedSoFar }
+): Promise<boolean> {
+  const { done } = args
+  const fitting: Doc<'tabVouchers'>[] = []
+  let more = false
+  for await (const pair of pairs) {
+    more =
+      done.pairs >= args.limit ||
+      (done.pairs > 0 && done.tips + pair.seq > MAX_CLOSE_TIPS)
+    if (more) break
+    fitting.push(pair)
+    done.pairs++
+    done.tips += pair.seq
+  }
+  for (const pair of fitting) await closePair(ctx, pair, state, args.now)
+  return more
+}
+
 /** Closes a pair as `UNPAID` (the contract reported its key gone or expired). */
 export async function closeUnpaidPair(
   ctx: MutationCtx,
@@ -3448,11 +3485,10 @@ export async function resolveUnpaidPairs(
   let receipts = 0
   let key: Doc<'tabSessionKeys'> | null = null
   for (const [i, row] of rows.entries()) {
-    // Closing can update every receipt, tip and count for a pair. Budget
-    // one full pair's worth of receipts per transaction, even for small rows.
+    // Closing can update every receipt, tip and count for a pair.
     if (
       i === PAIR_BATCH ||
-      (i > 0 && receipts + row.seq > MAX_RECEIPTS_PER_PAIR)
+      (closed > 0 && receipts + row.seq > MAX_CLOSE_TIPS)
     ) {
       const { keyId, writerAddress } = rows[i - 1]!
       await ctx.scheduler.runAfter(0, internal.tabs.continueUnpaidPairs, {
@@ -3480,7 +3516,8 @@ export async function resolveUnpaidPairs(
 /**
  * Closes pairs whose settle window ended before `ledger`, oldest window
  * first, through `by_queue_settle_by`. Pairs in a settlement that is still
- * open are left until it finishes. Bounded per call.
+ * open are left until it finishes. Bounded per mutation: `done` says what it
+ * closed already, for another contract.
  */
 export async function sweepExpiredPairs(
   ctx: MutationCtx,
@@ -3495,14 +3532,16 @@ export async function sweepExpiredPairs(
       /** Only pairs with no unsettled receipt accepted before this (ms). */
       acceptedFrom?: number
     }
+    done?: ClosedSoFar
   }
 ): Promise<{ closed: number; more: boolean }> {
-  let closed = 0
+  const { of, limit, now, done = { pairs: 0, tips: 0 } } = args
+  const before = done.pairs
   let more = false
-  const { of } = args
   for (const queue of ['ready', 'blocked'] as const) {
     const pairs = ctx.db.query('tabVouchers')
-    const rows = await (
+    more = await closeWhatFits(
+      ctx,
       of
         ? pairs
             .withIndex('by_contract_settle_by', (q) =>
@@ -3519,15 +3558,13 @@ export async function sweepExpiredPairs(
             )
         : pairs.withIndex('by_queue_settle_by', (q) =>
             q.eq('settleQueue', queue).lt('settleBy', args.ledger)
-          )
-    ).take(args.limit)
-    if (rows.length === args.limit) more = true
-    for (const voucher of rows) {
-      await closePair(ctx, voucher, 'UNPAID', args.now)
-      closed++
-    }
+          ),
+      'UNPAID',
+      { limit, now, done }
+    )
+    if (more) break
   }
-  return { closed, more }
+  return { closed: done.pairs - before, more }
 }
 
 /** Keeps `settleBy` in step with the key's `valid_until` (revocation lowers it). */
@@ -3619,18 +3656,18 @@ export async function voidEpochPairs(
   ctx: MutationCtx,
   args: { chainEpoch: string; limit: number; now: number }
 ): Promise<{ voided: number; more: boolean }> {
-  const vouchers = await ctx.db
-    .query('tabVouchers')
-    .withIndex('by_epoch_state', (q) =>
-      q.eq('chainEpoch', args.chainEpoch).eq('state', 'ACTIVE')
-    )
-    .take(args.limit)
-  let voided = 0
-  for (const voucher of vouchers) {
-    await closePair(ctx, voucher, 'VOID_RESET', args.now)
-    voided++
-  }
-  return { voided, more: vouchers.length === args.limit }
+  const done: ClosedSoFar = { pairs: 0, tips: 0 }
+  const more = await closeWhatFits(
+    ctx,
+    ctx.db
+      .query('tabVouchers')
+      .withIndex('by_epoch_state', (q) =>
+        q.eq('chainEpoch', args.chainEpoch).eq('state', 'ACTIVE')
+      ),
+    'VOID_RESET',
+    { limit: args.limit, now: args.now, done }
+  )
+  return { voided: done.pairs, more }
 }
 
 // ---------------------------------------------------------------------------

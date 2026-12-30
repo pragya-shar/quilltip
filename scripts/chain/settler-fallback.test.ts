@@ -10,6 +10,7 @@ import { internal } from '../../convex/_generated/api'
 import crons from '../../convex/crons'
 import { createBackendRpcClient } from '../../convex/lib/chain/rpc'
 import { localKeySubmitter } from '../../convex/lib/chain/settlementSubmitter'
+import { MAX_CLOSE_TIPS } from '../../convex/lib/chain/tabLedger'
 import { SETTLER_LEASE_TTL_MS, SWEEP_LIMIT } from '../../convex/tabSettlement'
 import { EPOCH, LEDGER, T0, TAB, type T } from './tab-kit'
 import {
@@ -289,6 +290,15 @@ const LISTED: Array<[string, string, Start]> = [
         ...blocked,
       })
       await copies(t, pair, SWEEP_LIMIT)
+    },
+  ],
+  [
+    'an ended pair on each contract, with more tips together than one call closes',
+    'started',
+    async (t) => {
+      const voucher = { ...blocked.voucher, seq: MAX_CLOSE_TIPS / 2 + 1 }
+      for (const contract of [TAB, USDC_TAB])
+        await addPair(t, contract, { ...someone(), ...ENDED, voucher })
     },
   ],
 ]

@@ -35,6 +35,7 @@ import {
   rejectPair,
   settlementVoucher,
   sweepExpiredPairs,
+  type ClosedSoFar,
   tabAccountForReader,
   tabKey,
   tabVoucher,
@@ -749,9 +750,11 @@ export async function sweepEndedPairs(
     ledger: number
     limit: number
     now: number
+    /** What this mutation closed already, for another contract. */
+    done?: ClosedSoFar
   }
 ): Promise<{ closed: number; more: boolean; uncovered?: number }> {
-  const { extra, ledger, limit, now } = args
+  const { extra, ledger, limit, now, done = { pairs: 0, tips: 0 } } = args
   const chain = readChainEnv()
   const { chainEpoch } = chain
   if (extra) {
@@ -762,6 +765,7 @@ export async function sweepEndedPairs(
           ledger: Math.min(ledger, coverage.through),
           limit,
           now,
+          done,
           of: {
             tabContractId: extra,
             chainEpoch,
@@ -779,15 +783,14 @@ export async function sweepEndedPairs(
     ...positions.map((p) => p.tabContractId),
   ])
   if (chain.tabContractId) apart.delete(chain.tabContractId)
-  if (!apart.size) return sweepExpiredPairs(ctx, { ledger, limit, now })
-  let closed = 0
-  for (const of of await pairGroups(ctx, apart)) {
-    const left = limit - closed
-    const swept = await sweepExpiredPairs(ctx, { ledger, limit: left, now, of })
-    closed += swept.closed
-    if (closed >= limit) return { closed, more: true }
+  const groups = apart.size ? await pairGroups(ctx, apart) : [undefined]
+  const before = done.pairs
+  let more = false
+  for (const of of groups) {
+    ;({ more } = await sweepExpiredPairs(ctx, { ledger, limit, now, of, done }))
+    if (more) break
   }
-  return { closed, more: false }
+  return { closed: done.pairs - before, more }
 }
 
 async function release(

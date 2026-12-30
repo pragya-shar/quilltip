@@ -1846,9 +1846,10 @@ the set, and the contract instances are gone. The indexer stops with
    bunx convex run tabs:voidResetEpoch '{"chainEpoch":"<old epoch>"}'
    ```
 
-   Each call closes up to 100 pairs. Repeat it until `more` is `false`. The
-   unpaid receipts of the old epoch become `VOID_RESET` and leave the writers'
-   "on its way" amounts.
+   Each call closes up to 100 pairs, with at most 100 tips together (a pair
+   with more goes alone). Repeat it until `more` is `false`. The unpaid receipts
+   of the old epoch become `VOID_RESET` and leave the writers' "on its way"
+   amounts.
 
 6. Run the TTL extension within 3 days.
 7. Prompt authors to enable tips again.

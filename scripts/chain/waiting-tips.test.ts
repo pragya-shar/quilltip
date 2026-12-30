@@ -11,7 +11,11 @@ import {
   MAX_SETTLE_HISTORY,
   MAX_SETTLE_TIPS,
 } from '../../convex/lib/chain/settler'
-import { MAX_WAITING_TIPS } from '../../convex/lib/chain/tabLedger'
+import {
+  MAX_CLOSE_TIPS,
+  MAX_WAITING_TIPS,
+  SETTLE_GRACE_LEDGERS,
+} from '../../convex/lib/chain/tabLedger'
 import schema from '../../convex/schema'
 import {
   LARGEST_TIP,
@@ -20,8 +24,10 @@ import {
   manyTips,
 } from './many-tips-kit'
 import {
+  EPOCH,
   LEDGER,
   SETTLER,
+  VALID_UNTIL,
   WRITER,
   account,
   errorCode,
@@ -54,6 +60,9 @@ async function pay(t: T, total: bigint, all: number, count: number) {
     )
   )
 }
+
+/** The largest rows must fit with room to spare. */
+const roomy = () => limited(0.85)
 
 const waiting = async (t: T) =>
   (await receiptStatuses(t)).filter((x) => x === 'ACCEPTED').length
@@ -242,8 +251,6 @@ describe('a full settlement fits in one mutation', { timeout: 60_000 }, () => {
   }
 
   // Both limits at once, with the largest rows, and with room to spare.
-  const roomy = () => limited(0.85)
-
   it('the largest one: 31 pairs with 496 tips, of which 60 wait', async () => {
     const paidOf = (pair: number) => (pair < 29 ? 14 : 15)
     const waits = Array.from({ length: 31 }, (_, i) => 16 - paidOf(i))
@@ -285,6 +292,101 @@ describe('a full settlement fits in one mutation', { timeout: 60_000 }, () => {
       // A new field: how long can it be? Add it to the largest rows or here.
       expect(sized.sort()).toEqual(named.sort())
     }
+  })
+})
+
+describe('pairs that end unpaid', { timeout: 60_000 }, () => {
+  const END = VALID_UNTIL + SETTLE_GRACE_LEDGERS + 1
+  const sweep = async (t: T) => {
+    await t.run(async ({ db }) => {
+      const cursor = await db.query('chainCursor').first()
+      await db.patch(cursor!._id, { lastLedger: END, latestLedger: END })
+    })
+    return t.mutation(internal.tabSettlement.sweepExpired, { ledger: END })
+  }
+
+  it('one call closes at most 100 tips, also with the largest rows', async () => {
+    const t = roomy()
+    await manyTips(t, 21, 5, { largest: true })
+    expect(await sweep(t)).toEqual({ closed: 20, more: true })
+    expect(await waiting(t)).toBe(5)
+    expect(await sweep(t)).toEqual({ closed: 1, more: false })
+    const ends = await receiptStatuses(t)
+    expect(ends).toEqual(Array(21 * 5).fill('UNPAID'))
+    expect(20 * 5).toBe(MAX_CLOSE_TIPS)
+  })
+
+  it('a full pair goes, and goes alone', async () => {
+    const t = roomy()
+    const { readers, total } = await manyTips(t, 2, 256, { largest: true })
+    const one = total / BigInt(256)
+    for (const reader of readers) {
+      for (const upTo of [60, 120, 180, 196]) {
+        const paid = one * BigInt(upTo)
+        const gross = one * BigInt(upTo === 196 ? 16 : 60)
+        await ingest(
+          t,
+          ev.tabSettled({ reader, cumulative: paid, paidAfter: paid, gross })
+        )
+      }
+    }
+    expect(await waiting(t)).toBe(2 * MAX_WAITING_TIPS)
+    expect(await sweep(t)).toEqual({ closed: 1, more: true })
+    expect(await waiting(t)).toBe(MAX_WAITING_TIPS)
+    expect(await sweep(t)).toEqual({ closed: 1, more: false })
+    expect(await waiting(t)).toBe(0)
+  })
+
+  it('the pairs of a closed epoch end in the same steps', async () => {
+    const t = limited()
+    await manyTips(t, 3, 40)
+    vi.stubEnv('CHAIN_EPOCH', 'testnet-next')
+    const step = () =>
+      t.mutation(internal.tabs.voidResetEpoch, { chainEpoch: EPOCH })
+    expect(await step()).toEqual({ voided: 2, more: true })
+    expect(await step()).toEqual({ voided: 1, more: false })
+    expect(await receiptStatuses(t)).toEqual(Array(120).fill('VOID_RESET'))
+  })
+
+  it('an event that ends the pairs of one reader closes 100 tips and leaves the rest to the next calls', async () => {
+    const t = limited()
+    await manyTips(t, 1, 40)
+    // More pairs of the reader, by address, with these numbers of tips.
+    const counts = [60, 1, 101, 99, 1, 100]
+    const writers = counts.map((_, i) => `Z${i}`)
+    await t.run(async ({ db }) => {
+      const { _id, _creationTime, ...row } = (await db
+        .query('tabVouchers')
+        .first())!
+      for (const [i, seq] of counts.entries())
+        await db.insert('tabVouchers', {
+          ...row,
+          writerAddress: writers[i]!,
+          seq,
+          leafHashes: [],
+        })
+    })
+    const open = () =>
+      t.run(async ({ db }) =>
+        (await db.query('tabVouchers').collect())
+          .filter((v) => v.state === 'ACTIVE')
+          .map((v) => v.seq)
+      )
+    await ingest(t, ev.voucherSkipped(BigInt(1), 2, { ledger: END }))
+    const seen = [await open()]
+    while (seen.at(-1)!.length && seen.length < 10) {
+      vi.runAllTimers()
+      await t.finishInProgressScheduledFunctions()
+      seen.push(await open())
+    }
+    expect(seen).toEqual([
+      [1, 101, 99, 1, 100],
+      [101, 99, 1, 100],
+      [99, 1, 100],
+      [100],
+      [],
+    ])
+    expect((await account(t)).outstanding).toBe('0')
   })
 })
 
