@@ -401,6 +401,58 @@ test('a phone at 200% page zoom, 320 by 256: Tab and Shift+Tab over the receipt 
   }
 })
 
+// On its side the receipt sets its rows in the middle of its height. With the
+// way to an account they are taller than it: they start at its top, where what
+// was sent and Share are, and a scroll brings the rest.
+for (const [font, wide] of FONTS)
+  test(`a phone on its side, in ${font}: the receipt of a reader with no account starts with its heading and Share, and a scroll reaches its last row`, async ({
+    page,
+  }, info) => {
+    test.skip(
+      info.project.name === 'chromium-320',
+      'It sets its own screen: once in each engine'
+    )
+    // WebKit on Linux offers no passkey by itself.
+    await page.addInitScript(passkeysOffered)
+    await page.setViewportSize({ width: 812, height: 265 })
+    await open(page, '&wallet=connected&pay=signed-out')
+    if (wide) await setInAWideFont(page)
+    await openTheBar(page)
+    await chooseAWallet(page)
+    await verify(page)
+    await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+    const save = receipt(page).locator('.qt-receipt__save')
+    await expect(save).toContainText('Save with a passkey')
+    await stillBox(page, receipt(page))
+    /** How much of a row the receipt's own box cuts, over and under it. */
+    const cut = (row: Locator) =>
+      row.evaluate((el) => {
+        const view = el.closest('.qt-receipt')!.getBoundingClientRect()
+        const box = el.getBoundingClientRect()
+        return {
+          over: Math.max(0, Math.round(view.top - box.top)),
+          under: Math.max(0, Math.round(box.bottom - view.bottom)),
+        }
+      })
+    const whole = { over: 0, under: 0 }
+    const scroll = await receipt(page).evaluate((el) => ({
+      at: el.scrollTop,
+      rest: el.scrollHeight - el.clientHeight,
+    }))
+    expect(scroll.at).toBe(0)
+    expect(scroll.rest).toBeGreaterThan(0)
+    const heading = receipt(page).getByRole('heading')
+    const share = receipt(page).getByRole('button', { name: 'Share article' })
+    expect({ heading: await cut(heading), share: await cut(share) }).toEqual({
+      heading: whole,
+      share: whole,
+    })
+    await receipt(page).evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+    })
+    expect(await cut(save)).toEqual(whole)
+  })
+
 /** A passkey the phone makes at once, whose account the server never confirms:
  * the challenge comes, and the sign-in after it gets no answer. */
 async function neverConfirmed(page: Page) {
