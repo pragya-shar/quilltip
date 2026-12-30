@@ -1762,6 +1762,37 @@ describe('the end of a tip is shown once', () => {
     it(`the page asks who is here from ${check[0]} to ${check[1]}`, async () => {
       expect(await ends(check)).toEqual(ONCE)
     })
+
+  // While the page asks, the money layer has nothing to say of the tip, and
+  // the bar keeps its "Sent". The bar itself ends those words when the
+  // receipt has covered it: the layer cannot be told then.
+  it('the page asks who is here from 500 to 6,500, longer than "Sent" stands: the button stops saying "Sent $1" as with no check, long before the answer, and nothing more is sent', async () => {
+    /** When the button said "Sent $1" last, in ms after the press, and its
+     * words 4 s after the press. */
+    async function sentUntil(check?: readonly [number, number]) {
+      await settled()
+      await press()
+      let last = -1
+      let later = ''
+      for (let at = 0; at <= 8_000; at += STEP_MS) {
+        if (at === check?.[0]) await asksAgain()
+        if (at >= 300) await answers()
+        if (at === check?.[1]) await answersSame()
+        await tick(STEP_MS)
+        if (button().textContent === 'Sent $1') last = at + STEP_MS
+        if (at === 4_000) later = button().textContent ?? ''
+      }
+      return { last, later, end: button().textContent, tips: tips() }
+    }
+    const asked = await sentUntil([500, 6_500])
+    expect(asked.last).toBeGreaterThan(300)
+    expect(asked.last).toBeLessThanOrEqual(3_500)
+    expect(asked).toMatchObject({
+      later: 'Tip this line $1',
+      end: 'Tip this line $1',
+      tips: [100],
+    })
+  })
 })
 
 describe('a press is judged by its own beginning', () => {
