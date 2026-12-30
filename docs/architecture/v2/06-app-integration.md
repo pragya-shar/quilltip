@@ -552,7 +552,7 @@ specification never need such an address, as step 4 of
 | `CHAIN_V1_PREPARES_ENABLED`                              | Convex         | `true` until cutover step 4. Gates v1 prepare functions. Removed with the v1 code.                                                   |
 | `INDEXER_START_LEDGER`                                   | Convex         | Per deployment ([section 6.5](#65-event-indexer))                                                                                    |
 | `SETTLEMENT_ENABLED`                                     | Convex         | `true` on every deployment where `CHAIN_V2_ENABLED=true`                                                                             |
-| `TAB_NEW_TIPS_PAUSED`                                    | Convex         | Unset. Any value but `false` holds back new tips; what was begun goes on.                                                            |
+| `TAB_NEW_TIPS_PAUSED`                                    | Convex         | Unset. Any value but `false` holds back new tips from a balance; what was begun goes on.                                             |
 | `TAB_SETTLER_SECRET`, `TAB_ACCEPTOR_SECRET`              | Convex         | Testnet keys. Read only after `assertBackendTestnet()`. Set on the live deployment by the owner at cutover. Never in `.env.example`. |
 | `NFT_AUTO_MINT_ENABLED`                                  | Convex         | Exactly `true` turns the automatic collectible on.                                                                                   |
 | `NFT_MINTER_SECRET`                                      | Convex         | Testnet key of the NFT `attester`. Read only after the switch, the testnet guard and the contract IDs. Never in `.env.example`.      |

@@ -364,6 +364,7 @@ import {
   saveFirstTip,
   type SavedTipDeps,
 } from '../../components/newcomer/live/savedTip'
+import { savedWords } from '../../shell/savedTipWords'
 import { addMoneyWay, dockAddMoney } from '../../lib/pocket/addMoneyWay'
 import { balanceViewOf } from '../../lib/payments/views'
 import { freshDb } from '../tab/helpers'
@@ -1418,6 +1419,17 @@ async function otherSession(w: World, r: Reader) {
   })
 }
 
+/** The same with the passkey used just now, as a later save needs it. */
+async function signedInAgain(w: World, r: Reader) {
+  await w.t.run(async (ctx) => {
+    const row = (await ctx.db.query('passkeyCredentials').collect()).find(
+      (x) => x.userId === r.id
+    )!
+    await ctx.db.patch(row._id, { lastUsedAt: Date.now() })
+  })
+  return otherSession(w, r)
+}
+
 describe('new tips are held back', () => {
   beforeEach(() => vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true'))
   const over = () => vi.stubEnv('TAB_NEW_TIPS_PAUSED', '')
@@ -1440,8 +1452,106 @@ describe('new tips are held back', () => {
     const same = await save(w, r, { requestId: s.requestId })
     expect(same).toMatchObject({ requestId: s.requestId, existing: true })
     expect((await sign(w, r, s)).status).toBe('saved')
-    expect(await errorCode(save(w, r))).toBe('SAVED_TIP_CLOSED')
     expect((await mine(w, r))?.state).toBe('saved')
+  })
+
+  /** Another press, as from a second tab, with nothing written by it. */
+  const other = async (w: World, r: Reader, o: SaveOptions = {}) => {
+    const before = await wholeStore(w.t)
+    const code = await errorCode(save(w, r, o))
+    expect(await wholeStore(w.t)).toEqual(before)
+    return code
+  }
+
+  it('another press beside a tip that waits hears of that one, and it waits on', async () => {
+    over()
+    const { w, r } = await highWorld()
+    const s = await saved(w, r)
+    vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true')
+    expect(await other(w, r)).toBe('SAVED_TIP_LIVE')
+    expect((await rowOf(w, s.requestId)).status).toBe('saved')
+    await feesLow(w)
+    await pass(w)
+    expect((await mine(w, r))?.state).toBe('sent')
+    expect((await all(w)).receipts).toHaveLength(1)
+  })
+
+  it('another press beside a tip that is held for its gift hears of that one', async () => {
+    over()
+    const w = await world({ FIRST_TIP_HOLD_ENABLED: 'true' })
+    const r = await newcomer(w)
+    await as(w, r).mutation(api.firstTips.hold, {
+      ...{ devicePublicKey: r.device, extractable: false },
+      ...{ requestId: nextPress(), articleId: w.articleId, amountCents: 100 },
+    })
+    await feesHigh(w)
+    vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true')
+    expect(await other(w, r)).toBe('TAB_FIRST_TIP_HELD')
+  })
+
+  it('another press after a first tip was accepted hears that it is not the first', async () => {
+    over()
+    const { w, r } = await highWorld()
+    await saved(w, r)
+    await feesLow(w)
+    await pass(w)
+    expect((await all(w)).receipts).toHaveLength(1)
+    await feesHigh(w)
+    vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true')
+    const sessionId = await signedInAgain(w, r)
+    expect(await other(w, r, { sessionId })).toBe('SAVED_TIP_NOT_FIRST')
+  })
+
+  it('a waiting tip that the reader ended is not closed by a refused press', async () => {
+    over()
+    const { w, r } = await highWorld()
+    const s = await saved(w, r)
+    await w.t.run((ctx) => ctx.db.delete(r.sessionId))
+    vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true')
+    const sessionId = await otherSession(w, r)
+    expect(await other(w, r, { sessionId })).toBe('SAVED_TIP_CLOSED')
+    // It ends by itself, unsent, and stands in the way of no later one.
+    expect((await rowOf(w, s.requestId)).status).toBe('saved')
+    await feesLow(w)
+    await pass(w)
+    expect(await rowOf(w, s.requestId)).toMatchObject({
+      status: 'ended',
+      reason: 'signed-out',
+    })
+    expect((await all(w)).receipts).toEqual([])
+    await feesHigh(w)
+    over()
+    const later = await signedInAgain(w, r)
+    expect((await saved(w, r, { sessionId: later })).status).toBe('unsigned')
+  })
+
+  it('a tip that another page has not signed yet is named while it can be, and is not dropped', async () => {
+    over()
+    const { w, r } = await highWorld()
+    const s = await save(w, r)
+    vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true')
+    expect(await other(w, r)).toBe('SAVED_TIP_LIVE')
+    expect((await sign(w, r, s)).status).toBe('saved')
+    expect(await other(w, r)).toBe('SAVED_TIP_LIVE')
+  })
+
+  it('once its time is over it is named no more: it can never be sent', async () => {
+    over()
+    const { w, r } = await highWorld()
+    const s = await save(w, r)
+    vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true')
+    const { _id } = await rowOf(w, s.requestId)
+    const ends = (expiresAt: number) =>
+      w.t.run((ctx) => ctx.db.patch(_id, { expiresAt }))
+    await ends(Date.now() + 1_000)
+    expect(await other(w, r)).toBe('SAVED_TIP_LIVE')
+    await ends(Date.now())
+    expect(await other(w, r)).toBe('SAVED_TIP_CLOSED')
+    expect((await rowOf(w, s.requestId)).status).toBe('unsigned')
+    expect((await sign(w, r, s)).status).toBe('ended')
+    await feesLow(w)
+    await pass(w)
+    expect((await all(w)).receipts).toEqual([])
   })
 })
 
@@ -2136,7 +2246,7 @@ describe('the reader’s session', () => {
     await feesHigh(w)
     const sessionId = await usePasskey(w, r, null)
     const again = () => errorCode(save(w, r, { sessionId }))
-    expect(await again()).toBe('SAVED_TIP_CLOSED')
+    expect(await again()).toBe('SAVED_TIP_NOT_FIRST')
     vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'false')
     expect(await again()).toBe('SAVED_TIP_NOT_FIRST')
     await feesLow(w)
@@ -3367,13 +3477,7 @@ describe('the page’s own part, against these functions', () => {
     await accountMade(w, r)
     await pass(w)
     expect((await offerFor(w, r)).mode).toBe('grant')
-    await w.t.run(async (ctx) => {
-      const row = (await ctx.db.query('passkeyCredentials').collect()).find(
-        (x) => x.userId === r.id
-      )!
-      await ctx.db.patch(row._id, { lastUsedAt: Date.now() })
-    })
-    const sessionId = await otherSession(w, r)
+    const sessionId = await signedInAgain(w, r)
     const gift = await during(
       as(w, r, sessionId).action(api.practice.grantFirst, {
         devicePublicKey: b.key,
@@ -3399,6 +3503,44 @@ describe('the page’s own part, against these functions', () => {
     // Once that is over, the money is there to tip with.
     vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'false')
     expect((await next()).receipt.seq).toBe(1)
+  })
+
+  it('new tips are held back: a second tab hears of the first tip that waits, is held or went out, and only without one that nothing was sent', async () => {
+    /** A second tab of the same reader, with a key of its own. */
+    const heard = async (w: World, r: Reader) => {
+      const b = await browser(w, r)
+      vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true')
+      const answer = await b.press()
+      expect(b.calls).toEqual(['save'])
+      vi.stubEnv('TAB_NEW_TIPS_PAUSED', '')
+      if (answer.ok !== false) throw new Error('it was saved')
+      return (savedWords.refused as Record<string, string>)[answer.reason]
+    }
+    const waits =
+      'Your account has a saved tip already, and only one is kept at a time. Nothing more was saved.'
+    const { w, r } = await highWorld()
+    expect(await heard(w, r)).toBe(
+      'Quilltip cannot save a tip right now. Nothing was sent.'
+    )
+    expect(await (await browser(w, r)).press()).toMatchObject({ ok: true })
+    expect(await heard(w, r)).toBe(waits)
+    await feesLow(w)
+    await pass(w)
+    expect((await all(w)).receipts).toHaveLength(1)
+    await feesHigh(w)
+    const next = { ...r, sessionId: await signedInAgain(w, r) }
+    expect(await heard(w, next)).toBe(
+      'Only a first tip can be saved, and your account has had one. Nothing was sent.'
+    )
+
+    const h = await world({ FIRST_TIP_HOLD_ENABLED: 'true' })
+    const n = await newcomer(h)
+    await as(h, n).mutation(api.firstTips.hold, {
+      ...{ devicePublicKey: n.device, extractable: false },
+      ...{ requestId: nextPress(), articleId: h.articleId, amountCents: 100 },
+    })
+    await feesHigh(h)
+    expect(await heard(h, n)).toBe(waits)
   })
 
   it('a tip that ended unsent does not stand in the way of the next first tip to the same writer', async () => {
