@@ -57,6 +57,11 @@ function watchClicks() {
  * asks the wallet. So the end of such a step holds presses with no press
  * before it, for the time of a sheet that closes by itself.
  *
+ * Content that keeps its place as such a wait ends (`still`: a review that
+ * stood there, its button busy) leaves the way out where the finger expects
+ * it. The end of the wait then holds only the buttons that ask a wallet
+ * (`data-asks`): a reader who wants to leave can, at once.
+ *
  * Content with a button that the server can change at any moment (`alone`)
  * holds them so as other content takes its place with no press before it, and
  * there a key's and an assistive click too: the same button can stand there
@@ -70,12 +75,15 @@ export function useSettlingPresses<T extends HTMLElement>(
   step: string,
   openingMs: number = SETTLE_MS,
   leaving = false,
-  alone = false
+  alone = false,
+  still = false
 ): RefObject<T | null> {
   const ref = useRef<T>(null)
   const until = useRef(0)
   /** The end of a hold on every click, a key's and an assistive one too. */
   const allUntil = useRef(0)
+  /** The end of a hold on the buttons that ask a wallet, and on no other. */
+  const asksUntil = useRef(0)
   /** How long the next change holds: the opening's own time, then the
    * usual one. */
   const hold = useRef(openingMs)
@@ -83,15 +91,24 @@ export function useSettlingPresses<T extends HTMLElement>(
   const offered = useRef(false)
   /** It had a button that could change by itself. */
   const changeable = useRef(false)
+  /** Whether the content drawn last kept its place, and whether this does. */
+  const kept = useRef({ last: false, now: false })
   watchClicks()
 
+  // Before the effect that reads it.
+  useLayoutEffect(() => {
+    kept.current = { last: kept.current.now, now: still }
+  }, [still, step])
   // Before paint, so no press lands between the change and the hold.
   useLayoutEffect(() => {
     const at = performance.now()
     if (at - lastPointerAt() <= AFTER_PRESS_MS)
       until.current = Math.max(until.current, at + hold.current)
-    if (offered.current)
-      until.current = Math.max(until.current, at + SELF_CLOSE_HOLD_MS)
+    if (offered.current) {
+      const { last, now } = kept.current
+      const end = last && now ? asksUntil : until
+      end.current = Math.max(end.current, at + SELF_CLOSE_HOLD_MS)
+    }
     hold.current = SETTLE_MS
     // The last press of any kind: a pointer's, or a key's click.
     const lastPressAt = Math.max(lastPointerAt(), lastClickAt)
@@ -114,7 +131,11 @@ export function useSettlingPresses<T extends HTMLElement>(
       // The press's own time: a busy page can handle it after the hold.
       const at = pressedAt(event)
       const all = at < allUntil.current
-      if ((!all && at >= until.current) || !inside(event)) return
+      const asks =
+        at < asksUntil.current &&
+        event.target instanceof Element &&
+        event.target.closest('[data-asks]') !== null
+      if ((!all && !asks && at >= until.current) || !inside(event)) return
       const pointer = isPointerClick(
         {
           target: event.target,

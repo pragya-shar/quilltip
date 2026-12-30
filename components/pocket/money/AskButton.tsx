@@ -25,5 +25,6 @@ export function AskButton({
   const ref = useFreshAction<HTMLButtonElement & HTMLAnchorElement>(
     button.loading ? null : asks
   )
-  return <Button {...button} ref={ref} />
+  // `data-asks`: the end of a long wait holds it longer (`useSettlingPresses`).
+  return <Button {...button} data-asks="" ref={ref} />
 }

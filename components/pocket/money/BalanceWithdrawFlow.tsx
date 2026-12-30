@@ -191,12 +191,6 @@ export function BalanceWithdrawFlow({
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
   const message = useRef<HTMLDivElement>(null)
-  const settle = useSettlingPresses<HTMLDivElement>(
-    step.at,
-    inPlace ? SELF_CLOSE_HOLD_MS : undefined,
-    (step.at === 'preparing' && step.slow) ||
-      (step.at === 'outcome' && step.end !== 'cancelled')
-  )
   const gate = balanceWithdrawState(reading, services.now())
   const gateNow = useRef(gate)
   gateNow.current = gate
@@ -236,6 +230,14 @@ export function BalanceWithdrawFlow({
     (step.at === 'review' ||
       step.at === 'preparing' ||
       (step.at === 'checking' && !pending))
+  const settle = useSettlingPresses<HTMLDivElement>(
+    step.at,
+    inPlace ? SELF_CLOSE_HOLD_MS : undefined,
+    (step.at === 'preparing' && step.slow) ||
+      (step.at === 'outcome' && step.end !== 'cancelled'),
+    false,
+    stands
+  )
 
   const nobody = nobodyHere(reading)
   const followed = followedAt(step)

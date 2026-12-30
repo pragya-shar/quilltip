@@ -23,24 +23,32 @@ let clock = 0
 let root: Root
 let host: HTMLDivElement
 let pressed = 0
+let left = 0
 
 type Props = {
   step: string
   openingMs?: number
   leaving?: boolean
   alone?: boolean
+  still?: boolean
 }
-function Sheet({ step, openingMs, leaving, alone }: Props) {
+function Sheet({ step, openingMs, leaving, alone, still }: Props) {
   const ref = useSettlingPresses<HTMLDivElement>(
     step,
     openingMs,
     leaving,
-    alone
+    alone,
+    still
   )
   return createElement(
     'div',
     { ref },
-    createElement('button', { onClick: () => (pressed += 1) }, step)
+    createElement(
+      'button',
+      { onClick: () => (pressed += 1), 'data-asks': '' },
+      step
+    ),
+    createElement('button', { onClick: () => (left += 1) }, 'Not now')
   )
 }
 
@@ -49,11 +57,14 @@ const show = (
   at: number,
   openingMs?: number,
   leaving = false,
-  alone = false
+  alone = false,
+  still = false
 ) => {
   clock = at
   return act(() =>
-    root.render(createElement(Sheet, { step, openingMs, leaving, alone }))
+    root.render(
+      createElement(Sheet, { step, openingMs, leaving, alone, still })
+    )
   )
 }
 
@@ -64,29 +75,32 @@ function pressBefore(at: number) {
   document.body.dispatchEvent(new Event('pointerup', { bubbles: true }))
 }
 
+type By = 'pointer' | 'key' | 'assistive'
 /** A click on the sheet's button made at `at`: a pointer's, a key's, or one
  * of assistive technology. A busy page handles it later, at `handled`. */
 function click(
   at: number,
-  by: 'pointer' | 'key' | 'assistive' = 'pointer',
+  by: By = 'pointer',
   handled = at,
-  timeStamp = at
+  timeStamp = at,
+  button = host.querySelector('button')!
 ) {
   clock = handled
   const send = (type: string, detail: number) => {
     const event = new MouseEvent(type, { bubbles: true, detail })
     Object.defineProperty(event, 'timeStamp', { value: timeStamp })
-    host.querySelector('button')!.dispatchEvent(event)
+    button.dispatchEvent(event)
   }
   if (by === 'pointer') send('pointerup', 0)
   else if (by === 'key')
-    host
-      .querySelector('button')!
-      .dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
-      )
+    button.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    )
   send('click', by === 'pointer' ? 1 : 0)
 }
+/** The same click on "Not now" beside it. */
+const leave = (at: number, by?: By) =>
+  click(at, by, at, at, host.querySelectorAll('button')[1]!)
 
 beforeEach(() => {
   vi.spyOn(performance, 'now').mockImplementation(() => clock)
@@ -94,6 +108,7 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   pressed = 0
+  left = 0
 })
 
 afterEach(() => {
@@ -335,6 +350,77 @@ describe('the first frame of a sheet', () => {
     click(900_020 + SETTLE_MS - 1)
     expect(pressed).toBe(0)
     click(900_020 + SETTLE_MS)
+    expect(pressed).toBe(1)
+  })
+})
+
+describe('content that keeps its place as such a wait ends', () => {
+  // Each case long after the presses of the one before it.
+  let at = 1_000_000
+  beforeEach(() => {
+    at += 100_000
+  })
+  /** The wait and what takes its place at `at`: whether each stands still. */
+  async function wait(waits: boolean, comes: boolean) {
+    await show('preparing', at - 30_000, undefined, false, false, waits)
+    await show('preparing', at - 10_000, undefined, true, false, waits)
+    await show('review', at, undefined, false, false, comes)
+  }
+
+  it('lets the way out through at once, and holds the button that asks', async () => {
+    await wait(true, true)
+    click(at + 50)
+    leave(at + 50)
+    expect(left).toBe(1)
+    click(at + SETTLE_MS + 50)
+    click(at + SELF_CLOSE_HOLD_MS - 1)
+    expect(pressed).toBe(0)
+    click(at + SELF_CLOSE_HOLD_MS)
+    expect(pressed).toBe(1)
+  })
+
+  it.each(['key', 'assistive'] as const)(
+    'lets a press of this kind through to both: %s',
+    async (by) => {
+      await wait(true, true)
+      click(at + 50, by)
+      leave(at + 60, by)
+      expect([pressed, left]).toEqual([1, 1])
+    }
+  )
+
+  it.each([
+    ['the wait', false, true],
+    ['what comes after it', true, false],
+  ] as const)(
+    'holds the whole sheet when %s stood elsewhere',
+    async (_, waits, comes) => {
+      await wait(waits, comes)
+      click(at + 50)
+      leave(at + SELF_CLOSE_HOLD_MS - 1)
+      expect([pressed, left]).toEqual([0, 0])
+      click(at + SELF_CLOSE_HOLD_MS)
+      leave(at + SELF_CLOSE_HOLD_MS)
+      expect([pressed, left]).toEqual([1, 1])
+    }
+  )
+
+  it('still holds the whole sheet for the usual time on the heels of a press', async () => {
+    await show('preparing', at - 30_000, undefined, true, false, true)
+    pressBefore(at - 100)
+    await show('review', at, undefined, false, false, true)
+    leave(at + SETTLE_MS - 1)
+    expect(left).toBe(0)
+    leave(at + SETTLE_MS)
+    expect(left).toBe(1)
+    click(at + SELF_CLOSE_HOLD_MS - 1)
+    expect(pressed).toBe(0)
+  })
+
+  it('holds once: the change after it is as any other', async () => {
+    await wait(true, true)
+    await show('wallets', at + 5_000, undefined, false, false, true)
+    click(at + 5_010)
     expect(pressed).toBe(1)
   })
 })

@@ -177,12 +177,6 @@ export function StartWithdrawalFlow({
   const attempt = useRef(0)
   const isCurrent = (n: number) => !left.current && attempt.current === n
   const message = useRef<HTMLDivElement>(null)
-  const settle = useSettlingPresses<HTMLDivElement>(
-    step.at,
-    undefined,
-    (step.at === 'preparing' && step.slow) ||
-      (step.at === 'outcome' && step.ended.end !== 'cancelled')
-  )
   const gate = startWithdrawalState(reading)
   const address = reading?.address ?? null
   const userId = reading?.userId ?? null
@@ -213,6 +207,14 @@ export function StartWithdrawalFlow({
     (step.at === 'review' ||
       step.at === 'preparing' ||
       (step.at === 'checking' && !pending))
+  const settle = useSettlingPresses<HTMLDivElement>(
+    step.at,
+    undefined,
+    (step.at === 'preparing' && step.slow) ||
+      (step.at === 'outcome' && step.ended.end !== 'cancelled'),
+    false,
+    stands
+  )
 
   const nobody = nobodyHere(reading)
   const followed = followedAt(step)

@@ -4423,8 +4423,9 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       })
     })
 
-    // The end of a long wait holds every press for a second, the way out too.
-    test('a press on its way as the review is ready asks no wallet and closes nothing', async ({
+    // The end of a long wait holds the button that asks for a second. The way
+    // out stands where it stood, so a press on its way to it leaves.
+    test('a press on its way as the review is ready after a long wait asks no wallet, and one on the way out leaves', async ({
       page,
     }) => {
       test.skip(
@@ -4455,7 +4456,8 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
             () => page.evaluate(() => window.__chain.answerRequest()),
             asks.and(page.locator(':not([aria-busy="true"])'))
           )
-          await expect(asks, where).toBeEnabled()
+          if (aim === confirm) await expect(asks, where).toBeEnabled()
+          else await expect(content(page), where).toHaveCount(0)
           expect(
             await page.evaluate(() => window.__wallet.log),
             where
@@ -4511,6 +4513,9 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       expect(await log()).toMatchObject({ signed: [signs], sent: [signs] })
     })
 
+    /** A wait so long that the sheet says so. */
+    const LONG_MS = 21_000
+
     /** The review, `wait` ms after the press that opened the sheet. The
      * page's clock stands still from that press on. `before` looks at the
      * waiting sheet. */
@@ -4530,6 +4535,8 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       await held(page)
       const asks = content(page).getByRole('button', { name: confirm })
       await expect(asks).toHaveAttribute('aria-busy', 'true')
+      if (wait === LONG_MS)
+        await expect(content(page).getByRole('status')).toHaveText(LONG)
       if (before) await settled(page)
       await before?.()
       await page.evaluate(() => window.__chain.answerRequest())
@@ -4545,11 +4552,16 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       const log = () => page.evaluate(() => window.__wallet.log)
       await page.clock.install()
       // The sheet holds a change only within a second of a press: a review on
-      // each side of that second, and far from it.
-      for (const wait of [200, 700, 950, 1_050, 3_000]) {
+      // each side of that second, and far from it. The end of a long wait
+      // holds this button for longer.
+      for (const wait of [200, 700, 950, 1_050, 3_000, LONG_MS]) {
         const asks = await reviewAfter(page, wait)
+        const long = wait === LONG_MS
         let at = 0
-        for (const after of [0, 100, 200, 300, 350, 380]) {
+        for (const after of [
+          ...[0, 100, 200, 300, 350, 380],
+          ...(long ? [500, 700, 950] : []),
+        ]) {
           await page.clock.runFor(after - at)
           at = after
           await pressTwice(asks)
@@ -4559,7 +4571,9 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
           signed: [],
           sent: [],
         })
-        await page.clock.runFor(SETTLE_MS + 50 - at)
+        await page.clock.runFor(
+          (long ? SELF_CLOSE_HOLD_MS : SETTLE_MS) + 50 - at
+        )
         await press(asks)
         await expect(asks, `wait ${wait}`).toHaveCount(0)
         await page.clock.resume()
@@ -4628,9 +4642,17 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       const log = () => page.evaluate(() => window.__wallet.log)
       const sheet = page.getByRole('dialog', { name: 'Withdraw your balance' })
       await page.clock.install()
-      for (const way of ['Not now', 'Close', 'beside the sheet'] as const) {
-        await reviewAfter(page, 3_000)
-        await page.clock.runFor(50)
+      for (const [wait, way, after] of [
+        [3_000, 'Not now', 50],
+        [3_000, 'Close', 50],
+        [3_000, 'beside the sheet', 50],
+        [LONG_MS, 'Not now', 200],
+        [LONG_MS, 'Close', 200],
+        [LONG_MS, 'beside the sheet', 200],
+      ] as const) {
+        const where = `${way}, wait ${wait}`
+        await reviewAfter(page, wait)
+        await page.clock.runFor(after)
         if (way === 'beside the sheet') {
           const [x, y] = wide() ? [12, 300] : [100, 8]
           expect(
@@ -4650,11 +4672,16 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
         } else
           await press(sheet.getByRole('button', { name: way, exact: true }))
         await page.clock.runFor(1_000)
-        await expect(sheet, way).toHaveCount(0)
-        expect(await log(), way).toMatchObject({ signed: [], sent: [] })
+        await expect(sheet, where).toHaveCount(0)
+        expect(await log(), where).toMatchObject({ signed: [], sent: [] })
       }
-      for (const by of ['a key', 'assistive technology']) {
-        const asks = await reviewAfter(page, 3_000)
+      for (const [wait, by] of [
+        [3_000, 'a key'],
+        [3_000, 'assistive technology'],
+        [LONG_MS, 'a key'],
+        [LONG_MS, 'assistive technology'],
+      ] as const) {
+        const asks = await reviewAfter(page, wait)
         // One frame: a key counts from the one that draws the review.
         await page.clock.runFor(20)
         if (by === 'a key') await asks.press('Enter')
