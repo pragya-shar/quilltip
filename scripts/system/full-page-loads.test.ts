@@ -29,6 +29,8 @@ const ALLOWED: Record<string, string> = {
     "sign-out: the account's end is the page's end; no copy of the session may stay in memory",
   'components/signin/SignInForm.tsx: <a href=':
     'the reader chooses a fresh sign-in after a stored session blocked submission. A full load discards the previous client and the unsent form',
+  'components/signin/AnotherAccountPanel.tsx: location.assign(':
+    'a sign-in page opened with no account, in a browser where another tab has signed in since: the reader chose to continue as that account, and a full load starts a client that holds it',
   'components/signin/ResetPassword.tsx: <a href=':
     "after a reset, the sign-in page by a full load: the reset's session leaves no client behind",
   'shell/PushedHeader.tsx: <a href=':

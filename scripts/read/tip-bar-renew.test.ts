@@ -772,27 +772,31 @@ describe('a press that waited sends only what its button stated', () => {
   }
   const ONLY_ONE = { amount: money(100), amounts: [money(100)] }
   /** After a press that was not sent: the next press on the button, a
-   * second later, is one tip of what the button states, by the key step. */
+   * second later, is one tip of what the button states, by the key step,
+   * with the time of that press and not of the dropped one. */
   const freshPress = async (tip: TipController) => {
     const words = button(/^Nothing sent/)?.textContent
     await act(
       async () => void (await vi.advanceTimersByTimeAsync(SELF_CLOSE_HOLD_MS))
     )
     await flush()
+    const pressedAt = Date.now()
     await press(/^Nothing sent/)
     await answerKey({ ok: true })
     await deviceReady(tip)
     return {
       words,
       asks: keys.asks,
-      tips: vi.mocked(tip.tip).mock.calls,
+      tips: vi
+        .mocked(tip.tip)
+        .mock.calls.map(([how]) => ({ ...how, at: how?.at === pressedAt })),
       amount: tip.amount?.cents,
     }
   }
   const ONE_TIP_OF_ONE = {
     words: 'Nothing sent. Tap to tip $1',
     asks: 1,
-    tips: [[{ pressPriceUsd: PRESS_USD }]],
+    tips: [{ pressPriceUsd: PRESS_USD, at: true }],
     amount: 100,
   }
 
