@@ -2451,6 +2451,24 @@ describe('the unsent note says only what is known', () => {
     ])
   })
 
+  it('a press let go for an earlier tip: no new one, here; on another article, nothing', async () => {
+    const here = await drawNote({ articleId: 'a1', earlier: true })
+    act(() => root.unmount())
+    root = createRoot(host)
+    status.said = []
+    const elsewhere = await drawNote({
+      id: 'y',
+      articleId: 'a2',
+      earlier: true,
+    })
+    const note =
+      'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
+    expect([here, elsewhere]).toEqual([
+      { text: note, said: [note] },
+      { text: undefined, said: [] },
+    ])
+  })
+
   it('a receipt takes its place: its words are gone from the status', async () => {
     const { said } = await drawNote({ articleId: 'a1' })
     act(() => root.unmount())

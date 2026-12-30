@@ -16,14 +16,17 @@ function storage(): Storage | null {
 }
 
 export const giftMark = {
+  /** The account it names, or null. */
+  of(): string | null {
+    try {
+      return storage()?.getItem(KEY) ?? null
+    } catch {
+      return null
+    }
+  },
   /** Whether this browser held the key for this account. */
   had(account: string | null): boolean {
-    if (!account) return false
-    try {
-      return storage()?.getItem(KEY) === account
-    } catch {
-      return false
-    }
+    return !!account && giftMark.of() === account
   },
   set(account: string | null) {
     if (!account) return

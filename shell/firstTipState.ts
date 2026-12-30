@@ -106,6 +106,9 @@ export type FirstTipState =
        * answer): said as nothing sent, with the button back for the next
        * tap. */
       atKey?: true
+      /** The press was let go because another tip of this reader may have come
+       * since it was made: said as no new tip, never as no tip at all. */
+      earlier?: true
       /** Said as "You were not charged.", never "Your account is ready.":
        * ended while the account was still opening (whether it opened is
        * not known), or by tipping going off before the tip was taken. */

@@ -2,6 +2,8 @@ import type { SignInIntent } from '@/lib/auth/intent'
 import { isMoved, type SupersededReason } from '@/lib/auth/moved'
 import { canSaveSignInStorage } from '@/lib/auth/storageProbe'
 import { FIRST_TIP_FOR_MS, pressTooOld } from '@/lib/payments/firstTipRequest'
+import { mayBecomeTip } from '@/lib/payments/pressAfterResult'
+import { readerOf } from '@/lib/payments/store'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import {
   SLOW_AFTER_MS,
@@ -25,6 +27,7 @@ import {
 import type { HeldFirstTip } from './live/heldTip'
 import { watchSleep } from './asleep'
 import { giftMark } from './giftMark'
+import { pressMoment, type PressMoment } from './pressMoment'
 import { FLOW_LIMIT_MS, HELD_PRESS_MS } from './flowLimit'
 import { PASSKEY_HINT_MS } from '@/lib/passkey/promptWait'
 import { words, type Refusal } from './words'
@@ -107,8 +110,9 @@ type Renewal = {
 export type View =
   /** The sheet opened; what the tap needs is on its way. `held`: the
    * primary was pressed meanwhile, and that press acts when it arrives.
-   * `again`: a signed-in reader pressed "Try again", which stays, busy. */
-  | { name: 'preparing'; held?: true; again?: true }
+   * `again`: a signed-in reader pressed "Try again", which stays, busy.
+   * `gone`: the press was let go, and its sheet closes on what it shows. */
+  | { name: 'preparing'; held?: true; again?: true; gone?: true }
   | { name: 'start'; note: StartNote | null }
   | { name: 'unsupported'; why: Exclude<PasskeySupport, 'yes'> }
   /** No first tip with a passkey now, known before the press: the other
@@ -158,7 +162,9 @@ export type View =
 export type FlowUi = {
   /** Opens the first-tip sheet again over the page (after a refusal). */
   open(intent: TipIntent): void
-  close(): void
+  /** `byItself`: with nothing under way after it, so the bar has a button
+   * that sends again. No press lands there for a moment. */
+  close(byItself?: boolean): void
   /** The open first-tip sheet (its stack entry's key), or null when none
    * is open. Null from the reader's close, before its body unmounts (the
    * sheet's exit keeps it mounted for a moment), and another key once
@@ -273,6 +279,10 @@ const sameTip = (a: TipIntent, b: TipIntent) =>
   a.passage?.endOffset === b.passage?.endOffset
 
 type Listener = () => void
+
+/** A press that can start a run: as the finger or the key went down, and at
+ * its click. */
+type Press = { down: PressMoment; up: PressMoment }
 
 /** Why a run's calls ended: the page was put away (`leave`). */
 const LEFT = Symbol('left')
@@ -443,8 +453,8 @@ export function createFlow(deps: Deps) {
   const offered = (): Offer | null => prepared ?? early
   /** The flow's own create(), for a held press that comes due. */
   let createNow: () => void = () => {}
-  /** When the tap was made that `onceReady` does once more just now. */
-  let repeatedTap: number | null = null
+  /** The tap that `onceReady` does once more just now: when, and its press. */
+  let repeatedTap: { at: number; press: Press | null } | null = null
   /** The tap that waits for its challenge there: the latest one, and never
    * one of a sheet that was closed since. */
   let waitingTap: object | null = null
@@ -455,14 +465,11 @@ export function createFlow(deps: Deps) {
    * the same reader and view on the same sheet, and once a tap: else the
    * next tap does.
    */
-  const onceReady = (
-    error: unknown,
-    repeated: number | null,
-    tap: () => void
-  ) => {
+  const onceReady = (error: unknown, repeated: unknown, tap: () => void) => {
     const ready = error instanceof NewcomerError && error.detail.ready
     if (!ready || repeated !== null) return
     const [at, here, sheet] = [now(), view, ui.shown?.()]
+    const made = press
     const reader = deps.sessionUser?.()
     const mine = (waitingTap = {})
     ready.then(
@@ -472,7 +479,7 @@ export function createFlow(deps: Deps) {
         // Another account, or a sign-out, in another tab since the tap.
         if (deps.sessionUser?.() !== reader) return
         if (now() - at > HELD_PRESS_MS || !activation()) return
-        repeatedTap = at
+        repeatedTap = { at, press: made }
         try {
           tap()
         } finally {
@@ -547,9 +554,79 @@ export function createFlow(deps: Deps) {
    * clock that runs on while the phone sleeps, and XLM's price then. */
   let runPress = 0
   let runPrice: Promise<number | null> = Promise.resolve(null)
+  /** That press at its two ends, and the beginning of the click the page
+   * handles now, where it saw one (`pressBegan`): taken once. */
+  let press: Press | null = null
+  let began: PressMoment | null = null
   const notePress = () => {
-    runPress = repeatedTap ?? now()
+    const up = pressMoment()
+    press = repeatedTap?.press ?? { down: began ?? up, up }
+    began = null
+    runPress = repeatedTap?.at ?? now()
     runPrice = services.notePress().catch(() => null)
+  }
+  /** Whose gift this browser knew of (`giftMark`) as this start opened, or as
+   * the run began, and of its own gift since. */
+  let marked: string | null = null
+  const markGift = (reader: string | null) => {
+    giftMark.set(reader)
+    marked = reader
+  }
+  /**
+   * Whether this press may still become its reader's first tip. Another tab
+   * may have made one meanwhile, also while the finger was down: the server
+   * then answers with the same gift, and this tab would send one more tip
+   * that nobody meant. Not where:
+   * - the gift has come to this browser since this start opened, or its run
+   *   began, and not by this flow;
+   * - the session changed under the finger or the key;
+   * - a tip of this reader ended since it went down, or is on its way.
+   * A browser that refuses its storage does not say, and could not send.
+   * No reader yet: the account is new. A tip that is only saved asks for no
+   * gift, and the server keeps one of them.
+   */
+  const mayStart = (): boolean => {
+    const reader = accountUser
+    if (!reader || !press || run?.mode === 'save') return true
+    const { down, up } = press
+    if (down.pair !== null && down.pair !== up.pair) return false
+    if (giftMark.had(reader) && marked !== reader) return false
+    return (
+      mayBecomeTip(reader, down.at, down.stood) &&
+      mayBecomeTip(reader, down.at, up.stood)
+    )
+  }
+  /** The press is let go: nothing is asked for and nothing is sent, the sheet
+   * closes, and its line stays chosen for the next press. The bar says so, to
+   * the reader who pressed: whoever came under their finger hears nothing. */
+  const dropPress = () => {
+    const was = press?.down.pair ?? null
+    const now = pressMoment().pair
+    const theirs = now === null ? was === null : readerOf(now) === accountUser
+    dropRun(null)
+    const stands = firstTip.get().phase
+    if (theirs && intent && (stands === 'idle' || stands === 'refused'))
+      firstTipWriter.set({
+        phase: 'refused',
+        id: tipId(),
+        articleId: intent.articleId,
+        notSent: true,
+        earlier: true,
+      })
+    closed = true
+    set({ name: 'preparing', gone: true })
+    ui.close(true)
+  }
+  /** The run of this press: its sheet closes, and the bar carries it. */
+  const startRun = () => {
+    if (!mayStart()) return dropPress()
+    marked = giftMark.of()
+    nextRun()
+    set({ name: 'away' })
+    barOpening()
+    limitAfter()
+    ui.close()
+    goOn(runId)
   }
   let stopRefresh: (() => void) | null = null
   let stopDispose: (() => void) | null = null
@@ -624,6 +701,9 @@ export function createFlow(deps: Deps) {
     signedInStart = true
     refusedStart = refused
     openedFor = services.pageReader?.() ?? deps.sessionUser?.() ?? null
+    // Refused as signed in: whatever gift this browser knows of came before
+    // this start, by another tab.
+    marked = refused ? null : giftMark.of()
     account = { account: services.account() }
     signInCredential = firstTipWriter.unaskedCredential?.() ?? null
   }
@@ -1629,7 +1709,7 @@ export function createFlow(deps: Deps) {
     ) => {
       releaseAtEnd = false
       leaveAsk = () => {}
-      if (accepted) giftMark.set(runReader)
+      if (accepted) markGift(runReader)
       stopTimer?.()
       stopLimit?.()
       barWaiting = false
@@ -1929,7 +2009,7 @@ export function createFlow(deps: Deps) {
         (gift.hold === 'accepted' || gift.hold === 'waiting')
       ) {
         // The grant saw our signed request even though this page lost the hold reply.
-        giftMark.set(runReader)
+        markGift(runReader)
         return follow(
           { requestId: firstRequest.requestId, endsAt: Date.now() },
           gift.hold === 'accepted'
@@ -1947,7 +2027,7 @@ export function createFlow(deps: Deps) {
               ? gift.hold
               : await services.heldEnd?.(held, ended.signal)
         if (id !== runId) return
-        if (gift.ok === true) giftMark.set(runReader)
+        if (gift.ok === true) markGift(runReader)
         if (outcome !== 'failed') return follow(held, outcome === 'accepted')
         leaveAsk = () => {}
         barUnpriced()
@@ -1962,7 +2042,7 @@ export function createFlow(deps: Deps) {
       leaveAsk = () => {}
       if (gift.ok === true) {
         // This browser now holds the practice money's key.
-        giftMark.set(runReader)
+        markGift(runReader)
         // The press's price goes with the tip: the bar's send is judged
         // against it, never against the price now. With none known, the
         // tip is never handed: not sent, not charged, the account ready.
@@ -2430,6 +2510,12 @@ export function createFlow(deps: Deps) {
       return true
     },
 
+    /** How the press began whose click comes next (`watchPresses`), or null
+     * for one with no beginning of its own. */
+    pressBegan(from: PressMoment | null) {
+      began = from
+    },
+
     /** Whether the primary can create a passkey now. */
     canCreate: () => Boolean(prepared) && view.name === 'start',
 
@@ -2532,12 +2618,7 @@ export function createFlow(deps: Deps) {
         accountUser = openedFor
         run = chosen
         cheaper = signInCredential?.afterSaved === true
-        nextRun()
-        set({ name: 'away' })
-        barOpening()
-        limitAfter()
-        ui.close()
-        goOn(runId)
+        startRun()
         return
       }
       const stopsAtPress = stops
@@ -2576,12 +2657,7 @@ export function createFlow(deps: Deps) {
           stopRefresh = null
           prepared = null
           mark('qt:first-tip:passkey')
-          nextRun()
-          set({ name: 'away' })
-          barOpening()
-          limitAfter()
-          ui.close()
-          goOn(runId)
+          startRun()
           firstTipWriter.pressing(false)
         },
         (error) => {
@@ -2809,16 +2885,11 @@ export function createFlow(deps: Deps) {
         otherTab()
         return
       }
+      // Before a sign-in is asked for as well as after it (`startRun`).
+      if (!mayStart()) return dropPress()
       // The tip is the press that made the passkey (`shown`), which was
       // checked against the first tip's limit at that press.
-      const go = () => {
-        nextRun()
-        set({ name: 'away' })
-        barOpening()
-        limitAfter()
-        ui.close()
-        goOn(runId)
-      }
+      const go = startRun
       // The account is there; the grant needs a fresh session: a sign-in
       // with this passkey (one prompt), then the gift once more. On a
       // signed-in start there is no passkey here: a passkey sign-in that
@@ -3081,12 +3152,7 @@ export function createFlow(deps: Deps) {
         signing,
         (opened) => {
           accountOpened(opened)
-          nextRun()
-          set({ name: 'away' })
-          barOpening()
-          limitAfter()
-          ui.close()
-          goOn(runId)
+          startRun()
         },
         (error) => {
           const sup = supersededOf(error)

@@ -87,7 +87,11 @@ const phases: string[] = []
 let off = () => {}
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.stubGlobal('window', { localStorage: memory() })
+  vi.stubGlobal('window', {
+    localStorage: memory(),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  })
   vi.stubGlobal('navigator', {})
   tokenNames('acct|s1')
   firstTipWriter.set({ phase: 'idle' })

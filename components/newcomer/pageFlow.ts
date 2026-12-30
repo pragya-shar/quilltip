@@ -4,10 +4,12 @@ import { paymentsStore } from '@/lib/payments/store'
 import { signedInHere } from '@/lib/passkey/signedInHere'
 import { sheetStack } from '@/shell/sheetStack'
 import { isSigningOut } from '@/shell/signOut/state'
+import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { firstTipTitle } from './title'
 import { createFlow, type Flow } from './flow'
 import type { NewcomerServices } from './services'
 import { tabLock } from './tabLock'
+import { watchPresses } from './watchPresses'
 
 let flow: Flow | null = null
 let flowServices: NewcomerServices | null = null
@@ -49,8 +51,10 @@ export function pageFlow(services: NewcomerServices): Flow {
     const stay = pageLoad.subscribe(left)
     window.addEventListener('pagehide', release)
     window.addEventListener('storage', changed)
+    const unwatch = watchPresses((from) => flow?.pressBegan(from))
     unhide = () => {
       stay()
+      unwatch()
       window.removeEventListener('pagehide', release)
       window.removeEventListener('storage', changed)
     }
@@ -67,7 +71,12 @@ export function pageFlow(services: NewcomerServices): Flow {
           title: firstTipTitle(intent),
         })
       },
-      close: () => sheetStack.close(FIRST_TIP_SHEET),
+      close: (byItself) => {
+        // The next Enter was meant for the sheet, and lands on the bar's
+        // button that takes its place.
+        if (byItself) holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
+        sheetStack.close(FIRST_TIP_SHEET)
+      },
       shown: () =>
         sheetStack
           .get()

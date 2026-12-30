@@ -29,6 +29,10 @@ export const FIRST_TIP_NOT_CHARGED =
 export const FIRST_TIP_NOT_SAVED = 'The tip is not saved. You were not charged.'
 /** A signed-in reader's press that its key step ended unsent. */
 export const FIRST_TIP_KEY_NOT_SENT = 'Nothing was sent. Tap to tip again.'
+/** A press let go for another tip of the same reader: the bar's own words for
+ * such a press (`EARLIER_SAID` in ./TipBar). */
+export const FIRST_TIP_EARLIER =
+  'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
 /** The same ends, said on another article's bar: the tip named. */
 export { firstTipNotSentElsewhere }
 
@@ -100,11 +104,13 @@ export default function FirstTipView({
       : here
         ? ended.atKey
           ? FIRST_TIP_KEY_NOT_SENT
-          : ended.unsaved
-            ? FIRST_TIP_NOT_SAVED
-            : ended.unconfirmed
-              ? FIRST_TIP_NOT_CHARGED
-              : FIRST_TIP_NOT_SENT
+          : ended.earlier
+            ? FIRST_TIP_EARLIER
+            : ended.unsaved
+              ? FIRST_TIP_NOT_SAVED
+              : ended.unconfirmed
+                ? FIRST_TIP_NOT_CHARGED
+                : FIRST_TIP_NOT_SENT
         : ended.about
           ? firstTipNotSentElsewhere(
               ended.about,
