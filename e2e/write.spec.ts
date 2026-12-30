@@ -213,10 +213,12 @@ async function watchFor(page: Page, selector: string) {
     )
 }
 
-/** Waits out Write's press guard: when a sheet opens or changes on the
+/** Waits out Write's press guards. When a sheet opens or changes on the
  * heels of a press, a pointer press on it does nothing until 400 ms after
  * that press, and for at least 100 ms after the change (a finger's second
- * tap). A deliberate tap comes later; so do the tests'. */
+ * tap). A button that asks a wallet or a passkey and comes by itself takes
+ * no pointer's press for 400 ms, however long ago the last press was. A
+ * deliberate tap comes later; so do the tests'. */
 const settle = (page: Page) => page.waitForTimeout(450)
 
 /** A deliberate tap on a sheet's control: once it is shown and the sheet
@@ -4284,39 +4286,99 @@ test.describe('publishing', () => {
     ).toBeVisible()
   })
 
-  for (const target of ['Turn on tips', 'Go to your article'] as const)
-    test(`after a slow publish, a tap on ${target} as soon as it shows works`, async ({
-      context,
-      page,
-    }) => {
-      await signIn(context, 'u1')
-      await readyDraft(page)
-      // The account answers the publish 900 ms after the press.
-      await control('/__delay?name=write:publish&ms=900')
-      await page.getByRole('button', { name: 'Publish' }).click()
-      const sheet = page.getByRole('dialog', { name: 'Publish' })
-      const publish = sheet.getByRole('button', { name: 'Publish' })
-      await expect(publish).toBeVisible()
-      await page.waitForTimeout(500)
-      await countPresses(page)
-      const at = await centre(publish)
-      await page.mouse.click(at.x, at.y)
-      await changed(
-        page,
-        `document.querySelector('dialog[open] .qt-write-live__title') !== null`
+  // Two buttons come with the answer to a slow publish, by themselves. The
+  // sheet's guard against a double tap holds neither by then. Turn on tips
+  // asks a wallet, so it takes no tap in its first 400 ms, however long the
+  // wait was: a tap that lands with it was on its way before anyone could
+  // read it. Go to your article asks for nothing, so it is never held.
+  test('after a slow publish, a tap on Turn on tips as soon as it shows asks no wallet; a tap once 400 ms have passed opens the wallets', async ({
+    context,
+    page,
+  }) => {
+    await page.clock.install()
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    await control('/__hold?name=write:publish&on=1')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const publish = sheet.getByRole('button', { name: 'Publish' })
+    const wallets = page.getByRole('dialog', { name: 'Choose your wallet' })
+    await expect(publish).toBeVisible()
+    await page.waitForTimeout(500)
+    await countPresses(page)
+    const at = await centre(publish)
+    // From here the page's clock moves only when told: the tap lands at its
+    // time, however busy the machine is.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+    await page.mouse.click(at.x, at.y)
+    // The account answers the publish 900 ms after the press.
+    await page.clock.runFor(900)
+    await control('/__hold?name=write:publish&on=0')
+    // The step is whole: the button, and the address its request would name.
+    const turnOn = sheet.getByRole('button', { name: 'Turn on tips' })
+    const address = sheet.getByText(/^They go to your receiving address /)
+    await expect(async () => {
+      await page.clock.runFor(16)
+      await expect(address).toBeVisible({ timeout: 100 })
+      await expect(turnOn).toBeVisible({ timeout: 100 })
+    }).toPass({ timeout: 10_000 })
+    await page.clock.runFor(150)
+    const there = await centre(turnOn)
+    await watchTouches(page, 'Turn on tips')
+    await page.mouse.click(there.x, there.y)
+    // Past the 400 ms, and time for a request to reach the account.
+    await page.clock.runFor(300)
+    await page.waitForTimeout(600)
+    // The finger was on the button, and its press never reached the page.
+    expect(
+      await page.evaluate(() =>
+        (window as unknown as { __touches: Touch[] }).__touches.map((t) => t.on)
       )
-      // A tap aimed at what the publish brought, as soon as a person can
-      // make it: no part of a double tap, so it is never held.
-      await page.waitForTimeout(150)
-      const there = await centre(sheet.getByRole('button', { name: target }))
-      await page.mouse.click(there.x, there.y)
-      if (target === 'Turn on tips')
-        await expect(
-          page.getByRole('dialog', { name: 'Choose your wallet' })
-        ).toBeVisible()
-      else await expect(page).toHaveURL(/\/kim\/the-shelf$/)
-      expect(await presses(page)).toBe(2)
-    })
+    ).toEqual(['Turn on tips'])
+    expect(await presses(page)).toBe(1)
+    await expect(wallets).toHaveCount(0)
+    expect(
+      (await account()).calls.some(
+        (c) => c.name === 'chain/articles:prepareRegistration'
+      )
+    ).toBe(false)
+    // The same tap again, now that the button can have been read.
+    await page.mouse.click(there.x, there.y)
+    await page.clock.resume()
+    await expect(wallets).toBeVisible()
+    expect(await presses(page)).toBe(2)
+  })
+
+  test('after a slow publish, a tap on Go to your article as soon as it shows works', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    // The account answers the publish 900 ms after the press.
+    await control('/__delay?name=write:publish&ms=900')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const publish = sheet.getByRole('button', { name: 'Publish' })
+    await expect(publish).toBeVisible()
+    await page.waitForTimeout(500)
+    await countPresses(page)
+    const at = await centre(publish)
+    await page.mouse.click(at.x, at.y)
+    await changed(
+      page,
+      `document.querySelector('dialog[open] .qt-write-live__title') !== null`
+    )
+    // A tap aimed at what the publish brought, as soon as a person can
+    // make it: no part of a double tap, so it is never held.
+    await page.waitForTimeout(150)
+    const there = await centre(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    )
+    await page.mouse.click(there.x, there.y)
+    await expect(page).toHaveURL(/\/kim\/the-shelf$/)
+    expect(await presses(page)).toBe(2)
+  })
 
   test('a double tap on Close closes the sheet once, and its second tap never reaches the editor; a tap 500 ms on works', async ({
     context,
@@ -6090,7 +6152,11 @@ test.describe('turning tips on after publishing', () => {
       page.getByText(/^The wallet step was not finished/)
     ).toBeVisible()
     await expect(page.getByText('Checking that tips are on.')).toHaveCount(0)
-    await page.getByRole('button', { name: 'Try again: turn on tips' }).click()
+    // The button came by itself with the page, so its first 400 ms take no tap.
+    await press(
+      page,
+      page.getByRole('button', { name: 'Try again: turn on tips' })
+    )
     await expect(
       page.getByText(
         /The request from before is still open\. Try again after \d\d:\d\d\./
