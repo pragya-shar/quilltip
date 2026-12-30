@@ -5290,9 +5290,17 @@ test('kept lines come back on open, and ?highlight= lands on one with nothing ch
   await open(page, '&kept=1&highlight=hk1')
   const kept = page.locator('mark.qt-mark[data-state="kept"]')
   await expect(kept).toHaveText(LINES.quote)
-  const top = await kept.evaluate((el) => el.getBoundingClientRect().top)
-  expect(top).toBeGreaterThan(0)
-  expect(top).toBeLessThan(page.viewportSize()!.height * 0.6)
+  // A mark drawn again between the look and the measure is off the page,
+  // and measures 0.
+  await expect
+    .poll(() =>
+      kept.evaluate((el) => {
+        if (!el.isConnected) return 'drawn again'
+        const { top } = el.getBoundingClientRect()
+        return top > 0 && top < innerHeight * 0.6 ? 'in view' : `top ${top}`
+      })
+    )
+    .toBe('in view')
   await expect(page.locator('.qt-read__tick[data-kind="place"]')).toHaveCount(1)
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
   // Choosing the kept line shows it as kept; Keep would not add it again.
@@ -8677,9 +8685,10 @@ for (const when of [
       .poll(async () => (await server(first, otherRun)).accepted.length)
       .toBe(1)
     await first.evaluate((key) => localStorage.removeItem(key), OUTBOX_KEY)
-    expect(
-      await page.evaluate((key) => localStorage.getItem(key), OUTBOX_KEY)
-    ).toBeNull()
+    // WebKit can show this page the other tab's change a moment late.
+    await expect
+      .poll(() => page.evaluate((key) => localStorage.getItem(key), OUTBOX_KEY))
+      .toBeNull()
     if (early) early.release()
     else await loadMoneyLayer(page)
 
