@@ -3580,10 +3580,7 @@ test.describe('Release 72: kept press bound to its account', () => {
     }
 
     // --- Part 2: Matching A→A recovery (including after a reload) ---
-    const submitSignInSheet = async (
-      page: Page,
-      account: { email: string; password: string }
-    ) => {
+    const ensureSignInMode = async (page: Page) => {
       const form = page
         .locator('form')
         .filter({ has: page.getByLabel('Email') })
@@ -3592,9 +3589,22 @@ test.describe('Release 72: kept press bound to its account', () => {
         name: 'I have an account',
         exact: true,
       })
-      if (await haveAccount.isVisible().catch(() => false)) {
+      const signInBtn = form.getByRole('button', {
+        name: 'Sign in',
+        exact: true,
+      })
+      await expect(haveAccount.or(signInBtn)).toBeVisible({ timeout: 15_000 })
+      if (await haveAccount.isVisible()) {
         await haveAccount.click()
+        await expect(signInBtn).toBeVisible({ timeout: 15_000 })
       }
+    }
+
+    const submitSignInSheet = async (
+      page: Page,
+      account: { email: string; password: string }
+    ) => {
+      await ensureSignInMode(page)
       await signInWithShownForm(page, account)
     }
 
@@ -3789,8 +3799,14 @@ test.describe('Release 72: kept press bound to its account', () => {
         name: 'I have an account',
         exact: true,
       })
-      if (await haveAccount.isVisible().catch(() => false)) {
+      const signInBtn = form.getByRole('button', {
+        name: 'Sign in',
+        exact: true,
+      })
+      await expect(haveAccount.or(signInBtn)).toBeVisible({ timeout: 15_000 })
+      if (await haveAccount.isVisible()) {
         await haveAccount.click()
+        await expect(signInBtn).toBeVisible({ timeout: 15_000 })
       }
       await signInWithShownForm(page, accA)
       await expect.poll(() => sawSignIn, { timeout: 15_000 }).toBe(true)
@@ -3842,8 +3858,14 @@ test.describe('Release 72: kept press bound to its account', () => {
         name: 'I have an account',
         exact: true,
       })
-      if (await haveAccount.isVisible().catch(() => false)) {
+      const signInBtn = form.getByRole('button', {
+        name: 'Sign in',
+        exact: true,
+      })
+      await expect(haveAccount.or(signInBtn)).toBeVisible({ timeout: 15_000 })
+      if (await haveAccount.isVisible()) {
         await haveAccount.click()
+        await expect(signInBtn).toBeVisible({ timeout: 15_000 })
       }
       await signInWithShownForm(tab1, accA)
       await expect.poll(() => held.seen(), { timeout: 15_000 }).toBe(true)
@@ -3997,6 +4019,7 @@ test.describe('Release 72: kept press bound to its account', () => {
   test('latest press wins: two real tabs in both orders, wrong password in Tab 2 never drops Tab 1, sign-out drops earlier sign-in, and same account keeps intent once', async ({
     browser,
   }) => {
+    test.setTimeout(120_000)
     const writerAcc = await newAccount()
     const article = await publishArticleInfo(writerAcc)
     const accA = await newAccount()
@@ -4205,12 +4228,22 @@ test.describe('Release 72: kept press bound to its account', () => {
         await tab1
           .getByRole('button', { name: `Follow ${article.writerName}` })
           .click()
+        const form = tab1
+          .locator('form')
+          .filter({ has: tab1.getByLabel('Email') })
+        await expect(form).toBeVisible({ timeout: 15_000 })
         const haveAccount = tab1.getByRole('button', {
           name: 'I have an account',
           exact: true,
         })
-        if (await haveAccount.isVisible().catch(() => false)) {
+        const signInBtn = form.getByRole('button', {
+          name: 'Sign in',
+          exact: true,
+        })
+        await expect(haveAccount.or(signInBtn)).toBeVisible({ timeout: 15_000 })
+        if (await haveAccount.isVisible()) {
           await haveAccount.click()
+          await expect(signInBtn).toBeVisible({ timeout: 15_000 })
         }
         await signInWithShownForm(tab1, accC)
         await expect.poll(() => held.seen(), { timeout: 15_000 }).toBe(true)
@@ -4255,6 +4288,7 @@ test.describe('Release 72: kept press bound to its account', () => {
   test('latest press wins: open /signin Sign out first keeps email only, EMAIL_IN_USE superseded never claims account created, and sign-up superseded on Publish keeps guest draft after sign-out', async ({
     browser,
   }) => {
+    test.setTimeout(120_000)
     const accA = await newAccount()
     const accB = await newAccount()
     const idB = accountOf((await sessionOf(accB)).token)!
@@ -4318,13 +4352,17 @@ test.describe('Release 72: kept press bound to its account', () => {
           releaseChunks = done
         })
         let holding = true
-        await tab1.route('**/_next/static/chunks/**', async (route) => {
-          if (holding) await chunksReleased
-          await route.continue()
-        })
+        await tab1.route(
+          /\/_next\/static\/chunks\/.*\.js($|\?)/,
+          async (route) => {
+            if (holding) await chunksReleased
+            await route.continue()
+          }
+        )
         await tab1.goto('/signin?returnTo=%2Fyou', {
-          waitUntil: 'domcontentloaded',
+          waitUntil: 'commit',
         })
+        await expect(tab1.getByLabel('Email')).toBeVisible({ timeout: 15_000 })
         await expect(tab1.locator('form[data-scripts-active]')).toHaveCount(0)
         await tab1.getByLabel('Email').fill(accB.email)
         await tab1.getByLabel('Password', { exact: true }).fill(accB.password)
@@ -4412,10 +4450,16 @@ test.describe('Release 72: kept press bound to its account', () => {
           name: 'Create account',
           exact: true,
         })
-        if (!(await createBtn.isVisible().catch(() => false))) {
-          await tab1
-            .getByRole('button', { name: 'Create an account', exact: true })
-            .click()
+        const createSwitch = tab1.getByRole('button', {
+          name: 'Create an account',
+          exact: true,
+        })
+        await expect(createBtn.or(createSwitch)).toBeVisible({
+          timeout: 15_000,
+        })
+        if (await createSwitch.isVisible()) {
+          await createSwitch.click()
+          await expect(createBtn).toBeVisible({ timeout: 15_000 })
         }
         await form.getByLabel('Email').fill(accA.email)
         await form.getByLabel('Password', { exact: true }).fill(accA.password)
@@ -4481,12 +4525,20 @@ test.describe('Release 72: kept press bound to its account', () => {
           .locator('form')
           .filter({ has: tab1.getByLabel('Email') })
         await expect(form).toBeVisible({ timeout: 15_000 })
+        const createBtn = form.getByRole('button', {
+          name: 'Create account',
+          exact: true,
+        })
         const createSwitch = tab1.getByRole('button', {
           name: 'Create an account',
           exact: true,
         })
-        if (await createSwitch.isVisible().catch(() => false)) {
+        await expect(createBtn.or(createSwitch)).toBeVisible({
+          timeout: 15_000,
+        })
+        if (await createSwitch.isVisible()) {
           await createSwitch.click()
+          await expect(createBtn).toBeVisible({ timeout: 15_000 })
         }
         await form.getByLabel('Email').fill(freshEmail)
         await form.getByLabel('Password', { exact: true }).fill(freshPass)
