@@ -844,4 +844,72 @@ describe('latest press wins: finished-press gate and pair check', () => {
     expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userA|sA1'))
     expect(signOutBearers).toEqual([jwt('userB|sB9')])
   })
+
+  it('O1/O2: two overlapping sign-ins on one client each settle with their own turn and release the storage lock as soon as the first finishes', async () => {
+    let openLocks = 0
+    Object.defineProperty(globalThis.navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: async (
+          name: string,
+          _opts: unknown,
+          cb: () => Promise<void> | void
+        ) => {
+          if (name === 'quilltip:auth-storage') openLocks += 1
+          try {
+            return await cb()
+          } finally {
+            if (name === 'quilltip:auth-storage') openLocks -= 1
+          }
+        },
+      },
+    })
+    try {
+      const tab = await makeTab()
+      // Also mirror real @convex-dev/auth's pre-action async storageGet/storageRemove.
+      const asyncSdkSignIn = async (
+        provider: string,
+        params?: Record<string, unknown>
+      ) => {
+        await Promise.resolve()
+        await Promise.resolve()
+        return tab.signIn(provider, params)
+      }
+      const ans1 = deferred<ActionAnswer>()
+      const ans2 = deferred<ActionAnswer>()
+      nextAction.push(
+        () => ans1.promise,
+        () => ans2.promise
+      )
+
+      const first = tab.move.enter(tab.gate, asyncSdkSignIn, 'password', {
+        flow: 'signIn',
+      })
+      const second = tab.move.enter(tab.gate, asyncSdkSignIn, 'password', {
+        flow: 'signUp',
+      })
+
+      ans1.resolve({
+        tokens: { token: jwt('userA|sA1'), refreshToken: 'rA1|sA1' },
+      })
+      await expect(first).resolves.toMatchObject({ signingIn: true })
+      // O2: storage lock MUST already be released while second is still on the network.
+      expect(openLocks).toBe(0)
+      expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userA|sA1'))
+
+      // O1: second answers next -> wins cleanly without false SupersededSignIn.
+      ans2.resolve({
+        tokens: { token: jwt('userB|sB1'), refreshToken: 'rB1|sB1' },
+      })
+      await expect(second).resolves.toMatchObject({ signingIn: true })
+      expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userB|sB1'))
+      expect(localStorage.getItem(REFRESH_KEY)).toBe('rB1|sB1')
+      expect(openLocks).toBe(0)
+    } finally {
+      Object.defineProperty(globalThis.navigator, 'locks', {
+        configurable: true,
+        value: undefined,
+      })
+    }
+  })
 })

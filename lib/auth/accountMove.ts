@@ -103,7 +103,7 @@ type Gate = Pick<
   | 'storage'
   | 'signInAccount'
   | 'signInActionDepth'
-  | 'settleSignIn'
+  | 'settleSignInQueue'
 >
 
 type EnterFlight = { active: number; overlapped: boolean }
@@ -872,8 +872,17 @@ export async function enter<T>(
   params?: Record<string, unknown>
 ): Promise<SignedInResult<T>> {
   const flow = params?.flow
-  if (flow === 'reset')
-    return (await signIn(provider, params)) as SignedInResult<T>
+  if (flow === 'reset') {
+    const passthrough = async (res: unknown) => res
+    const q = (gate.settleSignInQueue ??= [])
+    q.push(passthrough)
+    try {
+      return (await signIn(provider, params)) as SignedInResult<T>
+    } finally {
+      const idx = q.indexOf(passthrough)
+      if (idx !== -1) q.splice(idx, 1)
+    }
+  }
   const confirming =
     provider === 'passkey' &&
     flow === 'signIn' &&
@@ -949,103 +958,109 @@ export async function enter<T>(
   let settledOutcome: SettleOutcome | null = null
   const lock: { release: (() => void) | null } = { release: null }
   const permitRef: { current: WritePermit | null } = { current: null }
-  const previousSettle = gate.settleSignIn
   const jwtKey = tokenKey(gate)
   const refKey = refreshKey(gate)
 
-  if (myTurn && flow !== 'reset-verification') {
-    const turn = myTurn
-    gate.settleSignIn = async (res: unknown): Promise<unknown> => {
-      const answer = res as TokensAnswer | null | undefined
-      if (typeof answer?.redirect === 'string') {
-        saveRedirectTurn(turn)
-        return res
-      }
-      const jwt =
-        typeof answer?.tokens?.token === 'string' ? answer.tokens.token : null
-      const refreshToken =
-        typeof answer?.tokens?.refreshToken === 'string'
-          ? answer.tokens.refreshToken
-          : null
-      const account = tokenAccount(jwt)
-      const sessionId = sessionIdOfJwt(jwt)
-      if (!jwt || !refreshToken || !account || !sessionId) return res
-
-      lock.release = await acquireAuthStorageLock()
-      const liveStore = readableStorage()
-      const liveJwt = storedToken(gate)
-      const liveAccount =
-        liveJwt === undefined ? undefined : tokenAccount(liveJwt)
-      const liveSession = liveJwt ? sessionIdOfJwt(liveJwt) : null
-      const canOverwrite = canTurnOverwriteStored(
-        liveStore,
-        turn,
-        liveAccount,
-        liveSession,
-        account
-      )
-      const replacingSession =
-        canOverwrite && liveAccount !== null && liveAccount !== account
-          ? liveSession
-          : null
-
-      if (!canOverwrite) {
-        lock.release()
-        lock.release = null
-        await endDroppedSession(gate.url, jwt)
-        const afterAccount = tokenAccount(storedToken(gate))
-        if (afterAccount === account) {
-          settledOutcome = { kind: 'same-account', account }
-        } else {
-          settledOutcome = {
-            kind: 'superseded',
-            reason: afterAccount ? 'another-account' : 'signed-out',
-            created: createsAccount,
+  const mySettle: (res: unknown) => Promise<unknown> =
+    myTurn && flow !== 'reset-verification'
+      ? async (res: unknown): Promise<unknown> => {
+          const turn = myTurn
+          const answer = res as TokensAnswer | null | undefined
+          if (typeof answer?.redirect === 'string') {
+            saveRedirectTurn(turn)
+            return res
           }
-        }
-        // Return no tokens so `@convex-dev/auth` writes nothing to storage,
-        // emits no storage event, and never mutates in-memory token state.
-        return {}
-      }
+          const jwt =
+            typeof answer?.tokens?.token === 'string'
+              ? answer.tokens.token
+              : null
+          const refreshToken =
+            typeof answer?.tokens?.refreshToken === 'string'
+              ? answer.tokens.refreshToken
+              : null
+          const account = tokenAccount(jwt)
+          const sessionId = sessionIdOfJwt(jwt)
+          if (!jwt || !refreshToken || !account || !sessionId) return res
 
-      if (replacingSession && liveStore) clearBrowserReadingAtSignOut(liveStore)
-      if (!writeSettledTurn(liveStore, turn, 'in', sessionId)) {
-        lock.release()
-        lock.release = null
-        await endDroppedSession(gate.url, jwt)
-        const afterAccount = tokenAccount(storedToken(gate))
-        if (afterAccount === account) {
-          settledOutcome = { kind: 'same-account', account }
-        } else {
-          settledOutcome = {
-            kind: 'superseded',
-            reason: afterAccount ? 'another-account' : 'signed-out',
-            created: createsAccount,
+          lock.release = await acquireAuthStorageLock()
+          const liveStore = readableStorage()
+          const liveJwt = storedToken(gate)
+          const liveAccount =
+            liveJwt === undefined ? undefined : tokenAccount(liveJwt)
+          const liveSession = liveJwt ? sessionIdOfJwt(liveJwt) : null
+          const canOverwrite = canTurnOverwriteStored(
+            liveStore,
+            turn,
+            liveAccount,
+            liveSession,
+            account
+          )
+          const replacingSession =
+            canOverwrite && liveAccount !== null && liveAccount !== account
+              ? liveSession
+              : null
+
+          if (!canOverwrite) {
+            lock.release()
+            lock.release = null
+            await endDroppedSession(gate.url, jwt)
+            const afterAccount = tokenAccount(storedToken(gate))
+            if (afterAccount === account) {
+              settledOutcome = { kind: 'same-account', account }
+            } else {
+              settledOutcome = {
+                kind: 'superseded',
+                reason: afterAccount ? 'another-account' : 'signed-out',
+                created: createsAccount,
+              }
+            }
+            // Return no tokens so `@convex-dev/auth` writes nothing to storage,
+            // emits no storage event, and never mutates in-memory token state.
+            return {}
           }
-        }
-        return {}
-      }
 
-      permitRef.current = {
-        turn,
-        jwt,
-        refreshToken,
-        sessionId,
-        replacingSession,
-      }
-      setWritePermit(jwtKey, permitRef.current)
-      settledOutcome = {
-        kind: 'won',
-        account,
-        jwt,
-        refreshToken,
-        sessionId,
-      }
-      // Keep `lock.release` held until `enter()` completes readback right after
-      // `@convex-dev/auth`'s `setToken` finishes its two writes.
-      return res
-    }
-  }
+          if (replacingSession && liveStore)
+            clearBrowserReadingAtSignOut(liveStore)
+          if (!writeSettledTurn(liveStore, turn, 'in', sessionId)) {
+            lock.release()
+            lock.release = null
+            await endDroppedSession(gate.url, jwt)
+            const afterAccount = tokenAccount(storedToken(gate))
+            if (afterAccount === account) {
+              settledOutcome = { kind: 'same-account', account }
+            } else {
+              settledOutcome = {
+                kind: 'superseded',
+                reason: afterAccount ? 'another-account' : 'signed-out',
+                created: createsAccount,
+              }
+            }
+            return {}
+          }
+
+          permitRef.current = {
+            turn,
+            jwt,
+            refreshToken,
+            sessionId,
+            replacingSession,
+          }
+          setWritePermit(jwtKey, permitRef.current)
+          settledOutcome = {
+            kind: 'won',
+            account,
+            jwt,
+            refreshToken,
+            sessionId,
+          }
+          // Keep `lock.release` held until `enter()` completes readback right
+          // after `@convex-dev/auth`'s `setToken` finishes its two writes.
+          return res
+        }
+      : async (res: unknown): Promise<unknown> => res
+
+  const settleQueue = (gate.settleSignInQueue ??= [])
+  settleQueue.push(mySettle)
 
   let result: T
   let overlapped = false
@@ -1151,7 +1166,8 @@ export async function enter<T>(
       clearWritePermit(jwtKey, permitRef.current)
       permitRef.current = null
     }
-    gate.settleSignIn = previousSettle
+    const idx = settleQueue.indexOf(mySettle)
+    if (idx !== -1) settleQueue.splice(idx, 1)
     lock.release?.()
     lock.release = null
     flight.active -= 1

@@ -87,9 +87,11 @@ export class GatedConvexClient extends ConvexReactClient {
   declare signInActionDepth?: number
   /** True while two `auth:signIn` actions overlapped on this client. */
   declare signInActionOverlapped?: boolean
-  /** Intercepts a successful `auth:signIn` answer before Convex Auth stores
-   * its tokens (`lib/auth/accountMove.ts`). Set lazily by `enter()`. */
-  declare settleSignIn?: (res: unknown) => Promise<unknown>
+  /** FIFO queue of per-request `auth:signIn` settle callbacks enqueued by
+   * `enter()` (`lib/auth/accountMove.ts`) and dequeued synchronously when
+   * each `action('auth:signIn', ...)` starts, so two overlapping sign-ins
+   * on one page never steal each other's turn or lock. */
+  declare settleSignInQueue?: Array<(res: unknown) => Promise<unknown>>
   /** The account check's storage listener, set with the first session.
    * Listened for from the client's making, at module load, so it runs
    * before any other storage listener of the page: one registered later
@@ -122,6 +124,10 @@ export class GatedConvexClient extends ConvexReactClient {
     if (this.heard.silent()) this.watchQuery(PROBE).onUpdate(() => {})()
     const run = this.heard.during(super.action(...call))
     if ((call[0] as unknown) !== 'auth:signIn') return run
+    // Dequeue this request's own settle callback synchronously before the
+    // request answers so a second overlapping sign-in on this client cannot
+    // take or clear the first request's turn or storage lock.
+    const settle = this.settleSignInQueue?.shift()
     const depth = (this.signInActionDepth ?? 0) + 1
     this.signInActionDepth = depth
     if (depth > 1) {
@@ -137,7 +143,7 @@ export class GatedConvexClient extends ConvexReactClient {
             !this.signInActionOverlapped && typeof token === 'string'
               ? tokenAccount(token)
               : null
-          if (this.settleSignIn) return this.settleSignIn(res)
+          if (settle) return settle(res)
           if (
             !(call[1] as { provider?: unknown } | undefined)?.provider &&
             typeof token === 'string'
