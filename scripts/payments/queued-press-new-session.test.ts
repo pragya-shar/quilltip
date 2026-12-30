@@ -15,7 +15,7 @@ import {
   PaymentsEngine,
   forgetEngineMemory,
 } from '../../components/payments/PaymentsEngine'
-import { type OutboxEntry } from '../../lib/payments/outbox'
+import { pageOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import { shellRuntime } from '../../lib/payments/runtime'
 import { holdFigures } from '../../lib/payments/sameReader'
 import { paymentsStore } from '../../lib/payments/store'
@@ -276,8 +276,9 @@ const press = (id: string) => act(async () => void shows[id]!.tip())
 const second = () => `${fake.user}|session-second`
 
 /** The page with both lines ready for one reader. */
-async function opened() {
+async function opened(before?: () => void) {
   start()
+  before?.()
   const el = document.createElement('div')
   document.body.append(el)
   root = createRoot(el)
@@ -423,6 +424,36 @@ describe('what must stay as it is', () => {
     await firstResult()
     await toTheEnd()
     expect(tipsOn('Line A')).toBe(1)
+    expect(tipsOn('Line B')).toBe(1)
+  })
+
+  it('a tip of an earlier load that the server lists as accepted holds no press back', async () => {
+    await opened(() => {
+      pageOutbox().put({
+        requestId: 'earlier-tip',
+        userId: fake.user,
+        load: 'an earlier load',
+        pressedFor: pairOfReader(),
+        articleId: ARTICLE,
+        passage: (A as { passage: OutboxEntry['passage'] }).passage,
+        amountCents: 100,
+        estimate: '1',
+        createdAt: Date.now(),
+        meta,
+        submit: { prepareId: 'prepare-earlier-tip' } as never,
+      })
+      server.accepted.push('earlier-tip')
+      answers.overrides.set('balance:session', {
+        ...(answers.of('balance:session', fake.user) as object),
+        recentRequestIds: ['earlier-tip'],
+      })
+    })
+    // Its own question to the server is still out, so its entry stays.
+    expect(pageOutbox().list(fake.user)).toHaveLength(1)
+    await newSession()
+    await press('b')
+    await sessionAnswers()
+    await toTheEnd()
     expect(tipsOn('Line B')).toBe(1)
   })
 
