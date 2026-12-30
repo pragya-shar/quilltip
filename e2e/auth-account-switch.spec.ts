@@ -1349,11 +1349,11 @@ test('a refresh under way when another tab signs X out and signs B in, answered 
     timeout: 20_000,
   })
   const pairBefore = await other.evaluate(
-    ([jwtKey, refKey]) => [
+    ({ jwtKey, refKey }) => [
       localStorage.getItem(jwtKey),
       localStorage.getItem(refKey),
     ],
-    [tokenKey(), refreshKey()]
+    { jwtKey: tokenKey(), refKey: refreshKey() }
   )
   const idB = accountOf(pairBefore[0])
   expect(idB).toBeTruthy()
@@ -1363,12 +1363,12 @@ test('a refresh under way when another tab signs X out and signs B in, answered 
   // and Convex Auth calls removeItem on both keys inside its refresh lock.
   release()
   const pairAfter = await page.evaluate(
-    ([jwtKey, refKey]) =>
+    ({ jwtKey, refKey }) =>
       navigator.locks.request('__convexAuthRefreshToken', () => [
         localStorage.getItem(jwtKey),
         localStorage.getItem(refKey),
       ]),
-    [tokenKey(), refreshKey()]
+    { jwtKey: tokenKey(), refKey: refreshKey() }
   )
   expect(pairAfter).toEqual(pairBefore)
 
@@ -2270,11 +2270,11 @@ test.describe('session ends by itself and password reset return', () => {
       .poll(
         () =>
           page.evaluate(
-            ([jwtKey, refKey]) => [
+            ({ jwtKey, refKey }) => [
               localStorage.getItem(jwtKey),
               localStorage.getItem(refKey),
             ],
-            [tokenKey(), refreshKey()]
+            { jwtKey: tokenKey(), refKey: refreshKey() }
           ),
         { timeout: 10_000 }
       )
