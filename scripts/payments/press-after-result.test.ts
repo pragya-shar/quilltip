@@ -14,6 +14,7 @@ type Modules = {
   outbox: typeof import('../../lib/payments/outbox')
   load: typeof import('../../lib/payments/pageLoad')
   store: typeof import('../../lib/payments/store')
+  actions: typeof import('../../lib/payments/storeActions')
   outboxKey: string
 }
 let m: Modules
@@ -26,6 +27,7 @@ async function openPage(session: string | null = FIRST): Promise<Modules> {
     outbox: await import('../../lib/payments/outbox'),
     load: await import('../../lib/payments/pageLoad'),
     store: await import('../../lib/payments/store'),
+    actions: await import('../../lib/payments/storeActions'),
     outboxKey: (await import('../../lib/payments/storedTips')).OUTBOX_KEY,
   }
   m.store.paymentsStore.set({ session })
@@ -139,6 +141,73 @@ describe('a press beside an earlier tip of its reader', () => {
     put('tip-1')
     m.results.noteResult(READER, ['tip-0'])
     expect(may(Date.now(), 'reader-b')).toBe(true)
+  })
+})
+
+describe('what a control says of a press that was not sent', () => {
+  const press = () =>
+    m.actions.paymentsActions.queueTap('bar', {
+      requestId: 'press-1',
+      at: Date.now(),
+      pair: FIRST,
+    } as never)
+  const said = () => m.store.paymentsStore.get().missedTaps.bar
+
+  it('an earlier tip stopped it, when one is on its way at the press', () => {
+    put('tip-1')
+    press()
+    expect(said()).toBe('earlier')
+  })
+
+  it('an earlier tip stopped it, when one shows while the press waits', () => {
+    press()
+    expect(said()).toBeUndefined()
+    later(1_000)
+    put('tip-1', { load: 'another tab' })
+    vi.advanceTimersByTime(3_000)
+    expect(said()).toBe('earlier')
+  })
+
+  it('an earlier tip stopped it, when the page is put away with one on its way', () => {
+    press()
+    put('tip-1', { load: 'another tab', submit: { prepareId: 'p' } })
+    m.load.pageLoad.renew(true)
+    expect(said()).toBe('earlier')
+  })
+
+  it('an earlier tip stopped it, when the amount is not offered and one is on its way', () => {
+    press()
+    const tap = m.store.paymentsStore.get().queuedTaps.bar!
+    put('tip-1')
+    m.actions.paymentsActions.missTap('bar', tap)
+    expect(said()).toBe('earlier')
+  })
+
+  it('nothing was sent, when it only waited too long, or its page was put away', () => {
+    press()
+    vi.advanceTimersByTime(3_000)
+    expect(said()).toBe(true)
+    press()
+    expect(said()).toBeUndefined()
+    m.load.pageLoad.renew(true)
+    expect(said()).toBe(true)
+  })
+
+  it('nothing was sent, when the earlier tip had its result before the press', () => {
+    put('tip-1')
+    m.results.noteResult(READER, ['tip-1'], standing())
+    m.outbox.pageOutbox().remove('tip-1')
+    later(100)
+    press()
+    vi.advanceTimersByTime(3_000)
+    expect(said()).toBe(true)
+  })
+
+  it("nothing was sent, when the tip on its way is another reader's", () => {
+    put('tip-1', { userId: 'reader-b', pressedFor: 'reader-b|session-1' })
+    press()
+    vi.advanceTimersByTime(3_000)
+    expect(said()).toBe(true)
   })
 })
 
