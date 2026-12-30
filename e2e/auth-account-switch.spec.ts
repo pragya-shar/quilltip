@@ -28,6 +28,7 @@ import {
 import { ConvexHttpClient } from 'convex/browser'
 
 import { api } from '../convex/_generated/api'
+import { AUTH_MESSAGES } from '../lib/auth/authErrors'
 import { test } from './auth/test'
 
 const CONVEX_URL = process.env.AUTH_E2E_CONVEX_URL
@@ -4049,11 +4050,9 @@ test.describe('Release 72: kept press bound to its account', () => {
           email: accB.email,
           password: 'WrongPassword999!',
         })
-        await expect(
-          tab2.getByText(
-            /wrong email or password|didn’t match|couldn’t sign you in/i
-          )
-        ).toBeVisible({ timeout: 15_000 })
+        await expect(tab2.getByText(AUTH_MESSAGES.wrongPassword)).toBeVisible({
+          timeout: 15_000,
+        })
 
         held.release()
         await tab1.waitForURL((url) => url.pathname === '/you', {
