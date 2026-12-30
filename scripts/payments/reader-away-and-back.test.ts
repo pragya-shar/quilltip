@@ -1123,7 +1123,7 @@ describe('a reader who asks to withdraw, and cancels it', () => {
     'an accepted tip is "sent", and stays so when the balance closes after it left: first comes %s',
     async (_which, late, lateEnds) => {
       await opens()
-      server.late = { prepare: 50, sign: 0, submit: 100, ...late }
+      server.late = { prepare: 50, sign: 0, ...late }
       server.lateEnds = lateEnds
       await press()
       await runs(200)
