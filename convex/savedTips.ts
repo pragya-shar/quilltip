@@ -58,6 +58,7 @@ import { requestSettlement } from './lib/chain/settleSchedule'
 import {
   centsToStroops,
   checkTipArticle,
+  newTipsPaused,
   otherTipsOf,
   prepareTabTip,
   requireTabChain,
@@ -403,6 +404,17 @@ export const save = mutation({
     if (await liveHoldOf(ctx, userId, now))
       savedError('TAB_FIRST_TIP_HELD', 'Your first tip is still on its way.')
     const recent = await savedTipsOf(ctx, userId)
+    // No new one is begun while an operator holds back new tips. A first tip
+    // the reader has already is named before that, so "nothing was sent" never
+    // stands beside one that waits, went out, or can still be signed on
+    // another page: this refusal drops none.
+    if (newTipsPaused()) {
+      if (recent.some((r) => r.status === 'unsigned' && now < r.expiresAt))
+        savedError('SAVED_TIP_LIVE', 'Your first tip is saved already.')
+      if (await hadFirstTip(ctx, { userId, reader, device, chain }))
+        savedError('SAVED_TIP_NOT_FIRST', 'This is not a first tip.')
+      savedError('SAVED_TIP_CLOSED', 'A first tip cannot be saved right now.')
+    }
     for (const row of recent) {
       // Another press that was never signed: never shown, never sent.
       if (row.status === 'unsigned') await endSavedTip(ctx, row, 'dropped', now)

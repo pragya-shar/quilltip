@@ -261,6 +261,15 @@ function positiveCents(env: EnvLike, name: string, fallback: number): number {
   return Number(raw)
 }
 
+/**
+ * Whether an operator holds back new tips (`TAB_NEW_TIPS_PAUSED`,
+ * docs/SETUP.md). Any value but `false` does, so a typing fault stops tips and
+ * never lets one through.
+ */
+export function newTipsPaused(env: EnvLike = process.env): boolean {
+  return !['', 'false'].includes(env.TAB_NEW_TIPS_PAUSED?.trim() ?? '')
+}
+
 /** The daily limit in US cents (`TAB_DAILY_LIMIT_CENTS`). */
 export function tabDailyLimitCents(env: EnvLike = process.env): number {
   return positiveCents(
@@ -1564,6 +1573,66 @@ function earlierTip(row: TipRow): never {
   })
 }
 
+/** Whether this tip was not accepted and nobody can send it, or one in its
+ * place, any more. Only asks, where `releaseTabPrepare` closes it. */
+async function hasEnded(ctx: QueryCtx, row: TipRow, now: number) {
+  if (row.tabReceiptId || row.replacedByRequestId || !row.clientRef)
+    return false
+  const receipt = await ctx.db
+    .query('tabReceipts')
+    .withIndex('by_client_ref', (q) => q.eq('clientRef', row.clientRef!))
+    .first()
+  if (receipt) return false
+  if (row.status === 'EXPIRED') return true
+  return (
+    row.status === 'PREPARED' &&
+    (now > row.createdAt + TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS ||
+      (await sequenceTaken(ctx, row)))
+  )
+}
+
+/** The newest tips of one choice that a refused press asks about. */
+const PAUSED_CHOICE_ROWS = 20
+
+/**
+ * Refuses a new tip while an operator holds them back, and writes nothing. A
+ * page says "You were not charged" of `TAB_NOT_READY`, and its reader means
+ * the tip, not the id: the same one may have gone out under another id that
+ * this page does not know. So a tip of these words and this amount that was
+ * accepted, was replaced or can still be accepted is named instead, and a
+ * list too long to read to its end is not called uncharged either.
+ */
+async function refuseNewTip(
+  ctx: QueryCtx,
+  args: {
+    userId: Id<'users'>
+    articleId: Id<'articles'>
+    amountCents: number
+    highlight?: HighlightInput | null
+    replacesRequestId?: string
+    now: number
+  }
+): Promise<never> {
+  const named =
+    args.replacesRequestId === undefined
+      ? null
+      : await tipRowByRequest(ctx, args.replacesRequestId)
+  const newest = await tabChoiceRows(
+    ctx,
+    args.userId,
+    args,
+    0,
+    PAUSED_CHOICE_ROWS
+  )
+  for (const row of named?.tipperId === args.userId
+    ? [named, ...newest]
+    : newest)
+    if (!(await hasEnded(ctx, row, args.now))) earlierTip(row)
+  if (newest.length === PAUSED_CHOICE_ROWS)
+    tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
+  tabError('TAB_NOT_READY', 'New tips are paused.')
+}
+
 /** A press from before the reader's withdrawal ends with it; only a new press
  * tips after it. Not TAB_PREPARE_EXPIRED: a page answers that with one more
  * prepare. */
@@ -2191,6 +2260,9 @@ export async function prepareTabTip(
     return pressResponse(ctx, existing, taken, true, now)
   }
 
+  // Before the price, the balance and a closing, which would say "not charged"
+  // of a tip that nobody asked about yet.
+  if (!signed && newTipsPaused(args.env)) await refuseNewTip(ctx, args)
   const price = signed
     ? {
         priceUsd: signed.priceUsd,

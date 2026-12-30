@@ -467,6 +467,27 @@ describe('an answer to the ask to save', () => {
     expect(t.flow.get()).toEqual({ name: 'refused', reason: 'save-closed' })
   })
 
+  it('refused as closed: said, with the account kept; nothing asks again by itself, and the next press is a new request', async () => {
+    const s = await saving(
+      { ok: false, reason: 'save-closed' },
+      { ok: true, endsAt: ENDS }
+    )
+    expect(s.flow.get()).toEqual({ name: 'refused', reason: 'save-closed' })
+    expect(words.refused['save-closed']).toBe(
+      'Quilltip cannot save a tip right now. Nothing was sent.'
+    )
+    for (let n = 0; n < 5; n++) {
+      s.dueAll()
+      await settle()
+    }
+    expect(s.calls).toEqual(['createPasskey', 'openAccount', 'save'])
+    s.flow.retry()
+    await settle()
+    expect(s.calls).toEqual(['createPasskey', 'openAccount', 'save', 'save'])
+    expect(s.asks[1]!.tip.requestId).not.toBe(s.asks[0]!.tip.requestId)
+    expect(firstTip.get()).toMatchObject({ phase: 'saved' })
+  })
+
   it('dropped on another page meanwhile: said once, as its end', async () => {
     const ended = vi.spyOn(firstTipWriter, 'savedEnded')
     const s = await saving({ ok: 'over', ended: 'dropped' })
