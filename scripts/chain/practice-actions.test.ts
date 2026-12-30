@@ -6908,6 +6908,35 @@ describe('a held first tip, from the gift’s own path', () => {
     expect(firstPrepare.calls).toHaveLength(0)
   })
 
+  it.each(['failed before', 'failed by this acceptance'] as const)(
+    'grantFirst: in a copy that was put back, a hold that seems %s is followed, not said failed',
+    async (when) => {
+      const s = await setup()
+      await indexed(s.t)
+      const articleId = await article(s.t)
+      const before = when === 'failed before'
+      await holdFor(s, articleId, { status: before ? 'failed' : 'held' })
+      if (!before)
+        heldAccept.answer = { status: 'failed', failure: 'TAB_SELF_TIP' }
+      firstPrepare.answer = made
+      await s.t.run(({ db }) =>
+        db.insert('tipRenewals', {
+          ...{ text: 'a'.repeat(16), texts: ['a'.repeat(16)] },
+          ...{ renewedAt: Date.now() + 1, restoredAt: Date.now() + 1 },
+        })
+      )
+      const g = await ask(s, { ...TIP, articleId })
+      expect(g.code).toBe('ALLOWED')
+      expect(g.value).toMatchObject({ hold: 'waiting' })
+      expect(g.value).not.toHaveProperty('prepared')
+      expect(firstPrepare.calls).toHaveLength(0)
+      // Where the page asks next.
+      expect(
+        await s.as.query(api.firstTips.state, { requestId: TIP.requestId })
+      ).toEqual({ status: 'not-here' })
+    }
+  )
+
   it('grantFirst: an acceptance that throws is waiting, never the grant’s refusal', async () => {
     const s = await setup()
     await indexed(s.t)

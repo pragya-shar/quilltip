@@ -489,6 +489,101 @@ describe('a press that saw a number', () => {
     expect((await w.send(old)).status).toBe('ACCEPTED')
   })
 
+  it.each([
+    ['released', (w: World, id: string) => w.release(id, null)],
+    ['over its time', (w: World) => w.pass(TAB_PREPARE_TTL_MS + 1)],
+    [
+      'over its time and its margin',
+      (w: World) => w.pass(TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + 1),
+    ],
+  ] as const)(
+    'of an earlier release replaces its tip that is %s: a tip of its own, so a press from before it is none',
+    async (_how, end) => {
+      const w = await world()
+      const left = await w.make({ press: null })
+      await w.pass(SECOND)
+      const other = await w.make({ kind: 'other' })
+      await w.pass(MINUTE)
+      await end(w, left.id)
+      // A finger goes down on a new page, and then the old page's next press
+      // is prepared: it goes under the id it had left.
+      const seen = await w.number()
+      await w.pass(SECOND)
+      const at = Date.now()
+      const next = await w.make({ press: null, replaces: left.id })
+      expect(await w.number()).not.toBe(seen)
+      await w.crossed(() => w.ask({ seen, kind: 'line' }))
+      const [first, last] = [await w.pressRow(left), await w.pressRow(next)]
+      expect(last.step).toEqual({ from: seen, to: await w.number() })
+      expect(last.beforeAt).toBe((await w.pressRow(other)).steppedAt)
+      // The moments of the tip it replaced stay.
+      expect([last.steppedAt, last.firstAt]).toEqual([
+        first.steppedAt,
+        first.firstAt,
+      ])
+      // A press that waited hears of it, and when the number changed.
+      await w.pass(SECOND)
+      const waited = await w.make({ seen: null, kind: 'line' })
+      expect(waited.otherChangeAgoMs).toBe(Date.now() - at)
+      expect(waited.otherOpen).toContain(next.id)
+      await w.send(next)
+      expect(await w.tips()).toEqual(['ACCEPTED'])
+    }
+  )
+
+  it('of an earlier release replaces its ended tip after one of another device: a press that waited hears when that one was', async () => {
+    const w = await world()
+    const left = await w.make({ press: null })
+    expect(await w.release(left.id, null)).toBe(true)
+    await w.pass(MINUTE)
+    // The finger goes down on a page that knows no number yet.
+    const down = Date.now()
+    await w.pass(SECOND)
+    const phone = await w.make({ kind: 'other' })
+    await w.send(phone)
+    const sent = Date.now()
+    await w.pass(SECOND)
+    const next = await w.make({ press: null, replaces: left.id })
+    await w.pass(SECOND)
+    const p = await w.make({ id: next.id, seen: null })
+    expect(p.prepareId).toBe(next.prepareId)
+    expect(p.otherChangeAgoMs).toBe(Date.now() - sent)
+    // So its page signs nothing.
+    expect(p.otherChangeAgoMs).toBeLessThan(Date.now() - down)
+  })
+
+  it('of an earlier release replaces a tip that keeps no press: a press that waited goes on hearing of it', async () => {
+    const w = await world()
+    // Prepared by the server of that release.
+    const p = await w.make({ press: null, kind: 'other' })
+    await w.forget(p)
+    await w.pass(SECOND)
+    const waited = await w.make({ seen: null })
+    expect(waited.otherOpen).toEqual([p.id])
+    await w.pass(SECOND)
+    const next = await w.make({ press: null, kind: 'other', replaces: p.id })
+    const { steppedAt, firstAt } = await w.pressRow(next)
+    const { createdAt } = await w.row(p)
+    expect([steppedAt, firstAt]).toEqual([createdAt, createdAt])
+    expect((await w.make({ ...waited, seen: null })).otherOpen).toEqual([
+      next.id,
+    ])
+  })
+
+  it('of an earlier release keeps the number while the tip it replaces can still be sent', async () => {
+    const w = await world()
+    const p = await w.make({ press: null })
+    await w.pass(TAB_PREPARE_TTL_MS)
+    const seen = await w.number()
+    const q = await w.make({ press: null, replaces: p.id })
+    expect(await w.number()).toBe(seen)
+    const { _id, _creationTime, prepareId, ...kept } = await w.pressRow(p)
+    expect(await w.pressRow(q)).toMatchObject(kept)
+    void [_id, _creationTime, prepareId]
+    // A ready press from before it is one too: the named limit of old pages.
+    await w.make({ seen, kind: 'line' })
+  })
+
   it('leaves how it was asked, for the count of old pages', async () => {
     const w = await world()
     const known = await w.make()
@@ -909,6 +1004,28 @@ describe('a press that saw no number', () => {
     expect((await w.make({ seen: null, cents: 12 })).otherOpen).toEqual([])
   })
 
+  it('hears of one whose session goes on though its passkey was changed: its submit is taken', async () => {
+    const w = await world()
+    const open = await w.make({ kind: 'other' })
+    const [, sessionId] = w.me().split('|') as [string, Id<'authSessions'>]
+    await w.t.run(async ({ db }) => {
+      const parentId = await db.insert('passkeyCredentials', {
+        ...{ userId: w.s.readerId, credentialId: 'gone', publicKey: 'k' },
+        ...{ publicKeyRaw: 'k', userHandle: 'h', rpId: 'r', counter: 0 },
+        ...{ backupEligible: false, backedUp: false, aaguid: 'a' },
+        ...{ account: null, createdAt: Date.now(), lastUsedAt: 0 },
+      } as never)
+      await db.insert('passkeySessionBindings', {
+        ...{ sessionId, userId: w.s.readerId, parentId },
+        ...{ credentialId: 'gone', generation: 0, verifiedAt: Date.now() },
+        expiresAt: (await db.get(sessionId))!.expirationTime,
+      })
+      await db.delete(parentId)
+    })
+    expect((await w.make({ seen: null })).otherOpen).toEqual([open.id])
+    expect((await w.send(open)).status).toBe('ACCEPTED')
+  })
+
   it('a repeat hears what stood at its own step, not what stands now', async () => {
     const w = await world()
     const ended = await w.make({ kind: 'line' })
@@ -1137,6 +1254,110 @@ describe('a tip beside another one of the same words', () => {
     await w.refused('TAB_TIP_PENDING', () => w.ask({ press: null }), data)
   })
 
+  describe.each([
+    ['of this release', undefined],
+    ['of an earlier release', null],
+  ])('asked by a page %s', (_page, press) => {
+    it.each(KINDS)(
+      'closes one whose session ended (%s), and is a tip at once',
+      async (kind) => {
+        const w = await world()
+        const old = await w.make({ kind })
+        const before = w.page
+        await w.signInAgain()
+        const q = await w.make({ kind, press })
+        expect(await w.row(old)).toMatchObject({
+          status: 'EXPIRED',
+          failureReason: 'TAB_NOT_ACCEPTED',
+        })
+        expect((await w.row(old)).replacedByRequestId).toBeUndefined()
+        // Its page signs in that moment: too late, and for nobody else.
+        const { prepareId, receipt } = old
+        const signature = '00'.repeat(64)
+        expect(
+          await errorCode(
+            before.mutation(api.tabs.submitTip, {
+              ...{ prepareId, receipt, signature, pressId: old.press! },
+            })
+          )
+        ).toBe('SESSION_RETIRED')
+        await w.refused('TAB_PREPARE_NOT_FOUND', () => w.send(old))
+        await w.send(q)
+        expect(await w.tips()).toEqual(['ACCEPTED'])
+      }
+    )
+
+    it('closes one whose time is over', async () => {
+      const w = await world()
+      const old = await w.make()
+      await w.pass(TAB_PREPARE_TTL_MS)
+      await w.refused('TAB_TIP_PENDING', () => w.ask({ press }), {
+        earlierRequestId: old.id,
+      })
+      await w.pass(1)
+      const q = await w.make({ press })
+      expect((await w.row(old)).status).toBe('EXPIRED')
+      await w.send(q)
+      expect(await w.tips()).toEqual(['ACCEPTED'])
+    })
+
+    it('leaves one of a session that goes on, also in another browser', async () => {
+      const w = await world()
+      const old = await w.make()
+      const phone = (await w.signIn()).page
+      const same = async () => ({
+        requestId: press === null ? newPress() : await w.newId(),
+        ...w.target('article'),
+        ...{ amountCents: 10, keyId: 0 },
+        ...(press === null
+          ? {}
+          : { pressId: newPress(), seenRevision: await w.number() }),
+      })
+      const args = await same()
+      await w.refused(
+        'TAB_TIP_PENDING',
+        () => phone.mutation(api.tabs.prepareTip, args),
+        { earlierRequestId: old.id }
+      )
+      // Its token is made new meanwhile: the session is the same one.
+      const [, sessionId] = w.me().split('|') as [string, Id<'authSessions'>]
+      await w.t.run(({ db }) =>
+        db.insert('authRefreshTokens', {
+          sessionId,
+          expirationTime: Date.now() + 30 * 86_400_000,
+        })
+      )
+      const next = await same()
+      await w.refused('TAB_TIP_PENDING', () =>
+        phone.mutation(api.tabs.prepareTip, next)
+      )
+      expect((await w.send(old)).status).toBe('ACCEPTED')
+    })
+
+    it('takes none for ended that has a receipt', async () => {
+      const w = await world()
+      const old = await w.make()
+      await w.send(old)
+      // As a copy would have it: the receipt is there, the tip is as before.
+      await w.t.run(({ db }) =>
+        db.patch(old.prepareId, { status: 'PREPARED', tabReceiptId: undefined })
+      )
+      await w.pass(TAB_PREPARE_TTL_MS + 1)
+      await w.refused('TAB_TIP_PENDING', () => w.ask({ press }))
+    })
+  })
+
+  it('an accepted tip of an ended session is not touched by the next one', async () => {
+    const w = await world()
+    const old = await w.make()
+    await w.send(old)
+    await w.signInAgain()
+    const before = await w.row(old)
+    await w.send(await w.make())
+    expect(await w.row(old)).toEqual(before)
+    expect(await w.tips()).toEqual(['ACCEPTED', 'ACCEPTED'])
+  })
+
   it('a replaced id with no tip of its own is nothing to replace', async () => {
     const w = await world()
     const q = await w.make({ replaces: await w.newId(), left: [newPress()] })
@@ -1362,6 +1583,32 @@ describe('a withdrawal', () => {
       w.ask({ press: p.press, seen: START, replaces: p.id })
     )
   })
+
+  it.each(['this release', 'an earlier release'])(
+    'beside more open tips than its end closes: a new press on a page of %s takes the place of one that nobody can send',
+    async (page) => {
+      const w = await world({ transactionLimits: true })
+      const p = await w.make()
+      for (let i = 0; i < 30; i++) await w.make({ cents: 20 + i })
+      await w.withdrawal()
+      expect((await w.row(p)).status).toBe('PREPARED')
+      const next = { press: page === 'this release' ? newPress() : null }
+      const q = await w.make(next)
+      expect((await w.row(p)).status).toBe('EXPIRED')
+      // Its own page still hears what ended it.
+      expect(await why(() => w.send(p))).toEqual([
+        'TAB_PREPARE_NOT_FOUND',
+        'withdrawal',
+      ])
+      expect(await w.question(p.id)).toMatchObject({ because: 'withdrawal' })
+      // One from after the withdrawal stands.
+      await w.refused('TAB_TIP_PENDING', () => w.ask(), {
+        earlierRequestId: q.id,
+      })
+      await w.send(q)
+      expect(await w.tips()).toEqual(['ACCEPTED'])
+    }
+  )
 })
 
 describe('a request id', () => {
@@ -1607,6 +1854,82 @@ describe('the database is put back to a copy', () => {
       expect(await told(p.id)).toMatchObject({ why: 'not-here' })
     expect(await told(next.id)).toMatchObject({ state: 'closed' })
   })
+
+  it.each([undefined, 'article'] as const)(
+    'the list of recent tips (of: %s) leaves out one that only seems not sent',
+    async (of) => {
+      const w = await world()
+      const list = async () => {
+        const { articleId } = w.target('article')
+        const found = await w.page.query(
+          api.tabs.recentTipOutcomes,
+          of ? { articleId } : {}
+        )
+        return Object.fromEntries(
+          found!.outcomes.map((o) => [o.requestId, o.state])
+        )
+      }
+      const sent = await w.make({ cents: 11 })
+      await w.send(sent)
+      const closed = await w.make({ cents: 12 })
+      expect(await w.release(closed.id, closed.press)).toBe(true)
+      const plain = await w.make({ cents: 13, press: null })
+      expect(await w.release(plain.id, null)).toBe(true)
+      const unread = await w.make({ cents: 14 })
+      await w.send(unread)
+      await w.t.run(async ({ db }) => {
+        const receipts = await db.query('tabReceipts').collect()
+        // Its receipt cannot be read: nothing is concluded, then as now.
+        await db.delete(
+          receipts.find((r) => r.tipRowId === unread.prepareId)!._id
+        )
+      })
+      const open = await w.make({ cents: 15 })
+      const held = newPress()
+      const hold = (createdAt: number, requestId: string) =>
+        w.t.run(({ db }) =>
+          db.insert('firstTipHolds', {
+            ...{ userId: w.s.readerId, requestId, status: 'failed' },
+            ...{ failure: 'HOLD_EXPIRED', devicePublicKey: SESSION_PUBLIC },
+            ...{ reader: READER, network: 'TESTNET', chainEpoch: 'e' },
+            ...{ tabContractId: 't', articleId: w.s.articleId },
+            ...{ writerAddress: 'w', amountCents: 16, amount: '1' },
+            ...{ priceUsd: 1, priceSource: 'test', priceFetchedAt: createdAt },
+            ...{ clientRef: '01'.repeat(32), contentHash: '02'.repeat(32) },
+            ...{ articleKey: '03'.repeat(32), highlightId: null },
+            ...{ day: '2026-12-02', expiresAt: createdAt + MINUTE },
+            ...{ createdAt, updatedAt: createdAt },
+          } as never)
+        )
+      await hold(Date.now(), held)
+      const uncertain = { [sent.id]: 'accepted', [unread.id]: 'uncertain' }
+      const known = { ...uncertain, [open.id]: 'pending' }
+      const ended = { [closed.id]: 'failed', [plain.id]: 'failed' }
+      const all = { ...known, ...ended, [held]: 'failed' }
+      expect(await list()).toEqual(all)
+
+      // Tips are off: this copy cannot say that it is one.
+      vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+      expect(await list()).toEqual(known)
+      vi.stubEnv('SETTLEMENT_ENABLED', 'true')
+      expect(await list()).toEqual(all)
+
+      await w.pass(SECOND)
+      await renewed(w)
+      expect(await list()).toEqual(known)
+      await w.pass(TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS + 1)
+      expect(await list()).toEqual(uncertain)
+      // What ends after it is told as ever.
+      const next = await w.make({ cents: 17 })
+      expect(await w.release(next.id, next.press)).toBe(true)
+      const later = newPress()
+      await hold(Date.now(), later)
+      expect(await list()).toEqual({
+        ...uncertain,
+        ...{ [next.id]: 'failed', [later]: 'failed' },
+      })
+    }
+  )
 
   it('a pause without one: the true answers come back with the tips', async () => {
     const w = await world()

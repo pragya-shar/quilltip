@@ -832,7 +832,9 @@ export type GrantResult = {
   /**
    * The press's held first tip (`firstTips`), as the hold's row stands
    * after this answer's acceptance: `accepted`, still `waiting`, or
-   * `failed` (never accepted). Absent with no hold for the press.
+   * `failed` (never accepted). Absent with no hold for the press. `waiting`
+   * too where the end of the tip cannot be told now: `firstTips.state` says
+   * so, and a page reads any other word here as no answer at all.
    */
   hold?: 'accepted' | 'waiting' | 'failed'
 }
@@ -2774,10 +2776,12 @@ export const grantFirst = action({
                 (): AcceptAnswer => ({ status: 'waiting', why: 'error' })
               )
         // Follow the original receipt through firstTips.state. A receipt
-        // that closed after acceptance cannot promise a reader no charge.
+        // that closed after acceptance cannot promise a reader no charge,
+        // nor can a receipt that this database may only lack.
         if (
           answer.status === 'none' ||
-          (answer.status === 'failed' && answer.failure === 'TAB_NOT_ACCEPTED')
+          (answer.status === 'failed' &&
+            (held.endIsUntold || answer.failure === 'TAB_NOT_ACCEPTED'))
         )
           return { ...granted, hold: 'waiting' }
         return { ...granted, hold: answer.status }

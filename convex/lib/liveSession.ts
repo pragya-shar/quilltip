@@ -66,16 +66,12 @@ export function checkOrigin(ctx: MutationCtx, identity: LiveIdentity) {
   return checkedSession(ctx, identity, true)
 }
 
-// Deferred jobs cannot infer consent from a user id alone. Only a
-// confirmed denial maps to false. Database failures abort the transaction.
-export async function originLive(
-  ctx: QueryCtx,
-  row: { userId?: Id<'users'>; sessionId?: Id<'authSessions'> }
-) {
-  if (!row.userId || !row.sessionId) return false
-  const { sessionId, userId } = row
+// Whether a mutation from this session would be taken now. Only a confirmed
+// denial maps to false. Database failures abort the transaction.
+export async function sessionLives(ctx: QueryCtx, identity: LiveIdentity) {
   try {
-    await checkedSession(ctx, { userId, sessionId }, true)
+    await checkedSession(ctx, identity, true)
+    return true
   } catch (error) {
     if (
       error instanceof ConvexError &&
@@ -89,6 +85,16 @@ export async function originLive(
       return false
     throw error
   }
+}
+
+// Deferred jobs cannot infer consent from a user id alone.
+export async function originLive(
+  ctx: QueryCtx,
+  row: { userId?: Id<'users'>; sessionId?: Id<'authSessions'> }
+) {
+  if (!row.userId || !row.sessionId) return false
+  const { sessionId, userId } = row
+  if (!(await sessionLives(ctx, { userId, sessionId }))) return false
   const binding = await sessionBinding(ctx, sessionId)
   return !binding || bindingIsCurrent(ctx, binding)
 }

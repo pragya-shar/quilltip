@@ -968,7 +968,9 @@ export const holdOf = internalQuery({
   handler: async (
     ctx,
     args
-  ): Promise<({ holdId: Id<'firstTipHolds'> } & HoldResult) | null> => {
+  ): Promise<
+    ({ holdId: Id<'firstTipHolds'>; endIsUntold?: true } & HoldResult) | null
+  > => {
     const row = await ctx.db
       .query('firstTipHolds')
       .withIndex('by_request', (q) => q.eq('requestId', args.requestId))
@@ -976,7 +978,13 @@ export const holdOf = internalQuery({
     if (!row || row.userId !== args.userId) return null
     const status =
       row.status === 'accepted' ? await holdReceiptState(ctx, row) : row.status
-    return status ? { holdId: row._id, ...holdResult(row, status) } : null
+    if (!status) return null
+    return {
+      holdId: row._id,
+      ...holdResult(row, status),
+      // Its receipt may only be missing here: no end is told of it.
+      ...((await whyUnknown(ctx, row.createdAt)) ? { endIsUntold: true } : {}),
+    }
   },
 })
 

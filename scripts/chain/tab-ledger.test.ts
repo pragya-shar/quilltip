@@ -19,7 +19,9 @@ import {
   DAY_LEDGERS,
   SETTLE_GRACE_LEDGERS,
   TAB_NOT_ACCEPTED,
+  TAB_PREPARE_TTL_MS,
   TAB_UNACCEPTED_SWEEP,
+  TIP_CLOSED_MARGIN_MS,
   netOf,
   paidPartOf,
 } from '../../convex/lib/chain/tabLedger'
@@ -10161,7 +10163,7 @@ describe('tab tips that were never accepted (#706)', () => {
   })
 })
 
-it('a new session can prepare again after six minutes without a sweep', async () => {
+it('a new session can prepare again as soon as the open prepare can no longer be sent, without a sweep', async () => {
   const t = convexTest(schema, modules)
   const s = await seed(t)
   const p = await prepare(t, s)
@@ -10183,14 +10185,18 @@ it('a new session can prepare again after six minutes without a sweep', async ()
     t.run((ctx) =>
       ctx.db.patch(p.prepareId as Id<'tips'>, { createdAt: Date.now() - ms })
     )
-  await age(360000)
+  const read = async () =>
+    (await reader.query(api.tabs.recentTipOutcomes, { articleId: s.articleId }))
+      ?.outcomes[0]
+  // Its last moment: the first session could still send it.
+  await age(TAB_PREPARE_TTL_MS)
   expect(await errorCode(attempt())).toBe('TAB_TIP_PENDING')
-  const read = () =>
-    reader.query(api.tabs.recentTipOutcomes, { articleId: s.articleId })
-  expect((await read())?.outcomes[0]).toMatchObject({
-    priorSession: true,
-    blocksForMs: 1,
-  })
-  await age(360001)
+  // The list of recent tips holds a choice for the margin longer.
+  const lasts = TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS
+  await age(lasts)
+  expect(await read()).toMatchObject({ priorSession: true, blocksForMs: 1 })
+  await age(TAB_PREPARE_TTL_MS + 1)
   expect((await attempt()).prepareId).not.toBe(p.prepareId)
+  const first = await t.run((ctx) => ctx.db.get(p.prepareId as Id<'tips'>))
+  expect(first!.status).toBe('EXPIRED')
 })

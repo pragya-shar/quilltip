@@ -546,8 +546,25 @@ export async function hasUncertainChoice(
   return false
 }
 
+/** Whether "not sent" is not to be said of this tip now: what
+ * `checkTipRequests` says of it, or for a hold without a tip its own time. */
+async function endIsUntold(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  item: TipRow | Hold,
+  now: number
+): Promise<boolean> {
+  if ('devicePublicKey' in item)
+    return (await whyUnknown(ctx, item.createdAt)) !== null
+  const requestIds = [item.requestId!]
+  const [told] = await tipRequestStates(ctx, { userId, requestIds, now })
+  return told?.state === 'unknown' && told.why !== undefined
+}
+
 /** Reader-only. The same request can acquire a tip row after its hold.
- * Always prefer the committed row, and never expose signatures or addresses. */
+ * Always prefer the committed row, and never expose signatures or addresses.
+ * A tip that only seems not sent (`whyUnknown`) is left out: every state here
+ * would say more than this database knows. */
 export async function recentOutcomes(
   ctx: QueryCtx,
   userId: Id<'users'>,
@@ -557,6 +574,8 @@ export async function recentOutcomes(
   const now = Date.now()
   const { items, more } = await recentRows(ctx, userId, articleId)
   const articles = new Map<Id<'articles'>, Doc<'articles'> | null>()
+  // Of a time before everything: true for some tip, or for none at all.
+  const mayLackTips = (await whyUnknown(ctx, 0)) !== null
   const outcomes = []
   for (const item of items) {
     const row = 'authorId' in item ? item : null
@@ -587,6 +606,12 @@ export async function recentOutcomes(
                 : 'pending',
           receipt: null,
         } as const)
+    if (
+      mayLackTips &&
+      result.state === 'failed' &&
+      (await endIsUntold(ctx, userId, item, now))
+    )
+      continue
     const blocks =
       result.state === 'uncertain' ||
       result.state === 'pending' ||
