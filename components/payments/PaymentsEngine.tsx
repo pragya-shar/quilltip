@@ -713,15 +713,20 @@ export function PaymentsEngine() {
               },
               articleId: args.articleId as Id<'articles'>,
             })
-          ).then((p) => ({ ...p, prepareId: p.prepareId as string }))
+          ).then((p) => {
+            // Said only to a press that names itself, which this page never does.
+            if ('accepted' in p)
+              throw new Error('That tip was accepted before.')
+            return { ...p, prepareId: p.prepareId as string }
+          })
         },
-        releasePrepare: ({ requestId, prepareId }) =>
-          kept.live.mutations!.releasePrepare({
+        releasePrepare: async ({ requestId, prepareId }) =>
+          (await kept.live.mutations!.releasePrepare({
             requestId,
             ...(prepareId
               ? { prepareId: prepareId as Id<'tips'> | Id<'highlightTips'> }
               : {}),
-          }),
+          })) === true,
         submitTip: (args) =>
           sentOnce('tabs:submitTip', args.prepareId, () =>
             kept.live.mutations!.submitTip({
@@ -946,7 +951,7 @@ export function PaymentsEngine() {
       close: async ({ requestId, prepareId }) => {
         let limit = 0
         try {
-          return await Promise.race([
+          const closed = await Promise.race([
             releaseMutation.current({
               requestId,
               ...(prepareId
@@ -957,6 +962,7 @@ export function PaymentsEngine() {
               limit = window.setTimeout(() => resolve(null), NO_ANSWER_MS)
             }),
           ])
+          return closed === null ? null : closed === true
         } catch (error) {
           // A refusal is an answer: it was not closed. Anything else is none.
           return convexErrorCode(error) ? false : null

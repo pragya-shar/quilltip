@@ -1166,7 +1166,7 @@ export async function sequenceTaken(ctx: QueryCtx, row: TipRow) {
 
 /** Atomically close only a prepare that can no longer be submitted.
  * An acceptance wins the race even if its response never reached the device. */
-async function prepareOwner(ctx: MutationCtx, prepareId: TipRow['_id']) {
+async function prepareOwner(ctx: QueryCtx, prepareId: TipRow['_id']) {
   return ctx.db
     .query('tabPrepareOwners')
     .withIndex('by_prepare', (q) => q.eq('prepareId', prepareId))
@@ -1564,6 +1564,17 @@ function earlierTip(row: TipRow): never {
   })
 }
 
+/** A press from before the reader's withdrawal ends with it; only a new press
+ * tips after it. Not TAB_PREPARE_EXPIRED: a page answers that with one more
+ * prepare. */
+function endedByWithdrawal(): never {
+  tabError(
+    'TAB_STALE_PREPARE',
+    'The balance was closing after this tip was pressed. Press again.',
+    BY_WITHDRAWAL
+  )
+}
+
 /** What a page that names its press gets with a prepared tip. */
 export type PressAnswer = {
   /** The change of the number that this press's prepare made. */
@@ -1633,8 +1644,8 @@ type OfferedTip = {
   kept?: boolean
 }
 
-/** The tips of one offered tip, the newest first, and those of the call's own
- * ids that nothing leads from and nothing joins. */
+/** The tips of one offered tip, the newest first, and the call's request id
+ * where nothing leads from it and nothing joins it. */
 type OneTip = { tips: PressedTip[]; unjoined: string[] }
 
 /**
@@ -1649,10 +1660,9 @@ type OneTip = { tips: PressedTip[]; unjoined: string[] }
  *
  * What is found here is one tip from now on, whichever of the first presses is
  * named next: those that nothing joins yet are joined. An id that gets its tip
- * in this call needs no join, for that tip leads on; nor does one that a press
- * of its own renews. A saved tip has no row until the server accepts it, so
- * there both ids are joined (`kept`). A refusal writes nothing, and the next
- * call finds the same.
+ * in this call needs no join, for that tip leads on. A saved tip has no row
+ * until the server accepts it, so there both ids are joined (`kept`). A refusal
+ * writes nothing, and the next call finds the same.
  */
 async function tipsOfOnePress(
   ctx: MutationCtx,
@@ -1733,9 +1743,8 @@ async function tipsOfOnePress(
       firsts.add(firstPressId).add(otherPressId)
     joins.push(...joined)
     leadsOn ||= presses.length > 0 || joined.length > 0
-    const named = first === press?.first
-    if (first === newName || (isFirst && first === lostName))
-      if (!leadsOn && !named && !kept) unjoined.push(first)
+    if (first === newName && first !== press?.first && !leadsOn && !kept)
+      unjoined.push(first)
   }
   if (tooMany()) return null
   const joinable = [...firsts].filter((first) => !unjoined.includes(first))
@@ -1990,12 +1999,7 @@ export async function prepareTabTip(
   if (press && replacing && !validRequestId(args.replacesRequestId!))
     tabError('INVALID_PREPARE', 'Invalid replacesRequestId.')
   const existing = await tipRowByRequest(ctx, args.requestId)
-  if (
-    existing &&
-    (!isChoice(existing, args) ||
-      // A page that names its press hears first how that tip ended.
-      (!press && existing.tabPrepare?.keyId !== args.keyId))
-  )
+  if (existing && !isChoice(existing, args))
     tabError('INVALID_PREPARE', 'requestId belongs to another request.')
 
   const present = await presentRevision(ctx, args.userId)
@@ -2063,6 +2067,40 @@ export async function prepareTabTip(
     }
   }
 
+  // A page of an earlier release names no press, and finds the ids of newer
+  // pages on the list that they share. To a word it does not know it says "You
+  // were not charged.", and that is true only of a tip that nobody can send any
+  // more. So one that was accepted or can still be sent, from whatever session,
+  // is an earlier tip to it, and one that has ended it may renew. The same for
+  // a tip of another key. Its own open tip it gets as ever, and an accepted one
+  // under its own id with this key too: its submit gets the receipt. Asked
+  // before all that would call an accepted tip "not charged", an id from before
+  // a renewal among them.
+  const isAsEver = (tip: PressedTip) =>
+    tip.press?.pressId === undefined && tip.row.tabPrepare?.keyId === args.keyId
+  const isRepeat =
+    !!existing &&
+    wasAccepted(existing) &&
+    existing.tabPrepare?.keyId === args.keyId
+  if (!press && !isRepeat) {
+    for (const tip of brought) {
+      const isOpen = await submitWouldTake(ctx, tip, args.userId, now)
+      const isOwn =
+        isOpen &&
+        isAsEver(tip) &&
+        (await preparedInSession(ctx, tip.row._id, args.sessionId))
+      if (wasAccepted(tip.row) || (isOpen && !isOwn)) earlierTip(tip.row)
+    }
+    const [tip] = brought
+    if (
+      tip?.press?.pressId !== undefined &&
+      (await pressedBeforeClosing(ctx, tip.row, args.userId, tip.press))
+    )
+      endedByWithdrawal()
+    if (tip && existing && !isAsEver(tip))
+      revisionError('TAB_PREPARE_EXPIRED', 'The prepared tip expired.', present)
+  }
+
   // The tip this press has or takes: the one under its id, else the one it
   // replaces. One that was replaced, or has an end, is nothing to replace.
   const over =
@@ -2077,7 +2115,6 @@ export async function prepareTabTip(
       ? replacedRowPress
       : null
   const again = !!own && ownPress?.pressId === press?.id
-  if (!press && own && !again) anotherPress()
   /** The first press that the tip of this call keeps. */
   const firstPressId = brought[0]
     ? firstPressOf(brought[0])
@@ -2240,11 +2277,9 @@ export async function prepareTabTip(
   }
   /** The tip that this one replaces, and the press row it had. */
   const replaced = press ? own : replacing ? (prior ?? null) : null
-  let replacedPress = press ? ownPress : null
-  if (!press && replaced) {
-    replacedPress = await pressRowOf(ctx, replaced._id)
-    if (replacedPress?.pressId !== undefined) anotherPress()
-  }
+  const replacedPress = press
+    ? ownPress
+    : replaced && (await pressRowOf(ctx, replaced._id))
   if (
     prior &&
     prior !== replaced &&
@@ -2266,24 +2301,26 @@ export async function prepareTabTip(
     // Nobody can send a tip of a session that ended.
     if (replaced.status === 'PREPARED' && (!press || stood))
       await requireOriginatingSession(ctx, replaced._id, args.sessionId)
+    // Another key or address stops only a tip that can still be sent.
     const canRetire =
       replaced.requestId === args.replacesRequestId &&
       replaced.replacedByRequestId === undefined &&
-      (press || inItsPlace)
+      (press ||
+        inItsPlace ||
+        !(await submitWouldTake(
+          ctx,
+          { row: replaced, press: replacedPress },
+          args.userId,
+          now
+        )))
     if (!canRetire || !(await releaseTabPrepare(ctx, replaced)))
       earlierTip(replaced)
-    // The page makes this prepare again by itself. A press from before the
-    // reader's withdrawal ends with it; only a new press tips after it. Not
-    // TAB_PREPARE_EXPIRED: a page answers that with one more prepare.
+    // The page makes this prepare again by itself.
     if (
       (!press || again) &&
       (await pressedBeforeClosing(ctx, replaced, args.userId, replacedPress))
     )
-      tabError(
-        'TAB_STALE_PREPARE',
-        'The balance was closing after this tip was pressed. Press again.',
-        BY_WITHDRAWAL
-      )
+      endedByWithdrawal()
   }
   // Not all of them were read, so nothing is said of an earlier one.
   if (full)
