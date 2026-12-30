@@ -1951,13 +1951,26 @@ export function TipBar({
             : null
         if (!start) {
           // It went down before the bar's code was here: the shell's script
-          // kept what stood then (shell/earlyTip.ts). Its time is not known.
-          const stood = takeEarlyDown(
+          // kept what stood then, and when, on both clocks
+          // (shell/earlyTip.ts). The earlier of the two counts: the wall
+          // clock's time is put on the page's clock, as far back from now.
+          const early = takeEarlyDown(
             (event.target as Element).closest('button'),
             !!event.detail
           )
-          if (stood !== undefined)
-            start = { at: made, on: event.target, stood, pair: pairNow() }
+          if (early)
+            start = {
+              at: Math.min(
+                made,
+                early.steady ?? made,
+                early.at === null
+                  ? made
+                  : performance.now() - (Date.now() - early.at)
+              ),
+              on: event.target,
+              stood: early.stood,
+              pair: pairNow(),
+            }
         }
         const down = Math.min(made, start?.at ?? made)
         // One pointer press is one click: a later click with no pointer of

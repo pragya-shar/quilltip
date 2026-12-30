@@ -14,8 +14,10 @@ export const EARLY_TIP_PROPERTY = '__qtEarlyTip'
 
 /** The window property that keeps the last beginning of a press on the tip
  * button (a finger or a key that went down) while the script is the one that
- * sees it: the button, and the text of the tips with no answer as it went
- * down. The bar takes it for a click that began before the bar's own code. */
+ * sees it: the button, the text of the tips with no answer as it went down,
+ * whether a finger made it, and when it went down (the wall clock, then the
+ * page's own). The bar takes it for a click that began before the bar's own
+ * code. */
 export const EARLY_TIP_DOWN_PROPERTY = '__qtEarlyDown'
 
 /** Where this browser keeps the tips with no answer yet (the payments
@@ -24,9 +26,10 @@ export const EARLY_TIP_DOWN_PROPERTY = '__qtEarlyDown'
 export const EARLY_TIP_STORE = 'quilltip-balance-tips'
 
 /** A tip pressed before the scripts ran: when (`at`, ms since the epoch,
- * for the limits; `made`, on the page's own clock, for whether it came with
- * the page), the amount the button stated (cents) and the page it was
- * pressed on. `made` is null when the record holds no time this page's
+ * for the limits and for what ended since: when its finger or its key went
+ * down, or its click where the script saw no beginning; `made`, its click on
+ * the page's own clock, for whether it came with the page), the amount the
+ * button stated (cents) and the page it was pressed on. `made` is null when the record holds no time this page's
  * clock could have given: such a press is never sent. `stood` is the text
  * of the tips with no answer yet as it was then ('' for none), so a tip that
  * ends before the payments code is here is still known to have been on its
@@ -34,10 +37,13 @@ export const EARLY_TIP_STORE = 'quilltip-balance-tips'
  * never sent either. `down` is the same text as the finger or the key of the
  * press went down, which can be long before its click: a tip that ended in
  * between is not known to the reader. Null when the browser refused that
- * read; the click's own text where the script saw no beginning. */
+ * read; the click's own text where the script saw no beginning. `steady` is
+ * that beginning on the page's own clock, as `at` is on the wall clock; null
+ * when the record holds no time this page's clock could have given. */
 export type EarlyTip = {
   at: number
   made: number | null
+  steady: number | null
   cents: number
   path: string
   stood: string | null
