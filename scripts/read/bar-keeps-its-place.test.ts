@@ -2358,6 +2358,53 @@ describe('when another tab finishes between down and up on the original html', (
           await tick(PAST_EVERY_WAIT)
           expect(server.accepted).toHaveLength(who === 'same' ? 0 : 1)
         })
+
+  // The same with the click late, as a busy phone hands it over: the script
+  // alone is on the page when it comes.
+  for (const who of ['same', 'none'] as const)
+    it(`original finger release, and its click 1200ms later, after other tab finishes for ${who} reader`, async () => {
+      page.line = null
+      window.history.replaceState(null, '', ARTICLE.href)
+      Object.defineProperty(performance, 'timeOrigin', {
+        configurable: true,
+        value: Date.now() - 60_000,
+      })
+      host.innerHTML = '<button data-early-tip="100">Tip Tomás $1</button>'
+      await tick(300)
+      const b = host.querySelector('button')!
+      const end = who === 'none' ? () => {} : inOtherTab(server.user)
+      b.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
+      )
+      await tick(50)
+      end()
+      await tick(60)
+      b.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
+      )
+      await tick(1_200)
+      b.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+      )
+      expect(b.getAttribute('aria-busy')).toBe('true')
+      host.replaceChildren()
+      await tick(200)
+      await draw({ liveCode: false })
+      await liveCodeComes()
+      await answersSame()
+      await tick(PAST_EVERY_WAIT)
+      expect(tips()).toEqual(who === 'same' ? [] : [100])
+      await answers()
+      await tick(PAST_EVERY_WAIT)
+      expect(server.accepted).toHaveLength(who === 'same' ? 0 : 1)
+      if (who === 'none') return
+      await press()
+      await tick(400)
+      await answers()
+      await tick(PAST_EVERY_WAIT)
+      expect(tips()).toEqual([100])
+      expect(server.accepted).toHaveLength(1)
+    })
 })
 
 /** The browser refuses to give the tips with no answer, until the call this
@@ -2651,6 +2698,49 @@ describe('a press that goes down before the bar is here and comes up on the bar'
       expect(await downThenTheBar(how)).toBe('')
       await tick(100)
       await clickComes(how)
+      expect(await toTheEnd()).toEqual([100])
+      expect(server.accepted).toHaveLength(1)
+    })
+  }
+
+  // A busy phone can hand the click over long after the finger came up. It
+  // is still the click of that press: judged by its beginning, and a tip
+  // when nothing stood.
+  const fingerComesUp = () =>
+    act(async () => {
+      button().dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
+      )
+    })
+  for (const late of [1_100, 2_600]) {
+    it(`a finger goes down on the server’s button while a tip of this reader stands in another tab, the tip ends, the finger comes up, and its click comes ${late} ms later: no tip, and the next press is one`, async () => {
+      const end = inOtherTab(server.user)
+      expect(await downThenTheBar('finger')).toContain(
+        `"userId":"${server.user}"`
+      )
+      end()
+      await tick(60)
+      await fingerComesUp()
+      await tick(late)
+      expect(kept()?.[0]).toBe(button())
+      await clickComes('finger')
+      await tick(400)
+      expect(tips()).toEqual([])
+      expect(button().textContent).toBe(EARLIER_WORDS)
+      expect(kept()).toBeNull()
+      expect(await toTheEnd()).toEqual([])
+      expect(server.accepted).toHaveLength(0)
+      await press()
+      expect(await toTheEnd()).toEqual([100])
+      expect(server.accepted).toHaveLength(1)
+    })
+
+    it(`a finger goes down on the server’s button with no tip standing, the finger comes up, and its click comes ${late} ms later: one tip`, async () => {
+      expect(await downThenTheBar('finger')).toBe('')
+      await tick(60)
+      await fingerComesUp()
+      await tick(late)
+      await clickComes('finger')
       expect(await toTheEnd()).toEqual([100])
       expect(server.accepted).toHaveLength(1)
     })

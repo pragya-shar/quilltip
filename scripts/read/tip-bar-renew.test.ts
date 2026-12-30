@@ -1922,8 +1922,9 @@ describe('a press held on it while a tip of its reader gets its result in anothe
   }
 
   // Enter presses as it goes down: its click has no time between its two
-  // ends. Kept down, it repeats.
-  it('Enter goes down while that tip has no result, and is kept down past the result: the one tip of its own, and its repeats ask for nothing more', async () => {
+  // ends. Kept down, it repeats. A control: no press here is held past a
+  // result, so the rule above has nothing to stop.
+  it('a control, not a held press: Enter goes down while that tip has no result, and is kept down past the result: the one tip of its own, and its repeats ask for nothing more', async () => {
     const tip = controller()
     render({ live: asked(tip) })
     await flush()
