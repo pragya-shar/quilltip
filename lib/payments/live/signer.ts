@@ -44,6 +44,7 @@ import {
 } from '../signBounds'
 import { tokenContractIdFor } from '../tokenSetting'
 import { sendBalanceTip, type BalanceTipDeps } from '../tip'
+import { pressTooOld } from '../firstTipRequest'
 
 /** Ledgers close about every 5 seconds. */
 const LEDGER_MS = 5_000
@@ -340,6 +341,8 @@ export function createSigner(readerAddress: string): Signer {
           // refused (`below_limit`) after the prepare's own checks, before
           // anything is signed.
           minAmount: bounds.minAmount,
+          pressOld: () =>
+            pressTooOld(entry.pressedAt ?? entry.createdAt, Date.now()),
           writer: bounds.writer,
           keyId,
           articleId: article!,

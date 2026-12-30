@@ -67,6 +67,10 @@ export type OutboxEntry = {
    * the press's bound. */
   signBase?: SignBase
   createdAt: number
+  /** When its reader pressed, by the wall clock, if that is not
+   * `createdAt`: a first tip's press, before its account was there, or a
+   * later press on Send. An old press signs nothing (`pressTooOld`). */
+  pressedAt?: number
   meta: TipMeta
   /** The share link the reader came from, saved at the press and sent
    * inside the signed submit (never shown, logged or counted here). */

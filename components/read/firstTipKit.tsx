@@ -145,7 +145,8 @@ export type FirstTipBar = {
     send: (
       line: ChosenLine | null,
       pressPriceUsd?: number,
-      first?: FirstTipRequest
+      first?: FirstTipRequest,
+      pressedAt?: number
     ) => void,
     onHanded: () => void,
     onSaid: Dispatch<SetStateAction<string>>,

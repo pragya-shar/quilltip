@@ -39,7 +39,8 @@ type Props = {
   send: (
     line: ChosenLine | null,
     pressPriceUsd?: number,
-    first?: FirstTipRequest
+    first?: FirstTipRequest,
+    pressedAt?: number
   ) => void
   onHanded: () => void
   /** The bar's phase, and whether a failure is still being checked. */
@@ -128,7 +129,7 @@ export default function FirstTipHandoff({
       return
     }
     if (!sendable) return
-    const { id, note, priceUsd, first } = newcomer
+    const { id, note, priceUsd, first, pressedAt } = newcomer
     // No press price: never handed, nothing signed; it ends as not sent.
     if (!priceUsd) {
       void store.then((firstTip) => firstTip.endedOff(id))
@@ -142,8 +143,9 @@ export default function FirstTipHandoff({
       onHanded()
       // At the press's price: a price that moved while the account opened
       // is refused by the signer, never signed at the new price. Under the
-      // gift ask's request, only if the bar's tip is that same tip.
-      send(passage, priceUsd, first)
+      // gift ask's request, only if the bar's tip is that same tip. With the
+      // time of the press: the signature is the last to ask how old it is.
+      send(passage, priceUsd, first, pressedAt)
     })
     // `send` and `setAmount` read the bar's current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps

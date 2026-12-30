@@ -968,7 +968,8 @@ export function PaymentsEngine() {
       if (!pressedOn(entry, pageLoad.mark())) continue
       pageLoad.hold()
       const { waiting: _sent, ...rest } = entry
-      const confirmed = { ...rest, pressedFor: pair }
+      // This press sends it, so its age counts from now.
+      const confirmed = { ...rest, pressedFor: pair, pressedAt: Date.now() }
       if (outbox.put(confirmed, true)) queue.enqueue(confirmed)
     }
   }, [waitingSends, queue, userId, pair, outbox])
@@ -980,10 +981,11 @@ export function PaymentsEngine() {
       meta: TipMeta,
       requestId: string,
       pressPriceUsd?: number,
-      freshUntil?: number
+      freshUntil?: number,
+      pressedAt?: number
     ) => void
   >(
-    (target, cents, meta, requestId, pressPriceUsd, freshUntil) => {
+    (target, cents, meta, requestId, pressPriceUsd, freshUntil, pressedAt) => {
       // Never for a pair the session token does not name now. Its callers
       // (a controller's tip() and a taken tap) check this first; this is
       // the net under them, so the outbox never holds an entry made under
@@ -1028,6 +1030,7 @@ export function PaymentsEngine() {
         ...(payTo ? { payTo } : {}),
         ...(freshUntil !== undefined ? { freshUntil } : {}),
         createdAt: Date.now(),
+        ...(pressedAt !== undefined ? { pressedAt } : {}),
         meta: shown,
         // Saved before anything is sent, so every send of it carries it.
         ...(shareCode ? { shareCode } : {}),
@@ -1683,6 +1686,7 @@ export function PaymentsEngine() {
       const tip = async (options?: {
         pressPriceUsd?: number
         first?: FirstTipRequest
+        pressedAt?: number
       }) => {
         // The engine's own check, whoever holds this controller.
         if (!paymentsActions.bound(pair)) return
@@ -1732,7 +1736,8 @@ export function PaymentsEngine() {
             reg.meta,
             requestId,
             options?.pressPriceUsd,
-            first ? clocks.wall + freshForMs(first, clocks) : undefined
+            first ? clocks.wall + freshForMs(first, clocks) : undefined,
+            options?.pressedAt
           )
       }
       out[id] = {

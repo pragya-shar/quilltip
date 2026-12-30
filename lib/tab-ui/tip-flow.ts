@@ -7,6 +7,8 @@
  *    with a new `requestId`. On `stop`, do not sign. A first id that was
  *    named to the server before this press (`tooOld`) may bring a prepare
  *    that has ended or is about to: it is replaced the same way, unsigned.
+ *    A press that is old by the time the key would sign (`press_old`) signs
+ *    nothing: its prepare is closed, and it ends as a tip that took too long.
  * 3. `tabs.submitTip`. A lost response (a network error) resubmits the same
  *    `submit` argument, never a new signature. Once signed, a new
  *    voucher requires another press.
@@ -220,6 +222,10 @@ export async function runTabTip(
       }
       replacesRequestId = requestId
       continue
+    }
+    if (signed.kind === 'press_old') {
+      if (!(await close())) return { kind: 'unconfirmed' }
+      return { kind: 'refused', code: 'TAB_PREPARE_EXPIRED', message: null }
     }
     if (signed.kind === 'stop') {
       if (!(await close())) return { kind: 'unconfirmed' }

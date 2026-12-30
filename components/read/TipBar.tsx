@@ -614,7 +614,8 @@ export function TipBar({
   const send = (
     line: ChosenLine | null,
     pressPriceUsd?: number,
-    first?: FirstTipRequest
+    first?: FirstTipRequest,
+    pressedAt?: number
   ) => {
     if (newTipsOff) return
     pressed.current = { passage: line, at: Date.now() }
@@ -630,6 +631,7 @@ export function TipBar({
         : {
             ...(pressPriceUsd !== undefined ? { pressPriceUsd } : {}),
             ...(first ? { first } : {}),
+            pressedAt,
           }
     )
   }

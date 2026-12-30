@@ -510,10 +510,12 @@ export type TipController = {
    * account is ready). The signer judges the tip against it, never
    * against the price at the send.
    * `first`: the first tip's request from its gift ask, used only when this
-   * send is that same tip. */
+   * send is that same tip.
+   * `pressedAt`: when that earlier press was made, by the wall clock. */
   tip(options?: {
     pressPriceUsd?: number
     first?: FirstTipRequest
+    pressedAt?: number
   }): Promise<void>
   /** After a tip that could not be confirmed here, the reader's separate,
    * deliberate choice to tip again: the control leaves that state, and the
