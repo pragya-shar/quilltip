@@ -1,0 +1,878 @@
+/**
+ * Whether a press is still a tip once the server has answered its prepare
+ * (lib/payments/crossedPress.ts). The second half plays every order in which
+ * two presses can meet, against a small model of what the server must do.
+ */
+import { describe, expect, it } from 'vitest'
+import {
+  clocksAt,
+  crossed,
+  seenAfter,
+  type OtherTips,
+  type Press,
+  type RevisionStep,
+} from '../../lib/payments/crossedPress'
+
+const HOUR = 3_600_000
+const at = (ms: number, moved = 0) => ({ steady: ms, wall: HOUR + ms + moved })
+const step: RevisionStep = { from: 'a', to: 'b' }
+const early = (over: Partial<Press> = {}): Press => ({
+  seen: null,
+  waited: true,
+  down: at(1_000),
+  step: null,
+  ...over,
+})
+/** An answer that made or found this press's prepare. */
+function told(answer: OtherTips | string): OtherTips {
+  expect(answer).toHaveProperty('revision')
+  return answer as OtherTips
+}
+const says = (over: OtherTips = {}): OtherTips => ({
+  revision: step,
+  otherChangeAgoMs: null,
+  otherOpen: [],
+  ...over,
+})
+
+describe('a press whose page did not know the number', () => {
+  // Down at 1,000; the answer is here at 1,500.
+  const received = at(1_500)
+
+  it.each([
+    ['no other tip, ever', null, false],
+    ['another tip changed it a minute before the down', 60_500, false],
+    ['1 ms before the down', 501, false],
+    ['in the moment of the down', 500, true],
+    ['while the finger was down', 300, true],
+    ['in the moment of the answer', 0, true],
+  ])('%s', (_, otherChangeAgoMs, no) => {
+    expect(crossed(early(), says({ otherChangeAgoMs }), received)).toBe(no)
+  })
+
+  it('an answer that was long on its way counts against the press, never for it', () => {
+    // Changed 200 ms before the down, asked 100 ms after it: 300 ms ago.
+    const answer = says({ otherChangeAgoMs: 300 })
+    expect(crossed(early(), answer, at(1_100))).toBe(false)
+    expect(crossed(early(), answer, at(9_000))).toBe(true)
+  })
+
+  it.each([undefined, NaN, -1])('an age the answer cannot have: %s', (ago) => {
+    const answer = says({ otherChangeAgoMs: ago })
+    expect(crossed(early(), answer, received)).toBe(true)
+  })
+
+  it('a clock set by two hours, either way, or one that slept: the larger age counts', () => {
+    const during = says({ otherChangeAgoMs: 300 })
+    const long = says({ otherChangeAgoMs: 60_500 })
+    const back = at(1_500, -2 * HOUR)
+    expect(crossed(early(), during, back)).toBe(true)
+    expect(crossed(early(), long, back)).toBe(false)
+    expect(crossed(early(), during, at(1_500, 2 * HOUR))).toBe(true)
+    // A minute's sleep between the down and the answer: the page's clock
+    // stood still, and the other tip came in that minute.
+    const slept = at(1_500, 60_000)
+    expect(crossed(early(), says({ otherChangeAgoMs: 30_000 }), slept)).toBe(
+      true
+    )
+  })
+
+  it('with the wall clock alone: one that was set back has no age', () => {
+    const down = { ...at(1_000), steady: null }
+    const press = early({ down })
+    const long = says({ otherChangeAgoMs: 60_500 })
+    expect(crossed(press, long, received)).toBe(false)
+    expect(crossed(press, long, at(1_500, -HOUR))).toBe(true)
+  })
+})
+
+describe('what the answer must say', () => {
+  const received = at(1_500)
+  const ready = early({ seen: 'a', waited: false })
+
+  it('a press whose page knew the number: the server compared it, and no age counts', () => {
+    const answer = says({ otherChangeAgoMs: 0, otherOpen: ['other'] })
+    expect(crossed(ready, answer, received)).toBe(false)
+  })
+
+  it('another tip that can still be accepted stops a press that waited, and one whose page knew no number', () => {
+    const open = says({ otherChangeAgoMs: 60_500, otherOpen: ['other'] })
+    expect(crossed(early(), open, received)).toBe(true)
+    expect(crossed(early({ seen: 'a' }), open, received)).toBe(true)
+    expect(crossed(early({ waited: false }), open, received)).toBe(true)
+    expect(crossed(ready, open, received)).toBe(false)
+  })
+
+  it('a server that knows no such rule: no tip, from a ready button either', () => {
+    expect(crossed(ready, {}, received)).toBe(true)
+    expect(crossed(early(), {}, received)).toBe(true)
+    const { otherOpen: _, ...silent } = says()
+    expect(crossed(early({ seen: 'a' }), silent, received)).toBe(true)
+  })
+})
+
+describe('a press that was decided', () => {
+  const received = at(1_500)
+  const decided = early({ step })
+
+  it('a fresh prepare brings the same step: it goes on, however slow the answer', () => {
+    const later = says({ otherChangeAgoMs: 501, otherOpen: ['later'] })
+    expect(crossed(decided, later, received)).toBe(false)
+    expect(crossed(decided, later, at(60_000))).toBe(false)
+  })
+
+  it.each([undefined, { from: 'a', to: 'c' }, { from: 'c', to: 'b' }])(
+    'a fresh prepare with another step or none (%o): no tip',
+    (revision) => {
+      expect(crossed(decided, says({ revision }), received)).toBe(true)
+    }
+  )
+})
+
+describe('when a press went down', () => {
+  const now = { steady: 5_000, wall: 9 * HOUR }
+  const counted = (wall: number) => clocksAt({ at: wall, steady: null }, now)
+
+  it('counted back from now: an hour of sleep before it moves nothing', () => {
+    // The page's clock stood still for that hour, the wall clock did not.
+    const down = counted(9 * HOUR - 120)
+    expect(down).toEqual({ steady: 4_880, wall: 9 * HOUR - 120 })
+    const press = early({ down })
+    expect(crossed(press, says({ otherChangeAgoMs: 121 }), now)).toBe(false)
+    expect(crossed(press, says({ otherChangeAgoMs: 120 }), now)).toBe(true)
+  })
+
+  it('a minute of sleep after it, before the engine takes it: that minute counts', () => {
+    const during = says({ otherChangeAgoMs: 30_000 })
+    const at = 9 * HOUR - 60_000
+    expect(crossed(early({ down: counted(at) }), during, now)).toBe(true)
+    // Noted at the down, 120 ms ago by the clock that stood still.
+    const down = clocksAt({ at, steady: 4_880 }, now)
+    expect(crossed(early({ down }), during, now)).toBe(true)
+  })
+
+  it('ten minutes of sleep under the finger, on a page five seconds old: its steady time lies before the page began', () => {
+    const long = 10 * 60_000
+    const down = clocksAt({ at: 9 * HOUR - long, steady: 5_000 - long }, now)
+    const answer = (ago: number) => says({ otherChangeAgoMs: ago })
+    expect(crossed(early({ down }), answer(long), now)).toBe(true)
+    expect(crossed(early({ down }), answer(long + 1), now)).toBe(false)
+  })
+
+  it('the wall clock set back before the engine takes it: no age, or the one the page noted', () => {
+    const during = says({ otherChangeAgoMs: 100 })
+    const before = says({ otherChangeAgoMs: 121 })
+    const ahead = early({ down: counted(11 * HOUR) })
+    expect(crossed(ahead, says({ otherChangeAgoMs: HOUR }), now)).toBe(true)
+    expect(crossed(ahead, says(), now)).toBe(false)
+    // Set back by 100 ms only: by the wall clock the press is 20 ms old.
+    const down = clocksAt({ at: 9 * HOUR - 20, steady: 4_880 }, now)
+    expect(crossed(early({ down }), during, now)).toBe(true)
+    expect(crossed(early({ down }), before, now)).toBe(false)
+  })
+})
+
+/** A prepare that nobody signed can be accepted for so long. */
+const LIFE = 5 * 60_000
+
+/**
+ * What the server must do with the number, in one mutation each.
+ *
+ * - A press is compared once, by its own id (`press`), and changes the number
+ *   once as it is prepared and once as it is accepted. Asked again, or prepared
+ *   afresh under another request id, it goes on while its prepare is open:
+ *   every later tip was compared with it. Once that prepare is closed no tip
+ *   is, so it goes on only if nothing has changed since it was made, also a
+ *   press that brought no number.
+ * - A row belongs to one press, and a call for another press changes nothing.
+ *   A request id can belong to an earlier press that never signed it. The next
+ *   press under it names that one (`left`), is compared, changes the number
+ *   like any new one, and has the row from then on. A press that does not name
+ *   the row's own press never gets it: a prepare of the earlier press can
+ *   arrive late, with no number to compare.
+ * - The prepare that a press takes over is no other tip: nobody can send it any
+ *   more. If nothing else has changed the number, it does not stop the press.
+ * - What an answer says of other tips is what stood at this press's step, in a
+ *   repeat and at a fresh prepare too: not a tip prepared later, and still one
+ *   that was accepted since. The same millisecond counts against the press.
+ * - An old copy of the data brings old numbers back. The text in front of them
+ *   is then made new, for every reader at once, and that counts as a change.
+ */
+function server(now: () => number) {
+  type Row = RevisionStep & {
+    press: string
+    is: 'open' | 'closed' | 'replaced' | 'accepted' | 'stranded'
+    made: number
+    stepped: number
+    sent?: number
+    before: number | null
+  }
+  const rows = new Map<string, Row>()
+  let front = 'start'
+  let number = 'r0'
+  let count = 0
+  let changedAt: number | null = null
+  const revision = () => `${front}:${number}`
+  const change = (): RevisionStep => {
+    const from = revision()
+    number = `r${++count}`
+    changedAt = now()
+    return { from, to: revision() }
+  }
+  const open = (row?: Row) => row?.is === 'open' && now() - row.made <= LIFE
+  const release = (id: string, press: string) => {
+    const row = rows.get(id)
+    if (row && row.press !== press) return 'another press' as const
+    if (row?.is === 'open') row.is = 'closed'
+    return row?.is === 'closed' || row?.is === 'replaced'
+      ? ('closed' as const)
+      : ('not closed' as const)
+  }
+  return {
+    revision,
+    /** `accepted`: that tip was sent already. `ended`: nothing goes under this
+     * id any more, and the page asks under a fresh one (`replaces`). */
+    prepare(
+      id: string,
+      press: string,
+      seen: string | null,
+      { replaces = '', left = '' } = {}
+    ): OtherTips | 'crossed' | 'another press' | 'accepted' | 'ended' {
+      const old = rows.get(id)
+      const own = old ?? rows.get(replaces)
+      const again = own?.press === press
+      if (own && !again && own.press !== left) return 'another press'
+      // Its press went on under another id, which this caller does not name.
+      if (!old && own?.is === 'replaced') return 'another press'
+      if (own?.is === 'accepted') return 'accepted'
+      // All that has changed is the prepare that this press now takes over.
+      const only = !!own && !again && own.to === revision()
+      if (again && !open(own) && own.to !== revision()) return 'crossed'
+      if (!again && seen !== null && seen !== revision())
+        if (!only || seen !== own.from) return 'crossed'
+      if (old && !open(old)) return 'ended'
+      // The moment is read before the change, and kept with the row: a tip
+      // made after this prepare was compared with it.
+      const before = again || only ? own!.before : changedAt
+      const step = again ? { from: own!.from, to: own!.to } : change()
+      // A row that is taken over does not live longer for it.
+      const made = old ? old.made : now()
+      const stepped = again ? own!.stepped : now()
+      if (own) own.is = 'replaced'
+      rows.set(id, { ...step, press, is: 'open', made, stepped, before })
+      return {
+        revision: step,
+        otherChangeAgoMs: before === null ? null : now() - before,
+        otherOpen: [...rows]
+          .filter(
+            ([other, each]) =>
+              other !== id &&
+              each.stepped <= stepped &&
+              (open(each) || (each.sent ?? -1) >= stepped)
+          )
+          .map(([other]) => other),
+      }
+    },
+    /** `closed`: that press can never be accepted. */
+    release,
+    /** The session that prepared it has ended: nobody can send or close it. */
+    endSession: (id: string) => void (rows.get(id)!.is = 'stranded'),
+    accept(id: string, press: string): RevisionStep | null {
+      const row = rows.get(id)
+      if (!row || !open(row) || row.press !== press) return null
+      row.is = 'accepted'
+      row.sent = now()
+      return change()
+    },
+    /** Gives what puts the data back as it is now. */
+    copy() {
+      const kept = [...rows].map(([id, row]) => [id, { ...row }] as const)
+      const was = { front, number, changedAt }
+      return () => {
+        rows.clear()
+        for (const [id, row] of kept) rows.set(id, row)
+        ;({ front, number, changedAt } = was)
+      }
+    },
+    renew() {
+      front = `new ${++count}`
+      changedAt = now()
+    },
+    /** The requests a press has left open. */
+    openOf: (press: string) =>
+      [...rows].filter(([, row]) => row.press === press && open(row)).length,
+  }
+}
+
+/** Every order of the steps of two presses, each press's own in order. */
+function orders<T>(a: T[], b: T[]): T[][] {
+  if (!a.length || !b.length) return [[...a, ...b]]
+  return [
+    ...orders(a.slice(1), b).map((rest) => [a[0]!, ...rest]),
+    ...orders(a, b.slice(1)).map((rest) => [b[0]!, ...rest]),
+  ]
+}
+
+/** `renew`: the signer asks for a fresh prepare, under a new request id. */
+const STEPS = ['down', 'ask', 'answer', 'renew', 'accept'] as const
+type Id = 'p' | 'q'
+type Kind = 'ready' | 'kept' | 'sheet'
+const KINDS: Kind[] = ['ready', 'kept', 'sheet']
+
+/**
+ * Two pages of one reader. Neither hears anything of the other but through the
+ * server: no storage, no event. `left`: ids under which an earlier press
+ * prepared a tip and never signed it. Both pages have that list as it was then,
+ * and never hear that an id was used again. `old` is one of a session that has
+ * ended since. `lost`: the presses whose first answer is lost; they ask again.
+ */
+function play(
+  order: string[],
+  kinds: Record<Id, Kind>,
+  left: string[],
+  lost: string[]
+) {
+  let time = 1_000
+  const clocks = () => at(time)
+  const backend = server(() => time)
+  const earlier = (id: string) => `an earlier press of ${id}`
+  for (const id of left) backend.prepare(id, earlier(id), null)
+  if (left.includes('old')) backend.endSession('old')
+  time += 60_000
+  const presses = {} as Record<Id, Press>
+  const answers = {} as Record<Id, ReturnType<typeof backend.prepare>>
+  /** The request each press goes under now. */
+  const under: Record<Id, string> = { p: 'p', q: 'q' }
+  const signs = new Set<Id>()
+  const sent: string[] = []
+  const ask = (id: Id) => {
+    const { seen } = presses[id]
+    const named = left.includes(id) ? earlier(id) : ''
+    if (under[id] === id)
+      answers[id] = backend.prepare(id, id, seen, { left: named })
+    if (under[id] === id && answers[id] !== 'ended') return
+    under[id] = `${id} fresh`
+    answers[id] = backend.prepare(under[id], id, seen, {
+      replaces: id,
+      left: named,
+    })
+  }
+  /** What the page does with each answer. An id it may leave out is closed
+   * first, and only when nothing else stops the press. */
+  const read = (id: Id) => {
+    const answer = answers[id]
+    signs.delete(id)
+    if (typeof answer === 'string') return
+    const no = (otherOpen: readonly string[]) =>
+      crossed(presses[id], { ...answer, otherOpen }, clocks())
+    const open = answer.otherOpen!
+    const stays = (other: string) =>
+      !left.includes(other) ||
+      backend.release(other, earlier(other)) !== 'closed'
+    if (no([]) || no(open.filter(stays))) backend.release(under[id], id)
+    else {
+      signs.add(id)
+      presses[id].step = answer.revision!
+    }
+  }
+  for (const event of order) {
+    const [id, what] = event.split(' ') as [Id, (typeof STEPS)[number]]
+    // A press comes later after a tip than its own answer takes: one that is
+    // sooner, with no number, can be dropped ('an answer that was long ...').
+    time += what === 'down' ? 1_000 : 100
+    if (what === 'down')
+      presses[id] = {
+        seen: kinds[id] === 'kept' ? null : backend.revision(),
+        waited: kinds[id] !== 'ready',
+        down: clocks(),
+        step: null,
+      }
+    if (what === 'ask') ask(id)
+    if (what === 'answer') {
+      if (lost.includes(id)) ask(id)
+      read(id)
+    }
+    if (what === 'renew' && signs.has(id)) {
+      const replaces = under[id]
+      under[id] = `${id} renewed`
+      answers[id] = backend.prepare(under[id], id, presses[id].seen, {
+        replaces,
+      })
+      read(id)
+    }
+    if (what === 'accept' && signs.has(id) && backend.accept(under[id], id))
+      sent.push(id)
+  }
+  return sent.sort()
+}
+
+describe('two presses of one reader in two browsers, in every order', () => {
+  const all = orders(
+    STEPS.map((what) => `p ${what}`),
+    STEPS.map((what) => `q ${what}`)
+  )
+  const pairs = KINDS.flatMap((p) => KINDS.map((q) => ({ p, q })))
+  const lefts = [[], ['p'], ['q'], ['p', 'q'], ['old']]
+  const losts = [[], ['p'], ['q'], ['p', 'q']]
+  const beside = lefts.flatMap((left) => losts.map((lost) => ({ left, lost })))
+
+  it.each(pairs)('$p and $q: never two from one crossing', (kinds) => {
+    expect(all).toHaveLength(252)
+    let two = 0
+    for (const { left, lost } of beside)
+      for (const order of all) {
+        const sent = play(order, kinds, left, lost)
+        const when = (event: string) => order.indexOf(event)
+        const said = `${order.join(', ')}; left: ${left.join(' ')}; lost: ${lost.join(' ')}`
+        const [first, second] =
+          when('p ask') < when('q ask')
+            ? (['p', 'q'] as const)
+            : (['q', 'p'] as const)
+        if (sent.length === 2) {
+          two += 1
+          // No step of the first lies between the second's down and its
+          // prepare; and one that waited went down after the first had ended.
+          for (const step of [when(`${first} ask`), when(`${first} accept`)])
+            expect(
+              step > when(`${second} down`) && step < when(`${second} ask`),
+              said
+            ).toBe(false)
+          if (kinds[second] !== 'ready')
+            expect(when(`${second} down`), said).toBeGreaterThan(
+              when(`${first} accept`)
+            )
+        }
+        // A press begun after the other tip has ended is one tip.
+        if (when(`${second} down`) > when(`${first} accept`))
+          expect(sent, said).toEqual(['p', 'q'])
+        // One crossing takes both only here: both waited, and the second took
+        // over an id that the first was about to close.
+        if (!sent.length) {
+          expect([kinds.p, kinds.q], said).not.toContain('ready')
+          expect(left, said).toContain(second)
+          expect(when(`${second} ask`), said).toBeLessThan(
+            when(`${first} answer`)
+          )
+        }
+      }
+    expect(two).toBeGreaterThan(0)
+  })
+})
+
+describe('tips of one page, one after the other', () => {
+  /** Lines pressed while the first tip is on its way; `elsewhere`: a whole
+   * tip of another browser after that many own steps. */
+  function queue(lines: string[], elsewhere = -1, held = '') {
+    const backend = server(() => 0)
+    const start = backend.revision()
+    const waiting = new Map<string, string | null>(
+      lines.filter((id) => id !== held).map((id) => [id, start])
+    )
+    const sent: string[] = []
+    /** What the page's own tips that still stand have changed. */
+    const stands: RevisionStep[] = []
+    let steps = 0
+    const own = (change: RevisionStep) => {
+      for (const [id, seen] of waiting) waiting.set(id, seenAfter(seen, change))
+      stands.push(change)
+      if (++steps === elsewhere) {
+        backend.prepare('other', 'other', backend.revision())
+        backend.accept('other', 'other')
+      }
+    }
+    for (const id of lines) {
+      const answer = backend.prepare(id, id, waiting.get(id)!)
+      if (typeof answer === 'string') continue
+      own(answer.revision!)
+      // Its finger comes up now, and only now does it stand in the queue.
+      if (held && !waiting.has(held))
+        waiting.set(held, stands.reduce<string | null>(seenAfter, start))
+      sent.push(id)
+      own(backend.accept(id, id)!)
+    }
+    return sent
+  }
+
+  it('ten lines pressed before the first has its answer: ten tips', () => {
+    const lines = Array.from({ length: 10 }, (_, i) => `line-${i}`)
+    expect(queue(lines)).toEqual(lines)
+  })
+
+  it.each([1, 2])(
+    'a tip from elsewhere after step %i of the first: the ones that wait are no tips',
+    (elsewhere) => {
+      expect(queue(['one', 'two', 'three'], elsewhere)).toEqual(['one'])
+    }
+  )
+
+  it("a finger goes down on the second line before the first one's prepare is answered, and comes up after it: two tips", () => {
+    expect(queue(['one', 'two'], -1, 'two')).toEqual(['one', 'two'])
+  })
+
+  it('the same, and a tip from elsewhere came before the finger was up: one tip', () => {
+    expect(queue(['one', 'two'], 1, 'two')).toEqual(['one'])
+  })
+})
+
+/** The finger goes down at 2,000. The page is busy and handles it only at
+ * 2,300, and has learned the number of now after the finger. So it counts as a
+ * press whose page knew none. */
+describe('a down that the page handles late, on a ready button', () => {
+  it.each([
+    {
+      tip: 'was prepared under the finger',
+      from: 2_100,
+      to: null,
+      goes: false,
+    },
+    {
+      tip: 'was accepted under the finger',
+      from: 1_000,
+      to: 2_100,
+      goes: false,
+    },
+    { tip: 'ended before the finger', from: 1_000, to: 1_800, goes: true },
+    {
+      tip: 'still stands from before the finger',
+      from: 1_800,
+      to: null,
+      goes: false,
+    },
+  ])('the tip of another tab $tip: it goes: $goes', ({ from, to, goes }) => {
+    let time = from
+    const backend = server(() => time)
+    backend.prepare('other', 'other', null)
+    if (to !== null) {
+      time = to
+      expect(backend.accept('other', 'other')).not.toBeNull()
+    }
+    time = 2_300
+    const press = early({ waited: false, down: at(2_000) })
+    const answer = told(backend.prepare('one', 'one', press.seen))
+    expect(crossed(press, answer, at(time))).toBe(!goes)
+    // With the number of now the server would find nothing to refuse.
+    expect(backend.prepare('two', 'two', backend.revision())).toHaveProperty(
+      'revision'
+    )
+  })
+})
+
+describe('a press asked again', () => {
+  it.each(['known', 'not known'])(
+    'after a lost answer and prepared afresh, beside a tip that knew of it, its number %s: two tips',
+    (number) => {
+      let time = 0
+      const backend = server(() => time)
+      const seen = number === 'known' ? backend.revision() : null
+      const first = backend.prepare('one', 'press', seen)
+      expect(first).toHaveProperty('revision')
+      // The answer was lost. Another tab knows of this tip, and its next
+      // press goes through.
+      time += 1_000
+      const knows = backend.revision()
+      expect(backend.prepare('other', 'next', knows)).toHaveProperty('revision')
+      expect(backend.accept('other', 'next')).not.toBeNull()
+      expect(backend.prepare('one', 'press', seen)).toEqual(first)
+      expect(
+        backend.prepare('two', 'press', seen, { replaces: 'one' })
+      ).toEqual(first)
+      expect(backend.accept('one', 'press')).toBeNull()
+      expect(backend.accept('two', 'press')).not.toBeNull()
+    }
+  )
+
+  it.each(['one', 'fresh'])(
+    'another tab has closed its prepare and sent a tip: refused, under the id %s',
+    (id) => {
+      const backend = server(() => 0)
+      const seen = backend.revision()
+      expect(backend.prepare('one', 'press', seen)).toHaveProperty('revision')
+      const other = backend.prepare('other', 'next', backend.revision())
+      expect(other).toMatchObject({ otherOpen: ['one'] })
+      expect(backend.release('one', 'press')).toBe('closed')
+      expect(backend.accept('other', 'next')).not.toBeNull()
+      expect(backend.prepare(id, 'press', seen, { replaces: 'one' })).toBe(
+        'crossed'
+      )
+    }
+  )
+
+  it('its prepare was closed with nothing changed since: it goes on', () => {
+    const backend = server(() => 0)
+    const seen = backend.revision()
+    backend.prepare('one', 'press', seen)
+    backend.release('one', 'press')
+    expect(backend.prepare('one', 'press', seen)).toBe('ended')
+    expect(
+      backend.prepare('two', 'press', seen, { replaces: 'one' })
+    ).toHaveProperty('revision')
+    expect(backend.accept('two', 'press')).not.toBeNull()
+  })
+})
+
+describe('a new press under the id of an earlier one', () => {
+  const left = 'earlier'
+
+  it('the earlier one went on under another id, which stays open: refused', () => {
+    const backend = server(() => 0)
+    backend.prepare('one', left, null)
+    backend.prepare('two', left, null, { replaces: 'one' })
+    const seen = backend.revision()
+    expect(backend.prepare('one', 'next', seen, { left })).toBe('ended')
+    expect(
+      backend.prepare('three', 'next', seen, { replaces: 'one', left })
+    ).toBe('another press')
+    expect(backend.accept('two', left)).not.toBeNull()
+  })
+
+  it.each(['known', 'not known'])(
+    'the earlier one was prepared only after it went down, its number %s: one tip, and it changes the number',
+    (number) => {
+      let time = 1_000
+      const backend = server(() => time)
+      const seen = number === 'known' ? backend.revision() : null
+      const down = at(time)
+      // No connection: both prepares leave once it is back, in their order.
+      time += 16_000
+      backend.prepare('one', left, null)
+      const knows = backend.revision()
+      const answer = told(backend.prepare('one', 'next', seen, { left }))
+      const press = early({ seen, waited: false, down })
+      expect(crossed(press, answer, at(time))).toBe(false)
+      expect(backend.prepare('other', 'same moment', knows)).toBe('crossed')
+      expect(backend.accept('one', 'next')).not.toBeNull()
+    }
+  )
+
+  it('another tab, which knew of the earlier one, prepared in between: it is no tip', () => {
+    let time = 1_000
+    const backend = server(() => time)
+    const seen = backend.revision()
+    const down = at(time)
+    time += 1_000
+    backend.prepare('one', left, seen)
+    backend.prepare('other', 'other', backend.revision())
+    expect(backend.prepare('one', 'next', seen, { left })).toBe('crossed')
+    const answer = told(backend.prepare('one', 'next', null, { left }))
+    const press = early({ waited: false, down })
+    expect(crossed(press, answer, at(time))).toBe(true)
+  })
+
+  it('its answer was lost, and it asks again: one tip', () => {
+    const backend = server(() => 0)
+    backend.prepare('one', left, backend.revision())
+    const now = backend.revision()
+    const first = backend.prepare('one', 'next', now, { left })
+    expect(backend.prepare('one', 'next', now, { left })).toEqual(first)
+    expect(backend.accept('one', 'next')).not.toBeNull()
+    expect(backend.accept('one', 'next')).toBeNull()
+    expect(backend.prepare('one', 'next', now, { left })).toBe('accepted')
+  })
+
+  it.each(['time', 'another press'])(
+    'its row was ended by %s: it goes under a fresh id, one tip',
+    (by) => {
+      let time = 0
+      const backend = server(() => time)
+      backend.prepare('one', left, null)
+      if (by === 'time') time += LIFE + 1
+      else backend.release('one', left)
+      const now = backend.revision()
+      expect(backend.prepare('one', 'next', now, { left })).toBe('ended')
+      const under = (named: string) =>
+        backend.prepare('two', 'next', now, { replaces: 'one', left: named })
+      expect(under('')).toBe('another press')
+      expect(under(left)).toHaveProperty('revision')
+      expect(backend.accept('one', left)).toBeNull()
+      expect(backend.accept('two', 'next')).not.toBeNull()
+    }
+  )
+
+  it('its row runs out under it while another tab tips: its fresh prepare is refused', () => {
+    let time = 0
+    const backend = server(() => time)
+    backend.prepare('one', left, null)
+    time = LIFE - 1_000
+    const next = { left }
+    expect(
+      backend.prepare('one', 'next', backend.revision(), next)
+    ).toHaveProperty('revision')
+    const seen = backend.revision()
+    time = LIFE + 1_000
+    // A press that waited: the row cannot be accepted any more, so it is not
+    // named.
+    expect(backend.prepare('other', 'other', seen)).toMatchObject({
+      otherOpen: [],
+    })
+    expect(backend.accept('one', 'next')).toBeNull()
+    expect(backend.accept('other', 'other')).not.toBeNull()
+    expect(backend.prepare('two', 'next', seen, { replaces: 'one' })).toBe(
+      'crossed'
+    )
+  })
+
+  /** Calls of the earlier press that arrive once the next one has the row. */
+  const late: [string, (backend: ReturnType<typeof server>) => unknown][] = [
+    ['release', (backend) => backend.release('one', left)],
+    ['submit', (backend) => backend.accept('one', left) ?? 'another press'],
+    [
+      'fresh prepare',
+      (backend) => backend.prepare('two', left, null, { replaces: 'one' }),
+    ],
+    [
+      'prepare, with no number',
+      (backend) => backend.prepare('one', left, null),
+    ],
+  ]
+
+  it.each(
+    late.flatMap(([name, call]) => [
+      { name, call, came: true },
+      { name, call, came: false },
+    ])
+  )(
+    'a late $name of the earlier press (its first prepare came: $came): the next one is one tip',
+    ({ call, came }) => {
+      const backend = server(() => 0)
+      if (came) backend.prepare('one', left, null)
+      const next = backend.prepare('one', 'next', backend.revision(), { left })
+      expect(next).toHaveProperty('revision')
+      const now = backend.revision()
+      expect(call(backend)).toBe('another press')
+      expect(backend.revision()).toBe(now)
+      expect(backend.accept('one', 'next')).not.toBeNull()
+      expect(call(backend)).toBe('another press')
+      expect(backend.openOf(left)).toBe(0)
+    }
+  )
+})
+
+describe('a press that waited asks again after its first answer was lost', () => {
+  it.each(['the same prepare', 'a fresh prepare'])(
+    'the tip of another tab went through meanwhile, on %s: exactly one tip',
+    (on) => {
+      let time = 1_000
+      const backend = server(() => time)
+      const seen = backend.revision()
+      const one = early({ seen, down: at(time) })
+      time += 1_000
+      backend.prepare('one', 'one', seen)
+      time += 1_000
+      const knows = backend.revision()
+      const two = early({ seen: knows, down: at(time) })
+      time += 1_000
+      backend.prepare('two', 'two', knows)
+      time += 1_000
+      const goes = (id: string, press: Press) => {
+        const answer = told(backend.prepare(id, id, press.seen))
+        return !crossed(press, answer, at(time))
+      }
+      expect(goes('one', one)).toBe(true)
+      if (on === 'a fresh prepare') {
+        const replaces = { replaces: 'one' }
+        told(backend.prepare('one again', 'one', seen, replaces))
+        expect(backend.accept('one again', 'one')).not.toBeNull()
+      } else expect(backend.accept('one', 'one')).not.toBeNull()
+      // The first tip was still open when the second was prepared.
+      expect(goes('two', two)).toBe(false)
+    }
+  )
+
+  it.each([
+    { name: 'minutes before it', fresh: null, asked: 290_000 },
+    // Its press stepped longer ago than a prepare lives; its row did not.
+    { name: 'and afresh minutes before it', fresh: 239_000, asked: 480_000 },
+  ])(
+    'the other tip was prepared $name and went through after it: no tip, also two minutes later',
+    ({ fresh, asked }) => {
+      let time = 0
+      const backend = server(() => time)
+      backend.prepare('one', 'one', null)
+      let under = 'one'
+      if (fresh !== null) {
+        time = fresh
+        under = 'one again'
+        told(backend.prepare(under, 'one', null, { replaces: 'one' }))
+      }
+      time = asked
+      const seen = backend.revision()
+      const press = early({ seen, down: at(asked - 100) })
+      const first = told(backend.prepare('two', 'two', seen))
+      expect(first.otherOpen).toEqual([under])
+      time += 500
+      expect(backend.accept(under, 'one')).not.toBeNull()
+      time += 120_000
+      const answer = told(backend.prepare('two', 'two', seen))
+      expect(answer).toEqual({ ...first, otherChangeAgoMs: 120_500 + asked })
+      expect(crossed(press, answer, at(time))).toBe(true)
+    }
+  )
+})
+
+it('the first tip beside a prepare of another device: refused each time, nothing left open, one tip once that prepare has run out', () => {
+  let time = 0
+  const backend = server(() => time)
+  backend.prepare('device', 'device', null)
+  const tries: boolean[] = []
+  for (let i = 0; i <= 6; i++) {
+    time = i * 60_000 + 500
+    const id = `try-${i}`
+    const seen = backend.revision()
+    const answer = told(backend.prepare(id, id, seen))
+    const no = crossed(early({ seen, down: at(time) }), answer, at(time))
+    tries.push(!no)
+    if (!no) break
+    backend.release(id, id)
+    expect(backend.openOf(id)).toBe(0)
+  }
+  expect(tries).toEqual([false, false, false, false, false, true])
+  expect(backend.accept('device', 'device')).toBeNull()
+  expect(backend.accept('try-5', 'try-5')).not.toBeNull()
+})
+
+describe('an old copy of the data is put back', () => {
+  it.each([
+    { number: 'known', tips: true },
+    { number: 'known', tips: false },
+    { number: 'not known', tips: true },
+    { number: 'not known', tips: false },
+  ])(
+    'a press from before it, its number $number (tips before: $tips): refused once, and the next one is one tip',
+    ({ number, tips }) => {
+      let time = 1_000
+      const backend = server(() => time)
+      if (tips) {
+        backend.prepare('before', 'before', null)
+        backend.accept('before', 'before')
+      }
+      /** A press on that page: whether it is one tip. */
+      const presses = (id: string, seen: string | null, at0: number) => {
+        const answer = backend.prepare(id, id, seen)
+        if (typeof answer === 'string') return false
+        const press = early({ seen, waited: seen === null, down: at(at0) })
+        if (!crossed(press, answer, at(time)))
+          return backend.accept(id, id) !== null
+        backend.release(id, id)
+        return false
+      }
+      const putBack = backend.copy()
+      const held = backend.revision()
+      // The page is cut off from here on, and another device tips.
+      time += 1_000
+      backend.prepare('device', 'device', null)
+      expect(backend.accept('device', 'device')).not.toBeNull()
+      time += 1_000
+      const down = time
+      time += 1_000
+      putBack()
+      expect(backend.revision()).toBe(held)
+      backend.renew()
+      time += 1_000
+      const seen = number === 'known' ? held : null
+      expect(presses('one', seen, down)).toBe(false)
+      expect(backend.openOf('one')).toBe(0)
+      time += 1_000
+      expect(presses('two', backend.revision(), time)).toBe(true)
+    }
+  )
+})
