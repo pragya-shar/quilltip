@@ -88,6 +88,14 @@ import { PassageHeatSlot } from './PassageHeatSlot'
 export type LiveTipValue = {
   tip: TipController
   balance: BalanceView
+  /**
+   * Whether a press of the reader here, begun at `at` (the wall clock), may
+   * still become a tip (lib/payments/pressAfterResult.ts): not while an
+   * earlier tip of theirs has no result, and not when it got its result
+   * after the press began. The bar asks for a press it keeps, at the press
+   * and again when it hands it over.
+   */
+  mayTip?: (at: number) => boolean
   /** A button's amount in the layer's short form: "$1", "$0.50". */
   short: (amount: Money) => Money
   /**
