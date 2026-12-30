@@ -1163,7 +1163,11 @@ export async function releaseTabPrepare(ctx: MutationCtx, row: TipRow) {
  * the press of the prepare it replaced. Such a refresh can be younger than a
  * withdrawal the index had not read yet, so the prepares it replaced count.
  */
-async function pressedBeforeClosing(ctx: QueryCtx, row: TipRow) {
+async function pressedBeforeClosing(
+  ctx: QueryCtx,
+  row: TipRow,
+  readerId: Id<'users'>
+) {
   const closing = await ctx.db
     .query('tabClosings')
     .withIndex('by_account', (q) =>
@@ -1185,7 +1189,7 @@ async function pressedBeforeClosing(ctx: QueryCtx, row: TipRow) {
   let first = row
   for (const earlier of await tabChoiceRows(
     ctx,
-    row.tipperId,
+    readerId,
     { articleId, amountCents, highlight },
     0,
     8
@@ -1242,7 +1246,7 @@ export async function noteClosingEnd(
       )
       .collect()
     for (const row of open)
-      if (await pressedBeforeClosing(ctx, row))
+      if (await pressedBeforeClosing(ctx, row, account.userId))
         await releaseTabPrepare(ctx, row)
   }
 }
@@ -1552,7 +1556,7 @@ export async function prepareTabTip(
     // The page makes this prepare again by itself. A press from before the
     // reader's withdrawal ends with it; only a new press tips after it. Not
     // TAB_PREPARE_EXPIRED: a page answers that with one more prepare.
-    if (replacing && (await pressedBeforeClosing(ctx, prior)))
+    if (replacing && (await pressedBeforeClosing(ctx, prior, args.userId)))
       tabError(
         'TAB_STALE_PREPARE',
         'The balance was closing after this tip was pressed. Press again.'

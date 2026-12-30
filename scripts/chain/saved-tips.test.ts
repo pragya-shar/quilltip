@@ -388,6 +388,7 @@ import {
   tabEvent,
   u32,
   withTabEnv,
+  type ScEntry,
   type T,
 } from './tab-kit'
 import { pageOf } from './fixtures/pageCaller'
@@ -1666,7 +1667,7 @@ describe('sending', () => {
     net.indexes = true
     await w.t.action(internal.chain.indexer.pollEvents, {})
     const own = BigInt(50_000_000)
-    const balance = ['balance', i128(GIFT + own)] as const
+    const balance: ScEntry = ['balance', i128(GIFT + own)]
     const closed = Math.floor(Date.now() / 1000)
     const read = (...events: ReturnType<typeof tabEvent>[]) =>
       ingest(
