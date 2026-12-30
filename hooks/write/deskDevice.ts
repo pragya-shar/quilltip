@@ -9,6 +9,7 @@ import {
   pruneRecords,
   removeDeleted,
 } from '@/lib/drafts/maintenance'
+import { addChosen } from '@/lib/drafts/addChosen'
 import { DraftSession, sendWaitingDrafts } from '@/lib/drafts/session'
 import { safeLocalStorage } from '@/lib/drafts/deviceStore'
 import { makeAccountPort, makeRowReader } from './accountPort'
@@ -23,6 +24,7 @@ import { makeAccountPort, makeRowReader } from './accountPort'
  * runs before the desk asks for it.
  */
 export const deskDevice = {
+  addChosen,
   writeStore,
   claimBackups,
   deviceRecords,

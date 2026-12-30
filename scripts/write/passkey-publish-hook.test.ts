@@ -327,6 +327,43 @@ describe('a passkey load or first challenge that failed', () => {
     expect(last!.spent).toBe(true)
     expect(last!.note).toBe(PASSKEY_PUBLISH_WORDS.lost)
   })
+
+  it('keeps the superseded sign-up note and marks spent when the loader enters failed after the press', async () => {
+    function Page() {
+      last = usePasskeyPublish(true, hooks)
+      return null
+    }
+    h.run = () =>
+      Promise.resolve({
+        ok: false,
+        failure: {
+          kind: 'superseded',
+          reason: 'another-account',
+          created: true,
+        },
+      })
+    root = createRoot(document.createElement('div'))
+    await act(async () => root!.render(createElement(Page)))
+    await press()
+    expect(calls).toEqual(['keep', 'drop'])
+    expect(last!.spent).toBe(true)
+    expect(last!.note).toBe(
+      'Your account was created, but this browser is signed in to another account now. Nothing was published, and your words stay on this device.'
+    )
+
+    // After a created passkey sign-up is dropped, `loader.start()` re-runs
+    // `prepare()`, which rejects `ALREADY_SIGNED_IN` and flips `state` to
+    // `'failed'`. The superseded note must stay instead of `loadFailed`.
+    h.state = 'failed'
+    await act(async () => {
+      root!.render(createElement(Page))
+    })
+    expect(last!.spent).toBe(true)
+    expect(last!.note).toBe(
+      'Your account was created, but this browser is signed in to another account now. Nothing was published, and your words stay on this device.'
+    )
+    expect(last!.note).not.toBe(PASSKEY_PUBLISH_WORDS.loadFailed)
+  })
 })
 
 describe('a lost answer: one resend, then sign in with that passkey', () => {

@@ -61,7 +61,7 @@ export default function Providers({
   return (
     <EarlyScriptContext.Provider value={{ nonce, menu: earlyMenuScript }}>
       <ConvexAuthProvider client={client} storage={authStorage()}>
-        <AuthSessionProvider>
+        <AuthSessionProvider client={client}>
           <ThemeProvider nonce={nonce}>
             <WalletActivationProvider>
               <ErrorBoundary

@@ -144,9 +144,12 @@ const until = (test: () => void) =>
     },
     { timeout: 4_000, interval: 5 }
   )
+/** The button that asks the wallet, once it can: it is busy before. */
 const withdraw = () =>
   [...host.querySelectorAll('button')].find(
-    (b) => b.textContent?.trim() === 'Withdraw'
+    (b) =>
+      b.textContent?.trim() === 'Withdraw' &&
+      b.getAttribute('aria-busy') !== 'true'
   )
 /** As a keyboard does: a click with no pointer is never held. */
 const press = () => act(async () => withdraw()!.click())

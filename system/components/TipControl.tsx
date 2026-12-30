@@ -8,16 +8,14 @@ import type { MoneyValue } from '../money/figure'
 import {
   amountChoosable,
   buttonAmount,
-  phaseShown,
+  phaseUntilKnown,
   pressHoldAfter,
   quickPicks,
   tipButtonParts,
-  tipNote,
   type TipControlPhase,
   type TipRefusal,
 } from '../money/tip'
 import { loadedOutcomes } from '../money/outcomeRegistry'
-import type { TipOutcome } from '../money/tipOutcome'
 import { AmountPicks } from './AmountPicks'
 import { Icon } from './Icon'
 import { Spinner } from './Spinner'
@@ -122,24 +120,30 @@ export function TipControl({
   className,
 }: TipControlProps) {
   // Only a confirmed refusal reads "not charged"; any other coded failure
-  // is checking. The outcome table is not in the page's first load: the
-  // money layer that reports a failure has loaded it, else the control
-  // loads it with the first coded failure, reading as checking until then.
-  const [outcomeOf, setOutcomeOf] = useState<
-    ((code: string) => TipOutcome) | null
-  >(loadedOutcomes)
-  const coded = given.phase === 'failed' && given.code !== undefined
+  // is checking. The outcome table and the words for a refusal are not in the
+  // page's first load: the money layer that reports a phase with words of its
+  // own has loaded them, else the control loads them with the first such
+  // phase. Until then it reads as checking and takes no press.
+  const [, setArrived] = useState(false)
+  // Read at each draw: they may have come since the control was mounted.
+  const outcomes = loadedOutcomes()
+  const held = phaseUntilKnown(given, amount)
+  const waiting = !outcomes && held !== given
   useEffect(() => {
-    if (!coded || outcomeOf) return
+    if (!waiting) return
     let current = true
-    void import('../money/tipOutcome').then((table) => {
-      if (current) setOutcomeOf(() => table.tipOutcome)
-    })
+    void import('../money/tipOutcome').then(
+      () => {
+        if (current) setArrived(true)
+      },
+      // They did not come: it goes on reading as checking.
+      () => {}
+    )
     return () => {
       current = false
     }
-  }, [coded, outcomeOf])
-  const state = phaseShown(given, outcomeOf)
+  }, [waiting])
+  const state = outcomes ? outcomes.shown(given) : held
   const noteId = useId()
   const root = useRef<HTMLDivElement>(null)
   // Whether focus is the control's to move: it put focus on its button or
@@ -196,7 +200,9 @@ export function TipControl({
             refused ? refusal?.again : undefined
           )
   const noteText =
-    refused && !state.final && refusal ? refusal.words : tipNote(state)
+    refused && !state.final && refusal
+      ? refusal.words
+      : (outcomes?.note(state) ?? null)
   // The picks stay, dimmed, while the tip is sent, so the button keeps its
   // place under the finger.
   const choice =

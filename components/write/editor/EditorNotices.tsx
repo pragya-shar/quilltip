@@ -4,6 +4,9 @@ import { Button } from '@/system/components/Button'
 import { Notice } from '@/system/components/Notice'
 import { limitReason } from '@/lib/drafts/limits'
 import {
+  ADD_TO_ACCOUNT,
+  GUEST_DRAFT,
+  OWN_DRAFT,
   statusSentence,
   type DraftNotice,
   type DraftStatus,
@@ -30,6 +33,10 @@ export function EditorNotices({
   notice,
   status,
   refusedForAnother = false,
+  own = false,
+  adding = false,
+  notAdded = false,
+  onAdd,
   rowTrouble,
   rowStopped,
   onReadAgain,
@@ -47,6 +54,14 @@ export function EditorNotices({
   status: DraftStatus
   /** The writer's press was refused: another account is signed in by now. */
   refusedForAnother?: boolean
+  /** The writer wrote this draft signed in, and no account has it yet. */
+  own?: boolean
+  /** Add to your account was pressed, and the account has not answered. */
+  adding?: boolean
+  /** The account did not take the draft at that press. */
+  notAdded?: boolean
+  /** Adds the draft to the account of the writer signed in now. */
+  onAdd?: () => void
   /** The account's copy could not be read just now. */
   rowTrouble: boolean
   /** Reading it was tried a few times and stopped. */
@@ -62,15 +77,32 @@ export function EditorNotices({
   onClose: () => void
   /** Signs in and comes back to this draft. */
   onSignIn: () => void
-  /** Whether a writer is signed in now. */
+  /** Whether a writer is signed in now: a draft that no account has can be
+   * added from here, one without an owner before the first word too. */
   signedIn?: boolean
   onStopUpload: () => void
   onDismissUpload: () => void
 }) {
-  const line = statusSentence(status, { signedIn })
+  const line = statusSentence(status)
+  const add = signedIn && (adding || status.kind === 'device')
+  const place = status.kind === 'device' ? line : OWN_DRAFT
   return (
     <div className="qt-write__notices">
-      {line && status.kind !== 'device' ? (
+      {add ? (
+        <div className="qt-write__own">
+          {/* The first letter on a draft written signed out changes this
+              sentence. The line has room for both, so her text stays. */}
+          <p
+            className="qt-write__status-line"
+            data-other={place === OWN_DRAFT ? GUEST_DRAFT : OWN_DRAFT}
+          >
+            <span>{place}</span>
+          </p>
+          <Button variant="secondary" loading={adding} onClick={onAdd}>
+            {ADD_TO_ACCOUNT}
+          </Button>
+        </div>
+      ) : line && status.kind !== 'device' ? (
         <Notice tone={status.kind === 'not-saved' ? 'failure' : 'pending'}>
           {line}
         </Notice>
@@ -86,15 +118,20 @@ export function EditorNotices({
           live
           title="This browser is signed in to another account now"
         >
-          Nothing was published. This draft stays on this device, kept for the
-          account you pressed Publish with. Sign in with that account to see it
-          again.
+          {own || notAdded
+            ? 'This draft was not added. It stays on this device, kept for the account you were signed in with. Sign in with that account to see it again.'
+            : 'Nothing was published. This draft stays on this device, kept for the account you pressed Publish with. Sign in with that account to see it again.'}
         </Notice>
       ) : null}
       {/* Another press meets the same refusal: only the notice above then. */}
       {notPublished && !refusedForAnother && status.kind !== 'locked' ? (
         <Notice tone="failure" live title="Not published">
           Press Publish to try again.
+        </Notice>
+      ) : null}
+      {notAdded && !refusedForAnother && add && !adding ? (
+        <Notice tone="failure" live title="Not added">
+          Press {ADD_TO_ACCOUNT} to try again.
         </Notice>
       ) : null}
       {notice?.kind === 'held' ? (
@@ -133,6 +170,12 @@ export function EditorNotices({
         <Notice tone="info" live title="Your text is kept">
           This draft is no longer in your account. Your text from here is kept
           as a new draft.
+        </Notice>
+      ) : null}
+      {notice?.kind === 'deleted' ? (
+        <Notice tone="info" live title="Your text is kept">
+          This draft was deleted somewhere else. Your text from here is kept as
+          a new draft.
         </Notice>
       ) : null}
       {status.kind === 'device-only' &&

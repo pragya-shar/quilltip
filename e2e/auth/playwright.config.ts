@@ -11,6 +11,7 @@ export default defineConfig({
   testDir: '..',
   testMatch: [
     'auth-account-switch.spec.ts',
+    'auth-editor-cover.spec.ts',
     'auth-return.spec.ts',
     'passkey-account.spec.ts',
     'account-header.spec.ts',

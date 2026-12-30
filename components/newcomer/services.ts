@@ -1,3 +1,4 @@
+import type { SupersededReason } from '@/lib/auth/moved'
 import { hasWebAuthn } from '@/lib/passkey/support'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import type { RefillAnswer } from '@/lib/pocket/practiceRefill'
@@ -160,6 +161,9 @@ export type SaveResult =
   | { ok: 'over'; ended?: string }
   /** Never signed in its minutes: a new request starts afresh. */
   | { ok: 'lapsed' }
+  /** The press was too old before anything was signed (`pressTooOld`): not
+   * saved, and nothing of it waits. */
+  | { ok: 'old' }
   /** No answer: it may be saved. The same request finds out. */
   | { ok: 'unknown' }
 
@@ -220,18 +224,30 @@ export type NewcomerFailure =
   | 'stopped'
   /** Site storage could not save a session before sending the sign-in. */
   | 'storage'
+  /** Another tab settled a newer sign-in or sign-out before this press finished. */
+  | 'superseded'
   | 'failed' // anything else
 
 /** Which limit made `busy`: this network's accounts, this network's
  * requests, or everyone's. */
 export type BusyCause = 'network' | 'requests' | 'shared'
 
+export type SupersededDetail = {
+  readonly reason: SupersededReason
+  readonly created: boolean
+}
+
 export class NewcomerError extends Error {
   constructor(
     readonly kind: NewcomerFailure,
     cause?: unknown,
-    /** `busy`: which limit; `not-yet`: when to try again (ms). */
-    readonly detail: { busy?: BusyCause; retryAt?: number } = {}
+    /** `busy`: which limit; `not-yet`: when to try again (ms); `superseded`:
+     * why the press was dropped and whether a new account was created. */
+    readonly detail: {
+      busy?: BusyCause
+      retryAt?: number
+      superseded?: SupersededDetail
+    } = {}
   ) {
     super(kind, cause === undefined ? undefined : { cause })
     this.name = 'NewcomerError'
@@ -406,6 +422,9 @@ export interface NewcomerServices extends PracticeKeyServices {
     extractable: boolean
     /** The press's price: the signing bound. */
     priceUsd: Promise<number | null>
+    /** When the reader pressed, by the wall clock: an old press fixes and
+     * signs nothing (`pressTooOld`). */
+    pressedAt: number
     /** The payout address the article page was rendered with. */
     payTo: string | null
     /** Aborted when the run that asked ends: nothing is sent after it. */

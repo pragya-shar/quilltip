@@ -38,7 +38,13 @@ import type {
   PublicKeyCredentialCreationOptionsJSON,
   PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser'
-import { isMoved } from '@/lib/auth/moved'
+import { isMoved, isSuperseded, type SupersededReason } from '@/lib/auth/moved'
+import {
+  allocatePressTurn,
+  bindParamsTurn,
+  type PressTurn,
+} from '@/lib/auth/pressTurn'
+import { readableStorage } from '@/shell/prePaint'
 import { atTime } from '@/lib/scheduling/atTime'
 import { passkeysSupported } from './support'
 import { PAGE_RETIRED } from './pageRetired'
@@ -88,6 +94,12 @@ export type PasskeyFailure =
    * failure to tell anyone of; the caller that stopped it says nothing.
    */
   | { kind: 'stopped' }
+  /**
+   * A newer press in another tab (another account or a sign-out) settled
+   * before this passkey sign-in or registration finished. Nothing was written
+   * to browser storage, and the dropped session was ended on the server.
+   */
+  | { kind: 'superseded'; reason: SupersededReason; created: boolean }
 
 /**
  * `credentialId`: the passkey the run used, when one was made or chosen
@@ -195,6 +207,10 @@ export type CeremonyDeps = {
    * fetch after a closed sheet). False holds them back; true by default.
    */
   mayRenew?: () => boolean
+  /** This client's deployment URL (or lazy getter) for press-turn allocation. */
+  deploymentUrl?: string | (() => string | undefined)
+  /** True only when this page read signed out from the server's answer. */
+  serverSignedOut?: () => boolean
 }
 
 /**
@@ -348,7 +364,12 @@ export function createCeremony(
   let running = false
   /** Creating: this ceremony's answer made the account. */
   let made = false
-  type Answer = { p: Prepared; response: string; credentialId?: string }
+  type Answer = {
+    p: Prepared
+    response: string
+    credentialId?: string
+    turn?: PressTurn | null
+  }
   /**
    * Creating: the passkey whose answer was lost, once one was, and that
    * answer while it may still be sent once more (null once sent again).
@@ -535,14 +556,16 @@ export function createCeremony(
         answerExpiresAt: latestEndOf(a.p),
       })
     }
-    return deps.signIn('passkey', {
+    const params: Record<string, string> = {
       flow: kind,
       challengeId: a.p.challengeId,
       response: a.response,
       ...(kind === 'register' && a.p.account
         ? { address: a.p.account.contractId }
         : {}),
-    })
+    }
+    if (a.turn) bindParamsTurn(params, a.turn)
+    return deps.signIn('passkey', params)
   }
 
   const lostResult = (credentialId: string): PasskeyResult => ({
@@ -590,6 +613,25 @@ export function createCeremony(
           )
         },
         (error: unknown): PasskeyResult => {
+          if (isSuperseded(error)) {
+            moved = true
+            if (kind === 'register') {
+              keepLost(null)
+              clearRetry()
+              if (error.created) made = true
+            }
+            return withId(
+              {
+                ok: false,
+                failure: {
+                  kind: 'superseded',
+                  reason: error.reason,
+                  created: error.created,
+                },
+              },
+              a
+            )
+          }
           if (isMoved(error)) {
             moved = true
             if (kind === 'register') {
@@ -664,6 +706,25 @@ export function createCeremony(
       })
   }
 
+  function nextTapTurn(): PressTurn | null {
+    if (kind === 'add') return null
+    const store = readableStorage()
+    if (!store) return null
+    const deploymentUrl =
+      typeof deps.deploymentUrl === 'function'
+        ? deps.deploymentUrl()
+        : deps.deploymentUrl
+    try {
+      return allocatePressTurn(store, {
+        deploymentUrl,
+        serverSignedOut: deps.serverSignedOut?.() === true,
+      })
+    } catch {
+      // Storage blocked: `enter()` refuses with `SignInStorageUnavailable`.
+      return null
+    }
+  }
+
   /**
    * Call from the tap. Returns null, and starts nothing, while a run is
    * going or when no usable challenge is held (one is then fetched; the
@@ -687,7 +748,7 @@ export function createCeremony(
       const a = lost.answer
       if (a && earliestEndOf(a.p) - now() > RESEND_MARGIN_MS) {
         lost.answer = null
-        return send(a, true)
+        return send({ ...a, turn: nextTapTurn() }, true)
       }
       return Promise.resolve(lostResult(lost.credentialId))
     }
@@ -714,7 +775,7 @@ export function createCeremony(
           })
         }
         clearRetry()
-        return send(a, true)
+        return send({ ...a, turn: nextTapTurn() }, true)
       }
       clearRetry()
     }
@@ -737,6 +798,9 @@ export function createCeremony(
     }
     const ready = held
     held = null
+    // Allocate the press turn synchronously at the tap, before the OS sheet
+    // opens, so a press in another tab during the OS prompt wins cleanly.
+    const tapTurn = nextTapTurn()
     // WebAuthn starts here, inside the tap.
     running = true
     let cancelled = false
@@ -777,6 +841,7 @@ export function createCeremony(
             p: ready,
             response: JSON.stringify(r),
             credentialId: typeof r.id === 'string' ? r.id : undefined,
+            turn: tapTurn,
           },
           false
         )

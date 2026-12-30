@@ -32,6 +32,8 @@ vi.mock('convex/react', () => ({
 // retired by the reset's sign-in (scripts/auth/account-gate.test.ts).
 vi.mock('@/shell/signOut/session', async () => {
   const move = await import('@/lib/auth/accountMove')
+  const turn = await import('@/lib/auth/pressTurn')
+  const thisDevice = await import('@/shell/signOut/thisDevice')
   return {
     enter: async (...args: Parameters<typeof move.enter>) => {
       const result = await move.enter(...args)
@@ -41,6 +43,10 @@ vi.mock('@/shell/signOut/session', async () => {
     signedOut: () => {
       h.steps.push('signedOut')
     },
+    takeResetSession: move.takeResetSession,
+    recordSignOutTurn: turn.recordSignOutTurn,
+    endDroppedSession: turn.endDroppedSession,
+    eraseUnderRefreshLock: thisDevice.eraseUnderRefreshLock,
   }
 })
 

@@ -52,6 +52,9 @@ export type FirstTipState =
        * judged against it, never against the price when the account is
        * ready. */
       priceUsd?: number
+      /** When the reader pressed, by the wall clock: no bar takes it from
+       * FIRST_TIP_FOR_MS on, however long the phone slept meanwhile. */
+      pressedAt: number
       /** The request the gift ask sent for this tip, with the server's
        * prepare when it made one: the bar sends under it only if its tip
        * is the same. */

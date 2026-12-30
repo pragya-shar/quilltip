@@ -324,7 +324,7 @@ describe('another tab has the draft open too, signed out', () => {
     await at.other.close()
   })
 
-  it('a sentence that she chooses on those words makes the draft hers', async () => {
+  it('a sentence that she chooses on those words goes on a draft of hers', async () => {
     const at = await twoTabs('hang')
     typed(at.other, 'theirs')
     await tick(1_000)
@@ -335,16 +335,18 @@ describe('another tab has the draft open too, signed out', () => {
     at.ada.release()
     expect(await press).toBe(false)
     await tick(60_000)
-    expect(await at.store.get(at.localId)).toMatchObject({ ownerId: null })
+    const before = await at.store.get(at.localId)
+    expect(before).toMatchObject({ ownerId: null, shareLine: null })
 
     at.page.setShareLine({ text: 'written signed out' })
     await tick(1_000)
-    expect(await at.store.get(at.localId)).toMatchObject({
+    // The draft without an owner stays as it was, for whoever wrote it.
+    expect(await at.store.get(at.localId)).toEqual(before)
+    expect(await at.store.get(at.page.localId)).toMatchObject({
       ownerId: 'uA',
-      askedToAdd: true,
       shareLine: { text: 'written signed out' },
     })
-    expect(await shownTo(at, 'uB', 'theirs')).toEqual([])
+    expect(await shownTo(at, 'uB', 'theirs')).toContain('desk')
     await at.other.close()
   })
 

@@ -152,6 +152,17 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
     pattern: /\[project\]\/components\/read\/BalanceCaption\.tsx\b/,
   },
   {
+    // Only a tip that was refused, found or not confirmed has words above the
+    // button. They come with the failure-code table, which the money layer
+    // loads, or the tip control itself (system/money/outcomeRegistry.ts).
+    label:
+      'the words for a refused tip on the article and writer pages (system/money/tipNote, system/money/tipOutcome; the tip control reads them from outcomeRegistry)',
+    pattern: /\[project\]\/system\/money\/tip(?:Note|Outcome)\.ts\b/,
+    allowedOn: FIRST_LOAD_ROUTES.filter(
+      (route) => route !== '/[username]/[slug]' && route !== '/[username]'
+    ),
+  },
+  {
     // With analytics off (default and CI), the build-time gate in
     // app/(app)/layout.tsx must eliminate the loader boundary completely so it
     // adds zero first-load bytes on every new-app route.
@@ -206,6 +217,14 @@ export const FORBIDDEN_FIRST_LOAD_TEXT: { label: string; text: string }[] = [
   {
     label: "convex/react's useConvexConnectionState",
     text: '`useConvexConnectionState`',
+  },
+  // Every route holds Next.js's own crash page, as the router's last fallback;
+  // a page of our own is added to it and does not replace it. The patch keeps
+  // its words and buttons and gives it one short style sheet.
+  {
+    label:
+      "the long styles of Next.js's crash page, about 1 KB on every page (next/dist/client/components/builtin/error-styles.js: patches/next@<version>.patch shortens it; after an upgrade of next, make the patch again for the new version)",
+    text: '--next-error-btn-secondary-border',
   },
 ]
 

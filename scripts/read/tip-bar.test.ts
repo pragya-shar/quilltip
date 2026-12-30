@@ -54,6 +54,9 @@ import {
 import { EARLIER_CHECKING } from '@/components/read/refusalWords'
 import { lineActsFirst, noKeep } from './lineActsFirst'
 
+/** A tap that a hold took and the next one are one gesture for this long:
+ * the second is no tip either (the bar's double-press guard). */
+const DOUBLE_TAP_MS = 400
 // A chosen line's Keep and Share load after the page: here before any
 // test draws a line.
 lineActsFirst()
@@ -545,7 +548,12 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
       const failed = failedAfter(code)
       expect(text()).toContain('You were not charged.')
       expect(text()).toContain('Try again $1')
-      act(() => vi.advanceTimersByTime(500))
+      // The button came with the result, by itself: it takes no press for
+      // a second, as after every change it makes by itself.
+      act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+      press()
+      expect(failed.tip).not.toHaveBeenCalled()
+      act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
       press()
       expect(failed.tip).toHaveBeenCalledTimes(1)
       expect(sent).toHaveLength(0)
@@ -556,9 +564,26 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     render({ live: { ...live(failed), refusal: refusal('EXPIRED_CONFIRMED') } })
     expect(text()).toContain('Not sent. You were not charged.')
     expect(button()!.textContent).toBe('Tip $1')
-    act(() => vi.advanceTimersByTime(500))
+    // After the second in which a button that came by itself takes no press.
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
     press()
     expect(failed.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('a tip that took too long to send: says so of this tip, never of an earlier one, and Try again is one new tip', () => {
+    const failed = failedAfter('TAB_PREPARE_EXPIRED')
+    render({
+      live: { ...live(failed), refusal: refusal('TAB_PREPARE_EXPIRED') },
+    })
+    expect(text()).toContain(
+      'Your tip took too long to send. You were not charged.'
+    )
+    expect(text()).not.toMatch(/earlier/i)
+    expect(button()!.textContent).toBe('Try again $1')
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
+    press()
+    expect(failed.tip).toHaveBeenCalledTimes(1)
+    expect(sent).toHaveLength(0)
   })
 
   it('a first tip Quilltip still holds: its own words, never "not charged" (it can still be accepted), and no press that meets it again', () => {
@@ -633,7 +658,8 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(text()).toContain('That tip did not complete.')
     expect(text()).not.toContain('charged')
     expect(button()!.textContent).toContain('Try again $1')
-    act(() => vi.advanceTimersByTime(500))
+    // After the second in which a button that came by itself takes no press.
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
     press()
     expect(failed.tip).toHaveBeenCalledTimes(1)
   })
@@ -744,7 +770,7 @@ describe('an earlier tip for the same choice ends', () => {
     act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
     press()
     expect(tip.tip).not.toHaveBeenCalled()
-    act(() => vi.advanceTimersByTime(1))
+    act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
     press()
     expect(tip.tip).toHaveBeenCalledTimes(1)
   }
@@ -804,7 +830,7 @@ describe('an earlier tip for the same choice ends', () => {
     expect(barSaid()).toBe('')
     press()
     expect(idle.tip).not.toHaveBeenCalled()
-    act(() => vi.advanceTimersByTime(1))
+    act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
     expect(button().textContent).toBe('Tip this line $1')
     expect(button().getAttribute('aria-disabled')).toBeNull()
     expect(barSaid()).toBe('Your earlier tip did not complete.')

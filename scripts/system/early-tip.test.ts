@@ -14,9 +14,11 @@ import {
   EARLY_TIP_LIMIT_MS,
   EARLY_TIP_MAX_CENTS,
   EARLY_TIP_PROPERTY,
+  EARLY_TIP_STORE,
   EARLY_TIP_TAKEN_ATTRIBUTE,
   takeEarlyTip,
 } from '@/shell/earlyTip'
+import { OUTBOX_KEY } from '@/lib/payments/storedTips'
 import { EARLY_TIP_SCRIPT } from '@/shell/earlyTipScript'
 import { EARLY_PRESS_LIMIT_MS } from '@/hooks/read/useEarlyPress'
 
@@ -43,6 +45,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
+  localStorage.clear()
   document.body.replaceChildren()
 })
 
@@ -61,6 +65,7 @@ describe('a tip pressed before the page scripts run', () => {
       made: expect.any(Number),
       cents: 100,
       path: location.pathname,
+      stood: '',
     })
     expect(reached).toBe(0)
     // Pressed from that moment, for the eye and for assistive technology.
@@ -128,6 +133,28 @@ describe('a tip pressed before the page scripts run', () => {
 
   it('with an event time of 0: recorded as made when the page began, so it came with the page', () => {
     expect(pressAt(0)).toBe(0)
+  })
+
+  it('keeps what stood in the list of unanswered tips as it was made, whatever happens to the list after', () => {
+    const list = '[{"requestId":"tip-1"}]'
+    localStorage.setItem(EARLY_TIP_STORE, list)
+    button.click()
+    localStorage.removeItem(EARLY_TIP_STORE)
+    expect(takeEarlyTip()?.stood).toBe(list)
+    // Nothing is written for it.
+    expect(localStorage).toHaveLength(0)
+  })
+
+  it('is recorded all the same when the browser refuses the read, and then says that nobody knows', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new DOMException('refused', 'SecurityError')
+      },
+    })
+    button.click()
+    expect(win[EARLY_TIP_PROPERTY]).toMatchObject({ cents: 100 })
+    expect(reached).toBe(0)
+    expect(takeEarlyTip()?.stood).toBeNull()
   })
 
   it('is held when the press lands on something inside the button (its icon)', () => {
@@ -207,15 +234,19 @@ describe('a tip pressed before the page scripts run', () => {
   })
 
   it('is served byte for byte as the script the browser cases of a press before the page scripts ran with', () => {
-    // SHA-256 of the 1015-character script. A change to the script sets this
+    // SHA-256 of the 1087-character script. A change to the script sets this
     // anew in the same commit, after those cases have run on the new bytes
     // in Chromium and WebKit (e2e/read.spec.ts, the cases that open the
     // page before its scripts). Nothing else may change one byte of what
     // the page serves.
-    expect(EARLY_TIP_SCRIPT).toHaveLength(1015)
+    expect(EARLY_TIP_SCRIPT).toHaveLength(1087)
     expect(createHash('sha256').update(EARLY_TIP_SCRIPT).digest('hex')).toBe(
-      '50c656050e7b401f45c4876ac97d1bb16b71669fdf13d986b1bbd00b0c390495'
+      '0cf0c1e6c8d41529e638e03ad6b5037165017f878c0c23c1519f38a32ad3a708'
     )
+  })
+
+  it('reads the list that the payments code keeps', () => {
+    expect(EARLY_TIP_STORE).toBe(OUTBOX_KEY)
   })
 
   it('has the tip bar’s early-press limit', () => {
@@ -253,6 +284,7 @@ describe('the bar taking it', () => {
       made: expect.any(Number),
       cents: 100,
       path: location.pathname,
+      stood: '',
     })
     expect(takeEarlyTip()).toBeNull()
     expect(button.hasAttribute(EARLY_TIP_TAKEN_ATTRIBUTE)).toBe(false)
@@ -266,7 +298,7 @@ describe('the bar taking it', () => {
 
   it('gets the press’s time on the page’s clock only when this page’s clock could have given it', () => {
     const now = Date.now()
-    const record = { at: now, cents: 100, path: location.pathname }
+    const record = { at: now, cents: 100, path: location.pathname, stood: '' }
     const taken = (made: unknown) => {
       win[EARLY_TIP_PROPERTY] =
         made === undefined ? record : { ...record, made }
@@ -287,6 +319,14 @@ describe('the bar taking it', () => {
       performance.now() + 60_000,
     ])
       expect(taken(bad), String(bad)).toEqual({ ...record, made: null })
+  })
+
+  it('gets a record without the list, or with anything but its text, as one that nobody knows', () => {
+    const record = { at: Date.now(), cents: 100, path: location.pathname }
+    for (const stood of [undefined, null, 7, [], {}]) {
+      win[EARLY_TIP_PROPERTY] = { ...record, stood }
+      expect(takeEarlyTip()?.stood, String(stood)).toBeNull()
+    }
   })
 
   it('gets nothing from a record the script did not make, and clears it', () => {

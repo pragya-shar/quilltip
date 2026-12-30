@@ -101,7 +101,9 @@ async function start() {
   window.__chain.withhold = true
   const button = () =>
     [...host.querySelectorAll('button')].find(
-      (b) => b.textContent?.trim() === START_WITHDRAWAL_CONFIRM
+      (b) =>
+        b.textContent?.trim() === START_WITHDRAWAL_CONFIRM &&
+        b.getAttribute('aria-busy') !== 'true'
     )
   await until(() => expect(button()).toBeDefined())
   await act(async () => button()!.click())

@@ -32,8 +32,43 @@ import { hasAuthToken, readableStorage } from '@/shell/prePaint'
 import { clearBrowserReadingAtSignOut } from '@/shell/signOut/clearAtPress'
 import { markRetirement } from '@/shell/signOut/retirement'
 import { marked } from '@/shell/signOut/state'
-import { FreshSignInRequired, SignInStorageUnavailable } from './moved'
+import {
+  FreshSignInRequired,
+  SignInStorageUnavailable,
+  SupersededSignIn,
+  type SupersededReason,
+} from './moved'
 import { canSaveSignInStorage } from './storageProbe'
+import {
+  acquireAuthStorageLock,
+  allocatePressTurn,
+  canTurnOverwriteStored,
+  compareTurns,
+  endDroppedSession,
+  formatSettledTurn,
+  hasNewerSettledTurn,
+  isExactRejectedAlone,
+  isTurnStale,
+  readSettledTurn,
+  saveRedirectTurn,
+  setLocalSignOutListener,
+  SETTLED_TURN_KEY,
+  takeParamsTurn,
+  takeRedirectTurn,
+  writeSettledTurn,
+  type PressTurn,
+  type SettledTurn,
+} from './pressTurn'
+import {
+  clearWritePermit,
+  installSessionStorageGuard,
+  registerSessionObserver,
+  sessionIdOfJwt,
+  setWritePermit,
+  writeSessionPairRaw,
+  type WritePermit,
+} from './sessionStorageGuard'
+import { removeSessionKeyRaw } from './rawSessionRemove'
 import { observeEnd, refreshMatching, sessionEnds } from './sessionEnd'
 import { monitorToken, stopMonitoring, watchPages } from './sessionClock'
 import { flushSync } from 'react-dom'
@@ -44,7 +79,12 @@ import type {
 import { refuseSessionWrites } from './retiredSessionWrites'
 import { leaveWhenQuiet, wouldWarn } from './leaveWhenQuiet'
 import { deferReload } from './reloadHold'
-import { clearIntent } from './intentStore'
+import {
+  clearIntent,
+  readIntentKind,
+  restoreUnsignedIntent,
+  snapshotUnsignedIntent,
+} from './intentStore'
 import { tokenAccount, tokenSubject } from './tokenSubject'
 
 export { tokenAccount } from './tokenSubject'
@@ -63,10 +103,42 @@ type Gate = Pick<
   | 'url'
   | 'storage'
   | 'signInAccount'
+  | 'signInActionDepth'
+  | 'settleSignInQueue'
+  | 'serverSignedOut'
 >
 
-type EnterFlight = { active: number; overlapped: boolean }
+type EnterFlight = {
+  active: number
+  overlapped: boolean
+  done: Promise<void>
+  resolve: () => void
+  onResetRetired: (() => void) | null
+}
 const enterFlights = new WeakMap<Gate, EnterFlight>()
+
+/** Maximum time an ended-session refresh or cross-tab sign-out waits while an
+ * `auth:signIn` reset action is open on this client's WebSocket. */
+export const SIGN_IN_ENDED_HOLD_MS = 5_000
+
+/** Session returned by this page's most recent `reset-verification` call so
+ * `usePasswordReset` can end ONLY that session over plain HTTP and verify its
+ * removal under the refresh lock even after `retire(gate)` closes the socket. */
+let lastResetSession: {
+  readonly url: string
+  readonly jwt: string
+  readonly subject: string
+} | null = null
+
+export function takeResetSession(): {
+  readonly url: string
+  readonly jwt: string
+  readonly subject: string
+} | null {
+  const taken = lastResetSession
+  lastResetSession = null
+  return taken
+}
 
 /** A sign-in return augmented with the authoritative account id from that
  * `auth:signIn` server answer when known and non-overlapping. */
@@ -137,9 +209,16 @@ function retire(
   let closed!: (none: null) => void
   gate.retiring = new Promise<null>((done) => (closed = done))
   gate.retired = true
+  const retiringFlight = enterFlights.get(gate)
+  if (retiringFlight?.onResetRetired) {
+    const rejectReset = retiringFlight.onResetRetired
+    retiringFlight.onResetRetired = null
+    rejectReset()
+  }
   if (page === gate) {
     sessionEnds.clearAwaiting(tokenSubject(gate.handed))
     stopMonitoring()
+    if (tabSettled?.kind === 'in') tabSettled = null
   }
   refuseOwnSession(gate)
   // The connection ends now, before anything else of the page can act on
@@ -229,8 +308,8 @@ function refuseOwnSession(gate: Gate) {
   refuseSessionWrites(Storage.prototype, gate.bound, own?.split('|')[1])
   try {
     if (own && storedSubject(gate) === own) {
-      window.localStorage.removeItem(tokenKey(gate))
-      window.localStorage.removeItem(refreshKey(gate))
+      removeSessionKeyRaw(window.localStorage, tokenKey(gate))
+      removeSessionKeyRaw(window.localStorage, refreshKey(gate))
     }
   } catch {
     // No storage: nothing of this page's is stored.
@@ -250,6 +329,16 @@ const refreshKey = (gate: Pick<Gate, 'url'>) =>
 function storedToken(gate: Pick<Gate, 'url'>): string | undefined {
   try {
     return window.localStorage.getItem(tokenKey(gate)) ?? ''
+  } catch {
+    return undefined
+  }
+}
+
+/** The refresh token this browser stores for `gate`: '' when absent,
+ * undefined when storage cannot be read. */
+function storedRefresh(gate: Pick<Gate, 'url'>): string | undefined {
+  try {
+    return window.localStorage.getItem(refreshKey(gate)) ?? ''
   } catch {
     return undefined
   }
@@ -298,14 +387,178 @@ export function reconcile(gate: Gate, fromWatcher = false): boolean {
     void retire(gate, `${gate.bound}>${account}`, true, Boolean(account))
     return true
   }
-  if (tokenSubject(stored) !== tokenSubject(gate.handed) && gate.config)
+  if (tokenSubject(stored) !== tokenSubject(gate.handed) && gate.config) {
+    gateBoundTurn.set(gate, readSettledTurn(readableStorage()))
+    if (
+      tabSettled?.kind === 'in' &&
+      sessionIdOfJwt(stored) !== tabSettled.sessionId
+    )
+      tabSettled = null
     gate.setAuth(...gate.config)
+  }
   return false
 }
 
 const watched = new WeakSet<Gate>()
+/** Settled turn recorded when a gate first bound or adopted a session. */
+const gateBoundTurn = new WeakMap<Gate, SettledTurn | null>()
+/** Session id most recently stored by this page itself (e.g. passkey confirm or reset). */
+const gateStoredSession = new WeakMap<Gate, string | null>()
+/** Session id currently being force-refreshed on `gate` (or null). */
+const gateRefreshingSession = new WeakMap<Gate, string | null>()
+const wrappedFetchers = new WeakSet<AuthConfig[0]>()
+
+function wrapTokenFetcher(
+  gate: Gate,
+  fetchToken: AuthConfig[0]
+): AuthConfig[0] {
+  if (wrappedFetchers.has(fetchToken)) return fetchToken
+  const wrapped: AuthConfig[0] = async (args) => {
+    if (!args.forceRefreshToken) return fetchToken(args)
+    const previous = gateRefreshingSession.get(gate) ?? null
+    const starting =
+      sessionIdOfJwt(gate.handed) ?? sessionIdOfJwt(storedToken(gate))
+    gateRefreshingSession.set(gate, starting)
+    try {
+      return await fetchToken(args)
+    } finally {
+      if (gateRefreshingSession.get(gate) === starting)
+        gateRefreshingSession.set(gate, previous)
+    }
+  }
+  wrappedFetchers.add(wrapped)
+  return wrapped
+}
 /** The client of this page that took a session, once one did. */
 let page: Gate | undefined
+
+/** Cross-process restore works at most this long after this tab's own write. */
+export const LAGGED_RESTORE_WINDOW_MS = 2_000
+
+type TabSettled =
+  | {
+      readonly kind: 'in'
+      readonly turn: SettledTurn
+      readonly settledAt: number
+      readonly jwtKey: string
+      readonly refreshKey: string
+      jwt: string
+      refreshToken: string
+      readonly sessionId: string
+    }
+  | {
+      readonly kind: 'out'
+      readonly turn: SettledTurn
+      readonly settledAt: number
+      readonly jwtKey: string
+      readonly refreshKey: string
+    }
+
+/** The winning turn this tab itself settled (used solely for a single bounded
+ * cross-process restore-under-lock within LAGGED_RESTORE_WINDOW_MS when an
+ * older lagged 76 tab overwrites it with a strictly lower settled turn). */
+let tabSettled: TabSettled | null = null
+
+setLocalSignOutListener((turn) => {
+  if (!page) return
+  tabSettled = {
+    kind: 'out',
+    turn,
+    settledAt: Date.now(),
+    jwtKey: tokenKey(page),
+    refreshKey: refreshKey(page),
+  }
+})
+
+async function restoreSettledUnderLock(
+  gate: Gate,
+  snapshot: TabSettled,
+  offendingJwt: string,
+  offendingSession: string
+): Promise<void> {
+  const release = await acquireAuthStorageLock()
+  let restored = false
+  try {
+    if (tabSettled !== null) return
+    if (Date.now() - snapshot.settledAt > LAGGED_RESTORE_WINDOW_MS) return
+    const liveStore = readableStorage()
+    if (!liveStore) return
+    const liveSettled = readSettledTurn(liveStore)
+    if (liveSettled === null || compareTurns(liveSettled, snapshot.turn) >= 0)
+      return
+    const liveJwt = liveStore.getItem(snapshot.jwtKey)
+    if (!liveJwt || sessionIdOfJwt(liveJwt) !== offendingSession) return
+    try {
+      liveStore.setItem(SETTLED_TURN_KEY, formatSettledTurn(snapshot.turn))
+      if (snapshot.kind === 'in') {
+        writeSessionPairRaw(
+          liveStore,
+          snapshot.jwtKey,
+          snapshot.refreshKey,
+          snapshot.jwt,
+          snapshot.refreshToken
+        )
+      } else {
+        removeSessionKeyRaw(liveStore, snapshot.jwtKey)
+        removeSessionKeyRaw(liveStore, snapshot.refreshKey)
+      }
+      restored = true
+    } catch {
+      return
+    }
+  } finally {
+    release()
+  }
+  if (restored) void endDroppedSession(gate.url, offendingJwt)
+}
+
+/**
+ * Defends a winning settled turn of THIS tab against an older 76 tab in
+ * another renderer process whose localStorage view lagged past the Web Lock.
+ * Runs before `@convex-dev/auth`'s storage listener; restores at most once,
+ * only within LAGGED_RESTORE_WINDOW_MS of this tab's own write, and ONLY when
+ * storage holds a strictly older settled turn (`liveSettled < snapshot.turn`).
+ * Any sign-in from a page of 75 (which leaves `SETTLED_TURN_KEY` unchanged or
+ * absent), any newer turn, or any event past the window drops the snapshot.
+ */
+function maybeRestoreLaggedOverwrite(gate: Gate, event: StorageEvent): boolean {
+  const snapshot = tabSettled
+  if (!snapshot) return false
+  if (Date.now() - snapshot.settledAt > LAGGED_RESTORE_WINDOW_MS) {
+    tabSettled = null
+    return false
+  }
+  if (snapshot.kind === 'in' && gate.retired) {
+    tabSettled = null
+    return false
+  }
+  if (event.key === null) {
+    tabSettled = null
+    return false
+  }
+  if (event.key !== snapshot.jwtKey) return false
+
+  const liveStore = readableStorage()
+  if (!liveStore) return false
+  const liveJwt = liveStore.getItem(snapshot.jwtKey)
+  const liveSettled = readSettledTurn(liveStore)
+  if (liveSettled === null || compareTurns(liveSettled, snapshot.turn) >= 0) {
+    tabSettled = null
+    return false
+  }
+  if (liveJwt === null) return false
+
+  const offendingSession = sessionIdOfJwt(liveJwt)
+  if (!offendingSession) return false
+  if (snapshot.kind === 'in' && offendingSession === snapshot.sessionId)
+    return false
+
+  // Once only: drop the snapshot immediately so no second restore can run.
+  tabSettled = null
+  event.stopImmediatePropagation()
+  void restoreSettledUnderLock(gate, snapshot, liveJwt, offendingSession)
+  return true
+}
 
 /**
  * A sign-out that ended (shell/signOut/session.ts, and its fallback in
@@ -327,6 +580,43 @@ export function signedOut(): void {
 function watch(gate: Gate) {
   if (watched.has(gate) || typeof window === 'undefined') return
   watched.add(gate)
+  installSessionStorageGuard()
+  let closed = false
+  const removeObserver = registerSessionObserver(tokenKey(gate), {
+    boundAccount: () => gate.bound,
+    boundTurn: () => gateBoundTurn.get(gate) ?? null,
+    ownsSession: (sessionId: string) => {
+      // A retired page may still undo what it stored itself (a password reset
+      // on a page that held another account signs out all the same).
+      if (gate.retired) return sessionId === gateStoredSession.get(gate)
+      const refreshing = gateRefreshingSession.get(gate)
+      if (refreshing !== undefined && refreshing !== null)
+        return sessionId === refreshing
+      return (
+        sessionId === sessionIdOfJwt(gate.handed) ||
+        sessionId === gateStoredSession.get(gate)
+      )
+    },
+    isRetired: () => Boolean(gate.retired),
+    onDisplaced: () => {
+      if (!gate.retired && !closed) reconcile(gate, true)
+    },
+    onNewerSameAccountSession: () => {
+      if (!gate.retired && !closed) reconcile(gate, true)
+    },
+    onOwnRenewal: ({ jwt, refreshToken, sessionId }) => {
+      if (tabSettled?.kind === 'in' && tabSettled.sessionId === sessionId) {
+        if (jwt) tabSettled.jwt = jwt
+        if (refreshToken) tabSettled.refreshToken = refreshToken
+      }
+    },
+  })
+  const originalClose = gate.close.bind(gate)
+  gate.close = () => {
+    closed = true
+    if (!gate.retired) removeObserver()
+    return originalClose()
+  }
   const subject = () => (gate.retired ? null : tokenSubject(gate.handed))
   if ('watchQuery' in gate) watchPages(gate as GatedConvexClient, subject)
   if ('mutation' in gate && 'action' in gate) {
@@ -340,6 +630,7 @@ function watch(gate: Gate) {
   // app's, can act on the change and send.
   gate.storage = (event) => {
     if (event.storageArea !== window.localStorage) return
+    if (maybeRestoreLaggedOverwrite(gate, event)) return
     if (event.key === null || event.key === tokenKey(gate))
       reconcile(gate, true)
   }
@@ -386,10 +677,20 @@ async function checkedWithHold(
   fromEnded: boolean
 ): Promise<string | null | undefined> {
   if (gate.retired) return gate.retiring ?? null
-  gate.config = config
+  const wrappedFetch = wrapTokenFetcher(gate, config[0])
+  const nextConfig: AuthConfig =
+    wrappedFetch === config[0] ? config : [wrappedFetch, config[1], config[2]]
+  gate.config = nextConfig
   watch(gate)
-  const held = await config[0](args)
+  // While an unbound tab has an `auth:signIn` action in flight on this
+  // socket, never hand another tab's token to it: on a disconnected-socket
+  // reconnect, Convex sends `Authenticate` ahead of the queued
+  // `Action(auth:signIn)`, which would run our sign-in under the other
+  // account's session and end it.
+  if (!gate.bound && (gate.signInActionDepth ?? 0) > 0) return null
+  const held = await nextConfig[0](args)
   if (gate.retired) return gate.retiring ?? null
+  if (!gate.bound && (gate.signInActionDepth ?? 0) > 0) return null
   if (!held) {
     // Only mark `'retired'` once the server actually ended the session and
     // cleared stored auth. Network errors and non-retirement nulls leave
@@ -397,6 +698,26 @@ async function checkedWithHold(
     if (fromEnded && storedToken(gate) === '') {
       markRetirement(window.localStorage)
       clearBrowserReadingAtSignOut(window.localStorage)
+    }
+    // If the auth library's in-memory token became null (for example an older
+    // session's refresh returned `{ tokens: null }` while our removeItem guard
+    // preserved a newer session of the same account in storage), adopt that
+    // newer stored session directly rather than looping `reconcile -> setAuth`.
+    const stored = storedToken(gate)
+    if (
+      gate.bound &&
+      stored &&
+      tokenAccount(stored) === gate.bound &&
+      tokenSubject(stored) !== tokenSubject(gate.handed)
+    ) {
+      gateBoundTurn.set(gate, readSettledTurn(readableStorage()))
+      if (
+        tabSettled?.kind === 'in' &&
+        sessionIdOfJwt(stored) !== tabSettled.sessionId
+      )
+        tabSettled = null
+      gate.handed = stored
+      return stored
     }
     // A bound page whose fetcher now returns nothing: reconcile only acts if
     // the stored session is actually gone or belongs to another account, so
@@ -410,6 +731,7 @@ async function checkedWithHold(
   if (!gate.bound) {
     if (!account) return null
     gate.bound = account
+    gateBoundTurn.set(gate, readSettledTurn(readableStorage()))
   } else if (account !== gate.bound)
     return retire(gate, `${gate.bound}>${account}`, true, Boolean(account))
   if (
@@ -493,6 +815,103 @@ function loadAfresh(stored?: string) {
  * account or an unreadable or missing token it is retired, and this rejects
  * with `AccountMoved`, so no caller goes on with it.
  */
+type TokensAnswer = {
+  tokens?: { token?: unknown; refreshToken?: unknown } | null
+  redirect?: unknown
+}
+
+type SettleOutcome =
+  | {
+      kind: 'won'
+      account: string
+      jwt: string
+      refreshToken: string
+      sessionId: string
+    }
+  | { kind: 'same-account'; account: string }
+  | { kind: 'superseded'; reason: SupersededReason; created: boolean }
+
+/**
+ * Intercepts a redirect-return `auth:signIn` (`provider === undefined`, URL
+ * code flow) before `@convex-dev/auth` stores its tokens, applying the turn
+ * carried across the redirect (if any) under the auth storage lock.
+ */
+export async function settleRedirectSignIn(
+  gate: Gate,
+  res: unknown
+): Promise<unknown> {
+  const answer = res as TokensAnswer | null | undefined
+  const jwt =
+    typeof answer?.tokens?.token === 'string' ? answer.tokens.token : null
+  const refreshToken =
+    typeof answer?.tokens?.refreshToken === 'string'
+      ? answer.tokens.refreshToken
+      : null
+  const account = tokenAccount(jwt)
+  const sessionId = sessionIdOfJwt(jwt)
+  if (!jwt || !refreshToken || !account || !sessionId) return res
+
+  installSessionStorageGuard()
+  const store = readableStorage()
+  let turn = takeRedirectTurn()
+  if (!turn) {
+    try {
+      turn = allocatePressTurn(store)
+    } catch {
+      return res
+    }
+  }
+  const release = await acquireAuthStorageLock()
+  try {
+    const liveJwt = storedToken(gate)
+    const liveAccount =
+      liveJwt === undefined ? undefined : tokenAccount(liveJwt)
+    const liveSession = liveJwt ? sessionIdOfJwt(liveJwt) : null
+    const canOverwrite = canTurnOverwriteStored(
+      store,
+      turn,
+      liveAccount,
+      liveSession,
+      account
+    )
+    if (!canOverwrite) {
+      await endDroppedSession(gate.url, jwt)
+      return {}
+    }
+    const replacingSession =
+      liveAccount !== null && liveAccount !== account ? liveSession : null
+    if (!writeSettledTurn(store, turn, 'in', sessionId)) {
+      await endDroppedSession(gate.url, jwt)
+      return {}
+    }
+    if (replacingSession && store) clearBrowserReadingAtSignOut(store)
+    const permit: WritePermit = {
+      turn,
+      jwt,
+      refreshToken,
+      sessionId,
+      replacingSession,
+    }
+    setWritePermit(tokenKey(gate), permit)
+    tabSettled = {
+      kind: 'in',
+      turn: { seq: turn.seq, id: turn.id, kind: 'in', sessionId },
+      settledAt: Date.now(),
+      jwtKey: tokenKey(gate),
+      refreshKey: refreshKey(gate),
+      jwt,
+      refreshToken,
+      sessionId,
+    }
+    gateBoundTurn.set(gate, tabSettled.turn)
+    gateStoredSession.set(gate, sessionId)
+    queueMicrotask(() => clearWritePermit(tokenKey(gate), permit))
+    return res
+  } finally {
+    release()
+  }
+}
+
 export async function enter<T>(
   gate: Gate,
   signIn: (provider: string, params?: Record<string, unknown>) => Promise<T>,
@@ -500,8 +919,17 @@ export async function enter<T>(
   params?: Record<string, unknown>
 ): Promise<SignedInResult<T>> {
   const flow = params?.flow
-  if (flow === 'reset')
-    return (await signIn(provider, params)) as SignedInResult<T>
+  if (flow === 'reset') {
+    const passthrough = async (res: unknown) => res
+    const q = (gate.settleSignInQueue ??= [])
+    q.push(passthrough)
+    try {
+      return (await signIn(provider, params)) as SignedInResult<T>
+    } finally {
+      const idx = q.indexOf(passthrough)
+      if (idx !== -1) q.splice(idx, 1)
+    }
+  }
   const confirming =
     provider === 'passkey' &&
     flow === 'signIn' &&
@@ -540,6 +968,7 @@ export async function enter<T>(
     loadAfresh(stored)
     throw new AccountMoved()
   }
+  installSessionStorageGuard()
   // If a prior session ended without settling (expired/revoked elsewhere or a
   // page left mid-sign-out), clear browser-wide reading places and marks
   // synchronously before the incoming account's token arrives, while keeping
@@ -547,9 +976,37 @@ export async function enter<T>(
   const store = readableStorage()
   if (store && marked(store) && !hasAuthToken(store))
     clearBrowserReadingAtSignOut(store)
+  // Allocate the press turn once at entry (or take one allocated at a passkey
+  // tap). For reset-verification or environments without readable storage on a
+  // non-create sign-in, proceed without throwing storage-unavailable if store
+  // is absent; otherwise require storage persistence.
+  let myTurn: PressTurn | null = takeParamsTurn(params)
+  if (!myTurn && flow !== 'reset-verification') {
+    if (store)
+      myTurn = allocatePressTurn(store, {
+        deploymentUrl: gate.url,
+        serverSignedOut: gate.serverSignedOut === true,
+      })
+    else if (createsAccount) throw new SignInStorageUnavailable()
+  }
+  // Snapshot any unsigned kept intent in JS memory for this single call so a
+  // same-account sign-in in another tab (whose `storage` event clears
+  // `sessionStorage` immediately in case this tab reloads) can still carry out
+  // this tab's press once in its own tab.
+  const intentSnapshot = snapshotUnsignedIntent()
   let flight = enterFlights.get(gate)
-  if (!flight) {
-    flight = { active: 0, overlapped: false }
+  if (!flight || flight.active === 0) {
+    let resolve!: () => void
+    const done = new Promise<void>((r) => {
+      resolve = r
+    })
+    flight = {
+      active: 0,
+      overlapped: false,
+      done,
+      resolve,
+      onResetRetired: null,
+    }
     enterFlights.set(gate, flight)
   }
   flight.active += 1
@@ -558,19 +1015,288 @@ export async function enter<T>(
     clearIntent()
   }
   gate.signInAccount = undefined
+  let resetRetired: Promise<never> | null = null
+  if (flow === 'reset-verification') {
+    lastResetSession = null
+    resetRetired = new Promise<never>((_resolve, reject) => {
+      flight.onResetRetired = () =>
+        reject(new TypeError('Connection lost while resetting password'))
+    })
+  }
+
+  let settledOutcome: SettleOutcome | null = null
+  const lock: { release: (() => void) | null } = { release: null }
+  const permitRef: { current: WritePermit | null } = { current: null }
+  const jwtKey = tokenKey(gate)
+  const refKey = refreshKey(gate)
+
+  const mySettle: (res: unknown) => Promise<unknown> =
+    myTurn && flow !== 'reset-verification'
+      ? async (res: unknown): Promise<unknown> => {
+          const turn = myTurn
+          const answer = res as TokensAnswer | null | undefined
+          if (typeof answer?.redirect === 'string') {
+            saveRedirectTurn(turn)
+            return res
+          }
+          const jwt =
+            typeof answer?.tokens?.token === 'string'
+              ? answer.tokens.token
+              : null
+          const refreshToken =
+            typeof answer?.tokens?.refreshToken === 'string'
+              ? answer.tokens.refreshToken
+              : null
+          const account = tokenAccount(jwt)
+          const sessionId = sessionIdOfJwt(jwt)
+          if (!jwt || !refreshToken || !account || !sessionId) return res
+
+          lock.release = await acquireAuthStorageLock()
+          const liveStore = readableStorage()
+          const liveJwt = storedToken(gate)
+          const liveRefresh = storedRefresh(gate)
+          const liveAccount =
+            liveJwt === undefined ? undefined : tokenAccount(liveJwt)
+          const liveSession = liveJwt ? sessionIdOfJwt(liveJwt) : null
+          const liveRejected = {
+            jwt: liveJwt,
+            refresh: liveRefresh,
+            serverSignedOut: gate.serverSignedOut === true,
+          }
+          const canOverwrite = canTurnOverwriteStored(
+            liveStore,
+            turn,
+            liveAccount,
+            liveSession,
+            account,
+            liveRejected
+          )
+          const replacingRejectedToken =
+            canOverwrite &&
+            liveAccount !== null &&
+            liveAccount !== account &&
+            isExactRejectedAlone(turn, liveRejected)
+              ? (liveJwt ?? null)
+              : null
+          const replacingSession =
+            canOverwrite &&
+            liveAccount !== null &&
+            liveAccount !== account &&
+            replacingRejectedToken === null
+              ? liveSession
+              : null
+
+          if (!canOverwrite) {
+            lock.release()
+            lock.release = null
+            await endDroppedSession(gate.url, jwt)
+            const afterAccount = tokenAccount(storedToken(gate))
+            if (afterAccount === account) {
+              settledOutcome = { kind: 'same-account', account }
+            } else {
+              settledOutcome = {
+                kind: 'superseded',
+                reason: afterAccount ? 'another-account' : 'signed-out',
+                created: createsAccount,
+              }
+            }
+            // Return no tokens so `@convex-dev/auth` writes nothing to storage,
+            // emits no storage event, and never mutates in-memory token state.
+            return {}
+          }
+
+          if (!writeSettledTurn(liveStore, turn, 'in', sessionId)) {
+            lock.release()
+            lock.release = null
+            await endDroppedSession(gate.url, jwt)
+            const afterAccount = tokenAccount(storedToken(gate))
+            if (afterAccount === account) {
+              settledOutcome = { kind: 'same-account', account }
+            } else {
+              settledOutcome = {
+                kind: 'superseded',
+                reason: afterAccount ? 'another-account' : 'signed-out',
+                created: createsAccount,
+              }
+            }
+            return {}
+          }
+
+          if ((replacingSession || replacingRejectedToken) && liveStore)
+            clearBrowserReadingAtSignOut(liveStore)
+
+          permitRef.current = {
+            turn,
+            jwt,
+            refreshToken,
+            sessionId,
+            replacingSession,
+            replacingRejectedToken,
+          }
+          setWritePermit(jwtKey, permitRef.current)
+          settledOutcome = {
+            kind: 'won',
+            account,
+            jwt,
+            refreshToken,
+            sessionId,
+          }
+          // Keep `lock.release` held until `enter()` completes readback right
+          // after `@convex-dev/auth`'s `setToken` finishes its two writes.
+          return res
+        }
+      : flow === 'reset-verification'
+        ? async (res: unknown): Promise<unknown> => {
+            const answer = res as TokensAnswer | null | undefined
+            const jwt =
+              typeof answer?.tokens?.token === 'string'
+                ? answer.tokens.token
+                : null
+            const sessionId = sessionIdOfJwt(jwt)
+            const subject = tokenSubject(jwt)
+            if (gate.retired) {
+              // The page already gave way after the hold: drop late reset
+              // tokens so nothing is written to storage, and end the session.
+              if (jwt) await endDroppedSession(gate.url, jwt)
+              return {}
+            }
+            if (jwt && sessionId && subject) {
+              gateStoredSession.set(gate, sessionId)
+              lastResetSession = { url: gate.url, jwt, subject }
+            }
+            return res
+          }
+        : async (res: unknown): Promise<unknown> => res
+
+  const settleQueue = (gate.settleSignInQueue ??= [])
+  settleQueue.push(mySettle)
+
   let result: T
   let overlapped = false
   let captured: string | null | undefined
   try {
-    result = await signIn(provider, params)
+    const pendingSignIn = signIn(provider, params)
+    if (resetRetired) {
+      // Avoid unhandled rejection if `retire(gate)` won the race after the hold.
+      void pendingSignIn.catch(() => undefined)
+      result = await Promise.race([pendingSignIn, resetRetired])
+    } else {
+      result = await pendingSignIn
+    }
     overlapped = flight.overlapped
     captured = gate.signInAccount
     gate.signInAccount = undefined
+
+    const outcome = settledOutcome as SettleOutcome | null
+    if (outcome?.kind === 'superseded') {
+      clearIntent()
+      throw new SupersededSignIn(outcome.reason, outcome.created)
+    }
+    if (outcome?.kind === 'same-account') {
+      if (!overlapped) restoreUnsignedIntent(intentSnapshot)
+      else clearIntent()
+      return {
+        signingIn: true,
+        ...(overlapped ? {} : { signedInAccount: outcome.account }),
+      } as unknown as SignedInResult<T>
+    }
+    if (outcome?.kind === 'won' && myTurn) {
+      if (permitRef.current) {
+        clearWritePermit(jwtKey, permitRef.current)
+        permitRef.current = null
+      }
+      const liveStore = readableStorage()
+      const liveJwt = liveStore?.getItem(jwtKey) ?? null
+      const liveRef = liveStore?.getItem(refKey) ?? null
+      const intact =
+        liveJwt === outcome.jwt &&
+        liveRef === outcome.refreshToken &&
+        !hasNewerSettledTurn(liveStore, myTurn)
+      if (intact) {
+        const settled: SettledTurn = {
+          seq: myTurn.seq,
+          id: myTurn.id,
+          kind: 'in',
+          sessionId: outcome.sessionId,
+        }
+        tabSettled = {
+          kind: 'in',
+          turn: settled,
+          settledAt: Date.now(),
+          jwtKey,
+          refreshKey: refKey,
+          jwt: outcome.jwt,
+          refreshToken: outcome.refreshToken,
+          sessionId: outcome.sessionId,
+        }
+        gateBoundTurn.set(gate, settled)
+        gateStoredSession.set(gate, outcome.sessionId)
+        if (!overlapped && intentSnapshot && !readIntentKind())
+          restoreUnsignedIntent(intentSnapshot)
+      } else {
+        // Another tab (for example an un-reloaded R75 tab without Web Locks)
+        // interleaved between lines 46 and 47. The pair guard already blocked
+        // a mismatched refresh write; clean up any orphan refresh if JWT went
+        // empty, end our dropped session on the server, and report outcome.
+        if (liveJwt === null && liveRef === outcome.refreshToken && liveStore) {
+          try {
+            removeSessionKeyRaw(liveStore, refKey)
+          } catch {
+            // Storage blocked.
+          }
+        }
+        lock.release?.()
+        lock.release = null
+        await endDroppedSession(gate.url, outcome.jwt)
+        const liveAccount = tokenAccount(liveJwt)
+        if (liveAccount === outcome.account) {
+          if (!overlapped) restoreUnsignedIntent(intentSnapshot)
+          else clearIntent()
+          return {
+            signingIn: true,
+            ...(overlapped ? {} : { signedInAccount: liveAccount }),
+          } as unknown as SignedInResult<T>
+        }
+        clearIntent()
+        throw new SupersededSignIn(
+          liveAccount ? 'another-account' : 'signed-out',
+          createsAccount
+        )
+      }
+    } else if (!outcome && myTurn && flow !== 'reset-verification') {
+      // Direct unit-test mock `signIn` that bypassed `GatedConvexClient.action`:
+      // still record the settled turn when our token landed cleanly.
+      const liveStore = readableStorage()
+      const liveJwt = liveStore?.getItem(jwtKey) ?? null
+      const landedSession = sessionIdOfJwt(liveJwt)
+      if (landedSession) gateStoredSession.set(gate, landedSession)
+      if (tokenAccount(liveJwt) && !isTurnStale(liveStore, myTurn))
+        writeSettledTurn(liveStore, myTurn, 'in', landedSession)
+    } else if (flow === 'reset-verification') {
+      const landedSession = sessionIdOfJwt(storedToken(gate))
+      if (landedSession) gateStoredSession.set(gate, landedSession)
+    }
   } finally {
+    if (permitRef.current) {
+      clearWritePermit(jwtKey, permitRef.current)
+      permitRef.current = null
+    }
+    const idx = settleQueue.indexOf(mySettle)
+    if (idx !== -1) settleQueue.splice(idx, 1)
+    lock.release?.()
+    lock.release = null
+    if (flow === 'reset-verification') flight.onResetRetired = null
     flight.active -= 1
     if (flight.active <= 0) {
       flight.active = 0
       flight.overlapped = false
+      flight.onResetRetired = null
+      flight.resolve()
+      // If another tab signed in while this unbound tab had `enter()` in
+      // flight, `checked()` held off authenticating this socket. Now that our
+      // `auth:signIn` is done, bind cleanly to the stored account.
+      if (!gate.retired && !gate.bound && gate.config && storedAccount(gate))
+        gate.setAuth(...gate.config)
     }
   }
   if (reconcile(gate)) {
@@ -622,9 +1348,28 @@ const originalOnChange = new WeakMap<
 //    `quilltip:shell:signed-in` to `'retired'`.
 // 3. Only when the server actually ends the session (clearing storage) does
 //    `checkedWithHold` write `'retired'` before retirement/reload.
-export async function refreshEndedSession(pair: string) {
+export async function refreshEndedSession(
+  pair: string,
+  holdMs = SIGN_IN_ENDED_HOLD_MS
+) {
   const gate = page
   if (!gate?.config || gate.retired) return
+  // Postpone while an `auth:signIn` action (for example `reset-verification`)
+  // is open on this client: the server ends the prior session before answering,
+  // and retiring mid-flight would close the socket before ActionResponse arrives.
+  // Bounded by `holdMs` so a hung action never leaves an ended session on screen.
+  const flight = enterFlights.get(gate)
+  if (flight && flight.active > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      flight.done,
+      new Promise<void>((done) => {
+        timer = setTimeout(done, holdMs)
+      }),
+    ])
+    clearTimeout(timer)
+  }
+  if (!gate.config || gate.retired) return
   await refreshMatching(
     pair,
     () => (gate.retired ? null : gate.handed),

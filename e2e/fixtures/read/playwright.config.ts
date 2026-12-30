@@ -48,7 +48,7 @@ if (unknown?.length) throw new Error(`No article project ${unknown.join(', ')}`)
 export default defineConfig({
   testDir: '../..',
   testMatch:
-    /read(-cover|-credited|-sentences|-tip-bar-fit|-places-forgotten|-words)?\.spec\.ts/,
+    /read(-cover|-credited|-sentences|-tip-bar-fit|-bar-keeps-place|-places-forgotten|-words)?\.spec\.ts/,
   globalSetup: '../../global-setup.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,

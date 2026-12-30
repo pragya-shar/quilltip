@@ -43,6 +43,7 @@ import {
   saveFirstTip,
   type SavedTipDeps,
 } from '@/components/newcomer/live/savedTip'
+import { FIRST_TIP_FOR_MS } from '@/lib/payments/firstTipRequest'
 
 /**
  * A first tip saved by its page (components/newcomer/live/savedTip.ts): what
@@ -58,6 +59,7 @@ const TIP = {
   highlight: null,
 }
 const ENDS = 600_000
+const PRESSED = 5_000
 const FIXED = {
   status: 'unsigned',
   reason: null,
@@ -114,7 +116,7 @@ function rig(answers: Partial<Record<Call, unknown[]>> = {}) {
         forgotten.push(args)
       }),
     } as never,
-    now: () => 5_000,
+    now: () => PRESSED,
   }
   return { deps, calls, forgotten, names: () => calls.map(([name]) => name) }
 }
@@ -124,6 +126,7 @@ const input = (over: Partial<Parameters<typeof saveFirstTip>[1]> = {}) => ({
   devicePublicKey: 'ab'.repeat(32),
   extractable: false,
   priceUsd: 0.12,
+  pressedAt: PRESSED,
   payTo: 'GWRITER',
   mine: () => true,
   ...over,
@@ -540,4 +543,155 @@ describe('the browser’s note of it, for a sign-out the server never hears of',
       }
     }
   )
+
+  /**
+   * The phone sleeps while one answer is on its way: the page hears it, or
+   * hears that it was lost, `ms` after the press. No timer of the page ran.
+   */
+  function slept(
+    during: Call | 'signature',
+    ms: number,
+    answers: Parameters<typeof rig>[0] = {}
+  ) {
+    const r = watched(answers)
+    let now = PRESSED
+    r.deps.now = () => now
+    if (during === 'signature') {
+      const kind = sign.answer
+      sign.answer = {
+        get kind() {
+          now = PRESSED + ms
+          return (kind as { kind: string }).kind
+        },
+        submit: { signature: 'sig-1' },
+      }
+    } else {
+      const call = r.deps[during] as (args: never) => Promise<unknown>
+      r.deps[during] = (async (args: never) => {
+        const heard = await call(args).then(
+          (value) => () => value,
+          (error) => () => {
+            throw error
+          }
+        )
+        now = PRESSED + ms
+        return heard()
+      }) as never
+    }
+    return r
+  }
+  const OLD = FIRST_TIP_FOR_MS
+
+  it.each([
+    ['the save', 'save', {}],
+    ['the lost first save', 'save', { save: [LOST, FIXED] }],
+    ['the signature of the page', 'signature', {}],
+    ['the sign', 'sign', {}],
+    ['the lost first sign', 'sign', { sign: [LOST, SAVED] }],
+  ] as const)(
+    'a second under four minutes, asleep in %s: saved once',
+    async (_, during, answers) => {
+      const r = slept(during, OLD - 1_000, answers as never)
+      expect(await saveFirstTip(r.deps, input())).toEqual({
+        ok: true,
+        endsAt: ENDS,
+      })
+      expect(sign.calls).toHaveLength(1)
+      expect(r.names()).not.toContain('drop')
+      expect(kept.has(NOTE)).toBe(true)
+    }
+  )
+
+  it.each([
+    ['four minutes old', PRESSED - OLD],
+    ['made after the time the clock shows now', PRESSED + 1],
+  ])('a press %s asks for nothing', async (_, pressedAt) => {
+    const r = watched()
+    expect(await saveFirstTip(r.deps, input({ pressedAt }))).toEqual({
+      ok: 'old',
+    })
+    expect(r.calls).toEqual([])
+    expect(kept.size).toBe(0)
+  })
+
+  it.each([
+    ['the save was heard late', { save: [FIXED] }],
+    ['the save was lost: it may have fixed the tip', { save: [LOST, FIXED] }],
+  ])('%s: nothing is signed, and what was fixed goes', async (_, answers) => {
+    const r = slept('save', OLD, answers)
+    expect(await saveFirstTip(r.deps, input())).toEqual({ ok: 'old' })
+    expect(r.names()).toEqual(['save', 'drop'])
+    expect(r.calls[1]![1]).toEqual({ requestId: 'req-1' })
+    expect(sign.calls).toEqual([])
+    expect(kept.size).toBe(0)
+  })
+
+  it('old by the time its key would sign: nothing is signed, and what was fixed goes', async () => {
+    const r = watched()
+    let now = PRESSED + OLD - 1
+    r.deps.now = () => now
+    sign.answer = { kind: 'press_old' }
+    expect(await saveFirstTip(r.deps, input())).toEqual({ ok: 'old' })
+    expect(r.names()).toEqual(['save', 'drop'])
+    expect(r.forgotten).toEqual([])
+    expect(kept.size).toBe(0)
+    // The question the signer gets, directly before the key signs.
+    const { pressOld } = sign.calls[0]!.deps as { pressOld: () => boolean }
+    expect(pressOld()).toBe(false)
+    now = PRESSED + OLD
+    expect(pressOld()).toBe(true)
+  })
+
+  it('signed in time, and it had not left: it does not leave, and its leaf goes', async () => {
+    const r = slept('signature', OLD)
+    expect(await saveFirstTip(r.deps, input())).toEqual({ ok: 'old' })
+    expect(r.names()).toEqual(['save', 'drop'])
+    expect(r.forgotten).toEqual([LEAF])
+    expect(kept.size).toBe(0)
+  })
+
+  it('the answer to the signature was lost: it is not sent again, and it may be saved', async () => {
+    const r = slept('sign', OLD, { sign: [LOST, SAVED] })
+    expect(await saveFirstTip(r.deps, input())).toEqual({ ok: 'unknown' })
+    expect(r.names()).toEqual(['save', 'sign'])
+    expect(r.forgotten).toEqual([])
+    expect(kept.has(NOTE)).toBe(true)
+  })
+
+  it.each([
+    ['the save', 'save', { save: [{ ...FIXED, status: 'saved' }] }],
+    ['the sign', 'sign', {}],
+  ] as const)(
+    'saved in time, and heard late from %s: it stays saved',
+    async (_, during, answers) => {
+      const r = slept(during, 20 * OLD, answers as never)
+      expect(await saveFirstTip(r.deps, input())).toEqual({
+        ok: true,
+        endsAt: ENDS,
+      })
+      expect(r.names()).not.toContain('drop')
+      expect(kept.has(NOTE)).toBe(true)
+    }
+  )
+
+  it('an old press after an ask that had no answer: not known, and nothing is undone', async () => {
+    await saveFirstTip(watched({ sign: [LOST] }).deps, input())
+    // Old before it asks; and old by the time the server's answer is heard.
+    const r = watched()
+    expect(
+      await saveFirstTip(r.deps, input({ pressedAt: PRESSED - OLD }))
+    ).toEqual({ ok: 'unknown' })
+    expect(r.calls).toEqual([])
+    sign.calls.length = 0
+    for (const [during, names] of [
+      ['save', ['save']],
+      ['signature', ['save']],
+    ] as const) {
+      const s = slept(during, OLD)
+      expect(await saveFirstTip(s.deps, input())).toEqual({ ok: 'unknown' })
+      expect(s.names()).toEqual(names)
+      expect(s.forgotten).toEqual([])
+    }
+    expect(kept.has(NOTE)).toBe(true)
+  })
 })

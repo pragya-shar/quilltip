@@ -30,6 +30,8 @@ const fakeSession = () => ({
   loading: true,
   serverId: null,
   localId: 'l-0',
+  record: { ownerId: null },
+  signedInAs: null,
   foreign: false,
   close: vi.fn(async () => {}),
   setAccount: vi.fn(),

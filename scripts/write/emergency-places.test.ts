@@ -577,3 +577,181 @@ describe('an editor that closes while the store does not answer', () => {
     expect(places(storage)).toEqual([])
   })
 })
+
+/**
+ * One draft open in two tabs, in a browser that gives no database: the slot
+ * is the only store and holds a version of each tab. What the account says of
+ * the first tab's draft is asked about each version, in either order.
+ */
+describe('an account’s answer while another tab’s version of the draft is held too', () => {
+  const still = { setTimeout: () => 0, clearTimeout: () => {} }
+  const pass = async (ms: number) => {
+    await settle()
+    await vi.advanceTimersByTimeAsync(ms)
+    await settle()
+  }
+  const texts = (records: DraftRecord[]) =>
+    records.map((r) => `${r.ownerId}: ${documentWords(r.doc)}`).sort()
+
+  /** The writer adds the draft while the account does not answer; the other
+   * tab writes in the same draft, and its page ends. */
+  async function twoTabs(silent: 'hang' | 'refuse', other: string | null) {
+    const storage = new MemoryStorage()
+    const store = await openDeviceStore({ indexedDB: null, storage })
+    const localId = newLocalId()
+    const account = new FakeAccount('u1')
+    account.mode = silent
+    const open = (timers?: typeof still) =>
+      DraftSession.open(
+        { store, storage, userId: null, account: null, timers },
+        { kind: 'local', localId }
+      )
+    const mine = await open()
+    mine.change({ title: 'T', doc: doc('start') })
+    await pass(5_000)
+    const theirs = await open(still as never)
+    mine.setAccount('u1', account)
+    void mine.addToAccount({ forAccount: 'u1' })
+    await settle()
+    if (other) {
+      const second = new FakeAccount(other, 1_000)
+      second.mode = 'hang'
+      theirs.setAccount(other, second)
+      void theirs.addToAccount({ forAccount: other })
+    }
+    theirs.change({ doc: doc('start', 'theirs') })
+    expect(theirs.pageHidden()).toBe(true)
+    expect(texts(emergencyCopies(storage))).toEqual(
+      ['u1: start', `${other}: start theirs`].sort()
+    )
+    expect(emergencyCopies(storage).map((r) => r.localId)).toEqual([
+      localId,
+      localId,
+    ])
+    return { storage, localId, account, mine }
+  }
+  const saved = (account: FakeAccount) =>
+    [...account.rows.values()].map((r) => documentWords(r.content as never))
+
+  it('the draft stays its writer’s, and their next words go to their account', async () => {
+    const { storage, localId, account, mine } = await twoTabs('hang', null)
+    account.mode = 'ok'
+    account.release()
+    await pass(5_000)
+    expect(mine.record.ownerId).toBe('u1')
+    mine.change({ doc: doc('start', 'mine') })
+    await pass(60_000)
+    expect(mine.localId).toBe(localId)
+    expect(mine.status.kind).toBe('saved')
+    expect(saved(account)).toEqual(['start mine'])
+    // The other tab's words belong to nobody still, and hold none of theirs.
+    expect(texts(emergencyCopies(storage))).toEqual([
+      'null: start theirs',
+      'u1: start mine',
+    ])
+  })
+
+  it('a version another account has does not make a second draft of this one', async () => {
+    const { storage, localId, account, mine } = await twoTabs('refuse', 'u2')
+    account.mode = 'ok'
+    void mine.addToAccount({ forAccount: 'u1' })
+    await pass(5_000)
+    expect(mine.localId).toBe(localId)
+    expect(mine.notice).toBeNull()
+    expect(saved(account)).toEqual(['start'])
+    expect(texts(emergencyCopies(storage))).toEqual([
+      'u1: start',
+      'u2: start theirs',
+    ])
+  })
+
+  /** The writer adds the draft; while the account does not answer, these
+   * versions are held in place of theirs. Then it answers. */
+  async function answeredBeside(...held: Partial<DraftRecord>[]) {
+    const storage = new MemoryStorage()
+    const store = await openDeviceStore({ indexedDB: null, storage })
+    const localId = newLocalId()
+    const account = new FakeAccount('u1')
+    account.mode = 'hang'
+    const mine = await DraftSession.open(
+      { store, storage, userId: null, account: null },
+      { kind: 'local', localId }
+    )
+    mine.change({ title: 'T', doc: doc('start') })
+    await pass(5_000)
+    mine.setAccount('u1', account)
+    void mine.addToAccount({ forAccount: 'u1' })
+    await settle()
+    for (const key of places(storage)) storage.removeItem(key)
+    held.forEach((version, i) =>
+      storage.setItem(
+        i ? `${OWN_EMERGENCY_KEY}${localId}` : EMERGENCY_KEY,
+        JSON.stringify(record({ localId, title: 'T', rev: 9, ...version }))
+      )
+    )
+    expect(emergencyCopies(storage)).toHaveLength(held.length)
+    account.mode = 'ok'
+    account.release()
+    await pass(5_000)
+    return {
+      saved: saved(account),
+      owner: mine.record.ownerId,
+      shown: documentWords(mine.record.doc),
+      status: mine.status.kind,
+      stored: texts(emergencyCopies(storage)),
+    }
+  }
+  const second = { ownerId: 'u2', doc: doc('second') }
+  const guest = { ownerId: null, doc: doc('guest') }
+
+  it('words of nobody in place of the writer’s: the draft has no owner, and shows them', async () => {
+    expect(await answeredBeside(guest)).toEqual({
+      saved: ['start'],
+      owner: null,
+      shown: 'guest',
+      status: 'device',
+      stored: ['null: guest'],
+    })
+  })
+
+  const later = { rev: 10 }
+  it.each([
+    ['an earlier version', 'guest', [second, { ...guest, ...later }]],
+    ['an earlier version', 'guest', [{ ...guest, ...later }, second]],
+    // The latest is not theirs to see: the page stays on their own words.
+    ['a later version', 'start', [guest, { ...second, ...later }]],
+    ['a later version', 'start', [{ ...second, ...later }, guest]],
+  ])(
+    'no owner either beside %s of a second account; it shows “%s”',
+    async (_, shown, held) => {
+      expect(await answeredBeside(...held)).toEqual({
+        saved: ['start'],
+        owner: null,
+        shown,
+        status: 'device',
+        stored: ['null: guest', 'u2: second'],
+      })
+    }
+  )
+
+  it('a second account’s version alone takes nothing from the writer', async () => {
+    expect(await answeredBeside(second)).toEqual({
+      saved: ['start'],
+      owner: 'u1',
+      shown: 'start',
+      status: 'saved',
+      stored: ['u2: second'],
+    })
+  })
+
+  it('words of nobody that wait for a second account are not the writer’s either', async () => {
+    expect(
+      await answeredBeside({ ...guest, awaitsOwner: 'k'.repeat(32) })
+    ).toMatchObject({
+      saved: ['start'],
+      owner: null,
+      status: 'device',
+      stored: ['null: guest'],
+    })
+  })
+})

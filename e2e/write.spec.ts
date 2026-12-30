@@ -213,11 +213,28 @@ async function watchFor(page: Page, selector: string) {
     )
 }
 
-/** Waits out Write's press guard: when a sheet opens or changes on the
+/** Waits out Write's press guards. When a sheet opens or changes on the
  * heels of a press, a pointer press on it does nothing until 400 ms after
  * that press, and for at least 100 ms after the change (a finger's second
- * tap). A deliberate tap comes later; so do the tests'. */
-const settle = (page: Page) => page.waitForTimeout(450)
+ * tap). A button that asks a wallet or a passkey and comes by itself takes
+ * no pointer's press for 400 ms, however long ago the last press was. A
+ * deliberate tap comes later; so do the tests'. That second hold counts from
+ * the frame that draws the button, which a busy machine draws late: so the
+ * wait begins with a frame, too. */
+async function settle(page: Page) {
+  await drawn(page)
+  await page.waitForTimeout(450)
+}
+
+/** Waits until the page has drawn what is in it now. Nobody presses a button
+ * before that, with a pointer or a key. */
+const drawn = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => setTimeout(done, 0))
+      )
+  )
 
 /** A deliberate tap on a sheet's control: once it is shown and the sheet
  * has settled. */
@@ -1441,6 +1458,966 @@ test.describe('the account and the session', () => {
     })
 })
 
+/**
+ * Kim is signed in and writes on a draft that was written signed out. From
+ * her first change on, what she writes is a draft of her own; the other
+ * stays as it was, for everyone who uses this browser. The page changes
+ * its draft and its address while she types, and she notices nothing.
+ */
+test.describe('a signed-in writer on a draft written signed out', () => {
+  const WORDS = 'Written before anyone signed in.'
+  const GUESTS =
+    'Only on this device. Anyone who uses this browser can open it.'
+  const HERS =
+    'Not in your account yet. Quilltip shows it here only when you are signed in.'
+  const own = /\/write\/p-[0-9a-f-]{36}$/
+  const saves = async () =>
+    (await account()).calls.filter((c) => c.name === 'write:saveDraft').length
+  /** The sentence under the bar (it is also spoken as it changes). */
+  const line = (page: Page, text: string) =>
+    page.locator('.qt-write__status-line').filter({ hasText: text })
+  const row = (page: Page, place: string) =>
+    page
+      .locator('.qt-write-desk__current, .qt-write-desk__row')
+      .filter({ hasText: place })
+  /** Signs in (or out) on the open page. */
+  const signInHere = (page: Page, user: string | null) =>
+    page.evaluate((user) => {
+      const w = window as unknown as {
+        __fixtureSignIn: (user: string | null) => void
+      }
+      w.__fixtureSignIn(user)
+    }, user)
+  const toTheEnd = async (page: Page) => {
+    await body(page).click()
+    await afterFocusCheck(page)
+    await page.keyboard.press('ControlOrMeta+End')
+  }
+
+  /** Writes a draft signed out; returns its address. */
+  async function writtenSignedOut(
+    page: Page,
+    name = 'The ferry',
+    text = WORDS
+  ) {
+    await startDraft(page)
+    await title(page).fill(name)
+    await typeInBody(page, text)
+    await expect(status(page)).toHaveText('On this device')
+    await expect(line(page, GUESTS)).toBeVisible()
+    const address = new URL(page.url()).pathname
+    await page.goto('/write')
+    await expect(page.getByText(name)).toBeVisible()
+    return address
+  }
+
+  test('her words are hers from the first letter: every letter arrives, a reload keeps them, and nobody else is shown one', async ({
+    context,
+    page,
+  }) => {
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await page.getByRole('link', { name: /The ferry/ }).click()
+    await expect(page).toHaveURL(address)
+    await expect(body(page)).toHaveText(WORDS)
+    await expect(line(page, GUESTS)).toBeVisible()
+    await body(page).evaluate((el) => el.setAttribute('data-same', ''))
+    await toTheEnd(page)
+    const top = (await title(page).boundingBox())!.y
+    await page.keyboard.type(' And', { delay: 40 })
+    await expect(page).toHaveURL(own)
+    await expect(line(page, HERS)).toBeVisible()
+    await expect(body(page)).toBeFocused()
+    // The change under her fingers moves nothing.
+    expect(
+      Math.abs((await title(page).boundingBox())!.y - top)
+    ).toBeLessThanOrEqual(1)
+    await page.keyboard.type(' more.', { delay: 40 })
+    await expect(page.locator('[data-same]')).toHaveText(`${WORDS} And more.`)
+    const hers = new URL(page.url()).pathname
+    await page.waitForTimeout(2_500)
+    expect(await saves()).toBe(0)
+    await page.reload()
+    await expect(body(page)).toHaveText(`${WORDS} And more.`)
+    await expect(line(page, HERS)).toBeVisible()
+
+    // Her desk has both, each with its label.
+    await page.goto('/write')
+    await expect(row(page, 'Not in your account yet')).toHaveCount(1)
+    await expect(row(page, 'Written signed out')).toHaveCount(1)
+    await expect(page.getByText('1 draft on this device')).toBeVisible()
+
+    // Signed out, then another writer: the first draft only, as it was.
+    for (const user of [null, 'u2']) {
+      if (user) await signIn(context, user)
+      else await context.clearCookies({ name: 'qt_user' })
+      await page.goto('/write')
+      await expect(page.getByRole('link', { name: /The ferry/ })).toHaveCount(1)
+      await expect(page.getByText('And more')).toHaveCount(0)
+      await page.goto(hers)
+      await page.waitForTimeout(700)
+      await expect(page.getByText('And more')).toHaveCount(0)
+      await page.goto(address)
+      await expect(body(page)).toHaveText(WORDS)
+    }
+    expect(await saves()).toBe(0)
+  })
+
+  test('the sentence under the bar changes at her first letter and moves nothing, at any width and in large text', async ({
+    context,
+    page,
+  }) => {
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(line(page, GUESTS)).toBeVisible()
+    const first = page.viewportSize()!
+    /** How far the title, her text and the caret are under the start of the
+     * sentence, at each size. */
+    const places = async () => {
+      const found: string[] = []
+      for (const [width, text] of [
+        [320, 100],
+        [320, 200],
+        [360, 100],
+        [390, 200],
+        [430, 100],
+        [480, 100],
+        [540, 100],
+        [600, 100],
+        [1440, 100],
+        [1440, 200],
+      ] as const) {
+        await page.setViewportSize({ width, height: first.height })
+        const down = await page.evaluate(async (text) => {
+          document.documentElement.style.fontSize = `${text}%`
+          await document.fonts.ready
+          const top = (of: Element | Range) => of.getBoundingClientRect().top
+          const { anchorNode, anchorOffset } = getSelection()!
+          const letter = document.createRange()
+          letter.setStart(anchorNode!, anchorOffset - 1)
+          letter.setEnd(anchorNode!, anchorOffset)
+          const read = () => {
+            const from = top(document.querySelector('.qt-write__own')!)
+            return [
+              document.querySelector('.qt-write__title')!,
+              document.querySelector('.ProseMirror p')!,
+              letter,
+            ]
+              .map((of) => Math.round(top(of) - from))
+              .join(', ')
+          }
+          // The title's field takes its new height a little after the
+          // width changes: read a page that has been still for ten frames.
+          let last = read()
+          for (let still = 0; still < 10; still += 1) {
+            await new Promise((done) => requestAnimationFrame(done))
+            const now = read()
+            if (now !== last) still = -1
+            last = now
+          }
+          return last
+        }, text)
+        found.push(`${width} px, ${text}%: ${down}`)
+      }
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = ''
+      })
+      await page.setViewportSize(first)
+      return found
+    }
+    // In her first word, which stays on the first line at every size.
+    await toTheEnd(page)
+    await body(page).evaluate((el) => {
+      const words = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      getSelection()!.collapse(words.nextNode(), 3)
+    })
+    // The editor reads the caret a moment after the browser moves it.
+    await page.waitForTimeout(200)
+    const before = await places()
+    await page.keyboard.type('s')
+    await expect(page).toHaveURL(own)
+    await expect(line(page, HERS)).toBeVisible()
+    await expect(body(page)).toHaveText(WORDS.replace('Wri', 'Wris'))
+    await expect(body(page)).toBeFocused()
+    expect(await places()).toEqual(before)
+    // Undo takes her to the first draft again, and to its sentence.
+    await page.waitForTimeout(700)
+    await pressMod(page, 'z')
+    await expect(page).toHaveURL(address)
+    await expect(line(page, GUESTS)).toBeVisible()
+    expect(await places()).toEqual(before)
+  })
+
+  test('her first change in the title: the whole of it, and the page ends right after it', async ({
+    context,
+    page,
+  }) => {
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(title(page)).toHaveValue('The ferry')
+    await title(page).click()
+    await page.keyboard.press('End')
+    await page.keyboard.type(' home')
+    await expect(title(page)).toHaveValue('The ferry home')
+    await expect(title(page)).toBeFocused()
+    await page.reload()
+    await expect(page).toHaveURL(own)
+    await expect(title(page)).toHaveValue('The ferry home')
+    await expect(body(page)).toHaveText(WORDS)
+    await page.goto(address)
+    await expect(title(page)).toHaveValue('The ferry')
+  })
+
+  test('a first change that is pasted arrives whole and once, and Undo goes back to the draft she opened', async ({
+    context,
+    page,
+  }) => {
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(body(page)).toHaveText(WORDS)
+    await toTheEnd(page)
+    await page.evaluate(() => {
+      const data = new DataTransfer()
+      data.setData('text/plain', ' Pasted in one go.')
+      document.querySelector('.ProseMirror')!.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    })
+    await expect(body(page)).toHaveText(`${WORDS} Pasted in one go.`)
+    await expect(page).toHaveURL(own)
+    await page.waitForTimeout(700)
+    await pressMod(page, 'z')
+    await expect(body(page)).toHaveText(WORDS)
+    // Nothing of hers is left: the page is on the first draft again.
+    await expect(page).toHaveURL(address)
+    await expect(line(page, GUESTS)).toBeVisible()
+    await page.goto('/write')
+    await expect(page.getByRole('link', { name: /The ferry/ })).toHaveCount(1)
+    await expect(page.getByText('Not in your account yet')).toHaveCount(0)
+  })
+
+  test('a first word that is composed (Japanese) arrives whole and once', async ({
+    browserName,
+    context,
+    page,
+  }) => {
+    test.skip(browserName !== 'chromium', 'Composition is driven by CDP.')
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(body(page)).toHaveText(WORDS)
+    await toTheEnd(page)
+    const cdp = await context.newCDPSession(page)
+    for (const text of ['に', 'にほ', 'にほん']) {
+      await cdp.send('Input.imeSetComposition', {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      })
+      await page.waitForTimeout(400)
+    }
+    await cdp.send('Input.insertText', { text: '日本' })
+    await expect(body(page)).toHaveText(`${WORDS}日本`)
+    await expect(page).toHaveURL(own)
+    await page.waitForTimeout(700)
+    await page.reload()
+    await expect(body(page)).toHaveText(`${WORDS}日本`)
+  })
+
+  test('she signs in on the page where she wrote, and writes on: what came before stays open to this browser', async ({
+    context,
+    page,
+  }) => {
+    await startDraft(page)
+    await title(page).fill('The ferry')
+    await typeInBody(page, WORDS)
+    const address = new URL(page.url()).pathname
+    await signInHere(page, 'u1')
+    await expect(
+      page.getByRole('button', { name: 'Add to your account' })
+    ).toBeVisible()
+    await toTheEnd(page)
+    await page.keyboard.type(' Only mine.', { delay: 20 })
+    await expect(page).toHaveURL(own)
+    await expect(body(page)).toHaveText(`${WORDS} Only mine.`)
+    await page.waitForTimeout(700)
+    await signInHere(page, null)
+    await expect(page.getByText('Only mine')).toHaveCount(0)
+    expect(await saves()).toBe(0)
+    await context.clearCookies({ name: 'qt_user' })
+    await page.goto(address)
+    await expect(body(page)).toHaveText(WORDS)
+  })
+
+  test('she adds hers and goes Back and Forward: her article opens, never the draft without her words', async ({
+    context,
+    page,
+  }) => {
+    await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await page.getByRole('link', { name: /The ferry/ }).click()
+    await expect(body(page)).toHaveText(WORDS)
+    await toTheEnd(page)
+    await page.keyboard.type(' And more.')
+    await expect(page).toHaveURL(own)
+    // Before the press, too, the entry in the history is hers.
+    await page.goBack()
+    await expect(page.getByRole('heading', { name: 'Write' })).toBeVisible()
+    await page.goForward()
+    await expect(body(page)).toHaveText(`${WORDS} And more.`)
+    await page.getByRole('button', { name: 'Add to your account' }).click()
+    await expect(status(page)).toHaveText('Saved')
+    await expect(page).toHaveURL(/\/write\/[a-z0-9]+$/)
+    await page.goBack()
+    await expect(page.getByRole('heading', { name: 'Write' })).toBeVisible()
+    await page.goForward()
+    await expect(body(page)).toHaveText(`${WORDS} And more.`)
+    expect((await account()).articles.map((a) => words(a.content))).toEqual([
+      `${WORDS} And more.`,
+    ])
+  })
+
+  test('she adds it before she changes it: it is her draft, and none is left behind', async ({
+    context,
+    page,
+  }) => {
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(line(page, GUESTS)).toBeVisible()
+    await page.waitForTimeout(1_500)
+    expect(await saves()).toBe(0)
+    await page.getByRole('button', { name: 'Add to your account' }).click()
+    await expect(status(page)).toHaveText('Saved')
+    await expect(line(page, GUESTS)).toHaveCount(0)
+    await toTheEnd(page)
+    await page.keyboard.type(' And more.')
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual([`${WORDS} And more.`])
+    await page.goto('/write')
+    await expect(page.getByRole('link', { name: /The ferry/ })).toHaveCount(1)
+    await expect(page.getByText('on this device')).toHaveCount(0)
+  })
+
+  test('the desk adds the drafts she chooses, and no other', async ({
+    context,
+    page,
+  }) => {
+    await writtenSignedOut(page, 'The ferry', 'One.')
+    await writtenSignedOut(page, 'The kettle', 'Two.')
+    await writtenSignedOut(page, 'The shelf', 'Three.')
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await expect(page.getByText('3 drafts on this device')).toBeVisible()
+    const add = page.getByRole('button', { name: 'Add to your account' })
+    // None is chosen for her.
+    await expect(page.getByRole('checkbox', { checked: true })).toHaveCount(0)
+    await expect(add).toHaveAttribute('aria-disabled', 'true')
+    await expect(add).toHaveAccessibleDescription('Choose a draft first.')
+    await add.click({ force: true })
+    await page.waitForTimeout(500)
+    expect(await saves()).toBe(0)
+    // By key, then by a tap on the title.
+    await page.getByRole('checkbox', { name: /The kettle/ }).focus()
+    await page.keyboard.press('Space')
+    const shelf = page.getByRole('checkbox', { name: /The shelf/ })
+    await page.locator('label').filter({ hasText: 'The shelf' }).click()
+    await expect(shelf).toBeChecked()
+    await page.locator('label').filter({ hasText: 'The shelf' }).click()
+    await expect(shelf).not.toBeChecked()
+    await add.click()
+    await expect(page.getByText('2 drafts on this device')).toBeVisible()
+    await expect
+      .poll(async () => (await account()).articles.map((a) => a.title))
+      .toEqual(['The kettle'])
+    await expect(page.getByRole('checkbox', { checked: true })).toHaveCount(0)
+  })
+
+  for (const wide of [false, true])
+    test(`the drafts to choose from, and the button beside the sentence, are whole in large text in ${wide ? 'a wide' : 'the usual'} font`, async ({
+      context,
+      page,
+    }, info) => {
+      const long = 'A kettle, the ferry and one long summer in Aalborg'
+      const address = await writtenSignedOut(page, long, 'One.')
+      await writtenSignedOut(page, 'The shelf', 'Two.')
+      await signIn(context, 'u1')
+      for (const [path, part] of [
+        ['/write', page.locator('.qt-notice')],
+        [address, page.locator('.qt-write__own')],
+      ] as const) {
+        await page.goto(path)
+        await expect(part).toBeVisible()
+        if (wide) await setInAWideFont(page)
+        for (const { width, text } of info.project.use.hasTouch
+          ? [
+              { width: 390, text: 100 },
+              { width: 390, text: 200 },
+              { width: 320, text: 200 },
+            ]
+          : [{ width: page.viewportSize()!.width, text: 100 }])
+          await test.step(`${path}, ${width} px, ${text}% text`, async () => {
+            await page.setViewportSize({ width, height: 844 })
+            await page.evaluate((text) => {
+              document.documentElement.style.fontSize = `${text}%`
+            }, text)
+            await settle(page)
+            expect(await unreadableWords(part)).toEqual([])
+            expect(await pastTheEdge(page)).toEqual([])
+            expect(await auditHitAreas(page)).toEqual([])
+            expect(await auditTextContrast(page)).toEqual([])
+            await part.scrollIntoViewIfNeeded()
+            await page.screenshot({
+              path: info.outputPath(
+                `${path === '/write' ? 'desk' : 'editor'}-${width}-${text}.png`
+              ),
+            })
+          })
+      }
+    })
+
+  test('the desk by keyboard: space chooses, enter adds, and the button keeps the focus while drafts are left', async ({
+    context,
+    page,
+  }) => {
+    await writtenSignedOut(page, 'The ferry', 'One.')
+    await writtenSignedOut(page, 'The shelf', 'Two.')
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    const box = page.getByRole('checkbox', { name: /The shelf/ })
+    const add = page.getByRole('button', { name: 'Add to your account' })
+    await add.focus()
+    await expect(add).toHaveAccessibleDescription('Choose a draft first.')
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('2 drafts on this device')).toBeVisible()
+    await box.focus()
+    await page.keyboard.press('Space')
+    await expect(box).toBeChecked()
+    await add.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('1 draft on this device')).toBeVisible()
+    await expect(add).toBeFocused()
+    expect((await account()).articles.map((a) => a.title)).toEqual([
+      'The shelf',
+    ])
+  })
+
+  /**
+   * The desk reads this device's drafts twice: at once, and again after it has
+   * looked after them. The second read waits here for the returned function, so
+   * that a case decides which of the two the desk shows at the press.
+   */
+  async function holdSecondRead(page: Page): Promise<() => Promise<void>> {
+    await page.addInitScript(() => {
+      const { query } = LockManager.prototype
+      const held = new Promise<void>((go) =>
+        Object.assign(window, { __secondRead: go })
+      )
+      LockManager.prototype.query = function () {
+        return held.then(() => query.call(this))
+      }
+    })
+    return () =>
+      page.evaluate(() =>
+        (window as unknown as { __secondRead: () => void }).__secondRead()
+      )
+  }
+
+  /** Another tab, still signed out, stores a new title and more words. */
+  async function changeElsewhere(
+    page: Page,
+    address: string,
+    name: string,
+    more: string
+  ): Promise<void> {
+    await page.evaluate(
+      ([id, title, text]) =>
+        new Promise<void>((done, fail) => {
+          const open = indexedDB.open('quilltip-drafts')
+          open.onerror = () => fail(open.error)
+          open.onsuccess = () => {
+            const tx = open.result.transaction('drafts', 'readwrite')
+            const drafts = tx.objectStore('drafts')
+            const read = drafts.get(id!)
+            read.onsuccess = () => {
+              const { doc, rev, ...rest } = read.result
+              doc.content.push({
+                type: 'paragraph',
+                content: [{ type: 'text', text }],
+              })
+              drafts.put({ ...rest, title, doc, rev: rev + 1 })
+            }
+            tx.oncomplete = () => {
+              open.result.close()
+              done()
+            }
+            tx.onerror = () => fail(tx.error)
+          }
+        }),
+      [address.split('/').pop()!, name, more]
+    )
+  }
+
+  test('the desk: a draft that has changed in another tab since is not added, and she is told', async ({
+    context,
+    page,
+  }) => {
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    await holdSecondRead(page)
+    await page.goto('/write')
+    await expect(page.getByText('1 draft on this device')).toBeVisible()
+    await changeElsewhere(
+      page,
+      address,
+      'The late ferry',
+      'From the other tab.'
+    )
+    await page.getByRole('button', { name: 'Add to your account' }).click()
+    await expect(
+      page.getByText(
+        '“The ferry” was not added to your account. It has changed on this device since this page listed it.'
+      )
+    ).toBeVisible()
+    expect((await account()).articles).toHaveLength(0)
+    // The desk shows the new words by now: this press is for them.
+    await expect(
+      page.getByRole('link', { name: /The late ferry/ })
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Add to your account' }).click()
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual([`${WORDS}\nFrom the other tab.`])
+    await expect(page.getByText('was not added')).toHaveCount(0)
+  })
+
+  test('the desk: a change in another tab that the desk already shows is added with one press', async ({
+    context,
+    page,
+  }) => {
+    const address = await writtenSignedOut(page)
+    await signIn(context, 'u1')
+    const readAgain = await holdSecondRead(page)
+    await page.goto('/write')
+    await expect(page.getByText('1 draft on this device')).toBeVisible()
+    await changeElsewhere(
+      page,
+      address,
+      'The late ferry',
+      'From the other tab.'
+    )
+    await readAgain()
+    await expect(
+      page.getByRole('link', { name: /The late ferry/ })
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Add to your account' }).click()
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual([`${WORDS}\nFrom the other tab.`])
+    await expect(page.getByText('was not added')).toHaveCount(0)
+  })
+})
+
+/**
+ * A draft that a signed-in writer wrote on this browser and that is in no
+ * account. The case turns a draft written signed out into Kim's own in the
+ * browser's store, as the editor keeps it.
+ */
+test.describe('a writer’s own draft, in no account', () => {
+  const WORDS = 'Written here by Kim.'
+  const PLACE = 'Not in your account yet'
+  const SENTENCE =
+    'Not in your account yet. Quilltip shows it here only when you are signed in.'
+  const add = (page: Page) =>
+    page.getByRole('button', { name: 'Add to your account' })
+  const saves = async () =>
+    (await account()).calls.filter((c) => c.name === 'write:saveDraft').length
+
+  /** Returns the draft's address. */
+  async function kimsOwn(page: Page): Promise<string> {
+    await startDraft(page)
+    await title(page).fill('The ferry')
+    await typeInBody(page, WORDS)
+    await expect(status(page)).toHaveText('On this device')
+    const guest = new URL(page.url()).pathname.split('/').pop()!
+    await page.goto('/write')
+    await expect(page.getByText('The ferry')).toBeVisible()
+    const own = guest.replace(/^l-/, 'p-')
+    await page.evaluate(
+      ([from, to]) =>
+        new Promise<void>((done, fail) => {
+          const open = indexedDB.open('quilltip-drafts')
+          open.onerror = () => fail(open.error)
+          open.onsuccess = () => {
+            const tx = open.result.transaction('drafts', 'readwrite')
+            const drafts = tx.objectStore('drafts')
+            const read = drafts.get(from!)
+            read.onsuccess = () => {
+              drafts.delete(from!)
+              drafts.put({ ...read.result, localId: to, ownerId: 'u1' })
+            }
+            tx.oncomplete = () => {
+              open.result.close()
+              done()
+            }
+            tx.onerror = () => fail(tx.error)
+          }
+        }),
+      [guest, own]
+    )
+    return `/write/${own}`
+  }
+
+  test('the desk names it, and adds it at a press: once, and only then', async ({
+    context,
+    page,
+  }) => {
+    await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await expect(page.getByText(PLACE)).toBeVisible()
+    await expect(page.getByText('The ferry')).toHaveCount(1)
+    // Never with the drafts written signed out.
+    await expect(page.getByText('on this device')).toHaveCount(0)
+    await expect(page.getByText('Written signed out')).toHaveCount(0)
+    await page.waitForTimeout(1_500)
+    expect(await saves()).toBe(0)
+
+    await page.getByRole('button', { name: 'More for The ferry' }).click()
+    await page.getByRole('menuitem', { name: 'Add to your account' }).click()
+    await expect(page.getByText('Added to your account')).toBeVisible()
+    await expect(page.getByText(PLACE)).toHaveCount(0)
+    await expect(page.getByText('The ferry')).toHaveCount(1)
+    const { articles } = await account()
+    expect(articles.map((a) => [a.authorId, words(a.content)])).toEqual([
+      ['u1', WORDS],
+    ])
+    await page.reload()
+    await expect(page.getByText('The ferry')).toHaveCount(1)
+    await expect(page.getByText(PLACE)).toHaveCount(0)
+  })
+
+  /** Two of Kim's drafts, written on another device. */
+  async function twoFromElsewhere() {
+    for (const [i, name] of ['The harbour', 'The bridge'].entries())
+      await fetch(`${BASE}/__seed?run=${encodeURIComponent(run)}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          authorId: 'u1',
+          authorUsername: 'kim',
+          title: name,
+          updatedAt: Date.now() - (i + 1) * 3_600_000,
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'Words.' }],
+              },
+            ],
+          },
+        }),
+      })
+  }
+  const ADDING = 'Adding to your account'
+
+  test('the desk with drafts from another device alone: none says where it is, or that it is being added', async ({
+    context,
+    page,
+  }) => {
+    await twoFromElsewhere()
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    const current = page.locator('.qt-write-desk__current')
+    const other = page
+      .getByRole('list', { name: 'Other drafts' })
+      .getByRole('link')
+    await expect(current).toContainText('The harbour')
+    await expect(other).toContainText('The bridge')
+    for (const row of [current, other]) {
+      await expect(row).not.toContainText(ADDING)
+      await expect(row).not.toContainText(/this device|your account/)
+    }
+  })
+
+  test('the desk with drafts from another device: only the one that is being added says so', async ({
+    context,
+    page,
+  }) => {
+    await kimsOwn(page)
+    await twoFromElsewhere()
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await expect(page.getByText(PLACE)).toBeVisible()
+    await expect(page.getByText('The harbour')).toBeVisible()
+    await expect(page.getByText('The bridge')).toBeVisible()
+    await expect(page.getByText(ADDING)).toHaveCount(0)
+    await control('/__delay?name=write:saveDraft&ms=3000')
+    await page.getByRole('button', { name: 'More for The ferry' }).click()
+    await page.getByRole('menuitem', { name: 'Add to your account' }).click()
+    await expect(
+      page.getByRole('link').filter({ hasText: ADDING })
+    ).toContainText('The ferry')
+    await expect(page.getByText(ADDING)).toHaveCount(1)
+    await expect(page.getByText('Added to your account')).toBeVisible()
+    await expect(page.getByText(ADDING)).toHaveCount(0)
+    await expect(page.getByText('The ferry')).toHaveCount(1)
+  })
+
+  test('the desk: the account does not take it, the row and the words stay, and another press adds it', async ({
+    context,
+    page,
+  }) => {
+    await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await control('/__fail?name=write:saveDraft&on=1')
+    const menu = page.getByRole('button', { name: 'More for The ferry' })
+    await menu.click()
+    await page.getByRole('menuitem', { name: 'Add to your account' }).click()
+    await expect(
+      page.getByText(
+        '“The ferry” was not added to your account. It is still on this device.'
+      )
+    ).toBeVisible()
+    await expect(page.getByText(PLACE)).toBeVisible()
+    expect((await account()).articles).toHaveLength(0)
+    await control('/__fail?name=write:saveDraft&on=0')
+    // For a moment after a choice, a press where the list was does nothing.
+    const again = page.getByRole('menuitem', { name: 'Add to your account' })
+    await expect(async () => {
+      await menu.click()
+      await expect(again).toBeVisible({ timeout: 300 })
+    }).toPass()
+    await again.click()
+    await expect.poll(async () => (await account()).articles.length).toBe(1)
+    await expect(page.getByText('was not added')).toHaveCount(0)
+    await expect(page.getByText(PLACE)).toHaveCount(0)
+  })
+
+  test('the editor: she writes on, nothing is sent, and her press adds it with the text left as it is', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto('/write')
+    await page.getByRole('link', { name: /The ferry/ }).click()
+    await expect(page).toHaveURL(address)
+    await expect(body(page)).toHaveText(WORDS)
+    await expect(page.getByText(SENTENCE)).toBeVisible()
+    await body(page).click()
+    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.type(' And more.')
+    await page.waitForTimeout(2_500)
+    expect(await saves()).toBe(0)
+    await expect(status(page)).toHaveText('On this device')
+    // The same text stays in the editor: it is not built again.
+    await body(page).evaluate((el) => el.setAttribute('data-same', ''))
+    await add(page).click()
+    await expect(status(page)).toHaveText('Saved')
+    await expect(page.getByText(SENTENCE)).toHaveCount(0)
+    await expect(page).toHaveURL(/\/write\/[a-z0-9]+$/)
+    await expect(page.locator('[data-same]')).toHaveText(`${WORDS} And more.`)
+    await body(page).click()
+    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.type(' Then the rest.')
+    await expect
+      .poll(async () => (await account()).articles.map((a) => words(a.content)))
+      .toEqual([`${WORDS} And more. Then the rest.`])
+    await page.goto('/write')
+    await expect(page.getByText('The ferry')).toHaveCount(1)
+  })
+
+  /** How many drafts this browser's store has. */
+  const draftsHere = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<number>((done, fail) => {
+          const open = indexedDB.open('quilltip-drafts')
+          open.onerror = () => fail(open.error)
+          open.onsuccess = () => {
+            const all = open.result
+              .transaction('drafts')
+              .objectStore('drafts')
+              .count()
+            all.onsuccess = () => {
+              open.result.close()
+              done(all.result)
+            }
+            all.onerror = () => fail(all.error)
+          }
+        })
+    )
+
+  test('two tabs: the other one added it and wrote on, so this one shows the newest words, and nothing is added twice', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(body(page)).toHaveText(WORDS)
+    const other = await context.newPage()
+    await other.goto(address)
+    await add(other).click()
+    await expect(status(other)).toHaveText('Saved')
+    await body(other).click()
+    await other.keyboard.press('ControlOrMeta+End')
+    await other.keyboard.type(' And more.')
+    const articles = async () =>
+      (await account()).articles.map((a) => words(a.content))
+    await expect.poll(articles).toEqual([`${WORDS} And more.`])
+
+    await add(page).click()
+    await expect(body(page)).toHaveText(`${WORDS} And more.`)
+    await expect(status(page)).toHaveText('Saved')
+    await expect(add(page)).toHaveCount(0)
+    await page.waitForTimeout(1_500)
+    expect(await articles()).toEqual([`${WORDS} And more.`])
+  })
+
+  test('two tabs: the other one deleted it, so a press here says that the text is a new draft', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(body(page)).toHaveText(WORDS)
+    const other = await context.newPage()
+    await other.goto('/write')
+    await other.getByRole('button', { name: 'More for The ferry' }).click()
+    await other.getByRole('menuitem', { name: 'Delete draft' }).click()
+    // It goes once Undo has gone.
+    await expect(other.getByText('“The ferry” deleted.')).toBeVisible()
+    await expect(other.getByRole('button', { name: 'Undo' })).toHaveCount(0, {
+      timeout: 10_000,
+    })
+    await expect.poll(() => draftsHere(other)).toBe(0)
+
+    await add(page).click()
+    const said = page.getByRole('status').filter({
+      hasText:
+        'This draft was deleted somewhere else. Your text from here is kept as a new draft.',
+    })
+    await expect(said).toBeVisible()
+    await expect(said).toContainText('Your text is kept')
+    await expect(body(page)).toHaveText(WORDS)
+    await expect(status(page)).toHaveText('Saved')
+    expect((await account()).articles).toHaveLength(1)
+  })
+
+  test('the editor: the account does not take it, and says so once; the next press adds it', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(page.getByText(SENTENCE)).toBeVisible()
+    await control('/__fail?name=write:saveDraft&on=1')
+    await add(page).click()
+    const refused = page.getByRole('alert').filter({ hasText: 'Not added' })
+    await expect(refused).toHaveText(/Press Add to your account to try again\./)
+    await expect(page.getByText(SENTENCE)).toBeVisible()
+    await body(page).click()
+    await page.keyboard.press('ControlOrMeta+End')
+    await page.keyboard.type(' And more.')
+    const sent = await saves()
+    await page.waitForTimeout(2_500)
+    expect(await saves()).toBe(sent)
+    await page.reload()
+    await expect(body(page)).toHaveText(`${WORDS} And more.`)
+    await expect(page.getByText(SENTENCE)).toBeVisible()
+    await control('/__fail?name=write:saveDraft&on=0')
+    await add(page).click()
+    await expect(status(page)).toHaveText('Saved')
+    await expect(refused).toHaveCount(0)
+    expect((await account()).articles.map((a) => words(a.content))).toEqual([
+      `${WORDS} And more.`,
+    ])
+  })
+
+  test('Publish waits for the account: refused, no sheet; then the sheet, and one article', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(page.getByText(SENTENCE)).toBeVisible()
+    await control('/__fail?name=write:saveDraft&on=1')
+    const publish = page.getByRole('button', { name: 'Publish', exact: true })
+    await publish.click()
+    await expect(
+      page.getByRole('alert').filter({ hasText: 'Not published' })
+    ).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await control('/__fail?name=write:saveDraft&on=0')
+    await publish.click()
+    await expect(page.getByRole('dialog', { name: 'Publish' })).toBeVisible()
+    expect((await account()).articles).toHaveLength(1)
+    expect((await account()).articles[0]!.published).toBe(false)
+  })
+
+  test('nobody else is shown it: not signed out, not another writer, not at its address', async ({
+    context,
+    page,
+  }) => {
+    const address = await kimsOwn(page)
+    const none = async () => {
+      await page.waitForTimeout(1_000)
+      await expect(page.getByText('The ferry')).toHaveCount(0)
+      await expect(page.getByText(WORDS)).toHaveCount(0)
+      await expect(page.getByText(PLACE)).toHaveCount(0)
+    }
+    await page.goto('/write')
+    await none()
+    await page.goto(address)
+    await none()
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
+    await signIn(context, 'u2')
+    await page.goto('/write')
+    await none()
+    await page.goto(address)
+    await none()
+    await expect(
+      page.getByText(
+        'It is on this device. Sign in with the account that wrote it to see it again.'
+      )
+    ).toBeVisible()
+    await signIn(context, 'u1')
+    await page.goto(address)
+    await expect(body(page)).toHaveText(WORDS)
+    expect(await saves()).toBe(0)
+  })
+
+  test('an address with nothing under it says so, and makes nothing', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await page.goto('/write/p-0b8f6c1e-2d3a-4f5b-8c6d-7e8f9a0b1c2d')
+    await expect(page.getByText('This draft is not here.')).toBeVisible()
+    await page.goto('/write')
+    await expect(
+      page.getByRole('link', { name: 'New article' }).first()
+    ).toBeVisible()
+    await expect(page.getByText('Untitled')).toHaveCount(0)
+  })
+})
+
 test.describe('the desk', () => {
   test('empty, then a draft, then delete with Undo', async ({
     context,
@@ -2336,6 +3313,122 @@ test.describe('the editor', () => {
     await control('/__fail?name=upload&on=0')
   })
 
+  test('a picture that can’t be used says so and asks for another; one that was lost on the way says to try again', async ({
+    context,
+    page,
+  }) => {
+    const refused =
+      'This picture can’t be used. The file may be damaged. Choose another one.'
+    const again = 'The picture did not upload. Try again.'
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+      'base64'
+    )
+    const choose = (name: string, mimeType: string, buffer: Buffer) =>
+      page.locator('input[type=file]').setInputFiles({ name, mimeType, buffer })
+    const good = () => choose('shelf.png', 'image/png', png)
+    const tickets = async () =>
+      (await account()).calls.filter(
+        (c) => c.name === 'uploadIngress:issueTicket'
+      ).length
+    const pictures = body(page).locator('figure img')
+    await signIn(context, 'u1')
+    await startDraft(page)
+    await typeInBody(page, 'Before after.')
+
+    // The browser cannot open it: nothing of it leaves the device.
+    await choose('torn.jpg', 'image/jpeg', Buffer.from('not a picture'))
+    await expect(page.getByText(refused)).toBeVisible()
+    await expect(page.getByText(/Try again/)).toHaveCount(0)
+    expect(await tickets()).toBe(0)
+
+    // A damaged GIF goes up as it is, and the endpoint refuses it. The words
+    // typed meanwhile and the place of the caret stay.
+    for (let i = 0; i < 'after.'.length; i++)
+      await page.keyboard.press('ArrowLeft', { delay: 30 })
+    await expect
+      .poll(() => page.evaluate(() => getSelection()!.anchorOffset))
+      .toBe('Before '.length)
+    // The editor reads the caret a moment after the browser moves it.
+    await page.waitForTimeout(200)
+    await control('/__delay?name=upload&ms=1500')
+    await choose('torn.gif', 'image/gif', Buffer.from('GIF89a, and no more'))
+    await expect(page.getByText(/Adding the picture/)).toBeVisible()
+    await page.keyboard.type('and ')
+    await expect(page.getByText(refused)).toBeVisible()
+    await expect(page.getByText(/Try again/)).toHaveCount(0)
+    expect(await tickets()).toBe(1)
+    await page.keyboard.type('long ')
+    await expect(body(page)).toHaveText('Before and long after.')
+    await expect(pictures).toHaveCount(0)
+    await control('/__delay?name=upload&ms=0')
+
+    // Whole on the smallest phone, in large text.
+    const size = page.viewportSize()!
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%'
+    })
+    const said = page.getByText(refused)
+    // The page may be at the caret by now or still at its top. From both, a
+    // writer who scrolls to the sentence has all of it between the two bars,
+    // and the page leaves it there.
+    for (const from of ['the top', 'the foot']) {
+      await said.evaluate((el, from) => {
+        const edge = (bar: string, side: 'top' | 'bottom') =>
+          document.querySelector(bar)!.getBoundingClientRect()[side]
+        scrollTo(0, from === 'the top' ? 0 : document.body.scrollHeight)
+        const { top, bottom } = el.getBoundingClientRect()
+        const middle =
+          (edge('.qt-write__top', 'bottom') + edge('.qt-write__dock', 'top')) /
+          2
+        scrollBy(0, (top + bottom) / 2 - middle)
+      }, from)
+      await page.waitForTimeout(500)
+      const room = await said.evaluate((el) => {
+        const { top, bottom } = el.getBoundingClientRect()
+        const bar = document.querySelector('.qt-write__top')!
+        const tools = document.querySelector('.qt-write__dock')!
+        return {
+          underTheBar: bar.getBoundingClientRect().bottom - top,
+          underTheTools: bottom - tools.getBoundingClientRect().top,
+        }
+      })
+      expect(room.underTheBar, from).toBeLessThanOrEqual(0)
+      expect(room.underTheTools, from).toBeLessThanOrEqual(0)
+      await expect(said).toBeInViewport({ ratio: 1 })
+      expect(
+        await said.evaluate((el) => {
+          const words = document.createRange()
+          words.selectNodeContents(el)
+          const { left, right } = words.getBoundingClientRect()
+          return left >= 0 && right <= innerWidth
+        })
+      ).toBe(true)
+    }
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = ''
+    })
+    await page.setViewportSize(size)
+
+    // Lost on the way: the same picture can go through.
+    await page.route('**/__upload', (route) => route.abort())
+    await good()
+    await expect(page.getByText(again)).toBeVisible()
+    await expect(page.getByText(refused)).toHaveCount(0)
+    await page.unroute('**/__upload')
+    await good()
+    await expect(pictures).toHaveCount(1)
+    await expect(page.getByText(again)).toHaveCount(0)
+
+    // After a refusal another picture goes in, and the sentence goes.
+    await choose('torn.gif', 'image/gif', Buffer.from('GIF89a, and no more'))
+    await expect(page.getByText(refused)).toBeVisible()
+    await good()
+    await expect(pictures).toHaveCount(2)
+    await expect(page.getByText(refused)).toHaveCount(0)
+  })
+
   test('Read it on a draft with no words yet: Write’s own sentence, never the reader’s not-available state', async ({
     page,
   }) => {
@@ -2962,7 +4055,7 @@ test.describe('publishing', () => {
     // site's address would lead to another deployment.
     await expect(card).toContainText(`${new URL(BASE).host}/noor_writes`)
     await expect(card).not.toContainText('quilltip.me')
-    await live.getByRole('button', { name: 'Copy line link' }).click()
+    await press(page, live.getByRole('button', { name: 'Copy line link' }))
     await expect(
       page
         .getByRole('button', { name: 'Line link copied', exact: true })
@@ -3320,39 +4413,99 @@ test.describe('publishing', () => {
     ).toBeVisible()
   })
 
-  for (const target of ['Turn on tips', 'Go to your article'] as const)
-    test(`after a slow publish, a tap on ${target} as soon as it shows works`, async ({
-      context,
-      page,
-    }) => {
-      await signIn(context, 'u1')
-      await readyDraft(page)
-      // The account answers the publish 900 ms after the press.
-      await control('/__delay?name=write:publish&ms=900')
-      await page.getByRole('button', { name: 'Publish' }).click()
-      const sheet = page.getByRole('dialog', { name: 'Publish' })
-      const publish = sheet.getByRole('button', { name: 'Publish' })
-      await expect(publish).toBeVisible()
-      await page.waitForTimeout(500)
-      await countPresses(page)
-      const at = await centre(publish)
-      await page.mouse.click(at.x, at.y)
-      await changed(
-        page,
-        `document.querySelector('dialog[open] .qt-write-live__title') !== null`
+  // Two buttons come with the answer to a slow publish, by themselves. The
+  // sheet's guard against a double tap holds neither by then. Turn on tips
+  // asks a wallet, so it takes no tap in its first 400 ms, however long the
+  // wait was: a tap that lands with it was on its way before anyone could
+  // read it. Go to your article asks for nothing, so it is never held.
+  test('after a slow publish, a tap on Turn on tips as soon as it shows asks no wallet; a tap once 400 ms have passed opens the wallets', async ({
+    context,
+    page,
+  }) => {
+    await page.clock.install()
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    await control('/__hold?name=write:publish&on=1')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const publish = sheet.getByRole('button', { name: 'Publish' })
+    const wallets = page.getByRole('dialog', { name: 'Choose your wallet' })
+    await expect(publish).toBeVisible()
+    await page.waitForTimeout(500)
+    await countPresses(page)
+    const at = await centre(publish)
+    // From here the page's clock moves only when told: the tap lands at its
+    // time, however busy the machine is.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+    await page.mouse.click(at.x, at.y)
+    // The account answers the publish 900 ms after the press.
+    await page.clock.runFor(900)
+    await control('/__hold?name=write:publish&on=0')
+    // The step is whole: the button, and the address its request would name.
+    const turnOn = sheet.getByRole('button', { name: 'Turn on tips' })
+    const address = sheet.getByText(/^They go to your receiving address /)
+    await expect(async () => {
+      await page.clock.runFor(16)
+      await expect(address).toBeVisible({ timeout: 100 })
+      await expect(turnOn).toBeVisible({ timeout: 100 })
+    }).toPass({ timeout: 10_000 })
+    await page.clock.runFor(150)
+    const there = await centre(turnOn)
+    await watchTouches(page, 'Turn on tips')
+    await page.mouse.click(there.x, there.y)
+    // Past the 400 ms, and time for a request to reach the account.
+    await page.clock.runFor(300)
+    await page.waitForTimeout(600)
+    // The finger was on the button, and its press never reached the page.
+    expect(
+      await page.evaluate(() =>
+        (window as unknown as { __touches: Touch[] }).__touches.map((t) => t.on)
       )
-      // A tap aimed at what the publish brought, as soon as a person can
-      // make it: no part of a double tap, so it is never held.
-      await page.waitForTimeout(150)
-      const there = await centre(sheet.getByRole('button', { name: target }))
-      await page.mouse.click(there.x, there.y)
-      if (target === 'Turn on tips')
-        await expect(
-          page.getByRole('dialog', { name: 'Choose your wallet' })
-        ).toBeVisible()
-      else await expect(page).toHaveURL(/\/kim\/the-shelf$/)
-      expect(await presses(page)).toBe(2)
-    })
+    ).toEqual(['Turn on tips'])
+    expect(await presses(page)).toBe(1)
+    await expect(wallets).toHaveCount(0)
+    expect(
+      (await account()).calls.some(
+        (c) => c.name === 'chain/articles:prepareRegistration'
+      )
+    ).toBe(false)
+    // The same tap again, now that the button can have been read.
+    await page.mouse.click(there.x, there.y)
+    await page.clock.resume()
+    await expect(wallets).toBeVisible()
+    expect(await presses(page)).toBe(2)
+  })
+
+  test('after a slow publish, a tap on Go to your article as soon as it shows works', async ({
+    context,
+    page,
+  }) => {
+    await signIn(context, 'u1')
+    await readyDraft(page)
+    // The account answers the publish 900 ms after the press.
+    await control('/__delay?name=write:publish&ms=900')
+    await page.getByRole('button', { name: 'Publish' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Publish' })
+    const publish = sheet.getByRole('button', { name: 'Publish' })
+    await expect(publish).toBeVisible()
+    await page.waitForTimeout(500)
+    await countPresses(page)
+    const at = await centre(publish)
+    await page.mouse.click(at.x, at.y)
+    await changed(
+      page,
+      `document.querySelector('dialog[open] .qt-write-live__title') !== null`
+    )
+    // A tap aimed at what the publish brought, as soon as a person can
+    // make it: no part of a double tap, so it is never held.
+    await page.waitForTimeout(150)
+    const there = await centre(
+      sheet.getByRole('button', { name: 'Go to your article' })
+    )
+    await page.mouse.click(there.x, there.y)
+    await expect(page).toHaveURL(/\/kim\/the-shelf$/)
+    expect(await presses(page)).toBe(2)
+  })
 
   test('a double tap on Close closes the sheet once, and its second tap never reaches the editor; a tap 500 ms on works', async ({
     context,
@@ -4210,10 +5363,10 @@ test.describe('publishing', () => {
     await title(page).fill('The shelf')
     await typeInBody(page, 'Written signed out. Then published.')
     await expect(status(page)).toHaveText('On this device')
-    // Where the words are, and what Publish does with them.
+    // Where the words are, and who can see them.
     await expect(
       page.getByText(
-        'Saved on this device. Publishing signs you in and keeps it in your account.'
+        'Only on this device. Anyone who uses this browser can open it.'
       )
     ).toBeVisible()
     await page.getByRole('button', { name: 'Publish' }).click()
@@ -4775,7 +5928,7 @@ test.describe('turning tips on after publishing', () => {
         { subtree: true, childList: true, characterData: true }
       )
     })
-    await second.getByRole('button', { name: 'Turn on tips' }).click()
+    await press(page, second.getByRole('button', { name: 'Turn on tips' }))
     await chooseFreighter(page)
     await expect(
       second.getByText('The network fee is far above normal')
@@ -5126,7 +6279,11 @@ test.describe('turning tips on after publishing', () => {
       page.getByText(/^The wallet step was not finished/)
     ).toBeVisible()
     await expect(page.getByText('Checking that tips are on.')).toHaveCount(0)
-    await page.getByRole('button', { name: 'Try again: turn on tips' }).click()
+    // The button came by itself with the page, so its first 400 ms take no tap.
+    await press(
+      page,
+      page.getByRole('button', { name: 'Try again: turn on tips' })
+    )
     await expect(
       page.getByText(
         /The request from before is still open\. Try again after \d\d:\d\d\./
@@ -5297,6 +6454,7 @@ test.describe('turning tips on after publishing', () => {
     ).toHaveLength(1)
     const turnOn = sheet.getByRole('button', { name: 'Turn on tips' })
     await turnOn.focus()
+    await drawn(page)
     await page.keyboard.down('Enter')
     const row = page
       .getByRole('dialog', { name: 'Choose your wallet' })

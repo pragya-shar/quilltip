@@ -11,10 +11,16 @@ import {
   TIP_FINAL_REFUSAL_SHORT,
   TIP_FINAL_REFUSAL_WORDS,
   TIP_UNCONFIRMED_WORDS,
-} from '../system/money/tip'
+} from '../system/money/tipNote'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
-import { stillBox, tap, tapLine, wideFromTheStart } from './helpers/articleBar'
+import {
+  stillBox,
+  tap,
+  tapLine,
+  tapWallet,
+  wideFromTheStart,
+} from './helpers/articleBar'
 import { passkeysOffered } from './helpers/webAuthn'
 import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
@@ -188,9 +194,9 @@ const NOTES: Note[] = [
     query: '&pay=failed-final',
     reach: async (page) => {
       await press(page)
-      // A button that now means another action holds presses for 500 ms.
+      // The button takes no press for a second after its own tip's result.
       await expect(inBar(page, KEEP_READING)).toBeVisible()
-      await page.waitForTimeout(600)
+      await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 100)
       await tap(page, inBar(page, KEEP_READING))
     },
     says: TIP_FINAL_REFUSAL_SHORT,
@@ -1175,7 +1181,7 @@ async function stoppedWithNoAccount(page: Page, text: number) {
     .locator('[data-wallet-tip]')
     .getByRole('button', { name: /Varial/ })
   await row.evaluate((el) => el.scrollIntoView({ block: 'center' }))
-  await tap(page, row)
+  await tapWallet(page, row)
   await expect(note(page)).toHaveText(HIGH_FEE)
   return stillBox(page, inBar(page, KEEP_READING))
 }

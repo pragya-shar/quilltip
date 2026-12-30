@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { TAB_REFUSAL_CODES } from '@/lib/payments/failures'
-import {
-  CHARGE_NOT_CLAIMED,
-  phaseShown,
-  tipButtonLabel,
-  tipNote,
-} from '@/system/money/tip'
+import { tipButtonLabel } from '@/system/money/tip'
+import { CHARGE_NOT_CLAIMED, phaseShown, tipNote } from '@/system/money/tipNote'
 import { refusalWords } from '@/components/read/refusalWords'
 import {
   phaseAfterReceipt,

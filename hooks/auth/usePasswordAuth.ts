@@ -1,7 +1,15 @@
 'use client'
 
 import { useCallback, useRef, useState } from 'react'
-import { FreshSignInRequired, SignInStorageUnavailable } from '@/lib/auth/moved'
+import {
+  FreshSignInRequired,
+  SignInStorageUnavailable,
+  isSuperseded,
+} from '@/lib/auth/moved'
+import {
+  supersededMessage,
+  type SupersededSurface,
+} from '@/lib/auth/supersededCopy'
 import { SIGN_IN_STORAGE_UNAVAILABLE } from '@/lib/auth/storageProbe'
 import { isMoved, useSignIn } from './useSignIn'
 import {
@@ -23,7 +31,7 @@ export type PasswordAuthResult =
  * "confirming" until the backend answers the new token. Creating an
  * account asks for nothing else and sends no money.
  */
-export function usePasswordAuth() {
+export function usePasswordAuth(surface: SupersededSurface = 'plain') {
   const signIn = useSignIn()
   const [pending, setPending] = useState(false)
   const running = useRef(false)
@@ -64,6 +72,15 @@ export function usePasswordAuth() {
                 : 'This page is out of date. Your password was not sent.',
             },
           }
+        if (isSuperseded(error))
+          return {
+            ok: false,
+            failure: {
+              field: null,
+              code: 'SUPERSEDED_SIGN_IN',
+              message: supersededMessage(surface, error.reason, error.created),
+            },
+          }
         // The page loads afresh instead: nothing goes on here.
         if (isMoved(error)) return null
         return {
@@ -79,7 +96,7 @@ export function usePasswordAuth() {
         setPending(false)
       }
     },
-    [signIn]
+    [signIn, surface]
   )
   return { submit, pending }
 }

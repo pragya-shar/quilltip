@@ -1,3 +1,4 @@
+import { readFileSync } from 'fs'
 import { describe, expect, it } from 'vitest'
 import {
   FIRST_LOAD_BUDGET_KB,
@@ -212,6 +213,19 @@ describe('forbiddenModules', () => {
     ).toEqual([])
   })
 
+  it('refuses the words for a refused tip on the article and writer pages', () => {
+    const money = '[project]/system/money'
+    const modules = [
+      `${money}/tip.ts [app-client] (ecmascript)`,
+      `${money}/tipNote.ts [app-client] (ecmascript)`,
+      `${money}/tipOutcome.ts [app-client] (ecmascript)`,
+      `${money}/outcomeRegistry.ts [app-client] (ecmascript)`,
+    ]
+    for (const route of ['/[username]/[slug]', '/[username]'] as const)
+      expect(forbiddenModules(modules, route), route).toHaveLength(2)
+    expect(forbiddenModules(modules, '/pocket')).toEqual([])
+  })
+
   it("refuses Convex's validators on every measured route, and names the patch that leaves them out", () => {
     const esm = '[project]/node_modules/convex/dist/esm'
     for (const route of FIRST_LOAD_ROUTES) {
@@ -286,6 +300,38 @@ describe('forbiddenText', () => {
         },
       ])
     ).toEqual(["convex/react's useConvexConnectionState: c.js"])
+  })
+
+  it("refuses the long styles of Next.js's crash page, and names the file and the patch that shortens it", () => {
+    const [found, ...more] = forbiddenText([
+      {
+        file: 'a.js',
+        contents: 'border:"var(--next-error-btn-secondary-border)"',
+      },
+      { file: 'b.js', contents: 'color-scheme:light dark' },
+    ])
+    expect(more).toEqual([])
+    expect(found).toContain('builtin/error-styles.js')
+    expect(found).toContain('patches/next@')
+    expect(found).toMatch(/: a\.js$/)
+  })
+
+  it('has that patch for the installed version of next, and nothing it adds is refused', () => {
+    const { version } = JSON.parse(
+      readFileSync('node_modules/next/package.json', 'utf8')
+    ) as { version: string }
+    const { patchedDependencies } = JSON.parse(
+      readFileSync('package.json', 'utf8')
+    ) as { patchedDependencies: Record<string, string> }
+    const file = patchedDependencies[`next@${version}`]
+    expect(file, `a patch for next@${version}`).toBeDefined()
+    const lines = readFileSync(file!, 'utf8').split('\n')
+    const side = (sign: string) =>
+      lines.filter((line) => line.startsWith(sign)).join('\n')
+    expect(
+      forbiddenText([{ file: 'before', contents: side('-') }])
+    ).toHaveLength(1)
+    expect(forbiddenText([{ file: 'after', contents: side('+') }])).toEqual([])
   })
 })
 

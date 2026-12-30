@@ -170,6 +170,48 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
+  /* In large text on a phone the words of a notice go under the sign, and
+   * take the whole width: beside it, a title's longer words are cut in two. */
+  .qt-write-desk > .qt-notice {
+    flex-wrap: wrap;
+  }
+  .qt-write-desk > .qt-notice > .qt-notice__text {
+    flex-basis: 12rem;
+  }
+  /* The drafts written signed out, to choose from. */
+  .qt-write-desk__choose {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin: 0;
+    padding: 0;
+    padding-block-start: var(--qt-space-2);
+    list-style: none;
+  }
+  .qt-write-desk__choose label {
+    display: flex;
+    align-items: center;
+    gap: min(var(--qt-space-3), 4vw);
+    min-height: var(--qt-hit);
+    padding-block: var(--qt-space-2);
+    cursor: pointer;
+  }
+  .qt-write-desk__choose input {
+    flex: none;
+    width: min(1.25rem, 7vw);
+    height: min(1.25rem, 7vw);
+    margin: 0;
+    accent-color: var(--qt-ink);
+  }
+  .qt-write-desk__choice {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1;
+    min-width: 0;
+  }
+  /* Enough of a title to tell two apart in large text. */
+  .qt-write-desk__choice > .qt-write-desk__row-title {
+    -webkit-line-clamp: 6;
+  }
   .qt-write-desk__tag {
     padding-inline: var(--qt-space-2);
     border-radius: var(--qt-radius-pill);
@@ -467,6 +509,25 @@
     margin: 0;
     font-size: var(--qt-text-ui);
     color: var(--qt-ink-2);
+  }
+  /* The writer's own draft: what it is, and the button under it. */
+  .qt-write__own {
+    display: grid;
+    justify-items: start;
+    gap: var(--qt-space-2);
+  }
+  /* As tall as the taller of the two sentences it can say: the one not said
+   * now takes its room, is not seen and is not read out. */
+  .qt-write__status-line[data-other] {
+    display: grid;
+  }
+  .qt-write__status-line[data-other]::after {
+    content: attr(data-other);
+    visibility: hidden;
+  }
+  .qt-write__status-line[data-other] > span,
+  .qt-write__status-line[data-other]::after {
+    grid-area: 1 / 1;
   }
   .qt-write__notice-actions {
     display: flex;
@@ -1080,5 +1141,45 @@
     flex: 1;
     min-width: 0;
     align-items: center;
+  }
+
+  /* Cover while sign-in is being re-checked: keeps layout room, scroll, caret,
+   * Undo and mounted sheets intact while hiding draft content from sight,
+   * pointer, keyboard, find-in-page, screen readers and print. */
+  .qt-write__cover-wrap {
+    position: relative;
+  }
+  .qt-write__covered-body[data-covered],
+  .qt-write__top-hidden[data-covered] {
+    visibility: hidden;
+  }
+  .qt-write__cover-overlay {
+    position: fixed;
+    inset-block-start: calc(
+      var(--qt-hit) + var(--qt-space-4) + var(--qt-safe-top)
+    );
+    inset-inline: 0;
+    inset-block-end: 0;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: var(--qt-space-6) var(--qt-gutter-read);
+    pointer-events: none;
+  }
+  .qt-write__cover-overlay--sheet {
+    position: absolute;
+    inset: 0;
+    padding: var(--qt-space-4) 0;
+  }
+  .qt-write__cover-notice {
+    width: 100%;
+    max-width: var(--qt-measure, 42rem);
+    pointer-events: auto;
+  }
+  @media print {
+    .qt-write__covered-body[data-covered],
+    .qt-write__top-hidden[data-covered] {
+      display: none;
+    }
   }
 }

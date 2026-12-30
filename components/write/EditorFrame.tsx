@@ -1,4 +1,6 @@
-import type { ReactNode } from 'react'
+'use client'
+
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Skeleton } from '@/system/components/Skeleton'
 import { PushedHeader } from '@/shell/PushedHeader'
 
@@ -13,13 +15,27 @@ export function EditorFrame({
   onClose,
   status,
   actions,
+  covered = false,
   children,
 }: {
   onClose?: () => Promise<void>
   status?: ReactNode
   actions?: ReactNode
+  /** Hides status and top-bar actions (Read it, Publish) while keeping Close
+   * visible and interactive during a sign-in re-check. */
+  covered?: boolean
   children?: ReactNode
 }) {
+  const statusRef = useRef<HTMLDivElement>(null)
+  const actionsRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    for (const el of [statusRef.current, actionsRef.current]) {
+      if (!el) continue
+      el.inert = covered
+      if (covered) el.setAttribute('inert', '')
+      else el.removeAttribute('inert')
+    }
+  }, [covered])
   return (
     <div className="qt-write">
       <div className="qt-write__top">
@@ -30,9 +46,23 @@ export function EditorFrame({
           onBack={onClose}
           actions={
             <>
-              <div className="qt-write__status">{status}</div>
+              <div
+                ref={statusRef}
+                className="qt-write__status qt-write__top-hidden"
+                data-covered={covered || undefined}
+                aria-hidden={covered || undefined}
+              >
+                {status}
+              </div>
               {actions ? (
-                <div className="qt-write__actions">{actions}</div>
+                <div
+                  ref={actionsRef}
+                  className="qt-write__actions qt-write__top-hidden"
+                  data-covered={covered || undefined}
+                  aria-hidden={covered || undefined}
+                >
+                  {actions}
+                </div>
               ) : null}
             </>
           }

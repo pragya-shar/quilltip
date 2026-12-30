@@ -434,9 +434,13 @@ describe('an outbox entry kept by an earlier page', () => {
     fake.server.unreachable = false
     fake.server.accepted.set(requestId, receipt(requestId))
     await nextCheck()
-    // Its amount stays off the balance until the page has read a newer one:
-    // the entry goes at the next look.
-    await nextCheck()
+    // The entry outlasts the look that finds the tip accepted, and goes at the
+    // next one. That one comes 10 or 20 seconds later, by whether the offline
+    // question had ended before the server answered. The session here is the
+    // same throughout and never lists the tip, so this says nothing of a
+    // newer balance.
+    for (let looks = 0; looks < 5 && outbox().length > 0; looks++)
+      await nextCheck()
     await vi.waitFor(() => expect(outbox()).toHaveLength(0), { timeout: 3000 })
     // No voucher was signed again for it, and the old one was not sent.
     expect(fake.submits).toHaveLength(0)

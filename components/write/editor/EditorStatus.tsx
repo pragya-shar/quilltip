@@ -65,16 +65,9 @@ function useFitsBesideActions(sizer: RefObject<HTMLSpanElement | null>) {
  * sentence when the kind changes (saved, on this device, not saved), never
  * at every save.
  */
-export function EditorStatus({
-  status,
-  signedIn = false,
-}: {
-  status: DraftStatus
-  /** Whether a writer is signed in now (a draft written signed out). */
-  signedIn?: boolean
-}) {
+export function EditorStatus({ status }: { status: DraftStatus }) {
   const words = statusWords(status)
-  const sentence = statusSentence(status, { signedIn }) ?? words
+  const sentence = statusSentence(status) ?? words
   const kind = announcedKind(status)
   const last = useRef<typeof kind>(null)
   const [spoken, setSpoken] = useState('')

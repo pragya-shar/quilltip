@@ -1,7 +1,7 @@
 import type { SignInIntent } from '@/lib/auth/intent'
-import { isMoved } from '@/lib/auth/moved'
+import { isMoved, type SupersededReason } from '@/lib/auth/moved'
 import { canSaveSignInStorage } from '@/lib/auth/storageProbe'
-import { FIRST_TIP_FOR_MS } from '@/lib/payments/firstTipRequest'
+import { FIRST_TIP_FOR_MS, pressTooOld } from '@/lib/payments/firstTipRequest'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import {
   SLOW_AFTER_MS,
@@ -149,6 +149,9 @@ export type View =
    * refused: nothing is sent from here; only a full load goes on. The
    * saved passkey is kept for that load. */
   | { name: 'page-retired' }
+  /** Another tab settled a newer sign-in or sign-out before this press
+   * finished: nothing was sent, no grant or tip was requested. */
+  | { name: 'superseded'; reason: SupersededReason; created: boolean }
   /** The sheet is closed; the tip bar shows the rest. */
   | { name: 'away' }
 
@@ -492,9 +495,12 @@ export function createFlow(deps: Deps) {
       ui.open(intent)
     })
   }
-  /** XLM's price at the last press that can lead to a handed tip. */
+  /** The last press that can lead to a handed tip: when it was made, by the
+   * clock that runs on while the phone sleeps, and XLM's price then. */
+  let runPress = 0
   let runPrice: Promise<number | null> = Promise.resolve(null)
-  const notePrice = () => {
+  const notePress = () => {
+    runPress = now()
     runPrice = services.notePress().catch(() => null)
   }
   let stopRefresh: (() => void) | null = null
@@ -714,7 +720,11 @@ export function createFlow(deps: Deps) {
       },
     })
   }
-  const barReady = (priceUsd: number, first?: FirstTipRequest) => {
+  const barReady = (
+    priceUsd: number,
+    pressedAt: number,
+    first?: FirstTipRequest
+  ) => {
     stopTimer?.()
     stopLimit?.()
     barWaiting = false
@@ -734,6 +744,7 @@ export function createFlow(deps: Deps) {
       // pressed: never whoever this page's session is by then.
       account: accountUser,
       priceUsd,
+      pressedAt,
       ...(first ? { first } : {}),
       about: {
         amount: intent.amount.short ?? intent.amount.display,
@@ -1311,9 +1322,26 @@ export function createFlow(deps: Deps) {
     return { reader, readerGone, key }
   }
 
+  const supersededOf = (
+    error: unknown
+  ): { reason: SupersededReason; created: boolean } | null =>
+    error instanceof NewcomerError &&
+    error.kind === 'superseded' &&
+    error.detail.superseded
+      ? error.detail.superseded
+      : null
+
   /** A run that failed on the way: the sheet says what is known of it.
    * `unanswered`: said when the account is there and nothing answered. */
   const runFailed = (error: unknown, unanswered: Refusal = 'network') => {
+    const sup = supersededOf(error)
+    if (sup) {
+      barRefused(!!saving && 'unanswered')
+      dropRun(null)
+      set({ name: 'superseded', reason: sup.reason, created: sup.created })
+      ui.open(intent!)
+      return
+    }
     barRefused(!!saving && 'unanswered')
     lock.release()
     if (account) {
@@ -1369,7 +1397,8 @@ export function createFlow(deps: Deps) {
    * sent now, and nothing here says so.
    */
   const runSave = async (id: number) => {
-    // The price noted at the press that started this run.
+    // The press that started this run: its time, and the price noted then.
+    const madeAt = runPress
     const pressPrice = runPrice
     const ended = startCalls()
     // Nothing was asked for: not saved, for certain. After an ask it may be.
@@ -1383,14 +1412,20 @@ export function createFlow(deps: Deps) {
       // twice.
       const ask = async (): Promise<SaveResult> => {
         if (!services.saveFirstTip) return { ok: false, reason: 'save-closed' }
-        if (!saving || !sameTip(saving.tip, tip))
-          saving = { tip, requestId: crypto.randomUUID() }
+        const asked = saving && sameTip(saving.tip, tip) ? saving : null
+        // An old press asks for nothing. An ask before it may have saved the
+        // tip: only the server knows of that one.
+        if (pressTooOld(madeAt, now())) return { ok: asked ? 'unknown' : 'old' }
+        const { requestId } = (saving = asked ?? {
+          tip,
+          requestId: crypto.randomUUID(),
+        })
         // Before it leaves: from now a page after this one asks the server
         // whether the tip is saved.
-        firstTipWriter.saveAsked?.(tipId(), saving.requestId)
+        firstTipWriter.saveAsked?.(tipId(), requestId)
         return services.saveFirstTip({
           tip: {
-            requestId: saving.requestId,
+            requestId,
             articleId: tip.articleId,
             amountCents: tip.amount.cents,
             highlight: tip.passage ?? null,
@@ -1398,6 +1433,7 @@ export function createFlow(deps: Deps) {
           devicePublicKey: key.publicKey,
           extractable: key.extractable,
           priceUsd: pressPrice,
+          pressedAt: madeAt,
           payTo: intentPayTo,
           signal: ended.signal,
           reader,
@@ -1451,6 +1487,16 @@ export function createFlow(deps: Deps) {
         return
       }
       if (began.readerGone()) return
+      // The press was too old by then (a phone that slept in the wait): not
+      // saved, for certain, and the bar says that nothing was sent. The next
+      // press starts afresh.
+      if (answer.ok === 'old') {
+        barUnpriced()
+        saving = run = null
+        lock.release()
+        lock.drop?.()
+        return
+      }
       const reason: Refusal =
         answer.ok === false
           ? answer.reason
@@ -1498,7 +1544,8 @@ export function createFlow(deps: Deps) {
   /** After the passkey: the account, then the gift. */
   const runGrant = async (id: number) => {
     const startedAt = now()
-    // The price noted at the press that started this run.
+    // The press that started this run: its time, and the price noted then.
+    const madeAt = runPress
     const pressPrice = runPrice
     // Ended with the run, whichever way it ends: a key step or an ask
     // still waiting then sends and writes nothing afterwards.
@@ -1521,12 +1568,11 @@ export function createFlow(deps: Deps) {
     // wait has half a minute more: that answer brings the prepared tip. Only
     // for a press still young enough for that tip (by the clock that runs on
     // in a sleep), and only before the end is said.
-    let pressedAt = startedAt
+    let pressedAt = madeAt
     let onWaking = () => {}
     const sleep = watchSleep({ now, after }, () => onWaking())
     ended.signal.addEventListener('abort', sleep.close)
-    const askOnWaking = () =>
-      sleep.woke() && now() - pressedAt < FIRST_TIP_FOR_MS
+    const askOnWaking = () => sleep.woke() && !pressTooOld(pressedAt, now())
     const follow = (
       held: { requestId: string; endsAt: number },
       accepted: boolean
@@ -1569,7 +1615,7 @@ export function createFlow(deps: Deps) {
         ...choice,
         madeAt: { steady: performance.now(), wall: Date.now() },
       }
-      pressedAt = Math.min(startedAt, firstRequest.madeAt.wall)
+      pressedAt = Math.min(madeAt, firstRequest.madeAt.wall)
       // The bar knows its own tip by it before the ask leaves: the server
       // may list the tip before it answers.
       askedAs = { id: tipId(), requestId: firstRequest.requestId }
@@ -1588,7 +1634,7 @@ export function createFlow(deps: Deps) {
        * press is young enough for its tip. The reader was told nothing yet. */
       const heard = () =>
         decided !== null &&
-        (decided.ok !== true || now() - pressedAt < FIRST_TIP_FOR_MS)
+        (decided.ok !== true || !pressTooOld(pressedAt, now()))
       /** The gift is here, and the ask's answer is not: the next one leaves
        * at once. */
       let beside = false
@@ -1805,7 +1851,7 @@ export function createFlow(deps: Deps) {
         // The wait may have ended in that pause: the half minute of a waking,
         // or a sleep past what a press is good for. Nobody would wait for the
         // answer to an ask now, so none leaves.
-        const last = until > limit ? until : startedAt + FIRST_TIP_FOR_MS
+        const last = until > limit ? until : madeAt + FIRST_TIP_FOR_MS
         if (now() > last && !heard() && !askOnWaking()) {
           unanswered = true
           break
@@ -1871,6 +1917,9 @@ export function createFlow(deps: Deps) {
         // against it, never against the price now. With none known, the
         // tip is never handed: not sent, not charged, the account ready.
         const priceUsd = await pressPrice.catch(() => null)
+        // Nor when the press is old by now: a phone that slept in the wait
+        // hears this answer as it wakes, and the reader has moved on.
+        const tooLate = pressTooOld(madeAt, now())
         releaseAtEnd = false
         // The run is over once the bar has its ready tip (or its end, which
         // clears the reload record): only then may another tab start a
@@ -1881,9 +1930,9 @@ export function createFlow(deps: Deps) {
           lock.drop?.()
         }
         if (id !== runId) return over()
-        if (!priceUsd) barUnpriced()
+        if (!priceUsd || tooLate) barUnpriced()
         else
-          barReady(priceUsd, {
+          barReady(priceUsd, madeAt, {
             ...firstRequest,
             ...(gift.ok === true && gift.prepared
               ? { prepared: gift.prepared }
@@ -2428,7 +2477,7 @@ export function createFlow(deps: Deps) {
           otherAccount(openedFor, 'reader-changed')
           return
         }
-        notePrice()
+        notePress()
         accountUser = openedFor
         run = chosen
         cheaper = signInCredential?.afterSaved === true
@@ -2457,8 +2506,8 @@ export function createFlow(deps: Deps) {
           stops !== stopsAtPress ||
           (lookSigningOut(), signOutsBegun !== begunAtPress)
       )
-      // This press's price, right after its prompt started.
-      notePrice()
+      // This press's time and price, right after its prompt started.
+      notePress()
       promptUp(true)
       // The bar's press was this one, or waits behind it.
       armed = false
@@ -2515,6 +2564,17 @@ export function createFlow(deps: Deps) {
           // No passkey: a sheet opened while the prompt was up now holds
           // the tip, as an open after it would.
           takeAsked()
+          const sup = supersededOf(error)
+          if (sup) {
+            barRefused()
+            dropRun(null)
+            set({
+              name: 'superseded',
+              reason: sup.reason,
+              created: sup.created,
+            })
+            return
+          }
           if (kind === 'unsupported') {
             set({ name: 'unsupported', why: 'no' })
             return
@@ -2679,8 +2739,8 @@ export function createFlow(deps: Deps) {
         }
         set({ name: 'refused', reason: 'sign-in-again', why: 'signed-out' })
       }
-      // Try again is a press of its own: its run is judged at its price.
-      notePrice()
+      // Try again is a press of its own: its run is judged by it.
+      notePress()
       if (
         view.name !== 'account-failed' &&
         view.name !== 'refused' &&
@@ -2767,6 +2827,17 @@ export function createFlow(deps: Deps) {
             go()
           },
           (error) => {
+            const sup = supersededOf(error)
+            if (sup) {
+              barRefused()
+              dropRun(null)
+              set({
+                name: 'superseded',
+                reason: sup.reason,
+                created: sup.created,
+              })
+              return
+            }
             lock.release()
             // No prompt opened yet: the view the reader was on, unchanged.
             if (failureOf(error) === 'not-ready') set(before)
@@ -2879,6 +2950,17 @@ export function createFlow(deps: Deps) {
             go()
           },
           (error) => {
+            const sup = supersededOf(error)
+            if (sup) {
+              barRefused()
+              dropRun(null)
+              set({
+                name: 'superseded',
+                reason: sup.reason,
+                created: sup.created,
+              })
+              return
+            }
             lock.release()
             const kind = failureOf(error)
             // No prompt opened yet (its challenge was on its way): the view
@@ -2934,6 +3016,8 @@ export function createFlow(deps: Deps) {
       }
       // The system prompt: first, with nothing awaited before it.
       const signing = services.signInAnyPasskey()
+      // A press of its own, as Try again is.
+      notePress()
       const before = view
       promptUp()
       forThisPress(
@@ -2947,7 +3031,18 @@ export function createFlow(deps: Deps) {
           ui.close()
           goOn(runId)
         },
-        () => {
+        (error) => {
+          const sup = supersededOf(error)
+          if (sup) {
+            barRefused()
+            dropRun(null)
+            set({
+              name: 'superseded',
+              reason: sup.reason,
+              created: sup.created,
+            })
+            return
+          }
           lock.release()
           set(before)
         }

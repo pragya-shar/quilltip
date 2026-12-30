@@ -1,9 +1,9 @@
 'use client'
 
 import {
-  createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -21,7 +21,12 @@ import {
 } from '@/lib/auth/sessionConfirmation'
 import { sessions, subscribe, TokenConfirmed } from '@/lib/auth/tokenConfirmed'
 import { tokenAccount, tokenSubject } from '@/lib/auth/tokenSubject'
-import { VisiblePair, PrivateView } from '@/lib/auth/privateView'
+import {
+  AuthSessionContext,
+  PrivateView,
+  VisiblePair,
+  type AuthSessionContextValue,
+} from '@/lib/auth/privateView'
 import { heardSocket } from './heardSocket'
 import { hasAuthToken, readableStorage } from '@/shell/prePaint'
 
@@ -87,6 +92,15 @@ export class GatedConvexClient extends ConvexReactClient {
   declare signInActionDepth?: number
   /** True while two `auth:signIn` actions overlapped on this client. */
   declare signInActionOverlapped?: boolean
+  /** FIFO queue of per-request `auth:signIn` settle callbacks enqueued by
+   * `enter()` (`lib/auth/accountMove.ts`) and dequeued synchronously when
+   * each `action('auth:signIn', ...)` starts, so two overlapping sign-ins
+   * on one page never steal each other's turn or lock. */
+  declare settleSignInQueue?: Array<(res: unknown) => Promise<unknown>>
+  /** True only once `AuthSessionProvider` has seen the server confirm this
+   * page is signed out (never while loading, signed in, or awaiting token
+   * confirmation). */
+  declare serverSignedOut?: boolean
   /** The account check's storage listener, set with the first session.
    * Listened for from the client's making, at module load, so it runs
    * before any other storage listener of the page: one registered later
@@ -119,6 +133,10 @@ export class GatedConvexClient extends ConvexReactClient {
     if (this.heard.silent()) this.watchQuery(PROBE).onUpdate(() => {})()
     const run = this.heard.during(super.action(...call))
     if ((call[0] as unknown) !== 'auth:signIn') return run
+    // Dequeue this request's own settle callback synchronously before the
+    // request answers so a second overlapping sign-in on this client cannot
+    // take or clear the first request's turn or storage lock.
+    const settle = this.settleSignInQueue?.shift()
     const depth = (this.signInActionDepth ?? 0) + 1
     this.signInActionDepth = depth
     if (depth > 1) {
@@ -134,6 +152,14 @@ export class GatedConvexClient extends ConvexReactClient {
             !this.signInActionOverlapped && typeof token === 'string'
               ? tokenAccount(token)
               : null
+          if (settle) return settle(res)
+          if (
+            !(call[1] as { provider?: unknown } | undefined)?.provider &&
+            typeof token === 'string'
+          )
+            return import('@/shell/signOut/session').then((m) =>
+              m.settleRedirectSignIn(this, res)
+            )
           return res
         },
         (error) => {
@@ -160,20 +186,6 @@ export class GatedConvexClient extends ConvexReactClient {
   }
 }
 
-type AuthSessionContextValue = {
-  /**
-   * The path a sign-out started on, until the URL leaves it (#608). Its
-   * guard must not send the reader to /login with that path to return to.
-   */
-  signOutFrom: string | null
-  /** A held token waits for the backend's first answer, within the bound. */
-  awaitingConfirmation: boolean
-  beginSignOut: (from: string, notice: ReactNode) => void
-  failSignOut: (notice: ReactNode) => void
-}
-
-const AuthSessionContext = createContext<AuthSessionContextValue | null>(null)
-
 /**
  * True while Convex Auth holds a token that the backend has not answered in
  * this page, for at most TOKEN_CONFIRMATION_TIMEOUT_MS. One state for the
@@ -183,7 +195,7 @@ const AuthSessionContext = createContext<AuthSessionContextValue | null>(null)
 function useAwaitingConfirmation(
   current: Answer,
   token: string | null
-): boolean {
+): { awaiting: boolean; unconfirmed: boolean } {
   const [seen, setSeen] = useState<{
     previous: Answer
     answered: string | null
@@ -209,10 +221,19 @@ function useAwaitingConfirmation(
     return () => clearTimeout(timeout)
   }, [unconfirmed, token])
 
-  return unconfirmed && timedOutToken !== token
+  return { awaiting: unconfirmed && timedOutToken !== token, unconfirmed }
 }
 
-export function AuthSessionProvider({ children }: { children: ReactNode }) {
+const useClientLayoutEffect =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect
+
+export function AuthSessionProvider({
+  children,
+  client,
+}: {
+  children: ReactNode
+  client?: GatedConvexClient
+}) {
   const pathname = usePathname()
   const [signOut, setSignOut] = useState<{
     path: string
@@ -230,7 +251,8 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     : isAuthenticated
       ? 'current'
       : 'signed-out'
-  const awaitingConfirmation = useAwaitingConfirmation(answer, token)
+  const { awaiting: awaitingConfirmation, unconfirmed } =
+    useAwaitingConfirmation(answer, token)
   const pair = tokenSubject(token)
   const ended = useSyncExternalStore(
     subscribe,
@@ -239,6 +261,14 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   )
   const Retry = sessions?.Retry
   const visibility = ended && answer === 'current' ? 'checking' : answer
+  const serverSignedOut = visibility === 'signed-out' && !unconfirmed
+  useClientLayoutEffect(() => {
+    if (!client) return
+    client.serverSignedOut = serverSignedOut
+    return () => {
+      client.serverSignedOut = false
+    }
+  }, [client, serverSignedOut])
   const confirmed = token === null || visibility === 'current'
 
   const value = useMemo(

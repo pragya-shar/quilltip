@@ -591,6 +591,10 @@ attributed.
   `package.json`, which does not repeat the package's `"sideEffects": false`,
   and the bundler reads the nearest one. After an upgrade of `convex`, make the
   patch again; `bun run perf:first-load` fails with its name when it is missing.
+  `patches/next@16.4.6.patch` does the same for the styles of Next.js's own
+  crash page (about 1 KB on every route). The router holds that page as its last
+  fallback, so an `app/global-error.tsx` would add bytes and replace nothing.
+  The patch keeps its words and its buttons and changes only their look.
 - **Splitting the global stylesheet.** `experimental.cssChunking: 'graph'`
   produced the same stylesheets for these routes (one global sheet from
   `app/globals.css`). Rule coverage shows 74 to 83 percent of it used at

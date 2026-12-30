@@ -20,6 +20,8 @@ import {
 } from '@/lib/editor/extensions/PicturePlace'
 import { checkedImageAttrs } from '@/lib/editor/extensions/ResizableImage'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
+import { UnreadableImageError } from '@/lib/imageShrink'
+import { PICTURE_REFUSED_COPY } from '@/lib/security/pictureRefusal'
 import {
   compressImage,
   isAbortError,
@@ -32,7 +34,8 @@ export type UploadState =
   | { kind: 'uploading'; percent: number }
   | { kind: 'failed'; message: string }
 
-/** Said when a picture does not upload, whatever the server said. */
+/** Said when a picture does not upload and the same file can go through. One
+ * that cannot has its own sentence (`PICTURE_REFUSED_COPY`). */
 export const UPLOAD_FAILED = 'The picture did not upload. Try again.'
 
 export const ONE_AT_A_TIME =
@@ -103,7 +106,10 @@ export function useBodyImageUpload(editor: Editor | null) {
         )
         if (!result.success || !result.url) {
           // Our own sentence: the server's text is not for the writer.
-          setState({ kind: 'failed', message: UPLOAD_FAILED })
+          setState({
+            kind: 'failed',
+            message: result.refused ? PICTURE_REFUSED_COPY : UPLOAD_FAILED,
+          })
           return
         }
         const attrs = checkedImageAttrs(
@@ -134,7 +140,13 @@ export function useBodyImageUpload(editor: Editor | null) {
           setState({ kind: 'idle' })
           return
         }
-        setState({ kind: 'failed', message: UPLOAD_FAILED })
+        setState({
+          kind: 'failed',
+          message:
+            error instanceof UnreadableImageError
+              ? PICTURE_REFUSED_COPY
+              : UPLOAD_FAILED,
+        })
       } finally {
         unmark(place)
         if (current.current?.place === place) current.current = null

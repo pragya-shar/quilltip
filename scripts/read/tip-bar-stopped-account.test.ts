@@ -72,7 +72,7 @@ import { refusalWords } from '@/components/read/refusalWords'
 import { sentWords } from '@/components/read/sentWords'
 import { tipOutcome } from '@/components/read/tipOutcome'
 import { tipStops } from '@/components/read/tipStops'
-import { TIP_FINAL_REFUSAL_SHORT } from '@/system/money/tip'
+import { TIP_FINAL_REFUSAL_SHORT } from '@/system/money/tipNote'
 import { TIPPING_STOPPED } from '@/components/pocket/stoppedWords'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
@@ -81,6 +81,9 @@ import { lineActsFirst, noKeep } from './lineActsFirst'
 
 lineActsFirst()
 
+/** A tap that a hold took and the next one are one gesture for this long:
+ * the second is no tip either (the bar's double-press guard). */
+const DOUBLE_TAP_MS = 400
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {
   id: ARTICLE_ID,
@@ -489,7 +492,7 @@ describe('when the stop ends while the reader looks at the bar', () => {
     wait(SELF_CLOSE_HOLD_MS - 1)
     click()
     expect(back.tip).not.toHaveBeenCalled()
-    wait(1)
+    wait(DOUBLE_TAP_MS)
     click()
     expect(back.tip).toHaveBeenCalledTimes(1)
   })

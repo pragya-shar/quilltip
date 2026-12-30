@@ -39,6 +39,10 @@ const WORDS: Record<WithdrawalStep, { what: string; wait: string }> = {
   },
 }
 
+/** A fee as the network usually asks for a withdrawal or its start: its row
+ * keeps the room for it while the request is built. */
+export const USUAL_WITHDRAWAL_FEE = '187654'
+
 const high = (stroops: string) => BigInt(stroops) > FEE_CEILING_STROOPS
 
 /** The review's sentence for a fee far above normal, or null. */

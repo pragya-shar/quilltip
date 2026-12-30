@@ -71,6 +71,7 @@ import {
 } from '@/components/newcomer/services'
 import { resetKeyAsks } from '@/components/newcomer/practiceHere'
 import { WITH_PAGE_MS } from '@/components/read/pageShown'
+import { FIRST_TIP_FOR_MS } from '@/lib/payments/firstTipRequest'
 import { formatMoney } from '@/lib/payments/money'
 import { pageLoad } from '@/lib/payments/pageLoad'
 import { paymentsStore } from '@/lib/payments/store'
@@ -245,6 +246,27 @@ const locks = {
   },
 }
 
+/** Web Locks that grant only when the test lets them: the grant. */
+const gateLocks = () => {
+  const gate: { grant: (() => void) | null } = { grant: null }
+  Object.defineProperty(globalThis.navigator, 'locks', {
+    value: {
+      async request(
+        name: string,
+        options: { ifAvailable?: boolean; signal?: AbortSignal },
+        callback: (lock: unknown) => Promise<unknown> | unknown
+      ) {
+        await new Promise<void>((resolve) => {
+          gate.grant = resolve
+        })
+        return locks.request(name, options, callback)
+      },
+    },
+    configurable: true,
+  })
+  return gate
+}
+
 let root: Root
 let host: HTMLElement
 type Props = Parameters<typeof TipBar>[0]
@@ -351,6 +373,7 @@ describe('the set-up button of a passkey account whose practice money covers the
     render({ live: live(tip) })
     await flush()
     const words = button(/^Tip this line/)?.textContent
+    const pressedAt = Date.now()
     await press(/^Tip this line/)
     const during = heldText()
     await answerKey({ ok: true })
@@ -366,7 +389,9 @@ describe('the set-up button of a passkey account whose practice money covers the
       during: expect.stringContaining('Sending'),
       quickTips: false,
       asks: 1,
-      tips: [[{ pressPriceUsd: PRESS_USD }]],
+      // With the time of the press, not of the key's answer: the signature
+      // asks how old it is.
+      tips: [[{ pressPriceUsd: PRESS_USD, at: pressedAt }]],
     })
   })
 
@@ -393,7 +418,7 @@ describe('the set-up button of a passkey account whose practice money covers the
       await flush()
       expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
         asks: 1,
-        tips: [[{ pressPriceUsd: PRESS_USD }]],
+        tips: [[{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }]],
       })
     }
   )
@@ -410,7 +435,7 @@ describe('the set-up button of a passkey account whose practice money covers the
     await answerKey({ ok: true })
     await deviceReady(tip)
     expect(vi.mocked(tip.tip).mock.calls).toEqual([
-      [{ pressPriceUsd: PRESS_USD }],
+      [{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }],
     ])
   })
 
@@ -736,6 +761,96 @@ describe('a press that waited sends only what its button stated', () => {
     })
   })
 
+  // The limit of the reader's money falls while a press for $2 waits: the
+  // button would say $1 now. That press is for no amount it stated.
+  const TWO = {
+    ...FIRST,
+    offer: {
+      amount: { cents: 200, display: '$2.00' },
+      short: { cents: 200, display: '$2' },
+    },
+  }
+  const ONLY_ONE = { amount: money(100), amounts: [money(100)] }
+  /** After a press that was not sent: the next press on the button, a
+   * second later, is one tip of what the button states, by the key step,
+   * with the time of that press and not of the dropped one. */
+  const freshPress = async (tip: TipController) => {
+    const words = button(/^Nothing sent/)?.textContent
+    await act(
+      async () => void (await vi.advanceTimersByTimeAsync(SELF_CLOSE_HOLD_MS))
+    )
+    await flush()
+    const pressedAt = Date.now()
+    await press(/^Nothing sent/)
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    return {
+      words,
+      asks: keys.asks,
+      tips: vi
+        .mocked(tip.tip)
+        .mock.calls.map(([how]) => ({ ...how, at: how?.at === pressedAt })),
+      amount: tip.amount?.cents,
+    }
+  }
+  const ONE_TIP_OF_ONE = {
+    words: 'Nothing sent. Tap to tip $1',
+    asks: 1,
+    tips: [{ pressPriceUsd: PRESS_USD, at: true }],
+    amount: 100,
+  }
+
+  it('pressed at $2 before the money layer loaded, whose limit then leaves $1: no key request, no tip, the bar says nothing was sent, and the next press is one tip of the $1 it shows', async () => {
+    render({ live: null, firstPaint: TWO as never })
+    await flush()
+    expect(
+      host.querySelector('[data-when="held"] button.qt-tip__button')
+        ?.textContent
+    ).toBe('Tip this line $2')
+    await firstPaintPress()
+    const tip = controller(ONLY_ONE)
+    render({ live: live(tip) })
+    await flush()
+    expect({
+      asks: keys.asks,
+      tips: vi.mocked(tip.tip).mock.calls.length,
+      sheets: opened.map((o) => o.id),
+      said: said(),
+    }).toEqual({
+      asks: 0,
+      tips: 0,
+      sheets: [],
+      said: 'Nothing was sent. Tap to tip again.',
+    })
+    expect(await freshPress(tip)).toEqual(ONE_TIP_OF_ONE)
+  })
+
+  it('pressed at $2 while the key check runs, with a limit that leaves $1 by its answer: no key request, no tip, the bar says nothing was sent, and the next press is one tip of the $1 it shows', async () => {
+    const two = controller({ amount: money(200) })
+    render({ live: live(two, RENEWING, 'checking') })
+    await flush()
+    await press(/^(Tip this line|Renew to tip) \$2$/)
+    const tip = controller(ONLY_ONE)
+    render({ live: live(tip, RENEWING, 'checking') })
+    await flush()
+    render({ live: live(tip, RENEWING, 'unknown') })
+    await flush()
+    expect({
+      asks: keys.asks,
+      tips:
+        vi.mocked(two.tip).mock.calls.length +
+        vi.mocked(tip.tip).mock.calls.length,
+      sheets: opened.map((o) => o.id),
+      said: said(),
+    }).toEqual({
+      asks: 0,
+      tips: 0,
+      sheets: [],
+      said: 'Nothing was sent. Tap to tip again.',
+    })
+    expect(await freshPress(tip)).toEqual(ONE_TIP_OF_ONE)
+  })
+
   it('pressed on one line while the key check runs, with another line chosen by its answer: no key request, no tip on either line', async () => {
     const tip = controller()
     render({ live: live(tip, RENEWING, 'checking') })
@@ -991,26 +1106,6 @@ describe('the reader who pressed, and the words at the end', () => {
   const MISSED = 'Nothing was sent. Tap to tip again.'
   const line = () =>
     host.querySelector('[data-when="held"] .qt-read__dock-line')
-  /** Web Locks that grant only when the test lets them: the grant. */
-  const gateLocks = () => {
-    const gate: { grant: (() => void) | null } = { grant: null }
-    Object.defineProperty(globalThis.navigator, 'locks', {
-      value: {
-        async request(
-          name: string,
-          options: { ifAvailable?: boolean; signal?: AbortSignal },
-          callback: (lock: unknown) => Promise<unknown> | unknown
-        ) {
-          await new Promise<void>((resolve) => {
-            gate.grant = resolve
-          })
-          return locks.request(name, options, callback)
-        },
-      },
-      configurable: true,
-    })
-    return gate
-  }
   /** A press past the early limit while the account's kind is not known
    * (a line in the button's place): missed. */
   const missedOnALine = async (tip: TipController) => {
@@ -1171,7 +1266,12 @@ describe('the reader who pressed, and the words at the end', () => {
     render({ live: live(tip, RENEWING) })
     await flush()
     const before = said()
-    // The button says it too.
+    // "Nothing sent" came by itself when the money layer loaded, so the
+    // button takes no press for a second. The button says it too.
+    await act(
+      async () => void (await vi.advanceTimersByTimeAsync(SELF_CLOSE_HOLD_MS))
+    )
+    await flush()
     await press(/^Nothing sent\. Tap to tip \$1$/)
     const sending = said()
     await answerKey({ ok: true })
@@ -1324,6 +1424,11 @@ describe('a press on it that was not meant for this page', () => {
         render({ live: live(tip) })
         await flush()
         refused(tip)
+        // "Nothing sent" came by itself with the money layer, not under a
+        // press: the button takes no press for a second, then the next one.
+        await press(NOT_SENT)
+        refused(tip)
+        await wait(SELF_CLOSE_HOLD_MS)
         await nextPressSends(tip)
       }
     )
@@ -1497,6 +1602,127 @@ describe('a press on it that was not meant for this page', () => {
       await flush()
       expect(opened.map((o) => o.id)).toEqual(leave ? [] : ['quick-tips'])
       expect(came(tip)).toMatchObject({ asks: 0, tips: 0 })
+    })
+  })
+})
+
+describe('a press that waited while the phone slept', () => {
+  /** The clock goes on, and no timer of the page runs. */
+  const sleeps = (ms: number) => void vi.setSystemTime(Date.now() + ms)
+  const NOT_CHARGED = 'The tip was not sent. You were not charged.'
+  const came = (tip: TipController) => vi.mocked(tip.tip).mock.calls.length
+
+  describe.each([
+    ['a second under four minutes', FIRST_TIP_FOR_MS - 1_000, 1],
+    ['four minutes', FIRST_TIP_FOR_MS, 0],
+    ['twenty minutes', 20 * 60_000, 0],
+  ])('%s', (_, slept, tips) => {
+    /** One tip, or none and one sentence; then the next press is one. */
+    const end = async (tip: TipController) => {
+      // An old press may end before it asks for a key.
+      const keyed = keys.asks > 0
+      if (keyed) await deviceReady(tip)
+      expect(came(tip)).toBe(tips)
+      if (tips) return
+      expect(host.textContent).toContain(NOT_CHARGED)
+      expect(opened).toEqual([])
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SELF_CLOSE_HOLD_MS)
+      })
+      expect(came(tip)).toBe(0)
+      await press(/^Tip this line \$1$/)
+      if (!keyed) {
+        await answerKey({ ok: true })
+        await deviceReady(tip)
+      }
+      expect(came(tip)).toBe(1)
+    }
+    const answered = async () => {
+      while (keys.answers.length) await answerKey({ ok: true })
+    }
+
+    it('for the answer to the key request', async () => {
+      const tip = controller()
+      render({ live: live(tip) })
+      await flush()
+      await press(/^Tip this line \$1$/)
+      expect(keys.asks).toBe(1)
+      sleeps(slept)
+      await answered()
+      await end(tip)
+    })
+
+    it('for the price at the press', async () => {
+      let price: (usd: number) => void = () => {}
+      vi.spyOn(services, 'notePress').mockReturnValueOnce(
+        new Promise((resolve) => (price = resolve))
+      )
+      const tip = controller()
+      render({ live: live(tip) })
+      await flush()
+      await press(/^Tip this line \$1$/)
+      await answered()
+      expect(came(tip)).toBe(0)
+      sleeps(slept)
+      await act(async () => price(PRESS_USD))
+      await flush()
+      await end(tip)
+    })
+
+    it('for the lock across tabs', async () => {
+      const gate = gateLocks()
+      const tip = controller()
+      render({ live: live(tip) })
+      await flush()
+      await press(/^Tip this line \$1$/)
+      expect(gate.grant).not.toBeNull()
+      sleeps(slept)
+      Object.defineProperty(globalThis.navigator, 'locks', {
+        value: locks,
+        configurable: true,
+      })
+      await act(async () => gate.grant?.())
+      await flush()
+      await answered()
+      await end(tip)
+    })
+
+    it('for the answer to the key check', async () => {
+      const tip = controller()
+      render({ live: live(tip, RENEWING, 'checking') })
+      await flush()
+      await press(/^Tip this line \$1$/)
+      sleeps(slept)
+      render({ live: live(tip) })
+      await flush()
+      await answered()
+      await end(tip)
+    })
+
+    it('for the code that takes the press', async () => {
+      const tip = controller()
+      render({ live: live(tip) })
+      await flush()
+      const target = button(/^Tip this line \$1$/)!
+      act(() => target.click())
+      // In the same moment: no import has answered yet.
+      sleeps(slept)
+      await flush()
+      await answered()
+      await end(tip)
+    })
+
+    it('for the code that takes two quick presses', async () => {
+      const tip = controller()
+      render({ live: live(tip) })
+      await flush()
+      const target = button(/^Tip this line \$1$/)!
+      act(() => target.click())
+      act(() => target.click())
+      sleeps(slept)
+      await flush()
+      await answered()
+      await end(tip)
     })
   })
 })

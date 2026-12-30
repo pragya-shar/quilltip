@@ -1,6 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
-import { stillBox, tap, tapLine, wideFromTheStart } from './helpers/articleBar'
+import {
+  stillBox,
+  tap,
+  tapLine,
+  tapWallet,
+  wideFromTheStart,
+} from './helpers/articleBar'
 import { passkeysOffered } from './helpers/webAuthn'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
@@ -57,7 +63,7 @@ async function chooseAWallet(page: Page) {
   const row = sheet(page).getByRole('button', { name: /Varial/ })
   // At large text the rows are under the sheet's fold.
   await row.evaluate((el) => el.scrollIntoView({ block: 'center' }))
-  await tap(page, row)
+  await tapWallet(page, row)
 }
 const ink = (page: Page) => page.locator('.qt-line-motion')
 const mine = (page: Page) =>
@@ -118,7 +124,7 @@ test('no wallet yet: choose one, one approval, on its way, then arrived once ver
   await expect(sheet(page)).toContainText('$1 in testnet XLM to Tomás')
   await expect(sheet(page)).toContainText('Stellar testnet. No cash value.')
   await fitsWidth(sheet(page))
-  await tap(page, sheet(page).getByRole('button', { name: /Varial/ }))
+  await tapWallet(page, sheet(page).getByRole('button', { name: /Varial/ }))
 
   // The sheet was only for the choice: the bar goes on.
   await expect(sheet(page)).toHaveCount(0)
@@ -1205,7 +1211,7 @@ test('"No wallet on this phone?" helps and never closes the sheet: a wallet that
     page,
     sheet(page).getByRole('button', { name: 'No wallet on this phone?' })
   )
-  await tap(page, walletRow(page, 'Albedo'))
+  await tapWallet(page, walletRow(page, 'Albedo'))
   await expect(sheet(page)).toHaveCount(0)
   await stands(page, 'sending')
   expect(await wallet(page)).toEqual({ approvals: 1, connects: 1 })

@@ -1,6 +1,7 @@
 import { MAX_KEY_DAYS } from '@/convex/lib/practiceKeyDays'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { tipIntent } from '@/lib/auth/intent'
+import { FIRST_TIP_FOR_MS } from '@/lib/payments/firstTipRequest'
 import { paymentsStore } from '@/lib/payments/store'
 import { firstTip, firstTipWriter } from '@/shell/firstTip'
 import {
@@ -313,6 +314,85 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
     )
     expect(firstTip.get().phase).toBe('refused')
     expect(open).not.toHaveBeenCalled()
+  })
+
+  describe('the phone slept while the key was asked for', () => {
+    /** The key's answer is heard `ms` after the press; the limits of the
+     * wait slept with the phone. */
+    const heardAfter = (ms: number) => {
+      const clock = fakeClock()
+      const registerGiftKey = vi.fn(async (): Promise<GiftKeyResult> => {
+        await clock.wait(ms)
+        return { ok: true }
+      })
+      return { clock, services: { account, registerGiftKey } }
+    }
+
+    it('the press is a second under four minutes old: the bar gets its tip', async () => {
+      const { clock, services } = heardAfter(FIRST_TIP_FOR_MS - 1_000)
+      opening('p1')
+      await tipFromPracticeHere(intent, services, { id: 'p1', clock })
+      expect(firstTip.get()).toMatchObject({ phase: 'ready', id: 'p1' })
+    })
+
+    it('the press is four minutes old: nothing is sent, the bar says so, and the next press sends', async () => {
+      const open = vi.spyOn(sheetStack, 'open').mockReturnValue(true)
+      const { clock, services } = heardAfter(FIRST_TIP_FOR_MS)
+      opening('p1')
+      await tipFromPracticeHere(intent, services, { id: 'p1', clock })
+      expect(firstTip.get()).toEqual({
+        phase: 'refused',
+        id: 'p1',
+        articleId: 'a1',
+        notSent: true,
+        unconfirmed: true,
+      })
+      expect(open).not.toHaveBeenCalled()
+      // The key is this phone's all the same.
+      expect(giftMark.had(ACCT)).toBe(true)
+      opening('p2')
+      await tipFromPracticeHere(intent, answers({ ok: true }), {
+        id: 'p2',
+        clock,
+      })
+      expect(firstTip.get()).toMatchObject({ phase: 'ready', id: 'p2' })
+    })
+
+    it.each([
+      ['a second under four minutes', FIRST_TIP_FOR_MS - 1_000, 'ready', 1],
+      ['four minutes', FIRST_TIP_FOR_MS, 'refused', 0],
+      ['set back: made after the time the clock shows', -1, 'refused', 0],
+    ])(
+      'the step began late, and the press counts: %s old',
+      async (_, ms, phase, asked) => {
+        const { clock, services } = heardAfter(0)
+        const at = clock.now() - ms
+        opening('p1')
+        await tipFromPracticeHere(intent, services, { id: 'p1', at, clock })
+        expect(firstTip.get()).toMatchObject(
+          phase === 'ready'
+            ? { phase, pressedAt: at }
+            : { phase, notSent: true, unconfirmed: true }
+        )
+        // An old press asks for no key either.
+        expect(services.registerGiftKey).toHaveBeenCalledTimes(asked)
+      }
+    )
+
+    it('the price came last, four minutes after the press: nothing is sent either', async () => {
+      const clock = fakeClock()
+      const services = {
+        ...answers({ ok: true }),
+        notePress: async () => {
+          await tick()
+          await clock.wait(FIRST_TIP_FOR_MS)
+          return 0.1234
+        },
+      }
+      opening('p1')
+      await tipFromPracticeHere(intent, services, { id: 'p1', clock })
+      expect(firstTip.get()).toMatchObject({ phase: 'refused', notSent: true })
+    })
   })
 
   it('a renewal at the press says nothing', async () => {

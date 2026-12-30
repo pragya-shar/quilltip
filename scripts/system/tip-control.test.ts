@@ -5,11 +5,10 @@ import {
   pressHoldAfter,
   quickPicks,
   firstName,
-  phaseShown,
   tipButtonLabel,
   tipButtonParts,
-  tipNote,
 } from '@/system/money/tip'
+import { phaseShown, tipNote } from '@/system/money/tipNote'
 
 const three = { cents: 300, display: '$3' }
 

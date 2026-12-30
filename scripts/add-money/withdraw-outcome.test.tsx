@@ -24,6 +24,7 @@ import {
   open,
   press,
   read,
+  ready,
   run,
   tap,
   until,
@@ -205,7 +206,7 @@ for (const s of SHEETS) {
         )
         expect(said()).not.toContain(s.doneSaid)
         await press('Try again')
-        await until(() => expect(button(sheet.confirm)).toBeDefined())
+        await until(() => expect(ready(sheet.confirm)).toBeDefined())
         expect(log.asked).toEqual(['request 1'])
       })
 
@@ -239,7 +240,7 @@ for (const s of SHEETS) {
       // A press a moment later is meant for it.
       await run(1_000)
       await tap(button('Try again')!)
-      await until(() => expect(button(sheet.confirm)).toBeDefined())
+      await until(() => expect(ready(sheet.confirm)).toBeDefined())
       expect(log.prepared).toHaveLength(2)
     })
 
@@ -275,7 +276,7 @@ for (const s of SHEETS) {
           expect(log.asked).toEqual(['request 1'])
           // It can no longer land: now a new one is made.
           await press('Try again')
-          await until(() => expect(button(sheet.confirm)).toBeDefined())
+          await until(() => expect(ready(sheet.confirm)).toBeDefined())
           expect(log.prepared).toHaveLength(2)
           expect(followed).toHaveLength(2)
         } finally {
@@ -292,7 +293,7 @@ for (const s of SHEETS) {
       await press(sheet.confirm)
       await until(() => expect(said()).toContain(CHECKING_WITHDRAWAL))
       await read({ userId: 'another', address: await address() })
-      await until(() => expect(button(sheet.confirm)).toBeDefined())
+      await until(() => expect(ready(sheet.confirm)).toBeDefined())
       // Their own request does not go through either, and is asked after.
       await press(sheet.confirm)
       await until(() => expect(answer).toHaveLength(2))
@@ -343,7 +344,7 @@ for (const s of SHEETS) {
 
     it('no answer: back at the review at once, which speaks of the request only', async () => {
       const network = await declined(null)
-      await until(() => expect(button(sheet.confirm)).toBeDefined())
+      await until(() => expect(ready(sheet.confirm)).toBeDefined())
       expect(said()).toContain(REQUEST_CANCELLED)
       for (const line of [s.doneSaid, s.stillSaid])
         expect(said()).not.toContain(line)
@@ -362,7 +363,7 @@ for (const s of SHEETS) {
       }))
       await press(sheet.confirm)
       await press('Cancel')
-      await until(() => expect(button(sheet.confirm)).toBeDefined())
+      await until(() => expect(ready(sheet.confirm)).toBeDefined())
       await act(async () => approve())
       await run(50)
       expect(log.sent).toEqual([])

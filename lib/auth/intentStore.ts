@@ -246,3 +246,42 @@ export function keepHandedIntent({ consume }: { consume: boolean }) {
     write(rest)
   }
 }
+
+/** Returns the kind of the fresh kept intent without pulling full intent parsers. */
+export function readIntentKind(now = Date.now()): string | null {
+  const record = freshRecord(now)
+  const intent = record?.intent
+  if (typeof intent === 'object' && intent !== null) {
+    const kind = (intent as { kind?: unknown }).kind
+    if (typeof kind === 'string') return kind
+  }
+  return null
+}
+
+/**
+ * Snapshots a fresh, not-yet-signed-in intent in JS memory for a single
+ * `enter()` call so a same-account sign-in in another tab (whose `storage`
+ * event clears `sessionStorage` immediately in case this tab reloads) can
+ * restore it once this tab's own sign-in settles on that same account.
+ */
+export function snapshotUnsignedIntent(now = Date.now()): string | null {
+  const record = freshRecord(now)
+  if (!record || record.signedIn === true) return null
+  try {
+    return intentStorage()?.getItem(INTENT_KEY) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** Restores an unsigned intent snapshot if `sessionStorage` holds none now. */
+export function restoreUnsignedIntent(snapshot: string | null): void {
+  if (!snapshot) return
+  const store = intentStorage()
+  if (!store) return
+  try {
+    if (store.getItem(INTENT_KEY) === null) store.setItem(INTENT_KEY, snapshot)
+  } catch {
+    // Storage blocked: nothing restored.
+  }
+}

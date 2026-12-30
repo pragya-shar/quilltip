@@ -71,9 +71,11 @@ const until = (test: () => void) =>
     { timeout: 4_000, interval: 5 }
   )
 const said = () => host.textContent!
+/** A button that takes a press: not one that is busy. */
 const button = (name: string) =>
   [...host.querySelectorAll('button')].find(
-    (b) => b.textContent?.trim() === name
+    (b) =>
+      b.textContent?.trim() === name && b.getAttribute('aria-busy') !== 'true'
   )
 const press = (name: string) => act(async () => button(name)!.click())
 const note = () => sessionStorage.getItem(SENT_CLAIM_KEY)

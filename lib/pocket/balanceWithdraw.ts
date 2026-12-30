@@ -113,9 +113,11 @@ export const NOT_WAITING_ANY_MORE =
 /** While the request is built, before the wallet is asked. */
 export const GETTING_READY = 'Getting the withdrawal ready.'
 
-/** The same, once it takes long. A late answer still opens the review. */
+/** The same, once it takes long. A late answer still opens the review. Not
+ * longer than the sentence whose room it stands in (`AskingLine`): the sheet
+ * does not move as it comes. */
 export const STILL_GETTING_READY =
-  'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
+  'This is taking longer than usual. Nothing is sent yet. You can wait, or close this.'
 
 /**
  * A withdraw request that was refused, that timed out or that the reader

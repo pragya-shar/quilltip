@@ -38,6 +38,13 @@ type SignOutControlProps = {
   /** The button's weight: secondary by default; quiet where another
    * action on the screen must lead (the confirm sheet's "Not you?"). */
   variant?: 'secondary' | 'quiet'
+  /** Button label ("Sign out" by default; "Sign out first" on /signin when
+   * another account arrived in this browser). */
+  label?: string
+  /** Optional button size override. */
+  size?: 'm' | 'l'
+  /** Optional full-width button. */
+  block?: boolean
 }
 
 /**
@@ -65,6 +72,9 @@ export function SignOutControl({
   onUnverified,
   initiallyUnverified = false,
   variant = 'secondary',
+  label = 'Sign out',
+  size,
+  block,
 }: SignOutControlProps) {
   const viewer = useSignOutViewer()
   const button = useRef<HTMLButtonElement & HTMLAnchorElement>(null)
@@ -167,10 +177,12 @@ export function SignOutControl({
       <Button
         ref={button}
         variant={variant}
+        size={size}
+        block={block}
         loading={checking || (leaving && !said)}
         onClick={() => void start()}
       >
-        Sign out
+        {label}
       </Button>
       {unverified ? (
         <Notice tone="failure" live className="qt-sign-out__notice">

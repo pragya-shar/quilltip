@@ -8,6 +8,7 @@ import {
 } from './firstTipState'
 import { figureHold } from './figureHold'
 import { leftTips, type LeftChoice } from '@/lib/payments/leftTips'
+import { pressTooOld } from '@/lib/payments/firstTipRequest'
 import { pageLoad } from '@/lib/payments/pageLoad'
 import { paymentsStore } from '@/lib/payments/store'
 import type { FirstTipRequest } from '@/lib/payments/types'
@@ -1241,6 +1242,12 @@ export const firstTip = {
   handed(id: string): boolean {
     const state = firstTipState.get()
     if (state.phase !== 'ready' || state.id !== id || isLeft(id)) return false
+    // An old press sends nothing: the timers of its waits may have slept
+    // with the phone.
+    if (pressTooOld(state.pressedAt, Date.now())) {
+      firstTip.endedOff(id)
+      return false
+    }
     if (untakenTimer) clearTimeout(untakenTimer)
     untakenTimer = null
     set({

@@ -127,6 +127,7 @@ async function tap(at: number) {
     (b) => b.textContent?.trim() === 'Withdraw 4 XLM'
   )!
   await act(async () => {
+    button.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     button.dispatchEvent(new Event('pointerup', { bubbles: true }))
     button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
   })
@@ -285,7 +286,9 @@ describe('the practice money the balance page states', () => {
     const press = async (name: string) => {
       const button = () =>
         [...host.querySelectorAll('button')].find(
-          (b) => b.textContent?.trim() === name
+          (b) =>
+            b.textContent?.trim() === name &&
+            b.getAttribute('aria-busy') !== 'true'
         )
       await until(() => expect(button()).toBeDefined())
       await act(async () => button()!.click())

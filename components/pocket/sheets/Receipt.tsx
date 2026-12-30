@@ -2,7 +2,6 @@
 
 import { useMemo, useRef, useState } from 'react'
 import '../pocket.css'
-import { Button } from '@/system/components/Button'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import { labelAmount } from '@/system/money/tip'
@@ -38,6 +37,7 @@ import { ThanksNews } from '@/components/thanks/ThanksNews'
 import { ThankAction } from '../ThankAction'
 import { useSeen } from '../useSeen'
 import { AddMoneyLink } from '../money/AddMoneyLink'
+import { AskButton } from '../money/AskButton'
 import {
   ADD_MONEY_LATER,
   addMoneyWay,
@@ -250,7 +250,9 @@ export default function ReceiptBody({
         // Sent only by this press, once, for the reader it belongs to.
         <div className="qt-pocket__add">
           <p className="qt-pocket__fine">{words.long}</p>
-          <Button
+          <AskButton
+            // The request holds one tip: its amount and whom it pays.
+            asks={`send|${item.requestId}`}
             variant="primary"
             onClick={() => {
               paymentsActions.sendWaiting(item.requestId!)
@@ -258,7 +260,7 @@ export default function ReceiptBody({
             }}
           >
             {`Send ${labelAmount(item.amount)}`}
-          </Button>
+          </AskButton>
         </div>
       ) : reader && words.waitingForBalance && way === 'add' ? (
         // What to do, with the action beside it.

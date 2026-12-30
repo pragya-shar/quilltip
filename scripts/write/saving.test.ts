@@ -533,7 +533,7 @@ describe('signed out', () => {
     expect(session.status.kind).toBe('device')
     expect(statusWords(session.status)).toBe('On this device')
     expect(statusSentence(session.status)).toBe(
-      'Saved on this device. Publishing signs you in and keeps it in your account.'
+      'Only on this device. Anyone who uses this browser can open it.'
     )
     const stored = await s.store.get(session.localId)
     expect(stored?.ownerId).toBeNull()

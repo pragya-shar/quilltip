@@ -75,8 +75,36 @@ async function saysSignedOut(sheet: Locator, words: string) {
   await expect(content).not.toContainText(/GABC|XLM|\$/)
 }
 
+/**
+ * Until the page has drawn what it holds now. A button that asks a wallet or
+ * sends money takes no press, by a key too, before the frame that draws it,
+ * and a pointer's only `SETTLE_MS` after that frame (`useFreshAction`). A
+ * slow machine draws it long after the button is in the page, so a time
+ * counted from the button is over too early. An observer's first answer comes
+ * with a drawn frame, also where a case holds the page's clock.
+ */
+const drawnFrame = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        const frame = new IntersectionObserver(() => {
+          frame.disconnect()
+          done()
+        })
+        frame.observe(document.documentElement)
+      })
+  )
+
+/** Enter on a money button that has the focus, once it is drawn. */
+async function enterOnceDrawn(page: Page) {
+  await drawnFrame(page)
+  await page.keyboard.press('Enter')
+}
+
 async function settledPress(target: Locator) {
   await expect(target).toBeVisible()
+  await expect(target).toBeEnabled()
+  await drawnFrame(target.page())
   await target.page().waitForTimeout(SETTLE_MS + 50)
   await press(target)
 }
@@ -85,6 +113,8 @@ async function settledPress(target: Locator) {
  * while it ran, so the sheet holds presses for longer. */
 async function pressAfterCheck(target: Locator) {
   await expect(target).toBeVisible()
+  await expect(target).toBeEnabled()
+  await drawnFrame(target.page())
   await target.page().waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
   await press(target)
 }
@@ -105,6 +135,8 @@ async function pressTwice(target: Locator) {
  * counted from the button, which can come long after its sheet. */
 async function settledDoublePress(target: Locator) {
   await expect(target).toBeVisible()
+  await expect(target).toBeEnabled()
+  await drawnFrame(target.page())
   await target.page().waitForTimeout(SETTLE_MS + 50)
   await pressTwice(target)
 }
@@ -168,16 +200,7 @@ const settled = async (page: Page) => {
   // is measured far from its place: so one more frame. An observer's first
   // answer comes with a frame that was drawn. `requestAnimationFrame` is only
   // a timer where a case holds the page's clock.
-  await page.evaluate(
-    () =>
-      new Promise<void>((done) => {
-        const frame = new IntersectionObserver(() => {
-          frame.disconnect()
-          done()
-        })
-        frame.observe(document.documentElement)
-      })
-  )
+  await drawnFrame(page)
 }
 
 async function openFromBar(page: Page) {
@@ -3300,7 +3323,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     page,
   }) => {
     const sheet = await openSheet(page, '&connected')
-    await expect(withdrawButton(sheet)).toBeVisible()
+    await expect(withdrawButton(sheet)).toBeEnabled()
     await signedOut(page, true)
     await saysSignedOut(
       sheet,
@@ -3309,7 +3332,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     expect(await log(page)).toMatchObject({ signed: [], sent: [] })
     // The same reader again: a new review, and it is sent this time.
     await signedOut(page, false)
-    await expect(withdrawButton(sheet)).toBeVisible()
+    await expect(withdrawButton(sheet)).toBeEnabled()
     await page.evaluate(() => {
       window.__chain.holdPoll = true
     })
@@ -3543,7 +3566,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     }) => {
       const sheet = await openSheet(page, '&connected')
       const content = sheet.locator('.qt-add__content')
-      await expect(withdrawButton(sheet)).toBeVisible()
+      await expect(withdrawButton(sheet)).toBeEnabled()
       await page.evaluate(() => {
         window.__chain.finishedUnseen = true
         window.__chain.waitsUnanswered = true
@@ -3597,7 +3620,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await page.clock.install()
     const sheet = await openSheet(page, '&connected')
     const content = sheet.locator('.qt-add__content')
-    await expect(withdrawButton(sheet)).toBeVisible()
+    await expect(withdrawButton(sheet)).toBeEnabled()
     await page.evaluate(() => {
       window.__chain.waitsUnanswered = true
     })
@@ -3619,7 +3642,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       'This did not go through. Stellar testnet shows the withdrawal still waiting, so nothing has been withdrawn yet. You can try again.'
     )
     await pressAfterCheck(sheet.getByRole('button', { name: 'Try again' }))
-    await expect(withdrawButton(sheet)).toBeVisible()
+    await expect(withdrawButton(sheet)).toBeEnabled()
     expect((await log(page)).signed).toEqual(['withdraw'])
   })
 
@@ -3628,7 +3651,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
   }) => {
     const sheet = await openSheet(page, '&connected')
     const content = sheet.locator('.qt-add__content')
-    await expect(withdrawButton(sheet)).toBeVisible()
+    await expect(withdrawButton(sheet)).toBeEnabled()
     // The network shows the withdrawal waiting, and can still take the
     // request: no answer yet (`withdrawalNow`).
     await page.evaluate(() => {
@@ -3718,7 +3741,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     page,
   }) => {
     const sheet = await openSheet(page, '&connected')
-    await expect(withdrawButton(sheet)).toBeVisible()
+    await expect(withdrawButton(sheet)).toBeEnabled()
     await page.evaluate(() => window.__chain.cancelWithdrawal())
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')
@@ -4196,7 +4219,7 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
       ).toBeNull()
       await expect(root(page).getByText('Comes back to you')).toBeVisible()
       await pressAfterCheck(sheet.getByRole('button', { name: action }))
-      await expect(withdrawButton(sheet)).toBeVisible()
+      await expect(withdrawButton(sheet)).toBeEnabled()
       await settledPress(withdrawButton(sheet))
       await expect(
         sheet.locator('.qt-add__content').getByRole('status')
@@ -4230,19 +4253,19 @@ test.describe('withdrawing an unlocked balance to the wallet', () => {
     await opener.focus()
     await page.keyboard.press('Enter')
     const sheet = sheetOf(page)
-    await expect(withdrawButton(sheet)).toBeVisible()
+    await expect(withdrawButton(sheet)).toBeEnabled()
     // Escape gives focus back to the control that opened it.
     await page.keyboard.press('Escape')
     await expect(sheet).toHaveCount(0)
     await expect(opener).toBeFocused()
     await page.keyboard.press('Enter')
-    await expect(withdrawButton(sheet)).toBeVisible()
+    await expect(withdrawButton(sheet)).toBeEnabled()
     for (let i = 0; i < 20; i++) {
       if ((await focused(page)).text === 'Withdraw 20 XLM') break
       await page.keyboard.press(tabKey(browserName))
     }
     expect((await focused(page)).text).toBe('Withdraw 20 XLM')
-    await page.keyboard.press('Enter')
+    await enterOnceDrawn(page)
     await expect(
       sheet.locator('.qt-add__content').getByRole('status')
     ).toContainText('Withdrawn.')
@@ -4356,7 +4379,7 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
   test.describe(`${which}, while its request has no answer`, () => {
     const WAITS = 'Getting the withdrawal ready.'
     const LONG =
-      'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.'
+      'This is taking longer than usual. Nothing is sent yet. You can wait, or close this.'
     const content = (page: Page) =>
       page
         .getByRole('dialog', { name: 'Withdraw your balance' })
@@ -4369,6 +4392,9 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       press(
         page.locator('.qt-pocket:visible').getByRole('button', { name: label })
       )
+
+    const asksOf = (page: Page) =>
+      content(page).getByRole('button', { name: confirm })
 
     /** Until the request is with the node that holds it: before that, the
      * clock would move under a wait the sheet has not begun to time. */
@@ -4383,83 +4409,80 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       await hold(page)
       await openIt(page)
       await expect(content(page).getByRole('status')).toHaveText(WAITS)
-      await expect(content(page).getByRole('button')).toHaveCount(0)
+      await expect(content(page).getByRole('button')).toHaveText([
+        confirm,
+        'Not now',
+      ])
+      await expect(asksOf(page)).toBeDisabled()
       await held(page)
       await page.clock.fastForward(21_000)
       await expect(content(page).getByRole('status')).toHaveText(LONG)
     }
 
-    test('it says so after a while with a way out, and a late answer still opens the review', async ({
+    test('it says so after a while with a way out, and a late answer makes the review ready in its place', async ({
       page,
     }) => {
       await page.clock.install()
       await waitLong(page)
-      const out = content(page).getByRole('button', { name: 'Close' })
-      await expect(out).toBeVisible()
+      const places = async () => [
+        await content(page)
+          .getByRole('button', { name: 'Not now' })
+          .boundingBox(),
+        await asksOf(page).boundingBox(),
+      ]
       await settled(page)
-      const was = (await out.boundingBox())!
+      const was = await places()
       await page.evaluate(() => window.__chain.answerRequest())
-      const asks = content(page).getByRole('button', { name: confirm })
-      await expect(asks).toBeVisible()
+      await expect(asksOf(page)).toBeEnabled()
       await expect(content(page)).not.toContainText(LONG)
-      // A press on Close that comes as the review arrives never lands on
-      // the button that asks the wallet: they share no point.
       await settled(page)
-      const now = (await asks.boundingBox())!
-      expect(
-        now.y + now.height <= was.y || was.y + was.height <= now.y,
-        `Close was at ${was.y} to ${was.y + was.height}, ${confirm} is at ${now.y} to ${now.y + now.height}`
-      ).toBe(true)
-      // From the foot of a phone, the review's own way out is there.
-      if (page.viewportSize()!.width < 640)
-        expect(
-          await page.evaluate(
-            ([x, y]) =>
-              document.elementFromPoint(x, y)?.closest('button')?.textContent,
-            [was.x + was.width / 2, was.y + was.height / 2] as const
-          )
-        ).toBe('Not now')
+      expect(await places()).toEqual(was)
       expect(await page.evaluate(() => window.__wallet.log)).toMatchObject({
         signed: [],
         sent: [],
       })
     })
 
-    test('a press meant for Close as the review arrives asks no wallet and closes nothing', async ({
+    // The end of a long wait holds the button that asks for a second. The way
+    // out stands where it stood, so a press on its way to it leaves.
+    test('a press on its way as the review is ready after a long wait asks no wallet, and one on the way out leaves', async ({
       page,
     }) => {
       test.skip(
         !['chromium-390', 'webkit-390'].includes(test.info().project.name),
         'sizes set here'
       )
+      test.slow()
       await page.clock.install()
-      const asks = content(page).getByRole('button', { name: confirm })
+      const asks = asksOf(page)
       for (const [width, height, text] of [
         [390, 844, 100],
         [360, 640, 100],
         [320, 568, 100],
         [320, 568, 200],
-      ] as const) {
-        const where = `${width} by ${height} at ${text}% text`
-        await page.setViewportSize({ width: 390, height: 844 })
-        await waitLong(page)
-        await page.setViewportSize({ width, height })
-        await page.evaluate((text) => {
-          document.documentElement.style.fontSize = `${text}%`
-        }, text)
-        await settled(page)
-        await pressAsItChanges(
-          page,
-          content(page).getByRole('button', { name: 'Close' }),
-          () => page.evaluate(() => window.__chain.answerRequest()),
-          asks
-        )
-        await expect(asks, where).toBeVisible()
-        expect(await page.evaluate(() => window.__wallet.log)).toMatchObject({
-          signed: [],
-          sent: [],
-        })
-      }
+      ] as const)
+        for (const aim of ['Not now', confirm]) {
+          const where = `${aim}, ${width} by ${height} at ${text}% text`
+          await page.setViewportSize({ width: 390, height: 844 })
+          await waitLong(page)
+          await page.setViewportSize({ width, height })
+          await page.evaluate((text) => {
+            document.documentElement.style.fontSize = `${text}%`
+          }, text)
+          await settled(page)
+          await pressAsItChanges(
+            page,
+            content(page).getByRole('button', { name: aim }),
+            () => page.evaluate(() => window.__chain.answerRequest()),
+            asks.and(page.locator(':not([aria-busy="true"])'))
+          )
+          if (aim === confirm) await expect(asks, where).toBeEnabled()
+          else await expect(content(page), where).toHaveCount(0)
+          expect(
+            await page.evaluate(() => window.__wallet.log),
+            where
+          ).toMatchObject({ signed: [], sent: [] })
+        }
       // The review works as any other after that.
       await settledPress(asks)
       await expect(asks).toHaveCount(0)
@@ -4483,9 +4506,9 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       await expect(content(page).getByRole('status')).toHaveText(WAITS)
       await page.clock.runFor(250)
       await held(page)
-      await expect(asks).toHaveCount(0)
+      await expect(asks).toBeDisabled()
       await page.evaluate(() => window.__chain.answerRequest())
-      await expect(asks).toBeVisible()
+      await expect(asks).toBeEnabled()
       await settled(page)
       const unasked = () =>
         expect
@@ -4510,6 +4533,189 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       expect(await log()).toMatchObject({ signed: [signs], sent: [signs] })
     })
 
+    /** A wait so long that the sheet says so. */
+    const LONG_MS = 21_000
+
+    /** The review, `wait` ms after the press that opened the sheet. The
+     * page's clock stands still from that press on. `before` looks at the
+     * waiting sheet. */
+    async function reviewAfter(
+      page: Page,
+      wait: number,
+      before?: () => Promise<void>
+    ) {
+      await page.clock.resume()
+      await page.goto(url)
+      await drawn(page)
+      await hold(page)
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
+      await openIt(page)
+      await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await page.clock.runFor(wait)
+      await held(page)
+      const asks = content(page).getByRole('button', { name: confirm })
+      await expect(asks).toHaveAttribute('aria-busy', 'true')
+      if (wait === LONG_MS)
+        await expect(content(page).getByRole('status')).toHaveText(LONG)
+      if (before) await settled(page)
+      await before?.()
+      await page.evaluate(() => window.__chain.answerRequest())
+      await expect(asks).toBeEnabled()
+      await settled(page)
+      return asks
+    }
+
+    test('however long the request took, a double press in the first moment of the review asks no wallet, and one press after it asks once', async ({
+      page,
+    }) => {
+      test.slow()
+      const log = () => page.evaluate(() => window.__wallet.log)
+      await page.clock.install()
+      // The sheet holds a change only within a second of a press: a review on
+      // each side of that second, and far from it. The end of a long wait
+      // holds this button for longer.
+      for (const wait of [200, 700, 950, 1_050, 3_000, LONG_MS]) {
+        const asks = await reviewAfter(page, wait)
+        const long = wait === LONG_MS
+        let at = 0
+        for (const after of [
+          ...[0, 100, 200, 300, 350, 380],
+          ...(long ? [500, 700, 950] : []),
+        ]) {
+          await page.clock.runFor(after - at)
+          at = after
+          await pressTwice(asks)
+          await expect(asks, `${after} ms after, wait ${wait}`).toBeVisible()
+        }
+        expect(await log(), `wait ${wait}`).toMatchObject({
+          signed: [],
+          sent: [],
+        })
+        await page.clock.runFor(
+          (long ? SELF_CLOSE_HOLD_MS : SETTLE_MS) + 50 - at
+        )
+        await press(asks)
+        await expect(asks, `wait ${wait}`).toHaveCount(0)
+        await page.clock.resume()
+        await expect
+          .poll(log, `wait ${wait}`)
+          .toMatchObject({ signed: [signs], sent: [signs] })
+        await expect(content(page).getByRole('status')).toContainText(ends)
+        expect(await log(), `wait ${wait}`).toMatchObject({
+          signed: [signs],
+          sent: [signs],
+        })
+      }
+    })
+
+    test('a press that began before the review came, and ends after its hold, asks no wallet', async ({
+      page,
+      browserName,
+    }) => {
+      test.skip(
+        hasTouch() && browserName !== 'chromium',
+        'no finger can be held down in this engine'
+      )
+      const finger = hasTouch()
+        ? await page.context().newCDPSession(page)
+        : null
+      await page.clock.install()
+      // On the money button itself, which stands there and is still busy.
+      await reviewAfter(page, 3_000, async () => {
+        const box = (await content(page)
+          .getByRole('button', { name: confirm })
+          .boundingBox())!
+        const aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        if (finger)
+          await finger.send('Input.dispatchTouchEvent', {
+            type: 'touchStart',
+            touchPoints: [aim],
+          })
+        else {
+          await page.mouse.move(aim.x, aim.y)
+          await page.mouse.down()
+        }
+      })
+      await page.clock.runFor(SETTLE_MS + 50)
+      if (finger)
+        await finger.send('Input.dispatchTouchEvent', {
+          type: 'touchEnd',
+          touchPoints: [],
+        })
+      else await page.mouse.up()
+      // In this time a wallet that was asked has signed and sent.
+      await page.clock.runFor(20)
+      await page.clock.runFor(1_000)
+      expect(await page.evaluate(() => window.__wallet.log)).toMatchObject({
+        signed: [],
+        sent: [],
+      })
+    })
+
+    // Three seconds, not one: within a second of the press that opened it the
+    // sheet holds every press, its way out too, so that the second tap of a
+    // double tap does not close what the first one opened.
+    test('a review that comes by itself leaves the way out free at once, and a key or assistive technology asks at once', async ({
+      page,
+    }) => {
+      test.slow()
+      const log = () => page.evaluate(() => window.__wallet.log)
+      const sheet = page.getByRole('dialog', { name: 'Withdraw your balance' })
+      await page.clock.install()
+      for (const [wait, way, after] of [
+        [3_000, 'Not now', 50],
+        [3_000, 'Close', 50],
+        [3_000, 'beside the sheet', 50],
+        [LONG_MS, 'Not now', 200],
+        [LONG_MS, 'Close', 200],
+        [LONG_MS, 'beside the sheet', 200],
+      ] as const) {
+        const where = `${way}, wait ${wait}`
+        await reviewAfter(page, wait)
+        await page.clock.runFor(after)
+        if (way === 'beside the sheet') {
+          const [x, y] = wide() ? [12, 300] : [100, 8]
+          expect(
+            await page.evaluate(
+              ([x, y]) => {
+                const there = document.elementFromPoint(x!, y!)
+                return (
+                  !!there?.closest('dialog') &&
+                  !there.closest('.qt-modal__panel')
+                )
+              },
+              [x, y]
+            )
+          ).toBe(true)
+          if (hasTouch()) await page.touchscreen.tap(x!, y!)
+          else await page.mouse.click(x!, y!)
+        } else
+          await press(sheet.getByRole('button', { name: way, exact: true }))
+        await page.clock.runFor(1_000)
+        await expect(sheet, where).toHaveCount(0)
+        expect(await log(), where).toMatchObject({ signed: [], sent: [] })
+      }
+      for (const [wait, by] of [
+        [3_000, 'a key'],
+        [3_000, 'assistive technology'],
+        [LONG_MS, 'a key'],
+        [LONG_MS, 'assistive technology'],
+      ] as const) {
+        const asks = await reviewAfter(page, wait)
+        // One frame: a key counts from the one that draws the review.
+        await page.clock.runFor(20)
+        if (by === 'a key') await asks.press('Enter')
+        else await asks.evaluate((button: HTMLButtonElement) => button.click())
+        await expect(asks, by).toHaveCount(0)
+        await page.clock.resume()
+        await expect
+          .poll(log, by)
+          .toMatchObject({ signed: [signs], sent: [signs] })
+        // The next one opens a sheet that follows no sent request.
+        await expect(content(page).getByRole('status')).toContainText(ends)
+      }
+    })
+
     test('closed and opened again it asks again, and the first answer changes nothing', async ({
       page,
     }) => {
@@ -4518,7 +4724,7 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       const first = await page.evaluateHandle(
         () => window.__chain.answerRequest
       )
-      await settledPress(content(page).getByRole('button', { name: 'Close' }))
+      await settledPress(content(page).getByRole('button', { name: 'Not now' }))
       await expect(content(page)).toHaveCount(0)
       await page.clock.fastForward(1_000)
       await hold(page)
@@ -4529,16 +4735,155 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       await first.evaluate((answered) => answered())
       await page.clock.fastForward(1_000)
       await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await expect(asksOf(page)).toBeDisabled()
       await page.evaluate(() => window.__chain.answerRequest())
-      await expect(
-        content(page).getByRole('button', { name: confirm })
-      ).toBeVisible()
+      await expect(asksOf(page)).toBeEnabled()
       expect(await page.evaluate(() => window.__wallet.log)).toMatchObject({
         signed: [],
         sent: [],
       })
     })
   })
+
+// The review stands from the first moment, its button busy until the request
+// is built: a finger on its way to the sheet's Close, or to the way out,
+// finds it there.
+for (const { name, url, opens, title, confirm } of [
+  {
+    name: 'a withdrawal',
+    // In large text on a small phone the button's words have one row less
+    // to spare than with a short amount.
+    url: '/pocket?scenario=closing-ready&closing&balance=123.4567&connected',
+    opens: 'Withdraw to your wallet',
+    title: 'Withdraw your balance',
+    confirm: 'Withdraw 123.4567 XLM',
+  },
+  {
+    name: 'a start',
+    url: '/pocket?start&role=reader&balance=20&connected',
+    opens: 'Start a withdrawal',
+    title: 'Withdraw your balance',
+    confirm: 'Start the withdrawal',
+  },
+  {
+    name: 'a withdrawal of earnings',
+    url: '/pocket?scenario=ready&role=writer&claim-connected',
+    opens: EARNINGS_WITHDRAW_LABEL,
+    title: 'Withdraw',
+    confirm: 'Withdraw',
+  },
+])
+  for (const [font, wideFont] of FONTS)
+    test(`in ${font}, nothing moves in the sheet of ${name} as its request is built, and its button takes no press before`, async ({
+      page,
+    }) => {
+      test.slow()
+      // The two of the balance can wait for long, and then say so.
+      const waits = opens !== EARNINGS_WITHDRAW_LABEL
+      const sheet = page.getByRole('dialog', { name: title, exact: true })
+      const asks = sheet.getByRole('button', { name: confirm, exact: true })
+      /** The sheet and its buttons, from the top of the screen. */
+      const places = () =>
+        sheet.evaluate((dialog) =>
+          [
+            dialog.querySelector('.qt-modal__panel')!,
+            ...dialog.querySelectorAll('button'),
+          ].map((el) => {
+            const { x, y, width, height } = el.getBoundingClientRect()
+            return [
+              el.localName === 'button'
+                ? el.textContent || el.getAttribute('aria-label')
+                : 'the sheet',
+              ...[x, y, width, height].map((n) => Math.round(n)),
+            ].join(' ')
+          })
+        )
+      /** Requests the wallet signed, and those that were sent. */
+      const asked = () =>
+        page.evaluate((earnings) => {
+          const { signed, sent } = earnings
+            ? (
+                window as unknown as {
+                  __claim: { log: Record<string, number> }
+                }
+              ).__claim.log
+            : window.__wallet.log
+          return [signed, sent].map((n) => (Array.isArray(n) ? n.length : n))
+        }, opens === EARNINGS_WITHDRAW_LABEL)
+      const own = page.viewportSize()!
+      await page.clock.install()
+      for (const [width, height, text] of own.width < 640
+        ? ([
+            [390, 844, 100],
+            [360, 640, 100],
+            [320, 568, 100],
+            [320, 568, 200],
+          ] as const)
+        : ([
+            [own.width, own.height, 100],
+            [own.width, own.height, 200],
+          ] as const)) {
+        const where = `${width} by ${height} at ${text}% text`
+        await page.setViewportSize({ width, height })
+        await page.clock.resume()
+        await page.goto(url)
+        await drawn(page)
+        await page.evaluate((text) => {
+          document.documentElement.style.fontSize = `${text}%`
+        }, text)
+        if (wideFont) await setInAWideFont(page)
+        if (waits)
+          await page.evaluate(() => {
+            window.__chain.holdRequest = true
+          })
+        await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
+        await press(
+          page
+            .locator('.qt-pocket:visible')
+            .getByRole('button', { name: opens })
+        )
+        await page.clock.runFor(20)
+        await expect(asks, where).toBeDisabled()
+        await settled(page)
+        // The focus brings a button below the fold into the finger's reach.
+        await asks.focus()
+        await settled(page)
+        const was = await places()
+        // By finger or mouse, by Enter and by Space.
+        const box = (await asks.boundingBox())!
+        const at = [box.x + box.width / 2, box.y + box.height / 2] as const
+        if (hasTouch()) await page.touchscreen.tap(...at)
+        else await page.mouse.click(...at)
+        // Safari on a Mac takes the focus from a button that is pressed so.
+        await asks.focus()
+        await page.keyboard.press('Enter')
+        await page.keyboard.press('Space')
+        await expect(asks, where).toBeDisabled()
+        await page.clock.runFor(2_000)
+        if (waits) {
+          expect(await places(), where).toEqual(was)
+          await page.clock.runFor(19_000)
+          await expect(sheet, where).toContainText('longer than usual')
+          await expect(asks, where).toBeDisabled()
+          await settled(page)
+          expect(await places(), `${where}, a long wait`).toEqual(was)
+          await page.evaluate(() => window.__chain.answerRequest())
+        }
+        await expect(asks, where).toBeEnabled()
+        await settled(page)
+        expect(await places(), where).toEqual(was)
+        await expect(asks, where).toBeFocused()
+        expect(await asked(), where).toEqual([0, 0])
+        // The review it became takes one press.
+        await page.clock.resume()
+        await (waits ? pressAfterCheck : settledPress)(asks)
+        await expect.poll(asked, where).toEqual([1, 1])
+        await page.evaluate(() => {
+          localStorage.clear()
+          sessionStorage.clear()
+        })
+      }
+    })
 
 // Checking ends by itself, and its Close gives way to Try again.
 for (const { name, url, opens, confirm } of [
@@ -4665,8 +5010,8 @@ for (const { name, url, opens, confirm, stop, words, out } of [
     confirm: null,
     stop: 'slow',
     words:
-      'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.',
-    out: 'Close',
+      'This is taking longer than usual. Nothing is sent yet. You can wait, or close this.',
+    out: 'Not now',
   },
   {
     name: 'the start of a withdrawal with no answer',
@@ -4675,8 +5020,8 @@ for (const { name, url, opens, confirm, stop, words, out } of [
     confirm: null,
     stop: 'slow',
     words:
-      'Still getting the withdrawal ready. It is taking longer than usual. Nothing is sent until you approve it in your wallet. You can wait, or close this and open it again.',
-    out: 'Close',
+      'This is taking longer than usual. Nothing is sent yet. You can wait, or close this.',
+    out: 'Not now',
   },
   {
     name: 'a withdrawal that is being checked',
@@ -4913,7 +5258,7 @@ for (const { name, url, opens, confirm, stop, words, out } of [
         const content = sheet.locator('.qt-add__content')
         if (confirm) {
           const asks = content.getByRole('button', { name: confirm })
-          await expect(asks).toBeVisible()
+          await expect(asks).toBeEnabled()
           await page.evaluate(
             ([stop, earnings]) => {
               // The earnings have a wallet and a contract of their own.
@@ -4962,7 +5307,8 @@ for (const { name, url, opens, confirm, stop, words, out } of [
         const button = content.getByRole('button', { name: out })
         expect(await wholeInView(button), `${out}, ${where}`).toBe(true)
         await pressAfterCheck(button)
-        if (out === 'Close') await expect(content, where).toHaveCount(0)
+        if (out === 'Close' || out === 'Not now')
+          await expect(content, where).toHaveCount(0)
         else if (out === 'Try again')
           await expect(
             content.getByRole('button', { name: confirm! }),
@@ -5023,7 +5369,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await page.goto(at(query))
     await press(root(page).getByRole('button', { name: LABEL }))
     const sheet = sheetOf(page)
-    await expect(startButton(sheet)).toBeVisible()
+    await expect(startButton(sheet)).toBeEnabled()
     return sheet
   }
 
@@ -5038,7 +5384,7 @@ test.describe('starting the withdrawal of an open balance', () => {
       }
       // Another account, with its own wallet and 5 XLM less.
       await page.evaluate(() => window.__chain.move(-50_000_000, 'other'))
-      await expect(startButton(sheet)).toBeVisible()
+      await expect(startButton(sheet)).toBeEnabled()
       await expect(sheet).not.toContainText('20 XLM')
       await expect(sheet.locator('.qt-add__facts')).toContainText('15 XLM')
       await expect(sheet.locator('.qt-add__facts')).toContainText('GDEF')
@@ -5056,7 +5402,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     page,
   }) => {
     const sheet = await openSheet(page, '&connected')
-    await expect(startButton(sheet)).toBeVisible()
+    await expect(startButton(sheet)).toBeEnabled()
     await signedOut(page, true)
     await saysSignedOut(
       sheet,
@@ -5065,7 +5411,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     expect(await log(page)).toMatchObject({ signed: [], sent: [] })
     // The same reader again: a new review, and it is sent this time.
     await signedOut(page, false)
-    await expect(startButton(sheet)).toBeVisible()
+    await expect(startButton(sheet)).toBeEnabled()
     await page.evaluate(() => {
       window.__chain.holdPoll = true
     })
@@ -5094,7 +5440,7 @@ test.describe('starting the withdrawal of an open balance', () => {
     await expect(opener).toHaveAttribute('data-variant', 'quiet')
     await press(opener)
     const sheet = sheetOf(page)
-    await expect(startButton(sheet)).toBeVisible()
+    await expect(startButton(sheet)).toBeEnabled()
     await expect(sheet).toContainText('Withdraw in about 3 days.')
     await expect(sheet).toContainText(
       'Starting a withdrawal locks your balance for about 3 days. Once it unlocks, the money you added can be withdrawn to your wallet from here.'
@@ -5472,7 +5818,7 @@ test.describe('starting the withdrawal of an open balance', () => {
       expect(await note(page)).toBeNull()
       await expect(root(page).getByText('Comes back to you')).toHaveCount(0)
       await pressAfterCheck(sheet.getByRole('button', { name: 'Try again' }))
-      await expect(startButton(sheet)).toBeVisible()
+      await expect(startButton(sheet)).toBeEnabled()
       await settledPress(startButton(sheet))
       await expect(status(sheet)).toContainText('Withdrawal started.')
       expect((await log(page)).sent.at(-1)).toBe('withdraw_start')
@@ -6315,18 +6661,18 @@ test.describe('starting the withdrawal of an open balance', () => {
     await opener.focus()
     await page.keyboard.press('Enter')
     const sheet = sheetOf(page)
-    await expect(startButton(sheet)).toBeVisible()
+    await expect(startButton(sheet)).toBeEnabled()
     await page.keyboard.press('Escape')
     await expect(sheet).toHaveCount(0)
     await expect(opener).toBeFocused()
     await page.keyboard.press('Enter')
-    await expect(startButton(sheet)).toBeVisible()
+    await expect(startButton(sheet)).toBeEnabled()
     for (let i = 0; i < 20; i++) {
       if ((await focused(page)).text === CONFIRM) break
       await page.keyboard.press(tabKey(browserName))
     }
     expect((await focused(page)).text).toBe(CONFIRM)
-    await page.keyboard.press('Enter')
+    await enterOnceDrawn(page)
     await expect(status(sheet)).toContainText('Withdrawal started.')
     expect(
       await sheet.evaluate((el) => el.contains(document.activeElement))
@@ -6829,6 +7175,44 @@ test.describe('receipts and money sheets', () => {
       await expect(receipt).toHaveCount(0)
       expect(await sends()).toHaveLength(1)
     })
+
+  // Opened with a key, there is no press on the page for the sheet to count
+  // from, and the first thing the receipt draws is the button that sends.
+  test('a receipt that opens with Send takes no finger or mouse at first sight, also when a key opened it', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.clock.install()
+    await page.goto('/pocket?scenario=sending&role=reader&waiting-tip')
+    await drawn(page)
+    const opener = page
+      .locator('.qt-pocket:visible')
+      .locator('.qt-activity', { hasText: 'Waiting for you' })
+      .getByRole('button')
+      .first()
+    const send = page
+      .getByRole('dialog', { name: 'Receipt' })
+      .getByRole('button', { name: 'Send $1', exact: true })
+    const sends = () => page.evaluate(() => window.__sends())
+    await expect(opener).toBeVisible()
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
+    await opener.press('Enter')
+    await expect(send).toBeVisible()
+    await settled(page)
+    await pressTwice(send)
+    await page.clock.runFor(SETTLE_MS - 20)
+    await pressTwice(send)
+    await page.clock.runFor(20)
+    expect(await sends()).toEqual([])
+    await expect(send).toBeVisible()
+    // One press after the hold sends that tip, once.
+    await page.clock.runFor(50)
+    await press(send)
+    await expect.poll(sends).toHaveLength(1)
+    await page.clock.resume()
+    await expect(send).toHaveCount(0)
+    expect(await sends()).toHaveLength(1)
+  })
 
   test('a tip that was not sent says so in its row and its receipt, and shows nothing a tip that was taken has', async ({
     page,
@@ -7570,6 +7954,8 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
    * moment after its content changes, useSettlingPresses). */
   async function press(target: Locator) {
     await expect(target).toBeVisible()
+    await expect(target).toBeEnabled()
+    await drawnFrame(target.page())
     await target.page().waitForTimeout(450)
     if (hasTouch()) await target.tap()
     else await target.click()
@@ -7630,7 +8016,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     const sheet = sheetOf(page)
     await expect(
       sheet.getByRole('button', { name: 'Withdraw', exact: true })
-    ).toBeVisible()
+    ).toBeEnabled()
     // The amount as the contract counts it, before any wallet step, with
     // the page's own dollars for it: one figure for one amount.
     await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
@@ -7732,7 +8118,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     ).toBeVisible()
     await expect(
       sheet.getByRole('button', { name: 'Withdraw', exact: true })
-    ).toBeVisible()
+    ).toBeEnabled()
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0 })
     expect(await note(page)).toBeNull()
   })
@@ -7827,7 +8213,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await press(sheet.getByRole('button', { name: 'Connect again' }))
     await expect(
       sheet.getByRole('button', { name: 'Withdraw', exact: true })
-    ).toBeVisible()
+    ).toBeEnabled()
     await expect(
       sheet.getByRole('button', { name: /Freighter|Albedo/ })
     ).toHaveCount(0)
@@ -7873,7 +8259,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
       await pressAfterCheck(sheet.getByRole('button', { name: 'Try again' }))
       await expect(
         sheet.getByRole('button', { name: 'Withdraw', exact: true })
-      ).toBeVisible()
+      ).toBeEnabled()
     })
 
   test('Quilltip’s own withdrawal coming on stops the press before the wallet', async ({
@@ -7958,7 +8344,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await signIn(page, 'signed-in')
     await expect(
       sheet.getByRole('button', { name: 'Withdraw', exact: true })
-    ).toBeVisible()
+    ).toBeEnabled()
     await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0, prepared: 2 })
   })
@@ -7982,7 +8368,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await signIn(page, 'signed-in')
     await expect(
       sheet.getByRole('button', { name: 'Withdraw', exact: true })
-    ).toBeVisible()
+    ).toBeEnabled()
     expect(await log(page)).toMatchObject({ signed: 1, sent: 0 })
     expect(await note(page)).toBeNull()
   })
@@ -8004,7 +8390,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await namesNothing(page)
     await expect(button).toHaveCount(0)
     await unread(false)
-    await expect(button).toBeVisible()
+    await expect(button).toBeEnabled()
     await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
     expect(await log(page)).toMatchObject({ signed: 0, sent: 0, prepared: 1 })
   })
@@ -8039,7 +8425,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await expect(said(page)).toHaveText('Checking your sign-in.')
     await expect(button).toHaveCount(0)
     await unread('statusUnread', false)
-    await expect(button).toBeVisible()
+    await expect(button).toBeEnabled()
     await expect(flowOf(page).locator('dd').first()).toHaveText(PAID)
     expect(await log(page)).toMatchObject({ signed: 1, sent: 0, prepared: 2 })
     expect(await note(page)).toBeNull()
@@ -8313,7 +8699,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     await page.keyboard.press('Enter')
     const sheet = sheetOf(page)
     const go = sheet.getByRole('button', { name: 'Withdraw', exact: true })
-    await expect(go).toBeVisible()
+    await expect(go).toBeEnabled()
     for (
       let i = 0;
       i < 12 && !(await go.evaluate((b) => b === document.activeElement));
@@ -8321,11 +8707,11 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
     )
       await page.keyboard.press(tabKey(browserName))
     await expect(go).toBeFocused()
-    await page.keyboard.press('Enter')
+    await enterOnceDrawn(page)
     const freighter = sheet.getByRole('button', { name: /Freighter/ })
     await expect(freighter).toBeVisible()
     await freighter.focus()
-    await page.keyboard.press('Enter')
+    await enterOnceDrawn(page)
     await expect(
       sheet.getByText(`Withdrawn. ${PAID} is in your wallet.`)
     ).toBeVisible()
@@ -8371,7 +8757,7 @@ test.describe('withdrawing earnings with the writer’s own wallet', () => {
             name: 'Withdraw',
             exact: true,
           })
-          await expect(go).toBeVisible()
+          await expect(go).toBeEnabled()
           await settled(page)
           for (const step of ['review', 'done']) {
             expect(await pastTheEdge(page), `${at} ${step}`).toEqual([])
@@ -10234,6 +10620,7 @@ test.describe('the earnings wallet', () => {
     await settledPress(sheet.getByRole('button', { name: /Albedo/ }))
     const confirm = sheet.getByRole('button', { name: 'Confirm wallet' })
     await expect(confirm).toBeVisible()
+    await drawnFrame(page)
     await page.waitForTimeout(450)
     // Two presses in one task, before React can re-render the busy state:
     // only the flow's own guard stops the second from signing again.
@@ -10571,7 +10958,7 @@ test.describe('taking money out when the network fee is far above normal', () =>
       await page.clock.install()
       await page.goto(c.url)
       const button = buttonOf(page, c.button)
-      await expect(button).toBeVisible()
+      await expect(button).toBeEnabled()
       await expect(flowOf(page)).not.toContainText('far above normal')
       await page.evaluate((fee) => {
         window.__wallet.fee = fee

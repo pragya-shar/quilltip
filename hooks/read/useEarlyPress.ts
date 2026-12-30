@@ -3,6 +3,7 @@
 import { usePathname } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { TAP_WAIT_MS } from '@/lib/payments/store'
+import { EARLY_TIP_STORE } from '@/shell/earlyTipShared'
 import { sheetStack } from '@/shell/sheetStack'
 
 /**
@@ -14,13 +15,26 @@ import { sheetStack } from '@/shell/sheetStack'
 export const EARLY_PRESS_LIMIT_MS = TAP_WAIT_MS
 
 /** A tip press made before the controller was ready, as it was then: when,
- * for which line, the amount the button stated (cents), and the user and
- * session it was made in (the money layer's pair, or null). */
+ * for which line, the amount the button stated (cents), the user and
+ * session it was made in (the money layer's pair, or null), and the tips
+ * that had no answer yet (`tipsStood`). */
 export type EarlyPress<Line> = {
   at: number
   line: Line
   cents: number
   pair: string | null
+  stood: string | null
+}
+
+/** The text of this browser's tips with no answer yet, for a press made now:
+ * read by the payments code once it is here (`mayBecomeTip`). '' for none,
+ * null when the browser refuses the read. */
+export function tipsStood(): string | null {
+  try {
+    return localStorage.getItem(EARLY_TIP_STORE) ?? ''
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -39,29 +53,51 @@ export function useEarlyPress<Line>() {
   const recorded = useRef<EarlyPress<Line> | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [pending, setPending] = useState(false)
-  const [missed, setMissed] = useState(false)
+  // Whether a press was not sent, and `'earlier'` when a tip of its reader
+  // had no result as it was made: the words then do not say that nothing
+  // was sent, since that tip may have gone through.
+  const [missed, setMissed] = useState<boolean | 'earlier'>(false)
+  /** Whether an earlier tip stopped a press: the bar's answer, asked in
+   * the one place where a miss is marked. */
+  const earlier = useRef<((press: EarlyPress<Line>) => boolean) | null>(null)
+  const mark = useCallback(
+    (press?: EarlyPress<Line> | null) =>
+      setMissed(press && earlier.current?.(press) ? 'earlier' : true),
+    []
+  )
 
-  const drop = useCallback((miss = false) => {
-    clearTimeout(timer.current)
-    if (!recorded.current) return
-    recorded.current = null
-    setPending(false)
-    if (miss) setMissed(true)
-  }, [])
+  const drop = useCallback(
+    (miss = false) => {
+      clearTimeout(timer.current)
+      const press = recorded.current
+      if (!press) return
+      recorded.current = null
+      setPending(false)
+      if (miss) mark(press)
+    },
+    [mark]
+  )
 
   /** Records a press; false when one is already recorded. `at` is when
    * it was made: a press the shell held before the page scripts ran
    * (shell/earlyTip.ts) counts its limit from then, and one already past
-   * it is a miss at once. */
+   * it is a miss at once. `stood` is what `tipsStood` gave for it; without
+   * it nobody knows, and the press is not sent. */
   const record = useCallback(
-    (line: Line, cents: number, pair: string | null, at = Date.now()) => {
+    (
+      line: Line,
+      cents: number,
+      pair: string | null,
+      at = Date.now(),
+      stood: string | null = null
+    ) => {
       if (recorded.current) return false
       const left = EARLY_PRESS_LIMIT_MS - (Date.now() - at)
       if (left <= 0) {
         setMissed(true)
         return false
       }
-      recorded.current = { at, line, cents, pair }
+      recorded.current = { at, line, cents, pair, stood }
       setPending(true)
       setMissed(false)
       clearTimeout(timer.current)
@@ -94,8 +130,9 @@ export function useEarlyPress<Line>() {
 
   const clearMissed = useCallback(() => setMissed(false), [])
   /** A press taken but not sent (another amount or line by then): the bar
-   * says nothing was sent. */
-  const miss = useCallback(() => setMissed(true), [])
+   * says nothing was sent, or, for `press` with an earlier tip, that no
+   * new tip was. */
+  const miss = mark
 
   // A path change: the press was for the page the reader left.
   const pathname = usePathname()
@@ -136,6 +173,7 @@ export function useEarlyPress<Line>() {
     take,
     drop,
     miss,
+    earlier,
     clearMissed,
     waitingPair,
   }

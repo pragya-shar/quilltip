@@ -28,8 +28,15 @@ import { provideRegistrar } from '../sheets/tips/registrar'
 // the editor's own code: the Publish sheet's code does not name it.
 provideRegistrar(() => import('../sheets/tips/registerTips'))
 import { useBodyImageUpload } from '@/hooks/write/useBodyImageUpload'
+import { offline } from '@/hooks/write/useCheckCover'
 import { useDraft, type DraftAddress } from '@/hooks/write/useDraft'
 import type { AccountRow } from '@/lib/drafts/accountErrors'
+import {
+  CHECKING_FOR_PICTURES,
+  CHECKING_FOR_PUBLISH,
+  OFFLINE_FOR_PICTURES,
+  OFFLINE_WORDS,
+} from '@/lib/drafts/checkWords'
 import { needsAdding } from '@/lib/drafts/record'
 import { SETTLE_DOC_MS } from '@/hooks/write/useSettledDoc'
 import { useWriterAuth } from '@/hooks/write/useWriterAuth'
@@ -37,6 +44,7 @@ import { useCaretPlace } from '@/hooks/write/useCaretPlace'
 import { LOST_SHARE_LINE, publishedSentence } from '@/lib/drafts/shareLine'
 import { EditorFrame } from '../EditorFrame'
 import { AccountRowWatch } from './AccountRowWatch'
+import { EditorCover } from './EditorCover'
 import { EditorNotices, notSavedText } from './EditorNotices'
 import { EditorStatus } from './EditorStatus'
 import { LinkSheet } from './LinkSheet'
@@ -73,6 +81,28 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const auth = useWriterAuth()
   const draft = useDraft(address, auth)
   const session = draft.session
+  const covered = draft.checking
+  const coveredRef = useRef(covered)
+  coveredRef.current = covered
+  /** Why no picture can be added now, or null. */
+  const noPictures = auth.userId
+    ? null
+    : auth.loading
+      ? offline()
+        ? OFFLINE_FOR_PICTURES
+        : CHECKING_FOR_PICTURES
+      : SIGN_IN_FOR_PICTURES
+  // Keep PublishSheet mounted and covered while sign-in is being re-checked,
+  // and close it immediately if the check settles signed out or on another
+  // account (when the editor unmounts before the cover lifts).
+  const unavailableToViewer =
+    !!session &&
+    ((session.ownerSignedOut && !draft.holdingTyping) ||
+      draft.hidden ||
+      session.status.kind === 'gone')
+  useEffect(() => {
+    if (unavailableToViewer) sheetStack.close('write-publish')
+  }, [unavailableToViewer])
   const [editor, setEditor] = useState<Editor | null>(null)
   const [title, setTitle] = useState('')
   const [reading, setReading] = useState(false)
@@ -86,6 +116,10 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   /** The draft whose kept Publish the account did not take, until Publish
    * is pressed again. */
   const [notPublished, setNotPublished] = useState<typeof session>(null)
+  /** The draft being added to the writer's account, and the one that the
+   * account did not take, until the next press. */
+  const [adding, setAdding] = useState<typeof session>(null)
+  const [notAdded, setNotAdded] = useState<typeof session>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const upload = useBodyImageUpload(editor)
   // Back where the writer left off (never on a new draft: it starts at its
@@ -221,6 +255,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     editorRef.current = editor
   }, [editor])
   const openLink = useCallback(() => {
+    if (coveredRef.current) return
     const current = editorRef.current
     if (!current) return
     setLink({
@@ -233,25 +268,29 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   // The body's handlers keep their identity, so typing never re-renders
   // the writing surface.
   const onBodyChange = useCallback(
-    (next: JSONContent) => session?.change({ doc: next }),
+    (next: JSONContent) => {
+      session?.change({ doc: next })
+      if (coveredRef.current) session?.pageHidden()
+    },
     [session]
   )
   const onBodyParsed = useCallback(
     (parsed: JSONContent) => session?.editorParsed(parsed),
     [session]
   )
-  const picture = useRef({ signedIn: false, upload })
+  const picture = useRef({ blocked: noPictures, upload })
   useEffect(() => {
-    picture.current = { signedIn: !!auth.userId, upload }
+    picture.current = { blocked: noPictures, upload }
   })
   // Upload where a pasted picture was not added: the line goes, the caret
   // goes to its place, and the picture chosen is put there.
   // Signed out, the line stays and says what adding a picture needs.
   const onUploadPicture = useCallback((pos: number, id: string) => {
+    if (coveredRef.current) return
     const current = editorRef.current
     if (!current) return
-    if (!picture.current.signedIn) {
-      picture.current.upload.refuse(SIGN_IN_FOR_PICTURES)
+    if (picture.current.blocked) {
+      picture.current.upload.refuse(picture.current.blocked)
       return
     }
     current.view.dispatch(
@@ -266,9 +305,10 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   }, [])
 
   const onImageFile = useCallback((file: File) => {
-    const { signedIn, upload: current } = picture.current
-    if (signedIn) void current.upload(file)
-    else current.refuse(SIGN_IN_FOR_PICTURES)
+    if (coveredRef.current) return
+    const { blocked, upload: current } = picture.current
+    if (blocked) current.refuse(blocked)
+    else void current.upload(file)
   }, [])
 
   /** Publish: signed out, sign in first (the draft waits here); signed in,
@@ -277,8 +317,16 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
    * account's confirmation before taking an owner or opening the sheet. */
   const openPublish = useCallback(
     async (kept?: { name: string; handle: string }, forAccount?: string) => {
-      if (!session) return
+      if (!session || coveredRef.current) return
+      if (auth.loading) {
+        showToast({
+          title: 'Not published yet',
+          description: offline() ? OFFLINE_WORDS : CHECKING_FOR_PUBLISH,
+        })
+        return
+      }
       setNotPublished(null)
+      setNotAdded(null)
       // The line chosen in Read it, looked up now: typing may not have
       // paused.
       const lost =
@@ -326,15 +374,17 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         })
         return
       }
-      if (forAccount !== undefined) {
-        if (forAccount !== auth.userId) return
+      // The writer's own draft, too, waits for the account before the sheet.
+      const adds = forAccount ?? (session.writersOwn ? auth.userId : undefined)
+      if (adds !== undefined) {
+        if (adds !== auth.userId) return
         if (needsAdding(session.record)) {
-          const claimed = await session.addToAccount({ forAccount })
+          const claimed = await session.addToAccount({ forAccount: adds })
           if (!claimed) {
             if (!session.left) setNotPublished(session)
             return
           }
-        } else if (session.record.ownerId !== forAccount) {
+        } else if (session.record.ownerId !== adds) {
           return
         }
       } else if (needsAdding(session.record)) {
@@ -350,8 +400,30 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         ...(forAccount !== undefined ? { forAccount } : {}),
       })
     },
-    [auth.userId, router, session, shareLineLost, shareLine, checkShareLine]
+    [
+      auth.loading,
+      auth.userId,
+      router,
+      session,
+      shareLineLost,
+      shareLine,
+      checkShareLine,
+    ]
   )
+
+  /** Add to your account, on a draft that no account has. */
+  const addDraft = useCallback(async () => {
+    if (!session || !auth.userId) return
+    setNotPublished(null)
+    setNotAdded(null)
+    setAdding(session)
+    try {
+      const added = await session.addToAccount({ forAccount: auth.userId })
+      if (!added && !session.left) setNotAdded(session)
+    } finally {
+      setAdding(null)
+    }
+  }, [auth.userId, session])
 
   // Back from signing in after pressing Publish: the sheet opens again,
   // once, for this draft. The name and link typed before signing up go
@@ -362,7 +434,8 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   const reopened = useRef<string | null>(null)
   useEffect(() => {
     if (!resumed || !resumedWithOrigin || !session || session.loading) return
-    if (auth.loading || !auth.userId) return
+    // Covered, the press would be lost (openPublish): it waits.
+    if (auth.loading || !auth.userId || covered) return
     if (resumedWithOrigin.account !== auth.userId) return
     const ids = [session.localId, session.serverId]
     if (!ids.includes(resumed.draftId)) return
@@ -375,6 +448,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     session,
     auth.loading,
     auth.userId,
+    covered,
     openPublish,
   ])
 
@@ -510,7 +584,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
             }
           >
             {session.keptForAnother
-              ? 'It is on this device. Sign in with the account that pressed Publish on it to see it again.'
+              ? `It is on this device. Sign in with the account that ${session.writersOwn ? 'wrote it' : 'pressed Publish on it'} to see it again.`
               : 'It may have been deleted, or it belongs to another account.'}
           </Notice>
         </div>
@@ -549,102 +623,113 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
   return (
     <EditorFrame
       onClose={storeAndLeave}
-      status={<EditorStatus status={status} signedIn={!!auth.userId} />}
+      status={<EditorStatus status={status} />}
       actions={actions}
+      covered={covered}
     >
-      {rowWatch}
-      <div className="qt-write__column" data-reading={reading || undefined}>
-        <EditorNotices
-          notice={session.notice}
-          status={status}
-          refusedForAnother={session.refusedForAnother}
-          rowTrouble={session.rowTrouble}
-          rowStopped={rowGaveUp}
-          onReadAgain={readAgain}
-          notPublished={notPublished === session}
-          published={
-            session.locked && session.serverId
-              ? { articleId: session.serverId, title }
-              : null
-          }
-          upload={upload.state}
-          onKeepEditing={() => void session.keepEditing()}
-          onClose={() => void close()}
-          onSignIn={signIn}
-          signedIn={!!auth.userId}
-          onStopUpload={upload.stop}
-          onDismissUpload={upload.dismiss}
-        />
-        {reading ? (
-          <ReadIt
-            title={title}
-            doc={doc}
-            shareLine={shareLine}
-            onChoose={(choice) => {
-              session.setShareLine(choice)
-              setShareLineLost(false)
-              showToast({
-                title: 'Share line chosen',
-                description: 'It goes on the card when you publish.',
-                tone: 'done',
-              })
-            }}
+      <EditorCover covered={covered} stored={draft.stored}>
+        {rowWatch}
+        <div className="qt-write__column" data-reading={reading || undefined}>
+          <EditorNotices
+            notice={session.notice}
+            status={status}
+            refusedForAnother={session.refusedForAnother}
+            own={session.writersOwn}
+            adding={adding === session}
+            notAdded={notAdded === session}
+            onAdd={() => void addDraft()}
+            rowTrouble={session.rowTrouble}
+            rowStopped={rowGaveUp}
+            onReadAgain={readAgain}
+            notPublished={notPublished === session}
+            published={
+              session.locked && session.serverId
+                ? { articleId: session.serverId, title }
+                : null
+            }
+            upload={upload.state}
+            onKeepEditing={() => void session.keepEditing()}
+            onClose={() => void close()}
+            onSignIn={signIn}
+            signedIn={!!auth.userId}
+            onStopUpload={upload.stop}
+            onDismissUpload={upload.dismiss}
           />
-        ) : null}
-        <div className="qt-write__writing" hidden={reading}>
-          <TitleField
-            value={title}
-            editable={editable}
-            onChange={(next) => {
-              setTitle(next)
-              session.change({ title: next })
-            }}
-            onEnter={() => editor?.commands.focus('start')}
-            // A new draft starts at its title: the writer asked to write.
-            focusOnOpen={address.kind === 'new' && editable}
-          />
-          <WritingSurface
-            key={session.localId}
-            initial={doc}
-            editable={editable}
-            onChange={onBodyChange}
-            onParsed={onBodyParsed}
-            onReady={setEditor}
-            onLink={openLink}
-            onImageFile={onImageFile}
-            onUploadPicture={onUploadPicture}
-          />
+          {reading ? (
+            <ReadIt
+              title={title}
+              doc={doc}
+              shareLine={shareLine}
+              onChoose={(choice) => {
+                session.setShareLine(choice)
+                setShareLineLost(false)
+                showToast({
+                  title: 'Share line chosen',
+                  description: 'It goes on the card when you publish.',
+                  tone: 'done',
+                })
+              }}
+            />
+          ) : null}
+          <div className="qt-write__writing" hidden={reading}>
+            <TitleField
+              value={title}
+              editable={editable}
+              onChange={(next) => {
+                setTitle(next)
+                session.change({ title: next })
+                if (coveredRef.current) session.pageHidden()
+              }}
+              onEnter={() => editor?.commands.focus('start')}
+              // A new draft starts at its title: the writer asked to write.
+              focusOnOpen={address.kind === 'new' && editable}
+            />
+            <WritingSurface
+              key={session.surface}
+              initial={doc}
+              editable={editable}
+              onChange={onBodyChange}
+              onParsed={onBodyParsed}
+              onReady={setEditor}
+              onLink={openLink}
+              onImageFile={onImageFile}
+              onUploadPicture={onUploadPicture}
+            />
+          </div>
         </div>
-      </div>
-      {reading ? null : (
-        <WritingToolbar
-          editor={editor}
-          session={session}
-          editable={editable}
-          focus={focus}
-          onFocus={setFocus}
-          onLink={openLink}
-          onImage={() => fileInput.current?.click()}
-          imageBlocked={auth.userId ? null : SIGN_IN_FOR_PICTURES}
+        {reading ? null : (
+          <WritingToolbar
+            editor={editor}
+            session={session}
+            editable={editable}
+            focus={focus}
+            onFocus={setFocus}
+            onLink={openLink}
+            onImage={() => fileInput.current?.click()}
+            imageBlocked={noPictures}
+          />
+        )}
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/png,image/jpeg,image/gif,image/webp"
+          hidden
+          onChange={(event) => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            if (file) onImageFile(file)
+          }}
         />
-      )}
-      <input
-        ref={fileInput}
-        type="file"
-        accept="image/png,image/jpeg,image/gif,image/webp"
-        hidden
-        onChange={(event) => {
-          const file = event.target.files?.[0]
-          event.target.value = ''
-          if (file) onImageFile(file)
-        }}
-      />
+      </EditorCover>
       <LinkSheet
         key={link.open ? 'open' : 'closed'}
         open={link.open}
         current={link.current}
+        covered={covered}
+        stored={draft.stored}
         onClose={() => setLink({ open: false, current: null })}
         onLink={(href) => {
+          if (coveredRef.current) return
           if (editor) {
             const { empty } = editor.state.selection
             if (empty && !link.current)
@@ -674,6 +759,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
           setLink({ open: false, current: null })
         }}
         onUnlink={() => {
+          if (coveredRef.current) return
           editor?.chain().focus().unsetLink().run()
           setLink({ open: false, current: null })
         }}

@@ -304,6 +304,10 @@ export function liveServices(): NewcomerServices {
       // A page another account's session retired makes no passkey: the
       // page's client, as last joined (a retired page's is retired too).
       retired: () => clientRetired(joined?.convex),
+      deploymentUrl: () => joined?.convex.url,
+      serverSignedOut: () =>
+        (joined?.convex as { serverSignedOut?: boolean } | undefined)
+          ?.serverSignedOut === true,
     }))
   /** One bound flow per lost passkey (its wait counts from its first
    * answer), prepared before the tap that runs it. */
@@ -490,6 +494,13 @@ export function liveServices(): NewcomerServices {
       return opened
     }
     const failure = result.failure
+    if (failure.kind === 'superseded')
+      throw new NewcomerError('superseded', failure, {
+        superseded: {
+          reason: failure.reason,
+          created: failure.created,
+        },
+      })
     if (failure.kind === 'unknown') {
       // The account may exist: the bound sign-in is made ready now, so
       // its tap opens the system sheet at once.
@@ -718,6 +729,13 @@ export function liveServices(): NewcomerServices {
         const failure = result.failure
         if (failure.kind === 'cancelled') throw new NewcomerError('cancelled')
         if (failure.kind === 'stopped') throw new NewcomerError('stopped')
+        if (failure.kind === 'superseded')
+          throw new NewcomerError('superseded', failure, {
+            superseded: {
+              reason: failure.reason,
+              created: failure.created,
+            },
+          })
         if (failure.kind === 'unsupported')
           throw new NewcomerError('unsupported')
         if (failure.kind === 'offline') throw new NewcomerError('network')
@@ -791,6 +809,13 @@ export function liveServices(): NewcomerServices {
           registerFlow().forgetLost(result)
           throw new NewcomerError('not-recognized')
         }
+        if (result.failure.kind === 'superseded')
+          throw new NewcomerError('superseded', result.failure, {
+            superseded: {
+              reason: result.failure.reason,
+              created: result.failure.created,
+            },
+          })
         if (result.failure.kind === 'cancelled') {
           // A passkey that is not on this device can only be cancelled:
           // the server says what became of it.
@@ -939,6 +964,13 @@ export function liveServices(): NewcomerServices {
           }
         if (result.notYet || result.noAccount)
           throw new NewcomerError('network')
+        if (result.failure.kind === 'superseded')
+          throw new NewcomerError('superseded', result.failure, {
+            superseded: {
+              reason: result.failure.reason,
+              created: result.failure.created,
+            },
+          })
         if (result.failure.kind === 'cancelled')
           throw new NewcomerError('cancelled')
         throw new NewcomerError('network')
@@ -1119,6 +1151,7 @@ export function liveServices(): NewcomerServices {
       devicePublicKey,
       extractable,
       priceUsd,
+      pressedAt,
       payTo,
       signal,
       reader: runReader,
@@ -1165,6 +1198,7 @@ export function liveServices(): NewcomerServices {
           devicePublicKey,
           extractable,
           priceUsd: await priceUsd.catch(() => null),
+          pressedAt,
           payTo,
           mine,
         }

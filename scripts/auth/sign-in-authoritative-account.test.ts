@@ -40,7 +40,9 @@ vi.mock('@simplewebauthn/browser', () => ({
 }))
 
 const TEST_URL = 'https://unit-test-123.convex.cloud'
-const TOKEN_KEY = `__convexAuthJWT_${TEST_URL.replace(/[^a-zA-Z0-9]/g, '')}`
+const NS = TEST_URL.replace(/[^a-zA-Z0-9]/g, '')
+const TOKEN_KEY = `__convexAuthJWT_${NS}`
+const REFRESH_KEY = `__convexAuthRefreshToken_${NS}`
 
 const jwt = (sub: string) =>
   `hdr.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`
@@ -77,6 +79,12 @@ beforeEach(() => {
     configurable: true,
     value: { create: vi.fn(), get: vi.fn() },
   })
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(JSON.stringify({ status: 'success', value: null }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  )
 })
 
 afterEach(() => {
@@ -87,7 +95,7 @@ afterEach(() => {
 })
 
 describe('GatedConvexClient.action + enter() authoritative account', () => {
-  it('returns the account from auth:signIn server tokens even if another tab wrote B to localStorage', async () => {
+  it('returns the account from auth:signIn server tokens when stored intact, and rejects as SupersededSignIn (never claiming B) if another tab wrote B to localStorage', async () => {
     const client = new GatedConvexClient(TEST_URL)
     const spy = vi
       .spyOn(ConvexReactClient.prototype, 'action')
@@ -95,20 +103,45 @@ describe('GatedConvexClient.action + enter() authoritative account', () => {
         tokens: { token: jwt('user-a|sess-1'), refreshToken: 'r1|sess-1' },
       } as never)
 
-    const result = await enter(
+    // 1. Clean write: authoritative signedInAccount comes strictly from server tokens.
+    const clean = await enter(
       client,
       async () => {
-        await client.action('auth:signIn' as never, {} as never)
-        // Simulate Tab 2 overwriting localStorage with account B before signIn resolves.
-        localStorage.setItem(TOKEN_KEY, jwt('user-b|sess-9'))
+        const res = (await client.action(
+          'auth:signIn' as never,
+          {} as never
+        )) as { tokens?: { token: string; refreshToken: string } } | undefined
+        if (res?.tokens) {
+          localStorage.setItem(TOKEN_KEY, res.tokens.token)
+          localStorage.setItem(REFRESH_KEY, res.tokens.refreshToken)
+        }
         return { signingIn: true }
       },
       'password',
       { flow: 'signIn' }
     )
-
     expect(spy).toHaveBeenCalledTimes(1)
-    expect(result).toEqual({ signingIn: true, signedInAccount: 'user-a' })
+    expect(clean).toEqual({ signingIn: true, signedInAccount: 'user-a' })
+
+    // 2. Another tab overwrote storage with B instead of A's pair landing:
+    //    enter() rejects with SupersededSignIn and never returns signedInAccount: 'user-b'.
+    localStorage.clear()
+    await expect(
+      enter(
+        client,
+        async () => {
+          await client.action('auth:signIn' as never, {} as never)
+          localStorage.setItem(TOKEN_KEY, jwt('user-b|sess-9'))
+          localStorage.setItem(REFRESH_KEY, 'r9|sess-9')
+          return { signingIn: true }
+        },
+        'password',
+        { flow: 'signIn' }
+      )
+    ).rejects.toMatchObject({
+      name: 'SupersededSignIn',
+      data: { reason: 'another-account', created: false },
+    })
     await client.close()
   })
 
@@ -159,24 +192,19 @@ describe('GatedConvexClient.action + enter() authoritative account', () => {
         .mockReturnValueOnce(d1.promise as never)
         .mockReturnValueOnce(d2.promise as never)
 
-      const p1 = enter(
-        client,
-        async () => {
-          await client.action('auth:signIn' as never, {} as never)
-          return { signingIn: true }
-        },
-        'passkey',
-        { flow: 'register' }
-      )
-      const p2 = enter(
-        client,
-        async () => {
-          await client.action('auth:signIn' as never, {} as never)
-          return { signingIn: true }
-        },
-        'passkey',
-        { flow: 'register' }
-      )
+      const storeTokens = async () => {
+        const res = (await client.action(
+          'auth:signIn' as never,
+          {} as never
+        )) as { tokens?: { token: string; refreshToken: string } } | undefined
+        if (res?.tokens) {
+          localStorage.setItem(TOKEN_KEY, res.tokens.token)
+          localStorage.setItem(REFRESH_KEY, res.tokens.refreshToken)
+        }
+        return { signingIn: Boolean(res?.tokens) }
+      }
+      const p1 = enter(client, storeTokens, 'passkey', { flow: 'register' })
+      const p2 = enter(client, storeTokens, 'passkey', { flow: 'register' })
 
       // Overlap immediately drops the kept intent.
       expect(sessionStorage.getItem(INTENT_KEY)).toBeNull()
@@ -200,24 +228,18 @@ describe('GatedConvexClient.action + enter() authoritative account', () => {
         d1.resolve({
           tokens: { token: jwt('user-a|s1'), refreshToken: 'r1|s1' },
         })
-        const r1 = await p1
-        expect(r1.signedInAccount).toBeUndefined()
+        await expect(p1).rejects.toMatchObject({ name: 'SupersededSignIn' })
         expect(r2.signedInAccount).toBeUndefined()
       }
 
       // After both settle, a subsequent clean single sign-in works again.
+      localStorage.clear()
       vi.spyOn(ConvexReactClient.prototype, 'action').mockResolvedValueOnce({
         tokens: { token: jwt('user-c|s3'), refreshToken: 'r3|s3' },
       } as never)
-      const r3 = await enter(
-        client,
-        async () => {
-          await client.action('auth:signIn' as never, {} as never)
-          return { signingIn: true }
-        },
-        'passkey',
-        { flow: 'register' }
-      )
+      const r3 = await enter(client, storeTokens, 'passkey', {
+        flow: 'register',
+      })
       expect(r3.signedInAccount).toBe('user-c')
       await client.close()
     }
