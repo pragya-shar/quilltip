@@ -42,9 +42,9 @@ import { BalanceSourceContext } from '@/shell/balance'
 
 const NOW = Date.UTC(2026, 11, 7, 21, 40, 0)
 const ON_ITS_WAY =
-  'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'
+  'Quilltip records a new tip first and shows it as on its way. Your share arrives in your earnings only after Stellar testnet confirms it.'
 const LAGGING =
-  'Some tips are taking longer than usual and are not paid out yet.'
+  'Some tips are taking longer than usual. Quilltip has recorded them, but they have not arrived in your earnings yet.'
 const STAYS = 'Your earnings stay here.'
 
 let root: Root | null = null

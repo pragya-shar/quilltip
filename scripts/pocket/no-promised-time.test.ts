@@ -27,9 +27,6 @@ const ALLOWED: Record<string, string[]> = {
   'how far an estimate can move': [
     'The time follows Stellar testnet and can move by a few minutes.',
   ],
-  'how long a tip usually takes, not the balance': [
-    'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.',
-  ],
   'a withdrawal’s wait, once its estimated day has passed': ['Unlocks soon'],
   'the name of that state in code, never shown': ['soon'],
 }
@@ -110,6 +107,7 @@ describe('no sentence names a time that Quilltip cannot keep', () => {
           "const e = 'Your balance will show it soon.'",
           "const f = 'Your balance shows it right away.'",
           "const g = 'Your balance shows it as soon as Quilltip reads it back.'",
+          "const h = 'A tip usually arrives within a minute on Stellar testnet.'",
           '// It follows a minute or more later.',
         ].join('\n')
       )
@@ -119,6 +117,7 @@ describe('no sentence names a time that Quilltip cannot keep', () => {
       'Your balance shows it in 5 minutes.',
       'Your balance will show it soon.',
       'Your balance shows it right away.',
+      'A tip usually arrives within a minute on Stellar testnet.',
     ])
   })
 })
