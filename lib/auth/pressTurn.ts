@@ -60,6 +60,29 @@ const DROP_SESSION_TIMEOUT_MS = 5_000
 export type PressTurn = TurnOrder & {
   /** True only when no session token was stored when this turn was taken. */
   readonly startedEmpty: boolean
+  /**
+   * Exact text of this deployment's session token when all of these held at
+   * the press: this page had already read signed out from the server's answer,
+   * and this deployment's token was stored with no refresh token beside it.
+   * Null otherwise (and never carried across a redirect).
+   */
+  readonly rejectedAlone?: string | null
+}
+
+export type AllocatePressTurnOptions = {
+  /** This client's deployment URL (defaults to `NEXT_PUBLIC_CONVEX_URL`). */
+  readonly deploymentUrl?: string
+  /** True only when this page read signed out from the server's answer. */
+  readonly serverSignedOut?: boolean
+}
+
+export type LiveRejectedCheck = {
+  /** Live value of this deployment's JWT key (`''` when empty, `undefined` when unreadable). */
+  readonly jwt: string | undefined
+  /** Live value of this deployment's refresh key (`''` when empty, `undefined` when unreadable). */
+  readonly refresh: string | undefined
+  /** True only when this page still reads signed out (with no unconfirmed token) at the answer. */
+  readonly serverSignedOut: boolean
 }
 
 type ReadWriteStorage = SignOutTurnStorage
@@ -67,6 +90,44 @@ type ReadStorage = Pick<Storage, 'getItem'>
 
 const TURN_PATTERN = /^([1-9]\d*):([0-9a-f]{16})(?::([01]))?$/
 const JWT_PREFIX = '__convexAuthJWT'
+const REFRESH_PREFIX = '__convexAuthRefreshToken_'
+
+function deploymentTokenKeys(
+  deploymentUrl: string | undefined = process.env.NEXT_PUBLIC_CONVEX_URL
+): { jwtKey: string; refreshKey: string } | null {
+  if (!deploymentUrl) return null
+  const ns = deploymentUrl.replace(/[^a-zA-Z0-9]/g, '')
+  return ns
+    ? {
+        jwtKey: `${JWT_PREFIX}_${ns}`,
+        refreshKey: `${REFRESH_PREFIX}${ns}`,
+      }
+    : null
+}
+
+/**
+ * Reads this deployment's stored JWT ONLY when it is non-empty and this
+ * deployment has no refresh token stored beside it. Fails closed (returns
+ * `null`) when absent, when a refresh token is stored, when no deployment URL
+ * is known, or when reading either key throws.
+ */
+export function readRejectedTokenAlone(
+  store: ReadStorage | null,
+  deploymentUrl?: string
+): string | null {
+  if (!store) return null
+  const keys = deploymentTokenKeys(deploymentUrl)
+  if (!keys) return null
+  try {
+    const jwt = store.getItem(keys.jwtKey)
+    if (!jwt) return null
+    const refresh = store.getItem(keys.refreshKey)
+    if (refresh) return null
+    return jwt
+  } catch {
+    return null
+  }
+}
 
 function hasStoredSessionToken(store: ReadWriteStorage): boolean {
   try {
@@ -77,12 +138,8 @@ function hasStoredSessionToken(store: ReadWriteStorage): boolean {
       }
       return false
     }
-    const url = process.env.NEXT_PUBLIC_CONVEX_URL
-    if (url) {
-      const key = `${JWT_PREFIX}_${url.replace(/[^a-zA-Z0-9]/g, '')}`
-      return Boolean(store.getItem(key))
-    }
-    return false
+    const keys = deploymentTokenKeys()
+    return keys ? Boolean(store.getItem(keys.jwtKey)) : false
   } catch {
     return true
   }
@@ -112,9 +169,16 @@ export function compareTurns(a: TurnOrder, b: TurnOrder): number {
  * persisted it. Throws `SignInStorageUnavailable` if `store` cannot write or
  * read back the incremented sequence number. Never writes `SETTLED_TURN_KEY`.
  */
-export function allocatePressTurn(store: ReadWriteStorage | null): PressTurn {
+export function allocatePressTurn(
+  store: ReadWriteStorage | null,
+  options?: AllocatePressTurnOptions
+): PressTurn {
   if (!store) throw new SignInStorageUnavailable()
   const startedEmpty = !hasStoredSessionToken(store)
+  const rejectedAlone =
+    !startedEmpty && options?.serverSignedOut === true
+      ? readRejectedTokenAlone(store, options?.deploymentUrl)
+      : null
   let nextSeq: number
   try {
     const pressSeq = parseSeq(store.getItem(PRESS_SEQ_KEY))
@@ -127,7 +191,7 @@ export function allocatePressTurn(store: ReadWriteStorage | null): PressTurn {
     if (error instanceof SignInStorageUnavailable) throw error
     throw new SignInStorageUnavailable()
   }
-  return { seq: nextSeq, id: randomTurnId(), startedEmpty }
+  return { seq: nextSeq, id: randomTurnId(), startedEmpty, rejectedAlone }
 }
 
 /**
@@ -156,9 +220,36 @@ export function hasNewerSettledTurn(
 }
 
 /**
+ * True ONLY when all five conditions hold:
+ * 1. At the press, this page had read signed out by the server's answer and
+ *    this deployment's token was stored with no refresh token beside it
+ *    (`myTurn.rejectedAlone` is non-empty).
+ * 2. At the answer, this deployment's JWT key is readable and still holds the
+ *    exact same text (`live.jwt === myTurn.rejectedAlone`).
+ * 3. At the answer, this deployment's refresh key is readable and still empty
+ *    (`live.refresh === ''`).
+ */
+export function isExactRejectedAlone(
+  myTurn: Pick<PressTurn, 'rejectedAlone'>,
+  live?: LiveRejectedCheck
+): boolean {
+  return (
+    typeof myTurn.rejectedAlone === 'string' &&
+    myTurn.rejectedAlone.length > 0 &&
+    live !== undefined &&
+    live.serverSignedOut === true &&
+    live.jwt === myTurn.rejectedAlone &&
+    live.refresh === ''
+  )
+}
+
+/**
  * Decides whether `myTurn` may claim browser storage when settling `nextAccount`:
  * - Refuses when storage is unreadable or a settled step `>= myTurn` exists.
  * - Allows when storage is empty or already holds `nextAccount`.
+ * - Allows when the exact same rejected token of this deployment was stored
+ *   with no refresh token at both the press (while the page read signed out)
+ *   and the answer (`isExactRejectedAlone`).
  * - When another account is stored, allows ONLY if nothing was stored when
  *   `myTurn` was allocated (`myTurn.startedEmpty`) AND a strictly lower
  *   settled `'in'` record carries the exact `liveSessionId` currently stored.
@@ -170,12 +261,14 @@ export function canTurnOverwriteStored(
   myTurn: PressTurn,
   liveAccount: string | null | undefined,
   liveSessionId: string | null,
-  nextAccount: string
+  nextAccount: string,
+  liveRejected?: LiveRejectedCheck
 ): boolean {
   if (liveAccount === undefined) return false
   const settled = readSettledTurn(store)
   if (settled !== null && compareTurns(myTurn, settled) <= 0) return false
   if (liveAccount === null || liveAccount === nextAccount) return true
+  if (isExactRejectedAlone(myTurn, liveRejected)) return true
   return (
     myTurn.startedEmpty &&
     settled !== null &&

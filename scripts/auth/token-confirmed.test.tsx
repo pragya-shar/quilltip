@@ -4,7 +4,7 @@
  * (lib/auth/tokenConfirmed.ts), as AuthSessionProvider gives it: kept
  * reads keep nothing while it is false (lib/convex/useSteadyQuery.ts).
  */
-import { act, createElement } from 'react'
+import { Suspense, act, createElement, useContext } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -541,5 +541,143 @@ it('installed ConvexReactClient exposes sync.webSocketManager.tryRestart', async
     expect(typeof sync?.webSocketManager?.tryRestart).toBe('function')
   } finally {
     await client.close()
+  }
+})
+
+it('AuthSessionProvider marks client.serverSignedOut true only on committed signed-out views and resets on pending confirmation, client swap, and unmount', async () => {
+  const { GatedConvexClient } =
+    await import('@/components/providers/AuthSessionProvider')
+  const client1 = new GatedConvexClient(
+    'https://server-signed-out-1.convex.cloud'
+  )
+  const client2 = new GatedConvexClient(
+    'https://server-signed-out-2.convex.cloud'
+  )
+  const host = document.createElement('div')
+  const localRoot = createRoot(host)
+  const renderWith = async (active: typeof client1) => {
+    await act(async () => {
+      localRoot.render(
+        createElement(AuthSessionProvider, {
+          client: active,
+          children: createElement(Probe),
+        })
+      )
+    })
+  }
+  try {
+    // 1. Still checking on initial load with a stored token: not signed out yet.
+    const rejected = 'x.' + btoa(JSON.stringify({ sub: 'uR|sR' })) + '.y'
+    h.token = rejected
+    h.auth = { isLoading: true, isAuthenticated: false }
+    await renderWith(client1)
+    expect(client1.serverSignedOut).toBe(false)
+
+    // 2. Server rejects that token (loading -> signed-out): now serverSignedOut is true.
+    h.auth = { isLoading: false, isAuthenticated: false }
+    await renderWith(client1)
+    expect(client1.serverSignedOut).toBe(true)
+
+    // 3. Another tab stores a different token not yet answered: awaitingConfirmation -> false.
+    const live = 'x.' + btoa(JSON.stringify({ sub: 'uB|sB' })) + '.y'
+    h.token = live
+    await renderWith(client1)
+    expect(client1.serverSignedOut).toBe(false)
+
+    // 4. Signed in: false.
+    h.auth = { isLoading: false, isAuthenticated: true }
+    await renderWith(client1)
+    expect(client1.serverSignedOut).toBe(false)
+
+    // 5. Clean signed out with no token: true.
+    h.token = null
+    h.auth = { isLoading: false, isAuthenticated: false }
+    await renderWith(client1)
+    expect(client1.serverSignedOut).toBe(true)
+
+    // 6. Client swap resets previous client to false and updates the new client.
+    await renderWith(client2)
+    expect(client1.serverSignedOut).toBe(false)
+    expect(client2.serverSignedOut).toBe(true)
+
+    // 7. Unmount resets the active client to false.
+    await act(async () => localRoot.unmount())
+    expect(client2.serverSignedOut).toBe(false)
+  } finally {
+    await act(async () => localRoot.unmount())
+    await client1.close()
+    await client2.close()
+  }
+})
+
+it('AuthSessionProvider leaves client.serverSignedOut unset when a signed-out render suspends and never commits', async () => {
+  const { GatedConvexClient } =
+    await import('@/components/providers/AuthSessionProvider')
+  const client = new GatedConvexClient('https://abandoned-render.convex.cloud')
+  const never = new Promise<never>(() => {})
+  function SuspendForever(): never {
+    throw never
+  }
+  const host = document.createElement('div')
+  const localRoot = createRoot(host)
+  try {
+    h.token = null
+    h.auth = { isLoading: false, isAuthenticated: false }
+    await act(async () => {
+      localRoot.render(
+        createElement(Suspense, {
+          fallback: null,
+          children: createElement(AuthSessionProvider, {
+            client,
+            children: createElement(SuspendForever),
+          }),
+        })
+      )
+    })
+    expect(Boolean(client.serverSignedOut)).toBe(false)
+  } finally {
+    await act(async () => localRoot.unmount())
+    await client.close()
+  }
+})
+
+it('AuthSessionProvider keeps client.serverSignedOut false even after a silent 16 s confirmation timeout', async () => {
+  const { GatedConvexClient } =
+    await import('@/components/providers/AuthSessionProvider')
+  const { AuthSessionContext } = await import('@/lib/auth/privateView')
+  const client = new GatedConvexClient('https://silent-timeout.convex.cloud')
+  let awaiting: boolean | undefined
+  function WatchAwaiting() {
+    awaiting = useContext(AuthSessionContext)?.awaitingConfirmation
+    return null
+  }
+  const host = document.createElement('div')
+  const localRoot = createRoot(host)
+  vi.useFakeTimers()
+  try {
+    h.token = 'x.' + btoa(JSON.stringify({ sub: 'uSilent|sSilent' })) + '.y'
+    h.auth = { isLoading: false, isAuthenticated: false }
+    await act(async () => {
+      localRoot.render(
+        createElement(AuthSessionProvider, {
+          client,
+          children: createElement(WatchAwaiting),
+        })
+      )
+    })
+    expect(awaiting).toBe(true)
+    expect(client.serverSignedOut).toBe(false)
+
+    // After 16 s of silence, awaitingConfirmation times out to false, but
+    // serverSignedOut must stay false because the server never answered.
+    await act(async () => {
+      vi.advanceTimersByTime(16_000)
+    })
+    expect(awaiting).toBe(false)
+    expect(client.serverSignedOut).toBe(false)
+  } finally {
+    await act(async () => localRoot.unmount())
+    await client.close()
+    vi.useRealTimers()
   }
 })

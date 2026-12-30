@@ -967,4 +967,356 @@ describe('latest press wins: finished-press gate and pair check', () => {
     expect(localStorage.getItem('quilltip:tip-accepted-here')).toBe('1')
     expect(signOutBearers).toEqual([jwt('userB|sB1')])
   })
+
+  describe('rejected token stored alone (no refresh token) at press and answer', () => {
+    const REJECTED = jwt('rejectedUser|rejectedSess')
+    const OTHER_REJECTED = jwt('otherRejected|otherSess')
+    const OTHER_DEPLOYMENT_JWT_KEY = '__convexAuthJWT_httpsotherconvexcloud'
+
+    it('same token alone at press and answer on a server-signed-out page allows passkey sign-up, writes the new pair, and clears earlier reading places', async () => {
+      rawSetItem.call(localStorage, JWT_KEY, REJECTED)
+      localStorage.setItem('quilltip:reading-position:v2', '{"a":42}')
+      localStorage.setItem('quilltip:tip-accepted-here', '1')
+      sessionStorage.setItem('quilltip:reading-visits:v1', '[{"slug":"a"}]')
+      const tab = await makeTab()
+      tab.gate.serverSignedOut = true
+      const ans = deferred<{
+        tokens: { token: string; refreshToken: string }
+      }>()
+      nextAction.push(() => ans.promise)
+
+      const signingUp = tab.move.enter(tab.gate, tab.signIn, 'passkey', {
+        flow: 'register',
+      })
+      ans.resolve({
+        tokens: { token: jwt('userNew|sNew1'), refreshToken: 'rNew1|sNew1' },
+      })
+
+      await expect(signingUp).resolves.toMatchObject({
+        signedInAccount: 'userNew',
+      })
+      expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userNew|sNew1'))
+      expect(localStorage.getItem(REFRESH_KEY)).toBe('rNew1|sNew1')
+      expect(localStorage.getItem('quilltip:reading-position:v2')).toBeNull()
+      expect(localStorage.getItem('quilltip:tip-accepted-here')).toBeNull()
+      expect(sessionStorage.getItem('quilltip:reading-visits:v1')).toBeNull()
+      expect(signOutBearers).toEqual([])
+      // No rejected token value is ever persisted into press/settled/redirect keys.
+      const { formatPressTurn, PRESS_SEQ_KEY, REDIRECT_TURN_KEY } =
+        await import('@/lib/auth/pressTurn')
+      expect(localStorage.getItem(PRESS_SEQ_KEY)).not.toContain(REJECTED)
+      expect(localStorage.getItem(SETTLED_KEY)).not.toContain(REJECTED)
+      expect(sessionStorage.getItem(REDIRECT_TURN_KEY)).toBeNull()
+      expect(
+        formatPressTurn({
+          seq: 1,
+          id: '0000000000000001',
+          startedEmpty: false,
+          rejectedAlone: REJECTED,
+        })
+      ).toBe('1:0000000000000001:0')
+    })
+
+    it('different deployment token stored alone never grants rejectedAlone for this deployment', async () => {
+      const { allocatePressTurn, readRejectedTokenAlone } =
+        await import('@/lib/auth/pressTurn')
+      rawSetItem.call(localStorage, OTHER_DEPLOYMENT_JWT_KEY, REJECTED)
+
+      expect(readRejectedTokenAlone(localStorage, ADDRESS)).toBeNull()
+      const turn = allocatePressTurn(localStorage, {
+        deploymentUrl: ADDRESS,
+        serverSignedOut: true,
+      })
+      expect(turn.startedEmpty).toBe(false)
+      expect(turn.rejectedAlone).toBeNull()
+    })
+
+    it('refuses when the token changed between press and answer (even still without a refresh token)', async () => {
+      rawSetItem.call(localStorage, JWT_KEY, REJECTED)
+      const tab = await makeTab()
+      tab.gate.serverSignedOut = true
+      const ans = deferred<{
+        tokens: { token: string; refreshToken: string }
+      }>()
+      nextAction.push(() => ans.promise)
+
+      const signingUp = tab.move.enter(tab.gate, tab.signIn, 'passkey', {
+        flow: 'register',
+      })
+      // Token changes while sign-up is in flight (still no refresh token).
+      rawSetItem.call(localStorage, JWT_KEY, OTHER_REJECTED)
+      ans.resolve({
+        tokens: { token: jwt('userNew|sNew2'), refreshToken: 'rNew2|sNew2' },
+      })
+
+      await expect(signingUp).rejects.toMatchObject({
+        name: 'SupersededSignIn',
+        data: { reason: 'another-account', created: true },
+      })
+      expect(localStorage.getItem(JWT_KEY)).toBe(OTHER_REJECTED)
+      expect(localStorage.getItem(REFRESH_KEY)).toBeNull()
+      expect(localStorage.getItem(SETTLED_KEY)).toBeNull()
+      expect(signOutBearers).toEqual([jwt('userNew|sNew2')])
+    })
+
+    it('refuses when a refresh token arrives beside the token between press and answer', async () => {
+      rawSetItem.call(localStorage, JWT_KEY, REJECTED)
+      const tab = await makeTab()
+      tab.gate.serverSignedOut = true
+      const ans = deferred<{
+        tokens: { token: string; refreshToken: string }
+      }>()
+      nextAction.push(() => ans.promise)
+
+      const signingUp = tab.move.enter(tab.gate, tab.signIn, 'passkey', {
+        flow: 'register',
+      })
+      // Refresh token arrives before the answer (two-step write from another tab).
+      rawSetItem.call(localStorage, REFRESH_KEY, 'rLive|rejectedSess')
+      ans.resolve({
+        tokens: { token: jwt('userNew|sNew3'), refreshToken: 'rNew3|sNew3' },
+      })
+
+      await expect(signingUp).rejects.toMatchObject({
+        name: 'SupersededSignIn',
+        data: { reason: 'another-account', created: true },
+      })
+      expect(localStorage.getItem(JWT_KEY)).toBe(REJECTED)
+      expect(localStorage.getItem(REFRESH_KEY)).toBe('rLive|rejectedSess')
+      // Must refuse in mySettle BEFORE writing SETTLED_TURN_KEY.
+      expect(localStorage.getItem(SETTLED_KEY)).toBeNull()
+      expect(signOutBearers).toEqual([jwt('userNew|sNew3')])
+    })
+
+    it('refuses when a refresh token was already present at press (even if removed before answer)', async () => {
+      rawSetItem.call(localStorage, JWT_KEY, REJECTED)
+      rawSetItem.call(localStorage, REFRESH_KEY, 'rLive|rejectedSess')
+      const tab = await makeTab()
+      tab.gate.serverSignedOut = true
+      const ans = deferred<{
+        tokens: { token: string; refreshToken: string }
+      }>()
+      nextAction.push(() => ans.promise)
+
+      const signingUp = tab.move.enter(tab.gate, tab.signIn, 'passkey', {
+        flow: 'register',
+      })
+      localStorage.removeItem(REFRESH_KEY)
+      ans.resolve({
+        tokens: { token: jwt('userNew|sNew4'), refreshToken: 'rNew4|sNew4' },
+      })
+
+      await expect(signingUp).rejects.toMatchObject({
+        name: 'SupersededSignIn',
+        data: { reason: 'another-account', created: true },
+      })
+      expect(localStorage.getItem(JWT_KEY)).toBe(REJECTED)
+      expect(localStorage.getItem(SETTLED_KEY)).toBeNull()
+      expect(signOutBearers).toEqual([jwt('userNew|sNew4')])
+    })
+
+    it('refuses when this page had not read signed out by the server answer at press (even if serverSignedOut turns true before answer)', async () => {
+      rawSetItem.call(localStorage, JWT_KEY, REJECTED)
+      const tab = await makeTab()
+      tab.gate.serverSignedOut = false
+      const ans = deferred<{
+        tokens: { token: string; refreshToken: string }
+      }>()
+      nextAction.push(() => ans.promise)
+
+      const signingUp = tab.move.enter(tab.gate, tab.signIn, 'passkey', {
+        flow: 'register',
+      })
+      // Even if the page later reads signed out before the answer arrives,
+      // the turn was taken before the server answered so it must stay refused.
+      tab.gate.serverSignedOut = true
+      ans.resolve({
+        tokens: { token: jwt('userNew|sNew5'), refreshToken: 'rNew5|sNew5' },
+      })
+
+      await expect(signingUp).rejects.toMatchObject({
+        name: 'SupersededSignIn',
+        data: { reason: 'another-account', created: true },
+      })
+      expect(localStorage.getItem(JWT_KEY)).toBe(REJECTED)
+      expect(localStorage.getItem(SETTLED_KEY)).toBeNull()
+      expect(signOutBearers).toEqual([jwt('userNew|sNew5')])
+    })
+
+    it('refuses when serverSignedOut turns false between press and answer', async () => {
+      rawSetItem.call(localStorage, JWT_KEY, REJECTED)
+      const tab = await makeTab()
+      tab.gate.serverSignedOut = true
+      const ans = deferred<{
+        tokens: { token: string; refreshToken: string }
+      }>()
+      nextAction.push(() => ans.promise)
+
+      const signingUp = tab.move.enter(tab.gate, tab.signIn, 'passkey', {
+        flow: 'register',
+      })
+      // Page learns of an unconfirmed token / auth change while sign-up is in flight.
+      tab.gate.serverSignedOut = false
+      ans.resolve({
+        tokens: { token: jwt('userNew|sNew5b'), refreshToken: 'rNew5b|sNew5b' },
+      })
+
+      await expect(signingUp).rejects.toMatchObject({
+        name: 'SupersededSignIn',
+        data: { reason: 'another-account', created: true },
+      })
+      expect(localStorage.getItem(JWT_KEY)).toBe(REJECTED)
+      expect(localStorage.getItem(SETTLED_KEY)).toBeNull()
+      expect(signOutBearers).toEqual([jwt('userNew|sNew5b')])
+    })
+
+    it('confirmed second account signing in from another tab between press and answer still wins', async () => {
+      rawSetItem.call(localStorage, JWT_KEY, REJECTED)
+      const tab1 = await makeTab()
+      tab1.gate.serverSignedOut = true
+      const tab2 = await makeTab()
+      tab2.gate.serverSignedOut = true
+      const ans1 = deferred<{
+        tokens: { token: string; refreshToken: string }
+      }>()
+      const ans2 = deferred<{
+        tokens: { token: string; refreshToken: string }
+      }>()
+      nextAction.push(
+        () => ans1.promise,
+        () => ans2.promise
+      )
+
+      const p1 = tab1.move.enter(tab1.gate, tab1.signIn, 'passkey', {
+        flow: 'register',
+      })
+      const p2 = tab2.move.enter(tab2.gate, tab2.signIn, 'passkey', {
+        flow: 'register',
+      })
+
+      // Tab 2 confirms account B first.
+      ans2.resolve({
+        tokens: { token: jwt('userB|sB1'), refreshToken: 'rB1|sB1' },
+      })
+      await expect(p2).resolves.toMatchObject({ signedInAccount: 'userB' })
+
+      // Tab 1 answers later and must drop cleanly, leaving B intact.
+      ans1.resolve({
+        tokens: { token: jwt('userA|sA1'), refreshToken: 'rA1|sA1' },
+      })
+      await expect(p1).rejects.toMatchObject({
+        name: 'SupersededSignIn',
+        data: { reason: 'another-account', created: true },
+      })
+      expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userB|sB1'))
+      expect(localStorage.getItem(REFRESH_KEY)).toBe('rB1|sB1')
+      expect(signOutBearers).toEqual([jwt('userA|sA1')])
+    })
+
+    it('unreadable storage at press or at answer (including refresh key read failure) fails closed', async () => {
+      const { allocatePressTurn, canTurnOverwriteStored } =
+        await import('@/lib/auth/pressTurn')
+      rawSetItem.call(localStorage, JWT_KEY, REJECTED)
+
+      // 1. Throwing on refreshKey read at press produces rejectedAlone = null.
+      const origGet = localStorage.getItem.bind(localStorage)
+      const pressSpy = vi
+        .spyOn(localStorage, 'getItem')
+        .mockImplementation((key: string) => {
+          if (key === REFRESH_KEY) throw new DOMException('SecurityError')
+          return origGet(key)
+        })
+      let turnAtPress
+      try {
+        turnAtPress = allocatePressTurn(localStorage, {
+          deploymentUrl: ADDRESS,
+          serverSignedOut: true,
+        })
+      } finally {
+        pressSpy.mockRestore()
+      }
+      expect(turnAtPress.rejectedAlone).toBeNull()
+      expect(
+        canTurnOverwriteStored(
+          localStorage,
+          turnAtPress,
+          'rejectedUser',
+          'rejectedSess',
+          'userNew',
+          { jwt: REJECTED, refresh: '', serverSignedOut: true }
+        )
+      ).toBe(false)
+
+      // 2. Throwing on refreshKey read at answer refuses overwrite and ends dropped session.
+      const tab = await makeTab()
+      tab.gate.serverSignedOut = true
+      const ans = deferred<{
+        tokens: { token: string; refreshToken: string }
+      }>()
+      nextAction.push(() => ans.promise)
+      const signingUp = tab.move.enter(tab.gate, tab.signIn, 'passkey', {
+        flow: 'register',
+      })
+      const answerSpy = vi
+        .spyOn(localStorage, 'getItem')
+        .mockImplementation((key: string) => {
+          if (key === REFRESH_KEY) throw new DOMException('SecurityError')
+          return origGet(key)
+        })
+      try {
+        ans.resolve({
+          tokens: { token: jwt('userNew|sNew6'), refreshToken: 'rNew6|sNew6' },
+        })
+        await expect(signingUp).rejects.toMatchObject({
+          name: 'SupersededSignIn',
+          data: { reason: 'another-account', created: true },
+        })
+      } finally {
+        answerSpy.mockRestore()
+      }
+      expect(localStorage.getItem(JWT_KEY)).toBe(REJECTED)
+      expect(signOutBearers).toEqual([jwt('userNew|sNew6')])
+    })
+
+    it('sessionStorageGuard rejects a replacingRejectedToken write if the stored token changed or a refresh token arrived right before setItem', async () => {
+      const { installSessionStorageGuard, setWritePermit, clearWritePermit } =
+        await import('@/lib/auth/sessionStorageGuard')
+      installSessionStorageGuard()
+      const newJwt = jwt('userNew|sNew7')
+      const permit = {
+        turn: {
+          seq: 1,
+          id: '0000000000000001',
+          startedEmpty: false,
+          rejectedAlone: REJECTED,
+        },
+        jwt: newJwt,
+        refreshToken: 'rNew7|sNew7',
+        sessionId: 'sNew7',
+        replacingSession: null,
+        replacingRejectedToken: REJECTED,
+      }
+      setWritePermit(JWT_KEY, permit)
+      try {
+        // Refresh token appeared before setItem -> guard blocks write.
+        rawSetItem.call(localStorage, JWT_KEY, REJECTED)
+        rawSetItem.call(localStorage, REFRESH_KEY, 'rLive|rejectedSess')
+        localStorage.setItem(JWT_KEY, newJwt)
+        expect(localStorage.getItem(JWT_KEY)).toBe(REJECTED)
+
+        // Token changed before setItem -> guard blocks write.
+        localStorage.removeItem(REFRESH_KEY)
+        rawSetItem.call(localStorage, JWT_KEY, OTHER_REJECTED)
+        localStorage.setItem(JWT_KEY, newJwt)
+        expect(localStorage.getItem(JWT_KEY)).toBe(OTHER_REJECTED)
+
+        // Exact same rejected token with no refresh token -> guard permits write.
+        rawSetItem.call(localStorage, JWT_KEY, REJECTED)
+        localStorage.setItem(JWT_KEY, newJwt)
+        expect(localStorage.getItem(JWT_KEY)).toBe(newJwt)
+      } finally {
+        clearWritePermit(JWT_KEY, permit)
+      }
+    })
+  })
 })

@@ -30,7 +30,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
   client.swap = swap
   return (
     <ConvexAuthProvider client={client} storage={authStorage()}>
-      <AuthSessionProvider>
+      <AuthSessionProvider client={client}>
         <BalanceSourceContext.Provider value={useLiveBalance}>
           <LiveSignOutViewer>{children}</LiveSignOutViewer>
         </BalanceSourceContext.Provider>

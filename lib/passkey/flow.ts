@@ -116,6 +116,10 @@ export function createPasskeyFlow(
     /** Creating: whether the page holds a session (`signedInHere` by
      * default). */
     signedIn?: () => boolean
+    /** This client's deployment URL (or lazy getter) for press-turn allocation. */
+    deploymentUrl?: string | (() => string | undefined)
+    /** True only when this page read signed out from the server's answer. */
+    serverSignedOut?: () => boolean
     /**
      * Creating: how the challenge is fetched. By default through the site's
      * route (`/api/passkey/registration`), which adds the caller key the
@@ -160,6 +164,8 @@ export function createPasskeyFlow(
     // Creating, from any screen: a page that holds a session makes no
     // passkey account.
     signedIn: deps.signedIn ?? signedInHere,
+    deploymentUrl: deps.deploymentUrl,
+    serverSignedOut: deps.serverSignedOut,
   })
   return {
     prepare: () => ceremony.prepare(),
