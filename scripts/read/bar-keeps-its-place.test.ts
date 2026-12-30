@@ -183,10 +183,17 @@ vi.mock('convex/react', async () =>
       const name = getFunctionName(fn as never)
       return async (args: { requestIds: string[]; prepareIds?: string[] }) => {
         if (name !== 'tabs:checkTipRequests') return new Promise(() => {})
+        // The server's word on each tip it is asked about, as it is then: a
+        // tip that its list names as accepted is accepted here too.
         return [
           ...args.requestIds,
           ...(args.prepareIds ?? []).map((id) => `prepare:${id}`),
-        ].map((requestId) => ({ requestId, state: 'none' }))
+        ].map((asked) => {
+          const id = asked.replace('prepare:prepare-', '')
+          return server.accepted.includes(id)
+            ? { requestId: asked, state: 'accepted', receipt: receiptOf(id) }
+            : { requestId: asked, state: 'open' }
+        })
       }
     },
   })
@@ -302,6 +309,23 @@ const LINE = { text: 'Line A', startOffset: 4, endOffset: 10 }
 const OTHER_LINE = { text: 'Line B', startOffset: 20, endOffset: 26 }
 /** The words at the first line's place in the article's next edition. */
 const LINE_REWRITTEN = { text: 'Line Z', startOffset: 4, endOffset: 10 }
+/** What the server knows of an accepted tip: the amount and the line it was
+ * sent with. A tip that no page here sent is $1 on the first line. */
+function receiptOf(requestId: string) {
+  const sent = server.sends.find((send) => send.requestId === requestId)
+  const line = (sent ? sent.passage : LINE) as typeof LINE | null
+  return {
+    receiptId: `receipt-${requestId}`,
+    articleId: ARTICLE.id,
+    amountCents: sent?.cents ?? 100,
+    passage: line && {
+      startOffset: line.startOffset,
+      endOffset: line.endOffset,
+    },
+    writerName: ARTICLE.writer.name,
+    articleTitle: ARTICLE.title,
+  }
+}
 const short = (cents: number) => ({
   cents,
   display: `$${cents / 100}`,
@@ -1751,6 +1775,9 @@ describe('the end of a tip is shown once', () => {
   })
 
   for (const check of [
+    [100, 150],
+    [100, 200],
+    [100, 250],
     [100, 300],
     [100, 1_000],
     [500, 2_500],
