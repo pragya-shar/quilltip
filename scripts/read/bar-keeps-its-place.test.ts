@@ -2045,3 +2045,99 @@ describe('a press that waited too long says whether an earlier tip stood', () =>
     })
   }
 })
+
+describe('a second press that spans the end of the double-press guard', () => {
+  // The edge is exact to the millisecond: the clock stands still between
+  // two events.
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: false })
+  })
+
+  /** A tip at 0 ms, accepted at 300: its button offers a tip again at
+   * 2,050 ms and takes no press until 3,050. A tap at `first`, which the
+   * hold takes; then a second press that goes down `gap` ms after it and
+   * comes up `duration` ms later. The tips that left, with their lines. */
+  async function taps(
+    first: number,
+    gap: number,
+    duration: number,
+    how: How,
+    line?: typeof LINE
+  ) {
+    await settled()
+    await press()
+    await tick(300)
+    await answers()
+    await tick(first - 300)
+    expect(button().textContent).toBe('Tip this line $1')
+    await goesDown('finger')
+    await comesUp('finger')
+    let since = 0
+    if (line) {
+      // The line the reader chose comes between the two presses.
+      await tick((since = 60))
+      await draw({ line })
+    }
+    await tick(gap - since)
+    await goesDown(how)
+    await tick(duration)
+    await comesUp(how)
+    for (let left = 0; left < 4; left++) {
+      await tick(300)
+      await answers()
+    }
+    await tick(PAST_EVERY_WAIT)
+    return [
+      ...new Map(
+        server.sends.map(({ requestId, passage }) => [
+          requestId,
+          (passage as typeof LINE).text,
+        ])
+      ).values(),
+    ]
+  }
+
+  for (const how of ['finger', 'Space'] as const)
+    for (const [where, first, line] of [
+      ['the same line', 3_000, undefined],
+      ['a new line between the two', 2_250, OTHER_LINE],
+    ] as const)
+      for (const [gap, duration] of [
+        [300, 30],
+        [300, 140],
+        [390, 30],
+        [399, 140],
+        [400, 140],
+        [600, 140],
+      ] as const)
+        it(`${where}, ${how}: down ${gap} ms after the tap the hold took, up at ${gap + duration}: ${gap < 400 ? 'no tip' : 'one more tip'}`, async () => {
+          expect(await taps(first, gap, duration, how, line)).toEqual(
+            gap < 400 ? ['Line A'] : ['Line A', line ? 'Line B' : 'Line A']
+          )
+        })
+
+  // The older guard, after a press that was sent: the button is busy, and
+  // then takes no press for a second after the result.
+  for (const how of ['finger', 'Space'] as const)
+    for (const [result, answer] of [
+      ['accepted', undefined],
+      ['refused', REFUSED],
+      ['left with no answer', NO_ANSWER],
+    ] as const)
+      it(`a tip that was sent, ${how} down 300 ms after it and up at 440, the tip ${result} at 350: no second tip`, async () => {
+        await settled()
+        await press()
+        await tick(300)
+        await goesDown(how)
+        await tick(50)
+        await answers(answer)
+        await tick(90)
+        await comesUp(how)
+        for (let left = 0; left < 4; left++) {
+          await tick(300)
+          await answers()
+        }
+        await tick(PAST_EVERY_WAIT)
+        expect(tips()).toEqual([100])
+      })
+})

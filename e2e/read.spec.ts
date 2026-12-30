@@ -5776,6 +5776,55 @@ for (const { what, query, before, land } of SWAPS)
       expect((await server(page)).accepted).toHaveLength(1)
     })
 
+// The second press of a double tap is judged by when it went down: it can
+// stay down past the end of the 400 ms.
+for (const by of ['a pointer', 'Space'] as const)
+  test(`a tap that the hold took, then ${by} down 300 ms after it and up at 440: no tip`, async ({
+    page,
+  }) => {
+    const { query, before, land } = SWAPS.find(
+      (swap) => swap.land === '__moneyArrives'
+    )!
+    await page.clock.install()
+    await open(page, query)
+    await expect(await before(page)).toBeFocused()
+    await settled(page)
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
+    await page.evaluate(
+      (land) => (window as unknown as Record<string, () => void>)[land]!(),
+      land
+    )
+    await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+    const box = (await tipButton(page).boundingBox())!
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    // The hold takes this one, 100 ms before its end.
+    await page.clock.runFor(SELF_CLOSE_HOLD_MS - 100)
+    if (by === 'Space') {
+      await expect(tipButton(page)).toBeFocused()
+      await page.keyboard.press('Space')
+    } else if (touch(page)) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+    await page.clock.runFor(300)
+    if (by === 'Space') await page.keyboard.down('Space')
+    else {
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+    }
+    await page.clock.runFor(140)
+    if (by === 'Space') await page.keyboard.up('Space')
+    else await page.mouse.up()
+    await expect(tipButton(page)).not.toHaveAttribute('aria-busy', 'true')
+    await page.clock.runFor(500)
+    expect((await server(page)).requests).toBe(0)
+    // One press after it is one tip.
+    await page.clock.resume()
+    if (by === 'Space') await page.keyboard.press('Enter')
+    else await press(page, tipButton(page))
+    await expect(receiptIn(page).getByRole('heading')).toBeVisible()
+    expect((await server(page)).accepted).toHaveLength(1)
+  })
+
 test('a press made in that second sends no tip when a busy page handles it later; one made after it sends one', async ({
   page,
 }) => {

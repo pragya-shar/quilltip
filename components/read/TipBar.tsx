@@ -1799,7 +1799,9 @@ export function TipBar({
   })
   // When the hold last took a tap on the tip button, on the page's clock.
   // The second tap of a double tap is the same gesture: it is no tip
-  // either, also for a line that came between the two.
+  // either, also for a line that came between the two. The second is
+  // judged by when it went down: a finger or a key that stays down past
+  // the guard's end began inside it.
   const heldTap = useRef(-Infinity)
   /** For a slot of the bar: a press on its tip button that waits (`from`)
    * goes no further; any other goes on. */
@@ -1865,7 +1867,7 @@ export function TipBar({
           !!(event.target as Element).closest('.qt-tip__button')
         // Only a tap the hold took starts the guard: one that the guard
         // drops does not start it again.
-        const second = !held && onTip && made - heldTap.current < PRESS_GUARD_MS
+        const second = !held && onTip && down - heldTap.current < PRESS_GUARD_MS
         if (held && onTip) heldTap.current = made
         if (held || second) {
           // Signed out it is a link: not followed either.
