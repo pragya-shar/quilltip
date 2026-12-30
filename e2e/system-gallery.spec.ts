@@ -797,6 +797,10 @@ for (const kind of [
     await presses(at)
     await closed()
 
+    // Only the second press is ignored: a third, just as quick, closes it.
+    await presses(at, { ...at, count: 2 }, { ...at, count: 3 })
+    await closed()
+
     await twice()
     await page.keyboard.press('Escape')
     await closed()

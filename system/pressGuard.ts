@@ -57,10 +57,15 @@ let pointerDown: {
   step: number
 } | null = null
 let keyDown: { target: EventTarget | null; step: number } | null = null
-/** Where and when the last pointer went down, and whether that was the second
- * press of a double one. */
-let lastDown: { x: number; y: number; at: number; second: boolean } | null =
-  null
+/** Where and when the last pointer went down; `before`: the press before it,
+ * in the order modals open, and whether both were at one place and time. */
+let lastDown: {
+  x: number
+  y: number
+  at: number
+  order: number
+  before: { order: number; near: boolean } | null
+} | null = null
 /** When the last pointer went up. */
 let pointerUpAt: number | null = null
 /** When the page last took a pointer going down or up: on a busy page, later
@@ -185,11 +190,14 @@ if (typeof window !== 'undefined') {
       const down = { x: event.clientX, y: event.clientY, at: pressedAt(event) }
       lastDown = {
         ...down,
-        second:
-          lastDown !== null &&
-          down.at - lastDown.at <= DOUBLE_PRESS_MS &&
-          Math.hypot(down.x - lastDown.x, down.y - lastDown.y) <=
-            DOUBLE_PRESS_PX,
+        order: ++order,
+        before: lastDown && {
+          order: lastDown.order,
+          near:
+            down.at - lastDown.at <= DOUBLE_PRESS_MS &&
+            Math.hypot(down.x - lastDown.x, down.y - lastDown.y) <=
+              DOUBLE_PRESS_PX,
+        },
       }
     },
     true
@@ -225,13 +233,19 @@ export function lastPointerAt(): number {
 }
 
 /**
- * Whether the pointer that is down, or was last, made the second press of a
- * double one. Whoever clicks twice on the button that opens a sheet meets its
- * scrim with the second press, and never chose to close it. Asked by place and
- * time: a click's own count (`detail`) is 1 for a second tap in some engines.
+ * Whether the last press on `modal` is the second of the double press that
+ * opened it. Whoever clicks twice on the button that opens a sheet meets its
+ * scrim with the second press, and never chose to close it. Only that one: the
+ * press before it was made while the modal was not open yet, at the same place
+ * and time. A click's own count (`detail`) is 1 for a second tap in some
+ * engines, so `count` only adds a slower double click, where the system is set
+ * to take one.
  */
-export function secondOfDoublePress(): boolean {
-  return lastDown?.second ?? false
+export function secondOfDoublePress(modal: Element, count: number): boolean {
+  const before = lastDown?.before
+  const opened = openedAt.get(modal)
+  if (!before || opened === undefined || before.order > opened) return false
+  return before.near || count === 2
 }
 
 /** A modal closed or unmounted: hold pointer clicks for `ms` from now.

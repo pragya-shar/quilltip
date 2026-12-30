@@ -145,16 +145,22 @@ describe('a double press on the button that opens a modal', () => {
     })
     click(el, count)
   }
-  /** A page with the button; the press that opens the modal is made. */
-  const opened = (kind: 'sheet' | 'dialog') => {
+  /** A page with the button; the press that opens the modal is made. `wait`:
+   * the modal opens that much later, as one whose code is still to come. */
+  const opened = (kind: 'sheet' | 'dialog', wait = 0) => {
     const Page = () => {
       const [open, setOpen] = useState(false)
       const close = () => setOpen(false)
+      const show = () => setOpen(true)
       const actions = createElement('button', { onClick: close }, 'Cancel')
       return createElement(
         'div',
         null,
-        createElement('button', { onClick: () => setOpen(true) }, 'Open it'),
+        createElement(
+          'button',
+          { onClick: wait ? () => setTimeout(show, wait) : show },
+          'Open it'
+        ),
         kind === 'sheet'
           ? createElement(Sheet, { open, onClose: close, title: 'A', actions })
           : createElement(Dialog, { open, onClose: close, title: 'A', actions })
@@ -163,7 +169,7 @@ describe('a double press on the button that opens a modal', () => {
     render(createElement(Page))
     pressAt(button('Open it'), 100, 100)
     const dialog = document.querySelector('dialog')!
-    expect(isOpen(dialog)).toBe(true)
+    expect(isOpen(dialog)).toBe(wait === 0)
     return dialog
   }
   const isOpen = (dialog: HTMLDialogElement) =>
@@ -177,16 +183,52 @@ describe('a double press on the button that opens a modal', () => {
           later(gap)
           pressAt(dialog, 108, 95, count)
           expect(isOpen(dialog)).toBe(true)
-          // A third one of the same series, too.
+          // Only the second. A third is a press of its own.
           later(gap)
           pressAt(dialog, 104, 99, count + 1)
-          expect(isOpen(dialog)).toBe(true)
+          expect(isOpen(dialog)).toBe(false)
         })
 
     it(`leaves the ${kind} open after a slow double click, where the system counts it as one`, () => {
       const dialog = opened(kind)
       later(DOUBLE_PRESS_MS + 300)
       pressAt(dialog, 100, 100, 2)
+      expect(isOpen(dialog)).toBe(true)
+    })
+
+    it(`closes the ${kind} at once by a press beside its panel, right after one inside it`, () => {
+      const dialog = opened(kind)
+      later(1000)
+      pressAt(dialog.querySelector('.qt-modal__panel')!, 300, 300)
+      expect(isOpen(dialog)).toBe(true)
+      later(120)
+      pressAt(dialog, 300, 290, 2)
+      expect(isOpen(dialog)).toBe(false)
+    })
+
+    it(`leaves the ${kind} open after words in it are selected and the pointer lets go outside`, () => {
+      const dialog = opened(kind)
+      later(1000)
+      const down = { bubbles: true, clientX: 300, clientY: 300 }
+      act(() => {
+        dialog
+          .querySelector('.qt-modal__panel')!
+          .dispatchEvent(new MouseEvent('pointerdown', down))
+      })
+      // The browser gives the click to what holds both ends: the modal.
+      click(dialog)
+      expect(isOpen(dialog)).toBe(true)
+    })
+
+    it(`leaves the ${kind} open where it opens late, after a second press on the button`, () => {
+      const dialog = opened(kind, 200)
+      later(120)
+      pressAt(button('Open it'), 100, 100, 2)
+      later(80)
+      act(() => vi.advanceTimersByTime(200))
+      expect(isOpen(dialog)).toBe(true)
+      later(20)
+      pressAt(dialog, 100, 100, 3)
       expect(isOpen(dialog)).toBe(true)
     })
 
