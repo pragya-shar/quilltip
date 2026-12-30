@@ -723,11 +723,13 @@ export function TipBar({
   // may carry none; the last id the bar saw then stands for it. A new
   // press starts a new tip: until it has an id, no earlier one stands in.
   const lastRequest = useRef<string | null>(null)
-  /** Sends through the controller, for the line captured at the press. */
+  /** Sends through the controller, for the line captured at the press.
+   * `at`: when that press began (`TipController.tip`). */
   const send = (
     line: ChosenLine | null,
     pressPriceUsd?: number,
-    first?: FirstTipRequest
+    first?: FirstTipRequest,
+    at?: number
   ) => {
     if (newTipsOff) return
     pressed.current = { passage: line, at: Date.now() }
@@ -738,12 +740,14 @@ export function TipBar({
     setAccepted(null)
     Receipt.preload()
     void tip.tip(
-      pressPriceUsd === undefined && first === undefined
-        ? undefined
-        : {
-            ...(pressPriceUsd !== undefined ? { pressPriceUsd } : {}),
-            ...(first ? { first } : {}),
-          }
+      at !== undefined
+        ? { at }
+        : pressPriceUsd === undefined && first === undefined
+          ? undefined
+          : {
+              ...(pressPriceUsd !== undefined ? { pressPriceUsd } : {}),
+              ...(first ? { first } : {}),
+            }
     )
   }
   // When the click now being handled was made, on the page's clock (the
@@ -816,7 +820,7 @@ export function TipBar({
       return
     }
     early.clearMissed()
-    send(passage)
+    send(passage, undefined, undefined, down)
   }
 
   // The line each request was sent for, kept from its first "sending": a
@@ -1866,6 +1870,19 @@ export function TipBar({
     tip.state.phase === 'idle'
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
+    // Whether a kept press is still for what the bar shows: the same line
+    // with the same words, the same edition of the article, and no tip of
+    // this reader that had no result when it was made.
+    const holds = (kept: NonNullable<ReturnType<typeof early.take>>) =>
+      sameLine(kept.line, passage) &&
+      kept.line?.text === passage?.text &&
+      keptEdition.current === edition &&
+      live.mayTip?.(kept.at, kept.stood) !== false
+    // A kept press that is not sent: said only where the bar has shown no
+    // tip of its own since the press.
+    const notSent = (kept: { at: number }) => {
+      if (!seenSince(kept.at)) early.miss()
+    }
     // This device is not set up: the press was the device button's, so it
     // gets that button's one end (a wait for the key check, the choices, or
     // the set-up), never a silent drop.
@@ -1876,6 +1893,10 @@ export function TipBar({
       const recorded = early.take(pairNow())
       if (!recorded) return
       lastPress.current = null
+      if (!holds(recorded)) {
+        notSent(recorded)
+        return
+      }
       // Sent, if at all, only for the amount and the line it stated, and
       // judged by the time it was made.
       deviceEnd(keptMadeAt.current, null, recorded)
@@ -1896,18 +1917,8 @@ export function TipBar({
     // article by now, or a tip of this reader that had no result when the
     // press was made: nothing is sent, and the bar says so with the amount
     // it states now.
-    if (
-      tip.amount?.cents !== recorded.cents ||
-      !sameLine(recorded.line, passage) ||
-      recorded.line?.text !== passage?.text ||
-      keptEdition.current !== edition
-    ) {
-      early.miss()
-      return
-    }
-    if (live.mayTip?.(recorded.at, recorded.stood) === false) {
-      // Said only where the bar has shown no tip since the press.
-      if (!seenSince(recorded.at)) early.miss()
+    if (tip.amount?.cents !== recorded.cents || !holds(recorded)) {
+      notSent(recorded)
       return
     }
     // A kept press that came with the page, by the time it was made and not

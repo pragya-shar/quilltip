@@ -66,7 +66,11 @@ import {
 import { leftChoiceOf, leftTips } from '@/lib/payments/leftTips'
 import type { ActivityView, FirstTipRequest } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
-import { forgetResults, noteResult } from '@/lib/payments/pressAfterResult'
+import {
+  forgetResults,
+  noteResult,
+  noteSent,
+} from '@/lib/payments/pressAfterResult'
 import {
   buildTokenContractId,
   notePrice,
@@ -610,7 +614,19 @@ export function PaymentsEngine() {
     if (kept.queue?.key === queueKey) return kept.queue.queue
     const key = bindingKey
     const report = (requestId: string, job: JobStatus) => {
-      if (ENDED.has(job.status)) noteResult(binding.userId, [requestId])
+      if (ENDED.has(job.status))
+        noteResult(
+          binding.userId,
+          [requestId],
+          // This load's own, never another tab's under the same id.
+          outbox
+            .list(binding.userId)
+            .find(
+              (entry) =>
+                idsOf(entry).includes(requestId) &&
+                pressedOn(entry, pageLoad.mark())
+            )
+        )
       setJobState((state) =>
         state.key === key
           ? { key, jobs: { ...state.jobs, [requestId]: job } }
@@ -697,8 +713,10 @@ export function PaymentsEngine() {
   useEffect(() => {
     if (!userId || !session) return
     const listed = new Set(session.recentRequestIds)
-    for (const ids of entries.map(idsOf))
-      if (ids.some((id) => listed.has(id))) noteResult(userId, ids)
+    for (const entry of entries) {
+      const ids = idsOf(entry)
+      if (ids.some((id) => listed.has(id))) noteResult(userId, ids, entry)
+    }
   }, [userId, recent, entries]) // eslint-disable-line react-hooks/exhaustive-deps
   const checkIds = useMemo(() => {
     if (!session || session.status === 'none') return []
@@ -797,7 +815,7 @@ export function PaymentsEngine() {
             }
             // Kept when storage refuses the removal: asked again later.
             if (!outbox.remove(ended.requestId)) continue
-            noteResult(forUser, idsOf(entry))
+            noteResult(forUser, idsOf(entry), entry)
             // The control waits on the id it was pressed with; after a fresh
             // prepare that is the tip's first id.
             for (const id of idsOf(entry)) setJob(id, ended.job)
@@ -892,7 +910,7 @@ export function PaymentsEngine() {
               setJobRef.current(id, job)
           return
         }
-        noteResult(userId, ids)
+        noteResult(userId, ids, entry)
         endEarlier(entry, ids, job)
         for (const id of ids) setJobRef.current(id, job)
       },
@@ -1046,6 +1064,7 @@ export function PaymentsEngine() {
       }
       // Kept in the outbox from here, under this request.
       leftTips.take(requestId)
+      noteSent(binding.userId, requestId)
       setJob(requestId, { status: 'sending' })
       queue.enqueue(entry)
     },
