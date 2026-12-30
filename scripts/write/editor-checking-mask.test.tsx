@@ -74,6 +74,7 @@ const hoisted = vi.hoisted(() => ({
   onBodyChange: null as ((next: JSONContent) => void) | null,
   onImageFile: null as ((file: File) => void) | null,
   uploadSpy: vi.fn(),
+  refuseSpy: vi.fn(),
   surfaceMounts: 0,
   surfaceUnmounts: 0,
   finePointer: true,
@@ -151,7 +152,7 @@ vi.mock('@/hooks/write/useBodyImageUpload', () => ({
   useBodyImageUpload: () => ({
     state: { kind: 'idle' },
     upload: hoisted.uploadSpy,
-    refuse: vi.fn(),
+    refuse: hoisted.refuseSpy,
     stop: vi.fn(),
     dismiss: vi.fn(),
   }),
@@ -234,6 +235,10 @@ const fakeConvex = {
   connectionState: () => ({ isWebSocketConnected: true }),
 } as never
 
+const CLOCK_STEP_MS = 100
+/** Longer than a sheet takes to leave the page. */
+const SHEET_LEAVES_MS = 300
+
 let root: Root | null = null
 let container: HTMLDivElement | null = null
 
@@ -264,17 +269,30 @@ async function seedOwnedDraft(
   await hoisted.store!.write(record, null)
 }
 
-/** Holds the page's clock; the store's own steps (`setImmediate`) go on. */
-const pageClock = () =>
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-
-async function flush(ms = 20) {
+/** Lets what has begun come to its end: late code and the store's own steps
+ * (`setImmediate`). Counted in turns: a slow machine takes longer for them,
+ * and the page is the same. */
+async function settle() {
   await act(async () => {
-    await new Promise((r) => setTimeout(r, ms))
+    await vi.dynamicImportSettled()
+    for (let turn = 0; turn < 5; turn++)
+      await new Promise((done) => setImmediate(done))
   })
 }
 
+/** Moves the page's clock on, in small steps: what an effect starts in one is
+ * heard in the next. It stands still between two calls. */
+async function flush(ms = 20) {
+  await settle()
+  for (let left = ms; left > 0; left -= CLOCK_STEP_MS)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(Math.min(left, CLOCK_STEP_MS))
+    })
+  await settle()
+}
+
 beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   hoisted.finePointer = true
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
@@ -320,7 +338,7 @@ beforeEach(async () => {
   const { store } = await freshStore(storage)
   hoisted.store = store
   hoisted.storage = storage
-  hoisted.account = new FakeAccount()
+  hoisted.account = new FakeAccount('user-b')
   hoisted.auth = {
     loading: false,
     userId: 'user-b',
@@ -330,6 +348,7 @@ beforeEach(async () => {
   hoisted.onBodyChange = null
   hoisted.onImageFile = null
   hoisted.uploadSpy.mockReset()
+  hoisted.refuseSpy.mockReset()
   hoisted.surfaceMounts = 0
   hoisted.surfaceUnmounts = 0
   hoisted.publishMutation.mockReset()
@@ -342,9 +361,9 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  // The page's clock first: a sheet leaves the stack by a timer.
-  vi.useRealTimers()
+  // A sheet leaves the stack by a timer.
   sheetStack.close('write-publish')
+  await flush(SHEET_LEAVES_MS)
   if (root) {
     await act(async () => {
       root!.unmount()
@@ -353,7 +372,9 @@ afterEach(async () => {
   container?.remove()
   root = null
   container = null
-  await vi.waitFor(() => expect(sheetStack.get()).toHaveLength(0))
+  await flush(SHEET_LEAVES_MS)
+  vi.useRealTimers()
+  expect(sheetStack.get()).toHaveLength(0)
 })
 
 describe('R75 editor cover during sign-in re-check', () => {
@@ -427,8 +448,14 @@ describe('R75 editor cover during sign-in re-check', () => {
       container!.querySelector('[role="status"]')?.textContent ?? ''
     ).not.toContain(CHECK_COVER_TITLE)
 
+    // A check that ends within a second says nothing.
+    await flush(CHECK_NOTICE_DELAY_MS - 100)
+    expect(
+      container!.querySelector('[role="status"]')?.textContent ?? ''
+    ).not.toContain(CHECK_COVER_TITLE)
+
     // Wait > 1 s: role="status" notice appears with exact stored wording and no extra button.
-    await flush(CHECK_NOTICE_DELAY_MS + 60)
+    await flush(160)
     const notice = container!.querySelector(
       '[data-write-cover] [role="status"]'
     )
@@ -514,7 +541,6 @@ describe('R75 editor cover during sign-in re-check', () => {
   })
 
   it('pauses autosave and uploads while covered, stores finishing IME words to device only, then sends one save on confirmation', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
     const localId = newLocalId()
     await seedOwnedDraft(localId, 'user-b', 'Autosave Title', 'Start')
     window.history.replaceState(null, '', `/write/${localId}`)
@@ -535,9 +561,9 @@ describe('R75 editor cover during sign-in re-check', () => {
       })
 
     await render()
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_500)
-    })
+    await flush(2_500)
+    // The account takes this writer's saves, so none below means none sent.
+    expect(hoisted.account!.rows.size).toBe(1)
     const callsBeforeCover = hoisted.account!.calls.length
 
     // Type, enter checking immediately, and simulate a finishing IME update as the cover arrives.
@@ -553,11 +579,11 @@ describe('R75 editor cover during sign-in re-check', () => {
 
     // Advance 5 full seconds (past the 2 s autosave delay) while covered:
     // zero server saves and zero uploads start.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000)
-    })
+    await flush(5_000)
     expect(hoisted.account!.calls.length).toBe(callsBeforeCover)
     expect(hoisted.uploadSpy).not.toHaveBeenCalled()
+    // Nor is the writer told to sign in: a check is no sign-out.
+    expect(hoisted.refuseSpy).not.toHaveBeenCalled()
 
     // Finishing IME words are persisted on this device under user-b, even if
     // the page reloads immediately without waiting for confirmation.
@@ -592,9 +618,7 @@ describe('R75 editor cover during sign-in re-check', () => {
       user: { _id: 'user-b', name: 'Writer B', username: 'writerb' },
     }
     await render()
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(100)
-    })
+    await flush(100)
     const newCalls = hoisted.account!.calls.slice(callsBeforeCover)
     expect(newCalls.length).toBe(1)
     expect(JSON.stringify(newCalls[0])).toContain(
@@ -795,8 +819,8 @@ describe('R75 editor cover during sign-in re-check', () => {
     // Server accepts while covered: session.forget() runs; sheet stays mounted and covered.
     await act(async () => {
       resolvePublish({ slug: 'ready-draft' })
-      await new Promise((r) => setTimeout(r, 20))
     })
+    await flush()
     expect(forgetSpy).toHaveBeenCalledTimes(1)
 
     // Same writer confirms: cover lifts and published result (TipsStep) is visible.
@@ -816,7 +840,6 @@ describe('R75 editor cover during sign-in re-check', () => {
     await session.close()
 
     // Case 2: Unsent Publish held when checking exceeds PUBLISH_WAIT_MS -> never sent, shows not-saved.
-    pageClock()
     const localId2 = newLocalId()
     await seedOwnedDraft(localId2, 'user-b', 'Second Draft', 'Words two', {
       serverId: articleId(2),
@@ -878,9 +901,7 @@ describe('R75 editor cover during sign-in re-check', () => {
     expect(hoisted.publishMutation).not.toHaveBeenCalled()
 
     // Exceed PUBLISH_WAIT_MS while still checking: still never sent, sheet records not-saved failure.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(PUBLISH_WAIT_MS + 100)
-    })
+    await flush(PUBLISH_WAIT_MS + 100)
     expect(hoisted.publishMutation).not.toHaveBeenCalled()
 
     hoisted.auth = {
@@ -957,9 +978,7 @@ describe('R75 editor cover during sign-in re-check', () => {
 
     // Same writer confirms within PUBLISH_WAIT_MS and session sync restores ->
     // publish proceeds once.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_500)
-    })
+    await flush(1_500)
     hoisted.auth = {
       loading: false,
       userId: 'user-b',
@@ -968,11 +987,7 @@ describe('R75 editor cover during sign-in re-check', () => {
     session3.setAccount('user-b', hoisted.account!)
     await renderPublish3()
     // The answer, and the draft's own copy leaving the store.
-    for (let i = 0; i < 20; i++)
-      await act(async () => {
-        await new Promise((done) => setImmediate(done))
-        await vi.advanceTimersByTimeAsync(5)
-      })
+    await flush(100)
     expect(hoisted.publishMutation).toHaveBeenCalledTimes(1)
     expect(container!.textContent).toContain('Published')
     await session3.close()
@@ -1237,12 +1252,14 @@ describe('R75 editor cover during sign-in re-check', () => {
       hoisted.auth = as(viewer)
       await render()
       let looks = 0
-      while (sheets().firstChild) {
+      while (sheets().firstChild && looks < 100) {
         expect(covered(sheets())).toBe(true)
         looks += 1
         await flush(10)
       }
+      // It takes its usual time to leave, and leaves.
       expect(looks).toBeGreaterThan(5)
+      expect(looks).toBeLessThan(100)
       expect(held()).not.toContain('Private Title')
     }
   )
@@ -1499,7 +1516,6 @@ describe('R75 editor cover during sign-in re-check', () => {
       { kind: 'local', localId }
     )
     sheetStack.open('write-publish', { session, shareLineLost: false })
-    pageClock()
     const { usePublish } = await import('@/hooks/write/usePublish')
     let sheet!: ReturnType<typeof usePublish>
     const Probe = () => {
