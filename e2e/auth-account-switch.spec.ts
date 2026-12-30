@@ -537,15 +537,18 @@ const sameLoad = (page: Page) =>
 
 // The page may be loading again when it is asked (a retired page reloads, and
 // so does an article whose session has ended), so a question that a navigation
-// interrupts is asked again once the new load is in.
+// interrupts is asked again. One load can cut off two questions in a row: the
+// wait between them can still answer for the page that is leaving. Three more
+// tries at most.
 const acrossALoad = async <T>(page: Page, ask: () => Promise<T>) => {
-  try {
-    return await ask()
-  } catch (error) {
-    if (!/Execution context was destroyed/.test(String(error))) throw error
-    await page.waitForLoadState()
-    return ask()
-  }
+  for (let loads = 1; ; loads += 1)
+    try {
+      return await ask()
+    } catch (error) {
+      if (loads > 3 || !/Execution context was destroyed/.test(String(error)))
+        throw error
+      await page.waitForLoadState()
+    }
 }
 
 const storedAccount = async (
