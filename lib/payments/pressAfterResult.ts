@@ -140,6 +140,7 @@ export function endedUnderPress(
     (then) =>
       !now.some(
         (entry) =>
+          entry.userId === then.userId &&
           sendingOf(entry) === sendingOf(then) &&
           idsOf(entry).some((id) => idsOf(then).includes(id))
       )

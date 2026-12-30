@@ -552,6 +552,18 @@ describe('a press on a ready button, held while a tip of its reader ends', () =>
     expect(ended(press, 'reader-b')).toBe(true)
   })
 
+  it("another reader's entry under the same id, made in the same moment, does not stand for it", () => {
+    elsewhere('tip-1')
+    later(100)
+    const press = goesDown()
+    later(100)
+    const others = [{ ...JSON.parse(press.text)[0], userId: 'reader-b' }]
+    localStorage.setItem(m.outboxKey, JSON.stringify(others))
+    expect(ended(press)).toBe(true)
+    localStorage.setItem(m.outboxKey, press.text)
+    expect(ended(press)).toBe(false)
+  })
+
   it('a tip that goes out in another tab under the finger, and still stands, holds nothing back', () => {
     const press = goesDown()
     later(100)
