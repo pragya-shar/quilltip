@@ -906,6 +906,21 @@ describe('"sign in again" of a passkey made on this page', () => {
       }
     )
 
+    it('another account signed in elsewhere, or a sign-out: no prompt by itself for the one who tapped', async () => {
+      const after = async (then: string | null) => {
+        let who: string | null = 'acct'
+        const r = await early({ sessionUser: () => who })
+        who = then
+        await r.come()
+        return { prompts: r.prompts(), view: r.flow.get() }
+      }
+      const alone = { prompts: 1, view: asked }
+      expect([await after('someone-else'), await after(null)]).toEqual([
+        alone,
+        alone,
+      ])
+    })
+
     it('tapped again meanwhile, and that prompt was closed: no other opens by itself', async () => {
       const r = await early()
       r.closes()
@@ -3176,6 +3191,34 @@ describe('bounded: every wait ends, and nothing is replayed without end', () => 
       },
       prompts: 2,
     })
+  })
+
+  it('a renewal tapped before its challenge is here, and another account signs in elsewhere: no prompt by itself', async () => {
+    let who = 'acct'
+    let come!: () => void
+    const ready = new Promise<void>((ok) => (come = ok))
+    const signInWithPasskey = vi.fn(async () => {
+      throw new NewcomerError('not-ready', undefined, { ready })
+    })
+    const r = rig(
+      {
+        accountPasskey: async () => 'cred-own',
+        readySignIn: vi.fn(),
+        signInWithPasskey,
+      },
+      { sessionUser: () => who }
+    )
+    r.flow.refusedHere(one, 'sign-in-again', 'acct')
+    for (let i = 0; i < 3; i++) await flush()
+    r.flow.retry()
+    for (let i = 0; i < 6; i++) await flush()
+    who = 'someone-else'
+    come()
+    for (let i = 0; i < 6; i++) await flush()
+    expect({
+      prompts: signInWithPasskey.mock.calls.length,
+      busy: r.flow.renewal()?.busy,
+    }).toEqual({ prompts: 1, busy: false })
   })
 
   it("another reader signed in before the renewal's passkey was named: the sheet says the reader changed", async () => {

@@ -451,7 +451,8 @@ export function createFlow(deps: Deps) {
    * A tap on a passkey's sign-in came before the prompt's challenge: the
    * view is as it was, and the same tap opens the prompt once the challenge
    * is here. Only while the browser still counts it, in HELD_PRESS_MS, with
-   * the same view on the same sheet, and once a tap: else the next tap does.
+   * the same reader and view on the same sheet, and once a tap: else the
+   * next tap does.
    */
   const onceReady = (
     error: unknown,
@@ -461,11 +462,14 @@ export function createFlow(deps: Deps) {
     const ready = error instanceof NewcomerError && error.detail.ready
     if (!ready || repeated !== null) return
     const [at, here, sheet] = [now(), view, ui.shown?.()]
+    const reader = deps.sessionUser?.()
     const mine = (waitingTap = {})
     ready.then(
       () => {
         if (waitingTap !== mine || view !== here) return
         if (closed || ui.shown?.() !== sheet) return
+        // Another account, or a sign-out, in another tab since the tap.
+        if (deps.sessionUser?.() !== reader) return
         if (now() - at > HELD_PRESS_MS || !activation()) return
         repeatedTap = at
         try {
