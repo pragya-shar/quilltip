@@ -337,6 +337,28 @@ describe('one tip, one account, one passkey: the edges', () => {
     })
   })
 
+  it.each([
+    ['half a minute, to the last moment', READY_WAIT_MS, true, 'handed'],
+    ['longer than half a minute', READY_WAIT_MS + 1, false, 'refused'],
+  ])(
+    'a ready tip, and a phone whose timers sleep with it, asleep for %s',
+    (_name, slept, taken, phase) => {
+      firstTipWriter.set({
+        phase: 'ready',
+        id: 'first-tip-10',
+        articleId: 'a1',
+        passage: one.passage,
+        amount: one.amount,
+      })
+      vi.setSystemTime(Date.now() + slept)
+      expect(firstTip.handed('first-tip-10')).toBe(taken)
+      expect(firstTip.get()).toMatchObject({
+        phase,
+        ...(taken ? {} : { notSent: true }),
+      })
+    }
+  )
+
   it("the store's own ends: unsent, and at the opening limit not known whether the account opened", async () => {
     firstTipWriter.set({
       phase: 'opening',
