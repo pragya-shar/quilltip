@@ -208,6 +208,21 @@ export const tabTables = {
     prepareId: v.union(v.id('tips'), v.id('highlightTips')),
     sessionId: v.id('authSessions'),
   }).index('by_prepare', ['prepareId']),
+  /**
+   * When an account's balance last stopped closing: one row for each account
+   * with a withdrawal that ended. A tip pressed before that moment is never
+   * accepted after it (`noteClosingEnd` in `tabLedger.ts`). It stands
+   * apart from the tip rows, so closing or replacing a prepare cannot lose
+   * it, and apart from `tabAccounts`, so an older server still accepts the
+   * accounts it finds.
+   */
+  tabClosings: defineTable({
+    tabAccountId: v.id('tabAccounts'),
+    /** When the newest ledger that cancelled or paid out a withdrawal closed,
+     * in Unix seconds, as `chainEvents` has it: the chain's own clock,
+     * however late the event was read. */
+    ledgerCloseTime: v.number(),
+  }).index('by_account', ['tabAccountId']),
   tabAccounts: defineTable({
     network: chainNetworkValidator,
     chainEpoch: v.string(),

@@ -381,7 +381,12 @@ import {
   VECTOR_RECEIPTS,
   WRITER,
   errorCode,
+  ev,
+  i128,
+  ingest,
   modules,
+  tabEvent,
+  u32,
   withTabEnv,
   type T,
 } from './tab-kit'
@@ -1636,6 +1641,57 @@ describe('sending', () => {
     await pass(w)
     expect(sentGifts).toHaveLength(1)
     expect((await mine(w, r))?.state).toBe('sent')
+  })
+
+  it('a withdrawal of the reader’s own money, asked for and cancelled while it waits, ends nothing: the tip is sent once', async () => {
+    const { w, r } = await highWorld()
+    const s = await saved(w, r)
+    await feesLow(w)
+    net.indexes = false
+    await pass(w, 3 * MINUTE)
+    expect(await rowOf(w, s.requestId)).toMatchObject({ lastWait: 'index' })
+    // The gift is there, then the reader's own deposit and their withdrawal,
+    // all of it after the tip was signed.
+    net.indexes = true
+    await w.t.action(internal.chain.indexer.pollEvents, {})
+    const own = BigInt(50_000_000)
+    const balance = ['balance', i128(GIFT + own)] as const
+    const closed = Math.floor(Date.now() / 1000)
+    const read = (...events: ReturnType<typeof tabEvent>[]) =>
+      ingest(
+        w.t,
+        ...events.map((event) => ({
+          ...event,
+          ledgerClosedAt: new Date(closed * 1000).toISOString(),
+        }))
+      )
+    const start = { ledger: LEDGER + 1 }
+    await read(
+      ev.deposited(r.address, own, GIFT + own, start),
+      tabEvent(
+        'withdraw_started',
+        [r.address],
+        [balance, ['unlock_ledger', u32(LEDGER + 60_000)]],
+        start
+      )
+    )
+    await checks(w)
+    await pass(w)
+    expect((await all(w)).receipts).toEqual([])
+    await read(
+      tabEvent('withdraw_cancelled', [r.address], [balance], {
+        ledger: LEDGER + 2,
+      })
+    )
+    expect(
+      await w.t.run(({ db }) => db.query('tabClosings').collect())
+    ).toMatchObject([{ ledgerCloseTime: closed }])
+    vi.advanceTimersByTime(3 * 60 * MINUTE)
+    await checks(w)
+    await pass(w)
+    expect((await mine(w, r))?.state).toBe('sent')
+    expect((await all(w)).receipts).toHaveLength(1)
+    expect(sentGifts).toHaveLength(1)
   })
 
   it('a gift the network refused is asked again later, and the day gets its money back', async () => {

@@ -14,6 +14,8 @@
  *   it, so a replayed or re-dispatched `TabSettled` debits once, however
  *   many settlements came after it.
  * - **Status** (`OPEN`, `CLOSING`, `CLOSED`) follows the newest status event.
+ *   The end of a withdrawal also closes the prepares from before it, by the
+ *   time its ledger closed (`noteClosingEnd`).
  * - **Keys.** Revocation only lowers `valid_until` and never un-revokes, so
  *   `KeyRegistered` and `KeyRevoked` give the same result in either order.
  * - **Payments.** `paidOnChain` only grows (`max`), so a replayed or late
@@ -48,6 +50,7 @@ import {
   pruneBalanceDebits,
   recordBalanceDebit,
   insertTabAccount,
+  noteClosingEnd,
   recordClaim,
   refreshSettleQueue,
   releaseIncludedReserves,
@@ -393,6 +396,7 @@ const withdrawCancelled: ChainEventHandler = async (ctx, event) => {
     balance,
     statusChange(account, event.doc.eventId, 'OPEN', undefined)
   )
+  await noteClosingEnd(ctx, account, event.doc.ledgerCloseTime, event.now)
   return 'done'
 }
 
@@ -416,6 +420,7 @@ const withdrawn: ChainEventHandler = async (ctx, event) => {
     ),
     { balanceFromGiftEventId: event.doc.eventId }
   )
+  await noteClosingEnd(ctx, account, event.doc.ledgerCloseTime, event.now)
   await resolveUnpaidPairs(ctx, account._id, event.doc.ledger, event.now)
   await recordMoneyMove(ctx, account, event.doc)
   return 'done'

@@ -1156,6 +1156,97 @@ export async function releaseTabPrepare(ctx: MutationCtx, row: TipRow) {
   return true
 }
 
+/**
+ * Whether the press behind this tip is older than the end of its account's
+ * last withdrawal, by the chain's clock (`tabClosings`, whole seconds). A
+ * prepare made again before the signature (`replacesRequestId`) belongs to
+ * the press of the prepare it replaced. Such a refresh can be younger than a
+ * withdrawal the index had not read yet, so the prepares it replaced count.
+ */
+async function pressedBeforeClosing(ctx: QueryCtx, row: TipRow) {
+  const closing = await ctx.db
+    .query('tabClosings')
+    .withIndex('by_account', (q) =>
+      q.eq('tabAccountId', row.tabPrepare!.tabAccountId)
+    )
+    .unique()
+  if (!closing) return false
+  const until = (closing.ledgerCloseTime + 1) * 1000
+  if (row.createdAt < until) return true
+  const highlight =
+    'startOffset' in row
+      ? {
+          startOffset: row.startOffset,
+          endOffset: row.endOffset,
+          text: row.highlightText,
+        }
+      : null
+  const { articleId, amountCents } = row
+  let first = row
+  for (const earlier of await tabChoiceRows(
+    ctx,
+    row.tipperId,
+    { articleId, amountCents, highlight },
+    0,
+    8
+  ))
+    if (
+      earlier.replacedByRequestId &&
+      earlier.replacedByRequestId === first.requestId
+    )
+      first = earlier
+  return first.createdAt < until
+}
+
+/**
+ * The end of a withdrawal was read (cancelled or paid out): the reader's
+ * balance was closing until that ledger closed. While it was, every submit
+ * was refused. Every open prepare from a press before the end is closed
+ * here, in the transaction that opens the balance again, so no page can send
+ * it, also one that slept through the closing. A tip accepted before stays
+ * accepted. An end read late (a backfill) closes only the prepares older
+ * than its ledger.
+ */
+export async function noteClosingEnd(
+  ctx: MutationCtx,
+  account: Doc<'tabAccounts'>,
+  ledgerCloseTime: number,
+  now: number
+) {
+  const noted = await ctx.db
+    .query('tabClosings')
+    .withIndex('by_account', (q) => q.eq('tabAccountId', account._id))
+    .unique()
+  if (noted && noted.ledgerCloseTime >= ledgerCloseTime) return
+  if (noted) await ctx.db.patch(noted._id, { ledgerCloseTime })
+  else
+    await ctx.db.insert('tabClosings', {
+      tabAccountId: account._id,
+      ledgerCloseTime,
+    })
+  // An older prepare has ended by its own time limit.
+  for (const table of ['tips', 'highlightTips'] as const) {
+    const open: TipRow[] = await ctx.db
+      .query(table)
+      .withIndex('by_tipper_channel_created', (q) =>
+        q
+          .eq('tipperId', account.userId)
+          .eq('channel', 'tab')
+          .gte('createdAt', now - TAB_PREPARE_TTL_MS)
+      )
+      .filter((q) =>
+        q.and(
+          q.eq(q.field('status'), 'PREPARED'),
+          q.eq(q.field('tabPrepare.tabAccountId'), account._id)
+        )
+      )
+      .collect()
+    for (const row of open)
+      if (await pressedBeforeClosing(ctx, row))
+        await releaseTabPrepare(ctx, row)
+  }
+}
+
 /** A held first tip's quote and reference (`prepareTabTip`'s `held`). */
 export type HeldQuote = {
   holdId: Id<'firstTipHolds'>
@@ -1458,6 +1549,14 @@ export async function prepareTabTip(
         ...(prior.requestId ? { earlierRequestId: prior.requestId } : {}),
       })
     }
+    // The page makes this prepare again by itself. A press from before the
+    // reader's withdrawal ends with it; only a new press tips after it. Not
+    // TAB_PREPARE_EXPIRED: a page answers that with one more prepare.
+    if (replacing && (await pressedBeforeClosing(ctx, prior)))
+      tabError(
+        'TAB_STALE_PREPARE',
+        'The balance was closing after this tip was pressed. Press again.'
+      )
   }
 
   if (!args.sessionId) throw new ConvexError('SESSION_RETIRED')
