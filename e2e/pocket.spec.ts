@@ -10634,7 +10634,7 @@ test.describe('the earnings wallet', () => {
     expect((await log(page)).signed).toEqual(['link'])
   })
 
-  test('a change says what pauses and what stays safe before any wallet is asked, and confirms the new wallet', async ({
+  test('a change says what pauses and what stays held before any wallet is asked, and confirms the new wallet', async ({
     page,
   }) => {
     await page.goto(CONFIRMED)

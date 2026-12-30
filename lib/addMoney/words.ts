@@ -378,7 +378,7 @@ export function whyLine(
     case 'revoked':
       return 'The approval for this device was turned off.'
     case 'stopped':
-      return 'Quick tips stopped on this device after a check did not match. Your balance is safe.'
+      return 'Quick tips stopped on this device after a check did not match.'
     case 'limit':
       return input.limitDollars
         ? `This device has tipped ${input.limitDollars}, the most its approval allows.`

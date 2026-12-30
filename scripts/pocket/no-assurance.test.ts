@@ -15,7 +15,6 @@ const ALLOWED = [
   'Dollar amounts are not available right now, so adding money is paused. Your balance is safe.',
   'Dollar amounts are not available right now, so setting up quick tips is paused. Your balance is safe.',
   'Quick tips on this phone need your wallet to approve this phone, here. Your balance is safe and shows on every device you sign in on. You can tip from the computer where your wallet is.',
-  'Quick tips stopped on this device after a check did not match. Your balance is safe.',
   'The money you added can be withdrawn here once it unlocks. Until then it stays safe in your balance, and nothing is sent.',
   'Withdraw on the device where your wallet is: sign in to Quilltip there and open your balance. Your balance is safe until then.',
   'Withdrawing did not load. Check your connection, then try again. Your balance is safe.',
