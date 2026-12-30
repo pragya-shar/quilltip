@@ -4,7 +4,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialog } from '@/system/components/Dialog'
 import { Sheet } from '@/system/components/Sheet'
-import { PRESS_HOLD_MS, pressesHeld, resetPresses } from '@/system/pressGuard'
+import {
+  DOUBLE_PRESS_MS,
+  PRESS_HOLD_MS,
+  pressesHeld,
+  resetPresses,
+} from '@/system/pressGuard'
 
 // The real Sheet and Dialog with useModal and the page-wide click hold:
 // what a surface gets when it deletes its own guard.
@@ -127,6 +132,96 @@ describe('a double tap that closes a modal', () => {
         click(page) // the second tap
         expect(pagePresses).toBe(0)
       })
+})
+
+describe('a double press on the button that opens a modal', () => {
+  /** A press at a place: down, then its click. `count` as the system counts
+   * clicks; a second tap has 1 in some engines. */
+  const pressAt = (el: Element, x: number, y: number, count = 1) => {
+    act(() => {
+      el.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, clientX: x, clientY: y })
+      )
+    })
+    click(el, count)
+  }
+  /** A page with the button; the press that opens the modal is made. */
+  const opened = (kind: 'sheet' | 'dialog') => {
+    const Page = () => {
+      const [open, setOpen] = useState(false)
+      const close = () => setOpen(false)
+      const actions = createElement('button', { onClick: close }, 'Cancel')
+      return createElement(
+        'div',
+        null,
+        createElement('button', { onClick: () => setOpen(true) }, 'Open it'),
+        kind === 'sheet'
+          ? createElement(Sheet, { open, onClose: close, title: 'A', actions })
+          : createElement(Dialog, { open, onClose: close, title: 'A', actions })
+      )
+    }
+    render(createElement(Page))
+    pressAt(button('Open it'), 100, 100)
+    const dialog = document.querySelector('dialog')!
+    expect(isOpen(dialog)).toBe(true)
+    return dialog
+  }
+  const isOpen = (dialog: HTMLDialogElement) =>
+    dialog.open && dialog.dataset.closing === undefined
+
+  for (const kind of ['sheet', 'dialog'] as const) {
+    for (const gap of [0, 60, 120, 300, DOUBLE_PRESS_MS])
+      for (const count of [1, 2])
+        it(`leaves the ${kind} open: the second press ${gap} ms after the first, counted ${count}`, () => {
+          const dialog = opened(kind)
+          later(gap)
+          pressAt(dialog, 108, 95, count)
+          expect(isOpen(dialog)).toBe(true)
+          // A third one of the same series, too.
+          later(gap)
+          pressAt(dialog, 104, 99, count + 1)
+          expect(isOpen(dialog)).toBe(true)
+        })
+
+    it(`leaves the ${kind} open after a slow double click, where the system counts it as one`, () => {
+      const dialog = opened(kind)
+      later(DOUBLE_PRESS_MS + 300)
+      pressAt(dialog, 100, 100, 2)
+      expect(isOpen(dialog)).toBe(true)
+    })
+
+    it(`closes the ${kind} at once by a press elsewhere, by a later one at the same place, by Escape and by its button`, () => {
+      let dialog = opened(kind)
+      later(40)
+      pressAt(dialog, 160, 100)
+      expect(isOpen(dialog)).toBe(false)
+
+      later(PRESS_HOLD_MS)
+      resetPresses()
+      dialog = opened(kind)
+      later(DOUBLE_PRESS_MS + 1)
+      pressAt(dialog, 100, 100)
+      expect(isOpen(dialog)).toBe(false)
+
+      later(PRESS_HOLD_MS)
+      resetPresses()
+      dialog = opened(kind)
+      later(40)
+      pressAt(dialog, 100, 100, 2)
+      act(() => {
+        dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+      })
+      expect(isOpen(dialog)).toBe(false)
+
+      later(PRESS_HOLD_MS)
+      resetPresses()
+      dialog = opened(kind)
+      later(40)
+      pressAt(dialog, 100, 100, 2)
+      click(button('Cancel'))
+      expect(isOpen(dialog)).toBe(false)
+    })
+  }
 })
 
 describe('the hold', () => {

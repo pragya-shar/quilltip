@@ -1,5 +1,9 @@
 import { holdLazyPart } from './helpers/lazyParts'
-import { PRESS_HOLD_MS, SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
+import {
+  DOUBLE_PRESS_MS,
+  PRESS_HOLD_MS,
+  SELF_CLOSE_HOLD_MS,
+} from '../system/pressGuard'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   auditControlContrast,
@@ -740,6 +744,69 @@ for (const kind of [
     await page.keyboard.press('Escape')
     await expect(modal).toBeHidden()
     await expect(opener).toBeFocused()
+  })
+
+  test(`${kind.opener.slice(9)}: a double press on its button leaves it open, and every way to close it works at once`, async ({
+    page,
+  }) => {
+    await open(page)
+    const opener = page.getByRole('button', { name: kind.opener })
+    const modal = page.getByRole('dialog', { name: kind.name })
+    // High on the screen, where the scrim comes under the pointer.
+    const at = await opener.evaluate((el) => {
+      window.scrollBy(0, el.getBoundingClientRect().top - 130)
+      const box = el.getBoundingClientRect()
+      return { x: box.x + 14, y: box.y + box.height / 2 }
+    })
+    const elsewhere = { x: page.viewportSize()!.width - 40, y: at.y }
+    /** One press after the other with no wait between them, as the system
+     * counts them: the second of two at one place is a click count of 2. */
+    const presses = (...places: { x: number; y: number; count?: number }[]) =>
+      Promise.all(
+        places.flatMap(({ x, y, count: clickCount = 1 }) =>
+          hasTouch()
+            ? [page.touchscreen.tap(x, y)]
+            : [
+                page.mouse.move(x, y),
+                page.mouse.down({ clickCount }),
+                page.mouse.up({ clickCount }),
+              ]
+        )
+      )
+    const twice = () => presses(at, { ...at, count: 2 })
+    const onTheScrim = (place: { x: number; y: number }) =>
+      modal.evaluate(
+        (el, { x, y }) => document.elementFromPoint(x, y) === el,
+        place
+      )
+    const closed = async () => {
+      await expect(modal).toBeHidden()
+      // The press hold after a modal closes.
+      await page.waitForTimeout(PRESS_HOLD_MS + 50)
+    }
+
+    await twice()
+    await expect(modal).toBeVisible()
+    // Longer than a modal takes to leave the page.
+    await page.waitForTimeout(400)
+    await expect(modal).toBeVisible()
+    expect(await onTheScrim(at)).toBe(true)
+    expect(await onTheScrim(elsewhere)).toBe(true)
+    // A press of its own at the same place closes it.
+    await page.waitForTimeout(DOUBLE_PRESS_MS)
+    await presses(at)
+    await closed()
+
+    await twice()
+    await page.keyboard.press('Escape')
+    await closed()
+
+    await twice()
+    await press(page, modal.getByRole('button', { name: kind.close }))
+    await closed()
+
+    await presses(at, elsewhere)
+    await closed()
   })
 }
 

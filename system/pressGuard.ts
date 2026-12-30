@@ -57,6 +57,10 @@ let pointerDown: {
   step: number
 } | null = null
 let keyDown: { target: EventTarget | null; step: number } | null = null
+/** Where and when the last pointer went down, and whether that was the second
+ * press of a double one. */
+let lastDown: { x: number; y: number; at: number; second: boolean } | null =
+  null
 /** When the last pointer went up. */
 let pointerUpAt: number | null = null
 /** When the page last took a pointer going down or up: on a busy page, later
@@ -67,6 +71,13 @@ const related = (a: EventTarget | null, b: EventTarget | null) =>
   a instanceof Node &&
   b instanceof Node &&
   (a === b || a.contains(b) || b.contains(a))
+
+/** Two presses at one place within this time are one double press: the usual
+ * time of a double click. */
+export const DOUBLE_PRESS_MS = 500
+/** How far from the first the second tap of a double one may land: a finger is
+ * less exact than a mouse. */
+const DOUBLE_PRESS_PX = 24
 
 /** How recent a pointer down on a click's target makes it a pointer click. */
 const POINTER_DOWN_MS = 1000
@@ -171,6 +182,15 @@ if (typeof window !== 'undefined') {
     (event) => {
       pointerDown = { target: event.target, at: now(), step: ++step }
       pointerTakenAt = pointerDown.at
+      const down = { x: event.clientX, y: event.clientY, at: pressedAt(event) }
+      lastDown = {
+        ...down,
+        second:
+          lastDown !== null &&
+          down.at - lastDown.at <= DOUBLE_PRESS_MS &&
+          Math.hypot(down.x - lastDown.x, down.y - lastDown.y) <=
+            DOUBLE_PRESS_PX,
+      }
     },
     true
   )
@@ -204,6 +224,16 @@ export function lastPointerAt(): number {
   return pointerTakenAt
 }
 
+/**
+ * Whether the pointer that is down, or was last, made the second press of a
+ * double one. Whoever clicks twice on the button that opens a sheet meets its
+ * scrim with the second press, and never chose to close it. Asked by place and
+ * time: a click's own count (`detail`) is 1 for a second tap in some engines.
+ */
+export function secondOfDoublePress(): boolean {
+  return lastDown?.second ?? false
+}
+
 /** A modal closed or unmounted: hold pointer clicks for `ms` from now.
  * `keyboard`: hold keyboard and assistive clicks too (rule 6). */
 export function holdPresses(
@@ -231,6 +261,7 @@ export function resetPresses() {
   until = 0
   keysUntil = 0
   pointerDown = null
+  lastDown = null
   pointerUpAt = null
   pointerTakenAt = -Infinity
   keyDown = null
