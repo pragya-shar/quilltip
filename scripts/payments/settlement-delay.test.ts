@@ -434,5 +434,9 @@ describe('a delayed or checking state promises no outcome', () => {
     }
     // None presupposes that the tip arrives.
     expect(promises(delayed)).toEqual([])
+    // The two earnings pages say it in the same words.
+    expect(delayed['earnings notice']).toContain(
+      delayed['earnings line, balance page']
+    )
   })
 })
