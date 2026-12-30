@@ -139,18 +139,25 @@ async function opensMail(words: Locator) {
   const link = words.getByRole('link', { name: 'support@quilltip.me' })
   await expect(link).toHaveAttribute('href', 'mailto:support@quilltip.me')
   expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(HIT_PX)
-  const above = await words
+  // Over the button above, no tap is the link's. Its corners are round: a point
+  // in one meets the form behind it.
+  const over = await words
     .page()
     .getByRole('button', { name: 'Volunteer' })
-    .evaluate((button) => {
-      button.scrollIntoView({ block: 'center' })
-      const { left, width, bottom } = button.getBoundingClientRect()
-      return [0.1, 0.5, 0.9].every((part) => {
-        const met = document.elementFromPoint(left + width * part, bottom - 2)
-        return !!met && button.contains(met)
-      })
-    })
-  expect(above).toBe(true)
+    .evaluate(
+      (button, link) => {
+        button.scrollIntoView({ block: 'center' })
+        const { left, right, bottom, top } = button.getBoundingClientRect()
+        let taken = 0
+        for (let x = left + 1; x < right; x += 3)
+          for (let y = top + 1; y < bottom; y += 3)
+            if (link!.contains(document.elementFromPoint(x, y))) taken += 1
+        const foot = document.elementFromPoint((left + right) / 2, bottom - 2)
+        return { taken, foot: button.contains(foot) }
+      },
+      await link.elementHandle()
+    )
+  expect(over).toEqual({ taken: 0, foot: true })
 }
 
 test('each policy links the other, and names its date', async ({ page }) => {
