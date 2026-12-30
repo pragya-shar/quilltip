@@ -64,7 +64,8 @@
  *    end passed as the phone slept, say), a job waits before its next step,
  *    the signature among them, and goes on for the same reader. Nothing is
  *    marked, and nothing of the tip is given up. An answer that names
- *    somebody else, another session or nobody ends the job as rule 4 says.
+ *    somebody else, another session or nobody ends the job as rule 4 says;
+ *    the same session named again after nobody was takes the tip up again.
  *    A tip whose voucher never left ends here, as not sent and with its
  *    prepare closed, when the press is too old by then (`pressTooOld`) or
  *    when the reader's balance takes no tips any more (`closed`).
@@ -471,7 +472,7 @@ export function createSendQueue(
                 )
             }
           )
-          // Nothing is signed while the page does not know who is here.
+          // No signature begins while the page does not know who is here.
           await known()
           if (bound()) return prepared
           if (away() === 'gone') throw NOT_THIS_READER

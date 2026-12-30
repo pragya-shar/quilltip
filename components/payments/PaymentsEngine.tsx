@@ -1006,26 +1006,20 @@ export function PaymentsEngine() {
 
   // An account switch away: the last pair's unsigned tips are kept, but
   // never sent by themselves again. They wait for their reader, who sees
-  // them in Balance and sends one with a press (sendWaiting). Their queue
-  // stops for good, also when the same session comes back: a prepare still
-  // out then must not send a tip this page put aside.
+  // them in Balance and sends one with a press (sendWaiting). Not before
+  // somebody is named: the page may only look at its session again, and the
+  // same one goes on with its tips. Nothing goes out meanwhile (`away`).
   const lastPairForOutbox = useRef(pair)
-  // Not while the page looks at the session again: nobody left.
-  const looking = !pair && (isLoading || isAuthenticated)
   useEffect(() => {
-    if (looking) return
+    if (!pair) return
     const last = lastPairForOutbox.current
     lastPairForOutbox.current = pair
     if (!last || last === pair) return
-    if (!pair) {
-      kept.sends?.dispose()
-      kept.queue = null
-    }
     const lastUser = last.split('|')[0]!
     for (const entry of outbox.list(lastUser))
       if (!entry.submit && !entry.waiting && pressedOn(entry, pageLoad.mark()))
         outbox.update(entry.requestId, { waiting: true })
-  }, [pair, looking, outbox])
+  }, [pair, outbox])
 
   // A press on Send for a waiting tip: sent once, now, for its reader.
   const waitingSends = useStoreValue((s) => s.waitingSends)

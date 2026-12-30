@@ -13,7 +13,10 @@ import { act, createElement as h, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
+import {
+  engineMemoryForTest,
+  forgetEngineMemory,
+} from '../../components/payments/PaymentsEngine'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
 import { TipBar } from '../../components/read/TipBar'
@@ -43,6 +46,8 @@ import { A, A_AGAIN, B, writeToken } from './sessionToken'
 type Row = {
   prepareId: string
   pair: string
+  /** What was tipped: the article, its line and the amount. */
+  tip: string
   at: number
   state: 'open' | 'accepted' | 'closed'
   /** From when the balance lists it, for an accepted one. */
@@ -56,8 +61,13 @@ const server = vi.hoisted(() => ({
   calls: [] as string[],
   /** How long an answer is on its way, and how long this browser signs. */
   late: { prepare: 0, sign: 0, submit: 0 },
+  /** The same for the question how the tips of this browser ended. */
+  lateEnds: 0,
   /** What the page was last told: it changes at a draw, never within one. */
-  told: { pair: '', status: 'open', ids: [] as string[] },
+  told: { pair: '', status: 'open', ids: [] as string[], read: true },
+  /** Whether the balance is read: not yet, for a while, once a reader is
+   * back after a longer look. */
+  read: true,
   answers: new Map<string, unknown>(),
 }))
 const ARTICLE = 'jh7777s11fpgcd26ntb8fzy45s8k1jkb'
@@ -67,8 +77,10 @@ const after = <T>(ms: number, value: T) =>
 const accepted = () =>
   [...server.rows].filter(([, row]) => row.state === 'accepted')
 /** A refusal, as the server's errors carry one. */
-const refusal = (code: string) =>
-  Object.assign(new Error(code), { data: { code, message: code } })
+const refusal = (code: string, more: object = {}) =>
+  Object.assign(new Error(code), { data: { code, message: code, ...more } })
+/** For so long an open prepare is in the way of another of the same tip. */
+const OPEN_MS = 360_000
 
 vi.mock('convex/react', async () => {
   const session = () => {
@@ -121,7 +133,9 @@ vi.mock('convex/react', async () => {
   const page = { results: [], status: 'Exhausted', loadMore: () => {} }
   const read = (name: string): unknown =>
     name === 'balance:session'
-      ? session()
+      ? server.told.read
+        ? session()
+        : undefined
       : name === 'balance:acceptedRequests'
         ? server.told.ids
         : name === 'balance:tipContext'
@@ -145,14 +159,39 @@ vi.mock('convex/react', async () => {
         prepareId: string
         requestIds: string[]
         prepareIds?: string[]
+        articleId?: string
+        amountCents?: number
+        highlight?: unknown
+        replacesRequestId?: string
       }) => {
         server.calls.push(name)
         const byId = (id: string) =>
           [...server.rows.values()].find(({ prepareId }) => prepareId === id)
         if (name === 'tabs:prepareTip') {
+          const { articleId, amountCents, highlight } = args
+          const tip = JSON.stringify([articleId, amountCents, highlight])
+          const user = (pair: string) => pair.split('|')[0]
+          // One open prepare of a tip at a time, as the real server has it.
+          const [earlierRequestId, earlier] =
+            [...server.rows].find(
+              ([id, row]) =>
+                id !== args.requestId &&
+                row.state === 'open' &&
+                row.tip === tip &&
+                user(row.pair) === user(server.pair) &&
+                Date.now() - row.at <= OPEN_MS
+            ) ?? []
+          if (earlier && !server.rows.has(args.requestId)) {
+            if (args.replacesRequestId !== earlierRequestId) {
+              await after(server.late.prepare, null)
+              throw refusal('TAB_TIP_PENDING', { earlierRequestId })
+            }
+            earlier.state = 'closed'
+          }
           const row = server.rows.get(args.requestId) ?? {
             prepareId: `prepare-${server.rows.size + 1}`,
             pair: server.pair,
+            tip,
             at: Date.now(),
             state: 'open' as const,
           }
@@ -193,9 +232,10 @@ vi.mock('convex/react', async () => {
           return true
         }
         if (name === 'tabs:checkTipRequests') {
+          if (server.lateEnds) await after(server.lateEnds, null)
           const now = Date.now()
           const answer = (requestId: string, row?: Row) => {
-            if (row?.state === 'open' && now - row.at > 360_000)
+            if (row?.state === 'open' && now - row.at > OPEN_MS)
               row.state = 'closed'
             const state = row?.state ?? 'none'
             return state === 'accepted'
@@ -327,6 +367,7 @@ const draw = () =>
     server.told = {
       pair: server.pair,
       status: server.status,
+      read: server.read,
       ids: accepted()
         .filter(([, row]) => row.listed! <= Date.now())
         .map(([requestId]) => requestId),
@@ -423,16 +464,19 @@ async function looksAgain(ms = 600) {
   await runs(ms)
   await shows('current')
 }
-/** The next press is one tip, and the button says so. What `beside` it is
- * put aside for its own reader stays as it is. */
-async function nextIsOneTip(beside = 0) {
+async function pressAgain() {
   server.late = { prepare: 100, sign: 0, submit: 100 }
-  const before = accepted().length
   await usable()
   // "Sent" stands for a moment; then the button is one again.
   if (phase() === 'sent') await act(async () => control()!.reset())
   await press()
   await runs(3_000)
+}
+/** The next press is one tip, and the button says so. What `beside` it is
+ * put aside for its own reader stays as it is. */
+async function nextIsOneTip(beside = 0) {
+  const before = accepted().length
+  await pressAgain()
   expect(accepted()).toHaveLength(before + 1)
   expect(phase()).toBe('sent')
   expect(stored()).toHaveLength(beside)
@@ -444,6 +488,8 @@ beforeEach(() => {
   view = 'current'
   server.pair = A
   server.status = 'open'
+  server.read = true
+  server.lateEnds = 0
   server.rows.clear()
   server.calls = []
   server.late = { prepare: 100, sign: 0, submit: 100 }
@@ -497,15 +543,32 @@ describe.each(Object.entries(pages))('%s', (_name, page) => {
     await nextIsOneTip()
   })
 
+  it('a tip on its way, and the balance is read again only a while after the reader is back: one tip, signed once', async () => {
+    await opens(page)
+    server.late = { prepare: 400, sign: 0, submit: 100 }
+    await press()
+    await runs(200)
+    server.read = false
+    await looksAgain(4_000)
+    await runs(2_000)
+    expect(books()).toMatchObject({ signed: 0, rows: ['open'] })
+    expect(phase()).not.toBe('failed')
+    server.read = true
+    await runs(3_000)
+    expect(phase()).toBe('sent')
+    expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+    await nextIsOneTip()
+  })
+
   // No sign-out: the server refused the page's token twice, and a later one
   // of the same session was good.
   it.each([
-    ['its prepare is answered while nobody is here', { prepare: 500 }],
-    ['its prepare is answered once the reader is back', { prepare: 3_000 }],
-    ['it is being signed', { sign: 500 }],
+    ['its prepare is answered while nobody is here', { prepare: 500 }, true],
+    ['its prepare is answered after', { prepare: 3_000 }, true],
+    ['it is being signed', { sign: 500 }, false],
   ])(
-    'a tip on its way as the page says that nobody is here, and then the same session again: sent once, or not sent: %s',
-    async (_when, late) => {
+    'a tip on its way as the page says that nobody is here, and then the same session again: sent once, or not sent once it is signed: %s',
+    async (_when, late, sent) => {
       await opens(page)
       server.late = { prepare: 50, sign: 0, submit: 100, ...late }
       await press()
@@ -514,22 +577,56 @@ describe.each(Object.entries(pages))('%s', (_name, page) => {
       view = 'signed-out'
       await draw()
       await runs(1_000)
-      expect(count('sign')).toBe('sign' in late ? 1 : 0)
+      expect(count('sign')).toBe(sent ? 0 : 1)
       expect(count('tabs:submitTip')).toBe(0)
       await shows('current')
       await runs(25_000)
-      const { accepted, signed } = books()
-      expect(signed).toBeLessThan(2)
-      expect(control()!.state).toMatchObject(
-        accepted ? { phase: 'sent' } : { phase: 'failed', code: 'NOT_SENT' }
-      )
-      expect(accepted).toBeLessThan(2)
-      // What was not sent waits for its reader's own press on "Send".
-      await nextIsOneTip(1 - accepted)
+      if (sent) {
+        expect(phase()).toBe('sent')
+        expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+        await nextIsOneTip()
+      } else {
+        expect(control()!.state).toMatchObject({
+          phase: 'failed',
+          code: 'NOT_SENT',
+        })
+        // It waits for its reader's own press on "Send". Its prepare is open
+        // until then, so the server takes no other one of the same tip.
+        await pressAgain()
+        expect(control()!.state).toMatchObject({
+          phase: 'failed',
+          code: 'TAB_TIP_PENDING',
+        })
+        expect(books().accepted).toBe(0)
+        const [waits] = stored()
+        await act(async () => paymentsActions.sendWaiting(waits!.requestId))
+        await runs(3_000)
+        expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+      }
+      const { accepted } = books()
       await runs(400_000, 1_000)
-      expect(books().accepted).toBe(accepted + 1)
+      expect(books()).toMatchObject({ signed: accepted, accepted, stored: [] })
     }
   )
+
+  it('a signed tip put aside as the page said that nobody is here is in the way of the same tip for six minutes, and not of another one', async () => {
+    await opens(page)
+    server.late = { prepare: 50, sign: 500, submit: 100 }
+    await press()
+    await runs(200)
+    localStorage.setItem(refreshKey()!, 'refresh')
+    view = 'signed-out'
+    await draw()
+    await runs(1_000)
+    await shows('current')
+    await usable()
+    await press('other')
+    await runs(3_000)
+    expect(phase('other')).toBe('sent')
+    await runs(360_000, 1_000)
+    await nextIsOneTip()
+    expect(books().accepted).toBe(2)
+  })
 
   it.each([600, 2_000])(
     'a press on the bar during the look, %s ms before its end, is one tip',
@@ -586,6 +683,30 @@ describe('a tip on its way as the session is looked at again', () => {
     await runs(3_000)
     expect(phase()).toBe('sent')
     expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+  })
+
+  it('and the balance stops taking tips as the look begins: nothing is asked for before the reader is confirmed, then it ends as not sent', async () => {
+    await opens(pages['a page the reader opened signed in'])
+    server.late = { prepare: 400, sign: 0, submit: 100 }
+    await press()
+    await runs(200)
+    await has('closing')
+    await shows('checking')
+    await runs(5_000)
+    expect(count('tabs:releasePrepare')).toBe(0)
+    await shows('current')
+    await runs(1_000)
+    expect(control()!.state).toMatchObject({
+      phase: 'failed',
+      code: 'NOT_SENT',
+    })
+    expect(books()).toEqual({
+      signed: 0,
+      accepted: 0,
+      rows: ['closed'],
+      stored: [],
+    })
+    expect(engineMemoryForTest().live.looks.size).toBe(0)
   })
 
   it('takes no second press of its button, and another button is a tip of its own', async () => {
@@ -678,6 +799,36 @@ describe('a tip on its way as the session is looked at again', () => {
       await nextIsOneTip(pair === B ? 1 : 0)
     })
   })
+
+  it.each([
+    { who: 'somebody with a balance', status: 'open', prepare: 4_000 },
+    { who: 'somebody with no balance', status: 'none', prepare: 4_000 },
+    // Answered before the page hears from the server how the tip ended.
+    { who: 'somebody with a balance', status: 'open', prepare: 2_800 },
+    { who: 'somebody with no balance', status: 'none', prepare: 2_800 },
+  ])(
+    'is given up once $who was here: with the first session again it is closed, never sent, and the next press is one tip: its prepare is answered after $prepare ms',
+    async ({ status, prepare }) => {
+      await begins({ prepare })
+      await runs(600)
+      server.status = status
+      await shows('current', B)
+      await runs(1_500)
+      server.status = 'open'
+      server.lateEnds = 1_000
+      await shows('current', A)
+      await usable()
+      await runs(25_000)
+      expect(books()).toEqual({
+        signed: 0,
+        accepted: 0,
+        rows: ['closed'],
+        stored: [],
+      })
+      expect(phase()).toBe('idle')
+      await nextIsOneTip()
+    }
+  )
 
   it('goes out once, however often the session is looked at', async () => {
     await begins({ prepare: 3_000 })
