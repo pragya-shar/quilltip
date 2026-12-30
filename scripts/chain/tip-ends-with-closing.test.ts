@@ -635,7 +635,8 @@ it.each(['withdrawn', 'withdraw_cancelled'])(
       const user = (await db.get(w.s.readerId))!
       const tip = (await db.get(p.prepareId as Id<'tips'>))!
       const out: string[] = []
-      for (const fill of [71, 72]) {
+      // The first one has a balance and no open prepare.
+      for (const fill of [70, 71, 72]) {
         const readerAddress = seedAddress(fill)
         const { _id: _u, _creationTime: _c, ...person } = user
         const userId = await db.insert('users', {
@@ -650,7 +651,7 @@ it.each(['withdrawn', 'withdraw_cancelled'])(
           readerAddress,
         })
         const { _id: _t, _creationTime: _d, ...row } = tip
-        for (let i = 0; i < 3_000; i++)
+        for (let i = 0; i < (fill === 70 ? 0 : 3_000); i++)
           await db.insert(i % 2 ? 'highlightTips' : 'tips', {
             ...row,
             ...(i % 2
@@ -681,9 +682,13 @@ it.each(['withdrawn', 'withdraw_cancelled'])(
       // Each end is newer than the one before it.
       ledgerClosedAt: new Date(at(1) + i * 1_000).toISOString(),
     })
-    // The page the index stores in one mutation: 250 events, the last one of
-    // a reader with a single prepare.
-    const page = Array.from({ length: 249 }, (_, i) => end(others[i % 2]!, i))
+    // The page the index stores in one mutation: 250 events. An end asks for
+    // open prepares while there is room, so the two readers come late: the
+    // look-ups are then close to the most one page can take. The last event is
+    // of a reader with a single prepare.
+    const page = Array.from({ length: 249 }, (_, i) =>
+      end(others[i < 200 ? 0 : 1 + (i % 2)]!, i)
+    )
     await w.read(52, ...page, end(READER, 249))
     const closed = await w.t.run(async ({ db }) => {
       const rows = [
