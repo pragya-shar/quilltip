@@ -276,7 +276,7 @@ const press = (id: string) => act(async () => void shows[id]!.tip())
 const second = () => `${fake.user}|session-second`
 
 /** The page with both lines ready for one reader. */
-async function opened(before?: () => void) {
+async function opened(before?: () => void, ready = ['a', 'b']) {
   start()
   before?.()
   const el = document.createElement('div')
@@ -285,7 +285,7 @@ async function opened(before?: () => void) {
   await draw()
   await vi.waitFor(
     () => {
-      for (const id of ['a', 'b'])
+      for (const id of ready)
         expect(shows[id]).toMatchObject({
           ready: true,
           unavailable: null,
@@ -295,6 +295,22 @@ async function opened(before?: () => void) {
     },
     { timeout: 3000 }
   )
+}
+/** A signed tip on line A that an earlier load of the page left behind. */
+function leftBehind(createdAt = Date.now()) {
+  pageOutbox().put({
+    requestId: 'earlier-tip',
+    userId: fake.user,
+    load: 'an earlier load',
+    pressedFor: pairOfReader(),
+    articleId: ARTICLE,
+    passage: (A as { passage: OutboxEntry['passage'] }).passage,
+    amountCents: 100,
+    estimate: '1',
+    createdAt,
+    meta,
+    submit: { prepareId: 'prepare-earlier-tip' } as never,
+  })
 }
 /** The first tip, on line A: its voucher has left, with no answer. */
 async function firstTipLeaves() {
@@ -429,19 +445,7 @@ describe('what must stay as it is', () => {
 
   it('a tip of an earlier load that the server lists as accepted holds no press back', async () => {
     await opened(() => {
-      pageOutbox().put({
-        requestId: 'earlier-tip',
-        userId: fake.user,
-        load: 'an earlier load',
-        pressedFor: pairOfReader(),
-        articleId: ARTICLE,
-        passage: (A as { passage: OutboxEntry['passage'] }).passage,
-        amountCents: 100,
-        estimate: '1',
-        createdAt: Date.now(),
-        meta,
-        submit: { prepareId: 'prepare-earlier-tip' } as never,
-      })
+      leftBehind()
       server.accepted.push('earlier-tip')
       answers.overrides.set('balance:session', {
         ...(answers.of('balance:session', fake.user) as object),
@@ -455,6 +459,33 @@ describe('what must stay as it is', () => {
     await sessionAnswers()
     await toTheEnd()
     expect(tipsOn('Line B')).toBe(1)
+  })
+
+  it('a tip that is checked for minutes: a ready button still tips, a press that waits says each time that nothing was sent', async () => {
+    await opened(() => leftBehind(Date.now() - 6 * 60_000), ['b'])
+    expect(shows.a!.state.phase).toBe('checking')
+    for (const tips of [1, 2]) {
+      await press('b')
+      expect(shows.b!.missed).toBe(false)
+      await toTheEnd()
+      expect(tipsOn('Line B')).toBe(tips)
+      // The page has a new session; the press in between is not kept.
+      const next = `${fake.user}|session-${tips + 1}`
+      await act(async () => tokenNames(next))
+      await press('b')
+      expect(shows.b!.missed).toBe(true)
+      answers.overrides.set('balance:session', {
+        ...(answers.of('balance:session', fake.user) as object),
+        sessionId: `session-${tips + 1}`,
+        recentRequestIds: [...server.accepted],
+      })
+      await draw()
+      await settle()
+      expect(tipsOn('Line B')).toBe(tips)
+      expect(shows.b).toMatchObject({ missed: true, ready: true })
+      expect(shows.a!.state.phase).toBe('checking')
+    }
+    expect(tipsOn('Line A')).toBe(0)
   })
 
   it('after the result, a new press in the new session is one more tip', async () => {
