@@ -4511,6 +4511,162 @@ for (const { sheet: which, url, label, confirm, signs, ends } of [
       expect(await log()).toMatchObject({ signed: [signs], sent: [signs] })
     })
 
+    /** The review, `wait` ms after the press that opened the sheet. The
+     * page's clock stands still from that press on. `before` looks at the
+     * waiting sheet. */
+    async function reviewAfter(
+      page: Page,
+      wait: number,
+      before?: () => Promise<void>
+    ) {
+      await page.clock.resume()
+      await page.goto(url)
+      await drawn(page)
+      await hold(page)
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
+      await openIt(page)
+      await expect(content(page).getByRole('status')).toHaveText(WAITS)
+      await page.clock.runFor(wait)
+      await held(page)
+      const asks = content(page).getByRole('button', { name: confirm })
+      await expect(asks).toHaveAttribute('aria-busy', 'true')
+      if (before) await settled(page)
+      await before?.()
+      await page.evaluate(() => window.__chain.answerRequest())
+      await expect(asks).toBeEnabled()
+      await settled(page)
+      return asks
+    }
+
+    test('however long the request took, a double press in the first moment of the review asks no wallet, and one press after it asks once', async ({
+      page,
+    }) => {
+      test.slow()
+      const log = () => page.evaluate(() => window.__wallet.log)
+      await page.clock.install()
+      // The sheet holds a change only within a second of a press: a review on
+      // each side of that second, and far from it.
+      for (const wait of [200, 700, 950, 1_050, 3_000]) {
+        const asks = await reviewAfter(page, wait)
+        let at = 0
+        for (const after of [0, 100, 200, 300, 350, 380]) {
+          await page.clock.runFor(after - at)
+          at = after
+          await pressTwice(asks)
+          await expect(asks, `${after} ms after, wait ${wait}`).toBeVisible()
+        }
+        expect(await log(), `wait ${wait}`).toMatchObject({
+          signed: [],
+          sent: [],
+        })
+        await page.clock.runFor(SETTLE_MS + 50 - at)
+        await press(asks)
+        await expect(asks, `wait ${wait}`).toHaveCount(0)
+        await page.clock.resume()
+        await expect
+          .poll(log, `wait ${wait}`)
+          .toMatchObject({ signed: [signs], sent: [signs] })
+        await expect(content(page).getByRole('status')).toContainText(ends)
+        expect(await log(), `wait ${wait}`).toMatchObject({
+          signed: [signs],
+          sent: [signs],
+        })
+      }
+    })
+
+    test('a press that began before the review came, and ends after its hold, asks no wallet', async ({
+      page,
+      browserName,
+    }) => {
+      test.skip(
+        hasTouch() && browserName !== 'chromium',
+        'no finger can be held down in this engine'
+      )
+      const finger = hasTouch()
+        ? await page.context().newCDPSession(page)
+        : null
+      await page.clock.install()
+      // On the money button itself, which stands there and is still busy.
+      await reviewAfter(page, 3_000, async () => {
+        const box = (await content(page)
+          .getByRole('button', { name: confirm })
+          .boundingBox())!
+        const aim = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        if (finger)
+          await finger.send('Input.dispatchTouchEvent', {
+            type: 'touchStart',
+            touchPoints: [aim],
+          })
+        else {
+          await page.mouse.move(aim.x, aim.y)
+          await page.mouse.down()
+        }
+      })
+      await page.clock.runFor(SETTLE_MS + 50)
+      if (finger)
+        await finger.send('Input.dispatchTouchEvent', {
+          type: 'touchEnd',
+          touchPoints: [],
+        })
+      else await page.mouse.up()
+      // In this time a wallet that was asked has signed and sent.
+      await page.clock.runFor(20)
+      await page.clock.runFor(1_000)
+      expect(await page.evaluate(() => window.__wallet.log)).toMatchObject({
+        signed: [],
+        sent: [],
+      })
+    })
+
+    // Three seconds, not one: within a second of the press that opened it the
+    // sheet holds every press, its way out too, so that the second tap of a
+    // double tap does not close what the first one opened.
+    test('a review that comes by itself leaves the way out free at once, and a key or assistive technology asks at once', async ({
+      page,
+    }) => {
+      test.slow()
+      const log = () => page.evaluate(() => window.__wallet.log)
+      const sheet = page.getByRole('dialog', { name: 'Withdraw your balance' })
+      await page.clock.install()
+      for (const way of ['Not now', 'Close', 'beside the sheet'] as const) {
+        await reviewAfter(page, 3_000)
+        await page.clock.runFor(50)
+        if (way === 'beside the sheet') {
+          const [x, y] = wide() ? [12, 300] : [100, 8]
+          expect(
+            await page.evaluate(
+              ([x, y]) => {
+                const there = document.elementFromPoint(x!, y!)
+                return (
+                  !!there?.closest('dialog') &&
+                  !there.closest('.qt-modal__panel')
+                )
+              },
+              [x, y]
+            )
+          ).toBe(true)
+          if (hasTouch()) await page.touchscreen.tap(x!, y!)
+          else await page.mouse.click(x!, y!)
+        } else
+          await press(sheet.getByRole('button', { name: way, exact: true }))
+        await page.clock.runFor(1_000)
+        await expect(sheet, way).toHaveCount(0)
+        expect(await log(), way).toMatchObject({ signed: [], sent: [] })
+      }
+      for (const by of ['a key', 'assistive technology']) {
+        const asks = await reviewAfter(page, 3_000)
+        // One frame: a key counts from the one that draws the review.
+        await page.clock.runFor(20)
+        if (by === 'a key') await asks.press('Enter')
+        else await asks.evaluate((button: HTMLButtonElement) => button.click())
+        await expect(asks, by).toHaveCount(0)
+        await page.clock.resume()
+        await expect
+          .poll(log, by)
+          .toMatchObject({ signed: [signs], sent: [signs] })
+      }
+    })
+
     test('closed and opened again it asks again, and the first answer changes nothing', async ({
       page,
     }) => {
@@ -6954,6 +7110,44 @@ test.describe('receipts and money sheets', () => {
       await expect(receipt).toHaveCount(0)
       expect(await sends()).toHaveLength(1)
     })
+
+  // Opened with a key, there is no press on the page for the sheet to count
+  // from, and the first thing the receipt draws is the button that sends.
+  test('a receipt that opens with Send takes no finger or mouse at first sight, also when a key opened it', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.clock.install()
+    await page.goto('/pocket?scenario=sending&role=reader&waiting-tip')
+    await drawn(page)
+    const opener = page
+      .locator('.qt-pocket:visible')
+      .locator('.qt-activity', { hasText: 'Waiting for you' })
+      .getByRole('button')
+      .first()
+    const send = page
+      .getByRole('dialog', { name: 'Receipt' })
+      .getByRole('button', { name: 'Send $1', exact: true })
+    const sends = () => page.evaluate(() => window.__sends())
+    await expect(opener).toBeVisible()
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
+    await opener.press('Enter')
+    await expect(send).toBeVisible()
+    await settled(page)
+    await pressTwice(send)
+    await page.clock.runFor(SETTLE_MS - 20)
+    await pressTwice(send)
+    await page.clock.runFor(20)
+    expect(await sends()).toEqual([])
+    await expect(send).toBeVisible()
+    // One press after the hold sends that tip, once.
+    await page.clock.runFor(50)
+    await press(send)
+    await expect.poll(sends).toHaveLength(1)
+    await page.clock.resume()
+    await expect(send).toHaveCount(0)
+    expect(await sends()).toHaveLength(1)
+  })
 
   test('a tip that was not sent says so in its row and its receipt, and shows nothing a tip that was taken has', async ({
     page,

@@ -2905,6 +2905,48 @@ test.describe('a withdrawal this tab started that the balance read does not show
       expect((await log(page)).signed).toEqual([])
     })
 
+  // The note's time ends while the review stands. Its first button is then
+  // another one: "Add $10" asks the wallet, "Keep the withdrawal" does not.
+  test('a key or a mouse button that is down on “Keep the withdrawal” as the note ends asks no wallet on the button that takes its place', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    for (const by of hasTouch() ? ['a key'] : ['a key', 'a mouse']) {
+      await open(page, 'connected', '/balance')
+      // A note holds for a minute past its time bound: 30 s more here.
+      const now = await page.evaluate(() => Date.now())
+      await noted(page, { maxTime: Math.floor(now / 1000) - 30 })
+      await press(page.getByRole('button', { name: 'Add money' }))
+      const s = sheet(page)
+      await press(s.getByRole('button', { name: 'Review $10' }))
+      const keep = s.getByRole('button', { name: 'Keep the withdrawal' })
+      const add = s.getByRole('button', { name: 'Add $10', exact: true })
+      await expect(keep).toBeVisible()
+      await expect(add).toHaveCount(0)
+      if (by === 'a key') {
+        await keep.focus()
+        await page.keyboard.down('Space')
+      } else {
+        await keep.hover()
+        await page.mouse.down()
+      }
+      await page.clock.fastForward(32_000)
+      await expect(add, by).toBeVisible()
+      await expect(keep, by).toHaveCount(0)
+      if (by === 'a key') await page.keyboard.up('Space')
+      else await page.mouse.up()
+      // In this time a wallet that was asked has signed.
+      await page.clock.fastForward(1_000)
+      await expect(add, by).toBeVisible()
+      expect((await log(page)).signed, by).toEqual([])
+      // One press of its own asks once.
+      await press(add)
+      await expect
+        .poll(async () => (await log(page)).signed, by)
+        .toEqual(['deposit'])
+    }
+  })
+
   test('another account’s note, a note already shown by the balance and one past its time say nothing: the sheet is the open balance’s', async ({
     page,
   }) => {
@@ -2922,6 +2964,61 @@ test.describe('a withdrawal this tab started that the balance read does not show
       await expect(s).not.toContainText('A withdrawal of your balance')
     }
   })
+})
+
+/** Enter goes down, and goes down again while it is held. A button clicks
+ * from the keypress, which a keyboard sends to Chromium as an input of its
+ * own, often one task after the keydown; `keyboard.down` sends both as one. */
+async function enterHeld(page: Page, browserName: string) {
+  if (browserName !== 'chromium')
+    return {
+      down: () => page.keyboard.down('Enter'),
+      up: () => page.keyboard.up('Enter'),
+    }
+  const session = await page.context().newCDPSession(page)
+  const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
+  const send = (
+    type: 'rawKeyDown' | 'char' | 'keyUp',
+    more: { text?: string; autoRepeat?: boolean } = {}
+  ) => session.send('Input.dispatchKeyEvent', { type, ...key, ...more })
+  let autoRepeat = false
+  return {
+    async down() {
+      await send('rawKeyDown', { autoRepeat })
+      await send('char', { text: '\r', autoRepeat })
+      autoRepeat = true
+    },
+    async up() {
+      await send('keyUp')
+      autoRepeat = false
+    },
+  }
+}
+
+// The list takes the focus to its first wallet as it comes, and a key that is
+// held down clicks again and again.
+test('Enter held down as the list of wallets comes opens none of them; pressed anew it opens the first', async ({
+  page,
+  browserName,
+}) => {
+  await open(page, '', '/balance')
+  await answer(page, 'connect-held')
+  const enter = await enterHeld(page, browserName)
+  await page.getByRole('button', { name: 'Add money' }).focus()
+  await enter.down()
+  const first = sheet(page).locator('.qt-add__wallet').first()
+  await expect(first).toBeFocused()
+  // As a keyboard repeats a key, for longer than the list holds a finger.
+  for (let i = 0; i < 12; i++) {
+    await enter.down()
+    await page.waitForTimeout(50)
+  }
+  await expect(first).toBeFocused()
+  await expect(first).not.toHaveAttribute('aria-busy', 'true')
+  await enter.up()
+  await enter.down()
+  await enter.up()
+  await expect(first).toHaveAttribute('aria-busy', 'true')
 })
 
 test('nothing moves under the pointer: leaving the amount field with a wrong amount does not move the button', async ({
