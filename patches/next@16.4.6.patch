@@ -1,8 +1,8 @@
 diff --git a/dist/client/components/builtin/error-styles.js b/dist/client/components/builtin/error-styles.js
-index 877a9d241bf42971afd4e3702c1da8b922789a69..16e89bae1820c29967010f604e2ee61df69480e1 100644
+index 877a9d241bf42971afd4e3702c1da8b922789a69..7db5e6e8c324445426534655fa9482ae093483be 100644
 --- a/dist/client/components/builtin/error-styles.js
 +++ b/dist/client/components/builtin/error-styles.js
-@@ -24,136 +24,13 @@ _export(exports, {
+@@ -24,136 +24,15 @@ _export(exports, {
          return errorThemeCss;
      }
  });
@@ -127,8 +127,10 @@ index 877a9d241bf42971afd4e3702c1da8b922789a69..16e89bae1820c29967010f604e2ee61d
 +// Quilltip: the look of Next.js's own crash page in one short style sheet. Its
 +// words and buttons are in global-error.js and app-error.js, unchanged. The
 +// page follows the reader's light or dark setting by the browser's own colours.
++// The site's own sheets may still be there after a crash: their colour behind
++// the page and their height of a whole window are taken back.
 +const errorStyles = {};
-+const errorThemeCss = ':root{color-scheme:light dark}body{max-width:20rem;margin:20vh auto;padding:0 1rem;background:Canvas;color:CanvasText;font:1em/1.5 system-ui}h1,p{margin:0 0 1rem}h1{font-size:1.5em;font-weight:500}form{display:inline}button{min-height:44px;margin:0 8px 1rem 0;padding:0 12px;border:1px solid;border-radius:6px;background:Canvas;color:CanvasText;font:inherit}form button{background:CanvasText;color:Canvas}';
++const errorThemeCss = ':root{color-scheme:light dark;background:Canvas}body{min-height:0;max-width:20rem;margin:20vh auto;padding:0 1rem;background:Canvas;color:CanvasText;font:1em/1.5 system-ui}h1,p{margin:0 0 1rem}h1{font-size:1.5em;font-weight:500}form{display:inline}button{min-height:44px;margin:0 8px 1rem 0;padding:0 12px;border:1px solid;border-radius:6px;background:Canvas;color:CanvasText;font:inherit}form button{background:CanvasText;color:Canvas}';
  function WarningIcon() {
 -    return /*#__PURE__*/ (0, _jsxruntime.jsx)("svg", {
 -        width: "32",
