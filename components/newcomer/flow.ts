@@ -2350,7 +2350,9 @@ export function createFlow(deps: Deps) {
         if (intent && !sameTip(intent, next)) return false
         // Asked for by a sheet closed since: the bar's from here.
         if (!followed) follow(options.done)
-        if (view.slow === 'device' && intent) ui.open(intent)
+        // No answer for a while, from the reader or from Quilltip: this press
+        // has the sheet, which says which of the two is awaited.
+        if (view.slow && intent) ui.open(intent)
         return true
       }
       if (!armed || !sendsNow(prepared)) return false
