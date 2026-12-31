@@ -28,7 +28,6 @@ import { PaidTo } from '../PaidTo'
 import { LargeMoney } from '../LargeMoney'
 import { ReceiptFact as Fact } from '../ReceiptFact'
 import { rowAmount, shareReadsZero } from '../rowAmount'
-import { paymentsActions } from '@/lib/payments/storeActions'
 import { NO_THANKS, thankedBy } from '@/lib/payments/thanks'
 import { tipCounts } from '@/lib/payments/tipCounts'
 import { SupporterLine } from '@/components/payments/SupporterLine'
@@ -36,8 +35,9 @@ import { ThankedYou } from '@/components/payments/ThankedYou'
 import { ThanksNews } from '@/components/thanks/ThanksNews'
 import { ThankAction } from '../ThankAction'
 import { useSeen } from '../useSeen'
+import { useWaitingTip } from '../useWaitingTip'
 import { AddMoneyLink } from '../money/AddMoneyLink'
-import { AskButton } from '../money/AskButton'
+import { SendPress } from '../SendPress'
 import {
   ADD_MONEY_LATER,
   addMoneyWay,
@@ -68,20 +68,38 @@ export default function ReceiptBody({
   const way = addMoneyWay(balance, passkey)
   // Open while the tip arrives, it says so: the list the balance under it
   // already reads, so nothing more is asked of the server.
-  const item = useItemNow(props.item, source.useActivity(props.item.role).items)
+  const activity = source.useActivity(props.item.role)
+  const now = useItemNow(props.item, activity.items)
+  const { item } = now
   const reader = item.role === 'reader'
+  // A tip kept unsent: whether it can still go out, and its press on Send.
+  // The receipt closes once that press was taken, not at the press: one that
+  // sent nothing has its answer here.
+  const { state, presses, send } = useWaitingTip({
+    now,
+    list: activity.status,
+    balance,
+    taken: close,
+  })
+  const busy = state === 'asked' || state === 'reading'
+  const sendable = state === 'send' || state === 'again'
   // "Send" sends on the press, with no later question. So a receipt that
   // offers it holds the second tap of the double tap that opened it; and
   // when the button comes into a receipt already open (the tip came to wait
-  // meanwhile), a tap that was on its way to what stood there before. A
-  // receipt with no Send holds nothing as it opens.
-  const sendable = reader && !!item.waiting && !!item.requestId
+  // meanwhile, or the last press was not taken), a tap that was on its way
+  // to what stood there before. A receipt with no Send holds nothing as it
+  // opens. Send can also go at any moment: a tap on its way to it presses
+  // nothing of what stands there then.
   const body = useSettlingPresses<HTMLDivElement>(
-    sendable ? 'send' : 'read',
+    sendable ? `send|${presses}` : busy ? `busy|${presses}` : 'read',
     sendable ? SETTLE_MS : 0,
-    !sendable
+    !sendable,
+    sendable
   )
-  const words = rowWords(item)
+  // The sentence that takes the place of Send, and its focus.
+  const why = useRef<HTMLParagraphElement>(null)
+  const words = rowWords(item, state)
+  const neverSent = state !== null && words.status === 'failed'
   // What arrived and what did not, in this side's terms: the tip for the
   // reader, the share for the writer. Written by the money layer.
   const paid = reader ? item.paid : item.paidNet
@@ -195,7 +213,7 @@ export default function ReceiptBody({
           <Fact label="When">{whenLong(item.at)}</Fact>
           {/* A tip that was not sent took nothing from anywhere, and of one
               nobody can tell that it did. */}
-          {item.notSent || item.lost ? null : (
+          {item.notSent || item.lost || neverSent ? null : (
             <Fact label={reader ? 'From' : 'To'}>
               {reader ? 'Your balance' : 'Your earnings'}
             </Fact>
@@ -247,21 +265,23 @@ export default function ReceiptBody({
           testnet line itself, once. The exact amount and, for the reader,
           the public record stay: they are the tip's true record. */}
       <TestnetNote />
-      {sendable ? (
-        // Sent only by this press, once, for the reader it belongs to.
+      {state ? (
         <div className="qt-pocket__add">
-          <p className="qt-pocket__fine">{words.long}</p>
-          <AskButton
+          <p className="qt-pocket__fine" ref={why} tabIndex={-1}>
+            {words.long}
+          </p>
+          {sendable || busy ? (
+            // Sent only by this press, once, for the reader it belongs to.
             // The request holds one tip: its amount and whom it pays.
-            asks={`send|${item.requestId}`}
-            variant="primary"
-            onClick={() => {
-              paymentsActions.sendWaiting(item.requestId!)
-              close()
-            }}
-          >
-            {`Send ${labelAmount(item.amount)}`}
-          </AskButton>
+            <SendPress
+              asks={`${item.requestId}|${presses}`}
+              busy={busy}
+              to={why}
+              onPress={send}
+            >
+              {`Send ${labelAmount(item.amount)}`}
+            </SendPress>
+          ) : null}
         </div>
       ) : reader && words.waitingForBalance && way === 'add' ? (
         // What to do, with the action beside it.
@@ -280,7 +300,7 @@ export default function ReceiptBody({
               ? ` ${PRACTICE_ON_ITS_WAY}`
               : null}
         </p>
-      ) : (
+      ) : words.long === words.short ? null : (
         <p className="qt-pocket__fine">{words.long}</p>
       )}
       {item.credit ? (

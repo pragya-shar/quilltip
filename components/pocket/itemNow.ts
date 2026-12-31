@@ -8,6 +8,12 @@ const sameTip = (a: ActivityItem, b: ActivityItem) =>
   a.role === b.role &&
   (a.id === b.id || (a.requestId !== null && a.requestId === b.requestId))
 
+export type ItemNow = {
+  item: ActivityItem
+  /** The list holds it now: false while `item` is what was last known. */
+  listed: boolean
+}
+
 /**
  * The tip as its list knows it now, for a receipt that was opened with
  * `opened` and stays open while the tip moves on. While the list does not
@@ -18,9 +24,12 @@ const sameTip = (a: ActivityItem, b: ActivityItem) =>
 export function useItemNow(
   opened: ActivityItem,
   list: readonly ActivityItem[]
-): ActivityItem {
+): ItemNow {
   const [last, setLast] = useState(opened)
   const now = list.find((item) => sameTip(item, opened))
   if (now && now !== last) setLast(now)
-  return now ?? (sameTip(last, opened) ? last : opened)
+  return {
+    item: now ?? (sameTip(last, opened) ? last : opened),
+    listed: now !== undefined,
+  }
 }

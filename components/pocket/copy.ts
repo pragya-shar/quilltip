@@ -1,5 +1,6 @@
 import type { ActivityStatus } from '@/system/components/ActivityRow'
 import type { ActivityItem, BalanceView } from '@/lib/pocket/types'
+import type { WaitingState } from '@/lib/pocket/waitingTip'
 import { NOTHING_LEFT, ONLY_PRACTICE_LEFT } from '@/lib/pocket/withdrawAmount'
 
 /**
@@ -76,19 +77,59 @@ export const CREDIT_WORDS = {
   sample: 'Tips go to Quilltip.',
 } as const
 
-export function rowWords(item: ActivityItem): RowWords {
+const SENDING: RowWords = {
+  status: 'sending',
+  short: 'Sending',
+  long: 'Sending. Nothing is final until it is accepted.',
+}
+const waits = (long: string): RowWords => ({
+  status: 'pending',
+  short: 'Waiting for you',
+  long,
+})
+const neverSent = (long: string): RowWords => ({
+  status: 'failed',
+  short: 'Not sent',
+  long,
+})
+const WAITS = waits(
+  'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.'
+)
+
+/**
+ * A tip kept unsent (another sign-in, the same reader signed in again, or a
+ * voucher stopped before it left), by what stands for it now
+ * (`lib/pocket/waitingTip.ts`). All of its words are here. It goes only on a
+ * press, so where none can be taken they say that it never goes out by
+ * itself, and why. Nothing is said about later: not that it can still be
+ * paid, and not that it was cancelled.
+ */
+export const WAITING_TIP: Record<WaitingState, RowWords> = {
+  send: WAITS,
+  reading: WAITS,
+  asked: WAITS,
+  again: waits(
+    'Nothing was sent. Tap Send to try again, or leave it and it is cancelled within a few minutes.'
+  ),
+  sending: SENDING,
+  closing: neverSent(
+    'This tip was not sent. Your Stellar testnet balance is being withdrawn, so no tip can go out now. This one never goes out by itself.'
+  ),
+  none: neverSent(
+    'This tip was not sent. You have no tipping balance on Stellar testnet now, so no tip can go out. This one never goes out by itself.'
+  ),
+  over: neverSent('This tip was not sent. It never goes out by itself.'),
+}
+
+/** `waiting`: what stands for a tip kept unsent. Not given: it can go out. */
+export function rowWords(
+  item: ActivityItem,
+  waiting: WaitingState | null = null
+): RowWords {
   const reader = item.role === 'reader'
   switch (item.status) {
     case 'sending':
-      // Kept unsent (another sign-in, the same reader signed in again, or
-      // a voucher stopped before it left): it goes only on a press. No
-      // cause is given, and nothing about money.
-      if (item.waiting)
-        return {
-          status: 'pending',
-          short: 'Waiting for you',
-          long: 'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.',
-        }
+      if (item.waiting) return WAITING_TIP[waiting ?? 'send']
       // Signed and sent, its answer lost: no promise about money either way.
       if (item.checking)
         return {
@@ -96,11 +137,7 @@ export function rowWords(item: ActivityItem): RowWords {
           short: 'Checking your tip',
           long: 'Checking your tip. Nothing new is sent for it.',
         }
-      return {
-        status: 'sending',
-        short: 'Sending',
-        long: 'Sending. Nothing is final until it is accepted.',
-      }
+      return SENDING
     case 'sent':
       return item.lagging
         ? {

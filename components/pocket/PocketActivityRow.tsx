@@ -13,6 +13,7 @@ import { rowAmount, rowSpoken, shareReadsZero } from './rowAmount'
 import { RECEIPT_SHEET } from './sheetIds'
 import { ThankAction } from './ThankAction'
 import type { ActivityItem } from '@/lib/pocket/types'
+import type { WaitingState } from '@/lib/pocket/waitingTip'
 
 /**
  * One money movement; the whole row opens its receipt as a sheet. A tip you
@@ -28,6 +29,7 @@ export function PocketActivityRow({
   now,
   thanks = null,
   underWords,
+  waiting = null,
 }: {
   item: ActivityItem
   now: number
@@ -35,8 +37,10 @@ export function PocketActivityRow({
   /** It stands under the words it was given for, so it does not repeat
    * them. One that arrived says this: where its money is now. */
   underWords?: string
+  /** For a tip kept unsent: whether it can still go out. */
+  waiting?: WaitingState | null
 }) {
-  const words = rowWords(item)
+  const words = rowWords(item, waiting)
   const short = words.short || (underWords ?? '')
   const reader = item.role === 'reader'
   // A tip kept through a sign-out has no writer or line: its title alone.
@@ -53,14 +57,14 @@ export function PocketActivityRow({
   const sign = words.status === 'failed' ? '' : reader ? '−' : '+'
   // A tip waiting for the reader's balance states no amount and no time,
   // as the earlier tab pages did; its receipt has both.
-  const waiting = words.waitingForBalance === true
+  const unpaid = words.waitingForBalance === true
   // A share that reads $0.00 draws no amount; the row says its status.
   const zero = shareReadsZero(item)
   // Every row that shows a status says it in its name, before any amount:
   // the status sits outside the control, so a screen reader on Tab would
   // otherwise hear a tip that waits for the reader, or is on its way, as one
   // that arrived. A tip that arrived shows none, except under its words.
-  const said = waiting
+  const said = unpaid
     ? ['waiting for balance']
     : zero
       ? [short]
@@ -84,7 +88,7 @@ export function PocketActivityRow({
           ? undefined
           : (item.passage ?? item.article.title)
       }
-      amount={waiting || zero ? undefined : amount}
+      amount={unpaid || zero ? undefined : amount}
       direction={reader ? 'out' : 'in'}
       status={words.status}
       statusText={short}
@@ -100,7 +104,7 @@ export function PocketActivityRow({
           <ThankAction item={item} thanks={thanks} />
         ) : undefined
       }
-      time={waiting ? undefined : whenShort(item.at, now)}
+      time={unpaid ? undefined : whenShort(item.at, now)}
       onPress={() => sheetStack.open(RECEIPT_SHEET, { item })}
     />
   )

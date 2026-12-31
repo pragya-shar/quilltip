@@ -6,6 +6,7 @@ import { Skeleton } from '@/system/components/Skeleton'
 import { ThanksNews } from '@/components/thanks/ThanksNews'
 import { thankedBy, type ThanksView } from '@/lib/payments/thanks'
 import type { MoneyMoves } from '@/lib/pocket/moves'
+import type { BalanceView } from '@/lib/pocket/types'
 import type { ActivityList, PocketActivity } from './activityModel'
 import { MoneyMovesList } from './MoneyMovesList'
 import { PocketActivityList } from './PocketActivityList'
@@ -19,11 +20,14 @@ import { useNow } from '@/hooks/payments/useNow'
  */
 export function ActivitySection({
   activity,
+  balance,
   moves,
   thanks,
   headingLevel,
 }: {
   activity: PocketActivity
+  /** What the reader can tip from, for a tip that waits for them. */
+  balance: BalanceView
   /** Money in and out besides tips; null or absent while not known. */
   moves?: MoneyMoves | null
   /** Whether the tips of each list were thanked. */
@@ -76,6 +80,7 @@ export function ActivitySection({
           <PocketActivityList
             key={list.role}
             list={list}
+            balance={balance}
             thanks={thanks[list.role]}
             level={listLevel}
             now={now}

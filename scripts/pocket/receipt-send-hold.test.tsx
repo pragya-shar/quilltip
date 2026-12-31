@@ -6,8 +6,8 @@
  * receipt that is open. Neither sends: the receipt holds those presses
  * (`hooks/addMoney/useSettlingPresses`), and the button itself holds a press
  * made as it comes, however long the receipt took to draw
- * (`components/pocket/money/AskButton`). A press the reader means, after the
- * hold, sends once.
+ * (`components/pocket/SendPress`). A press the reader means, after the hold,
+ * sends once.
  */
 import { act, createElement as h, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -57,11 +57,26 @@ async function receiptCode() {
   const { sendingItemOf } = await import('@/lib/payments/views')
   const { formatMoney, formatTokenAmount } =
     await import('@/lib/payments/money')
+  // Every press is taken at once: the tip is on its way, and the receipt
+  // closes for that.
   vi.spyOn(paymentsActions, 'sendWaiting').mockImplementation(
-    (requestId: string) => void sent.push(requestId)
+    (requestId: string) => {
+      sent.push(requestId)
+      list = [tip(false)]
+      listeners.forEach((changed) => changed())
+    }
   )
+  // A balance that a tip can go out from.
+  const balance = {
+    ...unwiredSource.useBalance(),
+    status: 'ready' as const,
+    device: 'ready' as const,
+    deviceReady: true,
+    settlement: { enabled: true, expectedWithinMs: 60_000 },
+  }
   const source = {
     ...unwiredSource,
+    useBalance: () => balance,
     format: {
       money: (cents: number) => formatMoney(cents),
       token: (base: string) => formatTokenAmount(base),
