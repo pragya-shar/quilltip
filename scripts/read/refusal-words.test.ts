@@ -100,8 +100,8 @@ const ROWS: [string[], string, object][] = [
   ],
 ]
 
-/** An earlier tip decides, part of one may have been paid, or nobody can tell
- * any more: nothing is said about a charge. */
+/** An earlier tip decides or was sent, part of one may have been paid, or
+ * nobody can tell any more: nothing is said about a charge. */
 const NO_CLAIM: [string[], string, object][] = [
   [
     ['TAB_FIRST_TIP_HELD', 'HOLD_LIVE'],
@@ -109,6 +109,7 @@ const NO_CLAIM: [string[], string, object][] = [
     KEEP,
   ],
   [['TAB_TIP_PENDING'], 'Checking your earlier tip for this.', KEEP],
+  [['EARLIER_TIP_SENT'], 'Your earlier tip was sent.', KEEP],
   [['TAB_NOT_ACCEPTED'], 'That tip did not complete.', AGAIN],
   [
     ['OUTCOME_LOST'],
