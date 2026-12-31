@@ -5746,6 +5746,9 @@ test.describe('turning tips on after publishing', () => {
       ).toHaveCount(0)
     // A wallet that cannot work on this page is not offered.
     await expect(picker.getByText('Hana')).toHaveCount(0)
+    // The wallet's row has the focus before a slow page has drawn it, and
+    // takes no key until then.
+    await drawn(page)
     await page.keyboard.press('Enter')
     await expect(sheet.getByText('Checking that tips are on.')).toBeVisible()
     await expect(
@@ -5791,6 +5794,7 @@ test.describe('turning tips on after publishing', () => {
     const sheet = await publishAs(context, page)
     const turnOn = sheet.getByRole('button', { name: 'Turn on tips' })
     await turnOn.focus()
+    await drawn(page)
     await page.keyboard.press('Enter')
     await expect(
       page.getByRole('dialog', { name: 'Choose your wallet' })
