@@ -101,7 +101,12 @@ const hoisted = vi.hoisted(() => ({
     holds?: string | null
   },
   resumed: null as {
-    intent: { kind: 'publish'; draftId: string }
+    intent: {
+      kind: 'publish'
+      draftId: string
+      name?: string
+      handle?: string
+    }
     created: boolean
     account: string
   } | null,
@@ -1543,12 +1548,23 @@ describe('R75 editor cover during sign-in re-check', () => {
   })
 
   /** The writer presses Publish on a guest's draft, and the account takes its
-   * time to add it. `openings`: the sheets that opened since. */
-  async function publishWaits() {
+   * time to add it. `typed`: they wrote in it first, so it is a draft of their
+   * own. `kept`: the press comes back from signing up, with the name and link
+   * typed before. `openings`: the sheets that opened since. */
+  async function publishWaits({
+    typed,
+    kept,
+  }: { typed?: string; kept?: { name: string; handle: string } } = {}) {
     const localId = newLocalId()
     await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words.')
     hoisted.auth = { ...as(WRITER), holds: WRITER._id }
+    // A new account has no name and no link yet.
+    if (kept) hoisted.auth.user = { _id: WRITER._id }
     const render = await open(localId)
+    if (typed) {
+      await type(typed)
+      await flush(200)
+    }
     const account = hoisted.account!
     account.mode = 'hang'
     const openings = new Set<number>()
@@ -1566,9 +1582,22 @@ describe('R75 editor cover during sign-in re-check', () => {
       await act(async () => button.click())
       await flush(200)
     }
-    await press()
+    if (kept) {
+      hoisted.resumed = {
+        intent: { kind: 'publish', draftId: localId, ...kept },
+        created: true,
+        account: WRITER._id,
+      }
+      await render()
+      await flush(200)
+    } else await press()
     expect(account.calls).toHaveLength(1)
     expect(openings.size).toBe(0)
+    /** The account answers what it holds, and nothing that comes after. */
+    const answerOnce = async () => {
+      await act(async () => account.release())
+      await flush(500)
+    }
     const answer = async () => {
       account.mode = 'ok'
       await act(async () => account.release())
@@ -1576,7 +1605,7 @@ describe('R75 editor cover during sign-in re-check', () => {
     }
     /** No answer at all: the save is given up in its own time. */
     const silence = () => flush(35_000)
-    return { render, press, openings, answer, silence }
+    return { render, press, openings, answer, answerOnce, silence }
   }
 
   it('a Publish that waits for the account opens its sheet once it has answered', async () => {
@@ -1641,6 +1670,36 @@ describe('R75 editor cover during sign-in re-check', () => {
     await answer()
     expect(openings.size).toBe(1)
     expect(sheetStack.isOpen('write-publish')).toBe(false)
+  })
+
+  it('a draft of the writer’s own, added while their later words still wait: a sheet they closed stays closed', async () => {
+    const waiting = await publishWaits({ typed: 'The writer’s words' })
+    await type('The writer’s words, and more')
+    await flush(200)
+    await waiting.answerOnce()
+    expect(waiting.openings.size).toBe(0)
+    await waiting.press()
+    expect(waiting.openings.size).toBe(1)
+    await act(async () => sheetStack.close('write-publish'))
+    await flush(SHEET_LEAVES_MS)
+    await waiting.answer()
+    expect(waiting.openings.size).toBe(1)
+    expect(sheetStack.isOpen('write-publish')).toBe(false)
+  })
+
+  it('a second press while the one kept through signing up waits: one sheet, with the name and link typed before', async () => {
+    const { press, openings, answer } = await publishWaits({
+      kept: { name: 'Kim Typed', handle: 'kim-typed' },
+    })
+    await press()
+    expect(openings.size).toBe(0)
+    await answer()
+    expect(openings.size).toBe(1)
+    const fields = Array.from(sheets().querySelectorAll('input'))
+    expect(fields.map((field) => field.value)).toEqual([
+      'Kim Typed',
+      'kim-typed',
+    ])
   })
 
   it('gives the words their full time after a slow name and link', async () => {

@@ -311,9 +311,9 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     else void current.upload(file)
   }, [])
 
-  /** The newest press on Publish: an earlier one still waiting for the
-   * account opens nothing after it. */
-  const newestPress = useRef(0)
+  /** How often a signed-in press opened Publish. A press that waited for the
+   * account opens nothing if another one opened it meanwhile. */
+  const openings = useRef(0)
 
   /** Publish: signed out, sign in first (the draft waits here); signed in,
    * the draft goes to the account and the sheet opens. When `forAccount` is
@@ -378,7 +378,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
         })
         return
       }
-      const press = ++newestPress.current
+      const before = openings.current
       // The writer's own draft, too, waits for the account before the sheet.
       const adds = forAccount ?? (session.writersOwn ? auth.userId : undefined)
       if (adds !== undefined) {
@@ -395,10 +395,12 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
       } else if (needsAdding(session.record)) {
         await session.addToAccount()
         // The writer went to another page while the account answered, or is
-        // not the one signed in any more, or has pressed again since.
+        // not the one signed in any more.
         if (session.left || session.signedInAs !== auth.userId) return
-        if (press !== newestPress.current) return
       }
+      // Another press opened it in the wait: the writer may have closed it.
+      if (openings.current !== before) return
+      openings.current += 1
       void session.saveNow()
       sheetStack.open('write-publish', {
         session,
