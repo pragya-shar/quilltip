@@ -651,6 +651,22 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(failed.tip).not.toHaveBeenCalled()
   })
 
+  it('the same choice sent before, and this page has told that it was sent: the same words again, never "not charged", and a button that only leaves them', () => {
+    expect(refusal('EARLIER_TIP_SENT')).toEqual({
+      words: 'Your earlier tip was sent.',
+      leave: 'Keep reading',
+    })
+    const failed = failedAfter('EARLIER_TIP_SENT')
+    render({ live: { ...live(failed), refusal: refusal('EARLIER_TIP_SENT') } })
+    expect(text()).toContain('Your earlier tip was sent.')
+    expect(text()).not.toMatch(/not charged|Checking/)
+    expect(button()!.textContent).toContain('Keep reading')
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
+    press()
+    expect(failed.tip).not.toHaveBeenCalled()
+    expect(sent).toHaveLength(0)
+  })
+
   it('an earlier tip for the present choice with no outcome yet: the button reads as that tip being checked, is named by its words, takes no press, and the amounts stay', () => {
     const idle = controller({ target: lineTarget(LINE) })
     render({

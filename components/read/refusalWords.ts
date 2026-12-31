@@ -57,8 +57,8 @@ const ANOTHER = 'Choose another amount'
  * again gives the button other words (`leave`); every other one keeps Try
  * again. A code with no row here says the tip did not go through.
  *
- * Not those of an earlier tip with no outcome yet (`HELD_CODES`): it can
- * still be accepted, so its words say only that it is on its way. Nor a
+ * Not those of an earlier tip that can still be accepted, or was
+ * (`HELD_CODES`): its words say only that it is on its way, or sent. Nor a
  * code that makes no promise about a charge (`CHARGE_NOT_CLAIMED`).
  */
 export function refusalWords(code: string, facts: Facts): ReadRefusal {
@@ -68,13 +68,14 @@ export function refusalWords(code: string, facts: Facts): ReadRefusal {
   return { words: `${words} You were not charged.`, ...rest }
 }
 
-/** Refusals while an earlier tip of the reader's has no outcome yet (their
- * first tip, held, or the same choice sent before): never "not charged",
- * since the earlier one can still be accepted. */
+/** Refusals for an earlier tip of the reader's (their first tip, held, or the
+ * same choice sent before): never "not charged", since the earlier one can
+ * still be accepted, or was. */
 const HELD_CODES = new Set([
   'TAB_FIRST_TIP_HELD',
   'HOLD_LIVE',
   'TAB_TIP_PENDING',
+  'EARLIER_TIP_SENT',
 ])
 
 function reasonFor(
@@ -182,6 +183,9 @@ function reasonFor(
     // the one being checked.
     case 'TAB_TIP_PENDING':
       return { words: EARLIER_CHECKING, leave: KEEP_READING }
+    // The same, and this page has already told how that one ended.
+    case 'EARLIER_TIP_SENT':
+      return { words: EARLIER_SENT, leave: KEEP_READING }
     // A replay refused for a receipt accepted earlier that closed unpaid,
     // rejected or reset: final for the replay, and no charge claim.
     case 'TAB_NOT_ACCEPTED':

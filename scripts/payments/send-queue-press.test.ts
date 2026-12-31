@@ -63,8 +63,10 @@ let reports: [string, JobStatus][]
 let signed: string[]
 /** The server's number, and what each kind of call answers. */
 let now: number
-/** The saved tips for which a press was stopped. */
+/** The saved tips for which a press was stopped, and whether this page has said
+ * how they ended. */
 let untold: string[]
+let hasSaid: boolean
 let server: {
   prepare(args: Prepare, count: number): PrepareAnswer | Promise<PrepareAnswer>
   submit(args: Submit, count: number): ReturnType<Convex['submitTip']>
@@ -149,6 +151,7 @@ beforeEach(async () => {
   now = 1
   calls = { prepare: [], submit: [], release: [] }
   untold = []
+  hasSaid = false
   server = {
     prepare: (args) => prepared(args),
     submit: async (args) => accepted(args),
@@ -197,7 +200,7 @@ beforeEach(async () => {
         server.release(args, ask('release', args)),
     },
     newRequestId: rule.newId,
-    onUntoldSavedTip: (id) => untold.push(id),
+    onUntoldSavedTip: (id) => untold.push(id) > 0 && hasSaid,
     report: (id, job) => reports.push([id, job]),
     lock: async (_name, fn) => ({ ran: true, value: await fn() }),
   })
@@ -256,9 +259,16 @@ describe('a press that is a tip', () => {
 })
 
 describe('a ready press on a second browser before the saved tip result', () => {
-  it.each([true, false])(
-    'signs nothing and closes only the new prepare, release answered %s',
-    async (released) => {
+  it.each([
+    [true, false, 'TAB_TIP_PENDING'],
+    [false, false, 'TAB_TIP_PENDING'],
+    // The words then say how it ended, and not that it is checked.
+    [true, true, 'EARLIER_TIP_SENT'],
+    [false, true, 'EARLIER_TIP_SENT'],
+  ])(
+    'signs nothing and closes only the new prepare, release answered %s, this page has said how that tip ended: %s',
+    async (released, said, code) => {
+      hasSaid = said
       server.release = () => released
       server.prepare = (args) =>
         prepared(args, {
@@ -266,10 +276,7 @@ describe('a ready press on a second browser before the saved tip result', () => 
           otherOpen: ['already-sent'],
         })
       const tip = press({ waited: false })
-      expect(await done(tip)).toEqual({
-        status: 'failed',
-        code: 'TAB_TIP_PENDING',
-      })
+      expect(await done(tip)).toEqual({ status: 'failed', code })
       expect(calls.prepare[0]?.seenRevision).toBe(at(1))
       expect(signed).toEqual([])
       expect(calls.submit).toEqual([])

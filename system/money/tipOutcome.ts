@@ -126,6 +126,10 @@ const outcomes = {
   // reconcile.ts, rule 5). It is over here, the button is free, and no words
   // say that it was not sent or not charged (`CHARGE_NOT_CLAIMED`).
   OUTCOME_LOST: 'refused',
+  // This press was stopped, with nothing signed, for an earlier tip of the
+  // same choice that was sent, and this page has told the reader so
+  // (`onUntoldSavedTip`, lib/payments/send-queue.ts).
+  EARLIER_TIP_SENT: 'refused',
   // The prepare could not be reached: nothing was signed
   // (lib/tab-ui/tip-flow.ts).
   UNREACHABLE: 'refused',

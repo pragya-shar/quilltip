@@ -770,8 +770,9 @@ export function PaymentsEngine() {
       // This page has said how it ended, but its word to the server was lost
       // (shell/savedTip.ts): told again, so that the next press is a tip.
       onUntoldSavedTip: (requestId) => {
-        if (saidSavedTips.has(requestId))
-          kept.live.mutations!.seenSavedTip({ requestId }).catch(() => {})
+        if (!saidSavedTips.has(requestId)) return false
+        kept.live.mutations!.seenSavedTip({ requestId }).catch(() => {})
+        return true
       },
       mine: (entry) => pressedOn(entry, pageLoad.mark()),
       outbox,

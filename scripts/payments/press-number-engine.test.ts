@@ -403,13 +403,14 @@ describe('the number that a press carries', () => {
 describe('a saved first tip that was sent, and that the server knows of nobody who was told', () => {
   const SAVED = 'saved-tip'
   const TOLD = { requestId: SAVED }
-  /** A press that is stopped for it: nothing is signed, and its bar goes on. */
-  async function stopped() {
+  /** A press that is stopped for it: nothing is signed, and its bar goes on.
+   * Only a page that said how that tip ended says so again. */
+  async function stopped(code: 'TAB_TIP_PENDING' | 'EARLIER_TIP_SENT') {
     const { prepare, release } = server.calls
     const [asked, closed] = [prepare.length, release.length]
     await press()
     await ends('whole', 'failed')
-    expect(control().state).toMatchObject({ code: 'TAB_TIP_PENDING' })
+    expect(control().state).toMatchObject({ code })
     await until(() => expect(release).toHaveLength(closed + 1))
     expect(prepare).toHaveLength(asked + 1)
     expect(server.signed).toEqual([])
@@ -428,7 +429,7 @@ describe('a saved first tip that was sent, and that the server knows of nobody w
     server.untold = SAVED
     saidSavedTips.add(SAVED)
     await ready()
-    await stopped()
+    await stopped('EARLIER_TIP_SENT')
     expect(server.calls.seen).toEqual([TOLD])
     await sends()
     expect(server.calls.seen).toEqual([TOLD])
@@ -439,10 +440,10 @@ describe('a saved first tip that was sent, and that the server knows of nobody w
     server.lost = 1
     saidSavedTips.add(SAVED)
     await ready()
-    await stopped()
+    await stopped('EARLIER_TIP_SENT')
     await act(() => new Promise((resolve) => setTimeout(resolve, 300)))
     expect(server.calls.seen).toEqual([TOLD])
-    await stopped()
+    await stopped('EARLIER_TIP_SENT')
     expect(server.calls.seen).toEqual([TOLD, TOLD])
     await sends()
   })
@@ -456,8 +457,8 @@ describe('a saved first tip that was sent, and that the server knows of nobody w
       server.untold = SAVED
       for (const id of said) saidSavedTips.add(id)
       await ready()
-      await stopped()
-      await stopped()
+      await stopped('TAB_TIP_PENDING')
+      await stopped('TAB_TIP_PENDING')
       expect(server.calls.seen).toEqual([])
       expect(server.untold).toBe(SAVED)
       // It says it now, and the server hears so at once.
@@ -502,10 +503,10 @@ describe('a saved first tip that was sent, and that the server knows of nobody w
       await until(() => expect(control()?.ready).toBe(true))
     }
     await ready()
-    await stopped()
+    await stopped('TAB_TIP_PENDING')
     expect(server.calls.seen).toEqual([])
     await other([SAVED])
-    await stopped()
+    await stopped('EARLIER_TIP_SENT')
     expect(server.calls.seen).toEqual([TOLD])
     await other([])
     await sends()
