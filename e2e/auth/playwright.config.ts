@@ -12,6 +12,7 @@ export default defineConfig({
   testMatch: [
     'auth-account-switch.spec.ts',
     'auth-editor-cover.spec.ts',
+    'auth-open-sheets.spec.ts',
     'auth-return.spec.ts',
     'passkey-account.spec.ts',
     'account-header.spec.ts',

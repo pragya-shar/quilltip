@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Sheet } from '@/system/components/Sheet'
@@ -184,6 +184,201 @@ describe('a view opened from inside a sheet that closes as it opens', () => {
   })
 })
 
+describe('a sheet that closes over a sheet that stays', () => {
+  // A receipt over the balance sheet: its account goes, the receipt closes by
+  // itself, and the sheet under it no longer has the row that opened it. The
+  // page content is inert under that sheet, so it cannot take the focus.
+  let over: Root
+  let overHost: HTMLDivElement
+  let top: Root
+  let topHost: HTMLDivElement
+  beforeEach(() => {
+    overHost = document.createElement('div')
+    topHost = document.createElement('div')
+    document.body.append(overHost, topHost)
+    over = createRoot(overHost)
+    top = createRoot(topHost)
+  })
+  afterEach(() => {
+    act(() => top.unmount())
+    act(() => over.unmount())
+  })
+
+  const under = (open: boolean, ...children: ReactNode[]) =>
+    createElement(
+      Sheet,
+      { open, onClose: () => {}, title: 'Balance' },
+      ...children
+    )
+  const above = (open: boolean, title = 'Receipt', ...children: ReactNode[]) =>
+    createElement(Sheet, { open, onClose: () => {}, title }, ...children)
+  const control = (label: string) =>
+    createElement('button', { key: label, type: 'button' }, label)
+  const line = createElement(
+    'p',
+    { key: 'out' },
+    'Sign in to see your balance.'
+  )
+  const found = (label: string) =>
+    Array.from(document.querySelectorAll('button')).find(
+      (button) => button.textContent === label
+    )!
+  const titleOf = (name: string) =>
+    Array.from(
+      document.querySelectorAll<HTMLElement>('[data-modal-title]')
+    ).find((title) => title.textContent === name)!
+  const isShown = (el: HTMLElement) =>
+    vi
+      .spyOn(el, 'getClientRects')
+      .mockReturnValue([{}] as unknown as DOMRectList)
+  /** A control in a sheet: shown only while that sheet is open. */
+  const shownWhileOpen = (el: HTMLElement) =>
+    vi
+      .spyOn(el, 'getClientRects')
+      .mockImplementation(() =>
+        (el.closest('dialog') as HTMLDialogElement).open
+          ? ([{}] as unknown as DOMRectList)
+          : ([] as unknown as DOMRectList)
+      )
+  const input = (type: 'pointerdown' | 'keydown') =>
+    document.body.dispatchEvent(new Event(type, { bubbles: true }))
+
+  /** The receipt, opened from the row "A tip" in the balance sheet. */
+  function openOverTheRow() {
+    opener.focus()
+    act(() => root.render(under(true, control('A tip'))))
+    found('A tip').focus()
+    act(() => over.render(above(true)))
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(2)
+  }
+
+  it('gives the focus to that sheet’s title when its opener there is gone', () => {
+    openOverTheRow()
+    act(() => {
+      root.render(under(true, line))
+      over.render(above(false))
+    })
+    act(() => vi.runAllTimers())
+    expect(document.activeElement).toBe(titleOf('Balance'))
+    expect(titleOf('Balance').closest('dialog')!.open).toBe(true)
+  })
+
+  it.each([
+    ['keydown', 'pointerdown', 'off'],
+    ['pointerdown', 'keydown', 'on'],
+  ] as const)(
+    'opened after a %s, closed after a %s: that title’s ring is %s, as at an open',
+    (first, last, ring) => {
+      input(first)
+      openOverTheRow()
+      input(last)
+      act(() => {
+        root.render(under(true, line))
+        over.render(above(false))
+      })
+      act(() => vi.runAllTimers())
+      expect(document.activeElement).toBe(titleOf('Balance'))
+      expect(titleOf('Balance').dataset.focusRing).toBe(ring)
+    }
+  )
+
+  it('returns it to the opener there while that one is shown, as before', () => {
+    openOverTheRow()
+    isShown(found('A tip'))
+    act(() => over.render(above(false)))
+    act(() => vi.runAllTimers())
+    expect(document.activeElement).toBe(found('A tip'))
+  })
+
+  it('walks on outwards when that sheet closes in the same commit', () => {
+    openOverTheRow()
+    act(() => {
+      root.render(under(false))
+      over.render(above(false))
+    })
+    act(() => vi.runAllTimers())
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('leaves the focus to that sheet’s own exit while it is closing', () => {
+    openOverTheRow()
+    act(() => over.render(above(false)))
+    act(() => vi.advanceTimersByTime(100))
+    act(() => root.render(under(false)))
+    // The upper sheet's exit ends inside the lower one's.
+    act(() => vi.advanceTimersByTime(100))
+    expect(document.activeElement).not.toBe(titleOf('Balance'))
+    act(() => vi.runAllTimers())
+    expect(document.activeElement).toBe(main)
+  })
+
+  it('gives it to the control that took the opener’s place there, when one did', () => {
+    const slot = (label: string) =>
+      createElement(
+        'div',
+        { key: 'slot', 'data-focus-slot': '' },
+        control(label)
+      )
+    opener.focus()
+    act(() => root.render(under(true, slot('Add money to tip $1'))))
+    found('Add money to tip $1').focus()
+    act(() => over.render(above(true)))
+    act(() => root.render(under(true, slot('Tip this line $1'))))
+    isShown(found('Tip this line $1'))
+    act(() => over.render(above(false)))
+    act(() => vi.runAllTimers())
+    expect(document.activeElement).toBe(found('Tip this line $1'))
+  })
+
+  it('leaves the focus where the page put it while the sheet closed', () => {
+    openOverTheRow()
+    act(() => {
+      root.render(under(true, control('Sign in')))
+      over.render(above(false))
+    })
+    found('Sign in').focus()
+    act(() => vi.runAllTimers())
+    expect(document.activeElement).toBe(found('Sign in'))
+  })
+
+  describe('three deep, and the middle one has closed', () => {
+    /** Add money over the balance sheet, Withdraw over Add money; then Add
+     * money closes under Withdraw, and its exit ends. */
+    function openThreeAndCloseTheMiddle() {
+      opener.focus()
+      act(() => root.render(under(true, control('Add money'))))
+      found('Add money').focus()
+      const middle = (open: boolean) =>
+        above(open, 'Add money', control('Withdraw instead'))
+      act(() => over.render(middle(true)))
+      shownWhileOpen(found('Withdraw instead'))
+      found('Withdraw instead').focus()
+      act(() => top.render(above(true, 'Withdraw your balance')))
+      act(() => over.render(middle(false)))
+      act(() => vi.runAllTimers())
+      expect(document.querySelectorAll('dialog[open]')).toHaveLength(2)
+    }
+
+    it('the outermost one’s title, when its opener there is gone too', () => {
+      openThreeAndCloseTheMiddle()
+      act(() => {
+        root.render(under(true, line))
+        top.render(above(false, 'Withdraw your balance'))
+      })
+      act(() => vi.runAllTimers())
+      expect(document.activeElement).toBe(titleOf('Balance'))
+    })
+
+    it('the middle one’s opener in the outermost one while it is shown, as before', () => {
+      openThreeAndCloseTheMiddle()
+      isShown(found('Add money'))
+      act(() => top.render(above(false, 'Withdraw your balance')))
+      act(() => vi.runAllTimers())
+      expect(document.activeElement).toBe(found('Add money'))
+    })
+  })
+})
+
 describe('the stand-in for a gone opener', () => {
   it('ends when two closed modals name each other: no endless walk', () => {
     const a = document.createElement('dialog')
@@ -193,5 +388,38 @@ describe('the stand-in for a gone opener', () => {
     modalOpeners.set(a, { opener: gone(), slot: null, outer: b })
     modalOpeners.set(b, { opener: gone(), slot: null, outer: a })
     expect(focusStandIn({ opener: gone(), slot: null, outer: a })).toBeNull()
+  })
+
+  it('is the title of the modal the opener sat in while that one is open and stays', () => {
+    const outer = document.createElement('dialog')
+    const title = document.createElement('h2')
+    title.dataset.modalTitle = ''
+    outer.append(title)
+    document.body.append(outer)
+    const by = {
+      opener: document.createElement('button'),
+      slot: null,
+      outer,
+    }
+    // Not open: nothing opened it, so the walk ends with nothing.
+    expect(focusStandIn(by)).toBeNull()
+    outer.setAttribute('open', '')
+    expect(focusStandIn(by)).toBe(title)
+    // Closing: its own exit places the focus.
+    outer.dataset.closing = ''
+    expect(focusStandIn(by)).toBeNull()
+  })
+
+  it('is nothing for an open modal with no title to give it to', () => {
+    const outer = document.createElement('dialog')
+    outer.setAttribute('open', '')
+    document.body.append(outer)
+    expect(
+      focusStandIn({
+        opener: document.createElement('button'),
+        slot: null,
+        outer,
+      })
+    ).toBeNull()
   })
 })

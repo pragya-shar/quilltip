@@ -1320,3 +1320,45 @@ describe('latest press wins: finished-press gate and pair check', () => {
     })
   })
 })
+
+describe('old tip entries at a real sign-in', () => {
+  const OLD = [
+    'quilltip:tip-basket:v2:userX',
+    'quilltip:tip-pending:v2:userY:article:a',
+    'quilltip:pendingTipIntent',
+  ]
+  const PRESENT = 'quilltip-balance-tips'
+  const seed = () => {
+    for (const key of OLD) rawSetItem.call(localStorage, key, '{}')
+    rawSetItem.call(sessionStorage, 'quilltip:pendingTipIntent', '{}')
+    rawSetItem.call(localStorage, PRESENT, '[{"requestId":"r1"}]')
+  }
+  const expectOnlyOldGone = () => {
+    for (const key of OLD) expect(localStorage.getItem(key), key).toBeNull()
+    expect(sessionStorage.getItem('quilltip:pendingTipIntent')).toBeNull()
+    expect(localStorage.getItem(PRESENT)).toBe('[{"requestId":"r1"}]')
+  }
+
+  it('go when a password sign-in is answered with its tokens', async () => {
+    seed()
+    const tab = await makeTab()
+    nextAction.push(async () => ({
+      tokens: { token: jwt('userA|sA1'), refreshToken: 'rA1|sA1' },
+    }))
+    await expect(
+      tab.move.enter(tab.gate, tab.signIn, 'password', { flow: 'signIn' })
+    ).resolves.toMatchObject({ signingIn: true, signedInAccount: 'userA' })
+    expect(localStorage.getItem(JWT_KEY)).toBe(jwt('userA|sA1'))
+    expectOnlyOldGone()
+  })
+
+  it('go when a browser comes back from a provider with its tokens', async () => {
+    seed()
+    const tab = await makeTab()
+    const tokens = { token: jwt('userA|sA1'), refreshToken: 'rA1|sA1' }
+    await expect(
+      tab.move.settleRedirectSignIn(tab.gate, { tokens })
+    ).resolves.toMatchObject({ tokens })
+    expectOnlyOldGone()
+  })
+})
