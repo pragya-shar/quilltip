@@ -456,10 +456,32 @@ export function createFlow(deps: Deps) {
   let heldSheet: unknown = null
   /** What its button promised: the offer read by then, if any. */
   let heldMode: Offer['mode'] | null = null
-  const holdPress = (at: number, sheet: unknown, mode = offered()?.mode) => {
+  const holdPress = (
+    at: number,
+    sheet: unknown,
+    mode: Offer['mode'] | null | undefined = offered()?.mode
+  ) => {
     heldAt = at
     heldSheet = sheet
     heldMode = mode ?? null
+  }
+  /** The held press that create() is called for just now (preparedFor), or
+   * null for a press of its own. */
+  let standsFor: {
+    at: number
+    sheet: unknown
+    mode: Offer['mode'] | null
+  } | null = null
+  /**
+   * create() holds its press for an answer. A press that stands for a held
+   * one waits a second time (the offer came, the lock's answer or the next
+   * challenge has not): it keeps that press's time, sheet and promise, so
+   * HELD_PRESS_MS counts from the finger and never starts again.
+   */
+  const holdThisPress = () => {
+    const from = standsFor
+    if (from) holdPress(from.at, from.sheet, from.mode)
+    else holdPress(now(), ui.shown?.() ?? null)
   }
   /** The offer as last read, for a start. */
   const offered = (): Offer | null => prepared ?? early
@@ -1131,7 +1153,14 @@ export function createFlow(deps: Deps) {
     showStart(here ? 'tap-again' : note)
     if (!letGo && current().name === 'start') {
       if (late) set({ name: 'start', note: 'tap-again' })
-      else createNow()
+      else if (at !== null) {
+        standsFor = { at, sheet: heldIn, mode: promised }
+        try {
+          createNow()
+        } finally {
+          standsFor = null
+        }
+      }
     }
     repeating = false
   }
@@ -2602,7 +2631,7 @@ export function createFlow(deps: Deps) {
         // press is held for the answer, as while the sheet prepares.
         const held = !old && !asksAgain()
         const again = signedInStart
-        if (held) holdPress(now(), ui.shown?.() ?? null)
+        if (held) holdThisPress()
         // Offline at open: this press asks again; no prompt without it.
         set({
           name: 'preparing',
@@ -2632,7 +2661,7 @@ export function createFlow(deps: Deps) {
       // press is held for it, as while the sheet prepares.
       const coming = signedInStart ? null : nextChallenge()
       if (coming) {
-        holdPress(now(), ui.shown?.() ?? null)
+        holdThisPress()
         set({ name: 'preparing', held: true })
         coming.then(() => preparedFor(null), notPrepared)
         return
@@ -2666,7 +2695,7 @@ export function createFlow(deps: Deps) {
           showStart(view.note)
           return
         }
-        holdPress(now(), ui.shown?.() ?? null)
+        holdThisPress()
         set({ name: 'preparing', held: true })
         void placing.then(() => preparedFor(null))
         return

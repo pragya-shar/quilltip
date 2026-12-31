@@ -316,6 +316,162 @@ describe('a press before the lock has answered is held for that answer', () => {
   })
 })
 
+describe('a held press that waits a second time keeps the time of the finger', () => {
+  const offer: Prepared = {
+    create: 'challenge-1',
+    mode: 'grant',
+    gift,
+    perTip: gift,
+  }
+  /** An answer that the case gives by hand. */
+  function byHand<T>() {
+    let give: (value: T) => void = () => {}
+    const answer = new Promise<T>((resolve) => {
+      give = resolve
+    })
+    return { answer, give }
+  }
+  beforeEach(() => {
+    // The browser counts the press throughout: only the clock guards it.
+    vi.stubGlobal('navigator', { userActivation: { isActive: true } })
+  })
+  /** Save is pressed while the sheet prepares: no offer yet, and the lock's
+   * first ask is out. */
+  const pressedBeforeTheOffer = (over: Partial<NewcomerServices> = {}) => {
+    const prepared = byHand<Prepared>()
+    const r = rig({ prepare: vi.fn(() => prepared.answer), ...over })
+    r.opens(one)
+    r.flow.create()
+    expect({ view: r.flow.get(), asks: r.asks.length }).toEqual({
+      view: HELD,
+      asks: 1,
+    })
+    return { ...r, offerComes: () => prepared.give(offer) }
+  }
+
+  it('the offer after 3,000 ms and the lock 3,000 ms later: "tap again", and no prompt', async () => {
+    const r = pressedBeforeTheOffer()
+    await vi.advanceTimersByTimeAsync(3_000)
+    r.offerComes()
+    await flush()
+    // The offer is here in time, the lock's answer is not: held once more.
+    const between = { view: r.flow.get(), asked: r.asked() }
+    await vi.advanceTimersByTimeAsync(3_000)
+    r.asks[0]!.grant()
+    await settle()
+    expect({ between, view: r.flow.get(), asked: r.asked() }).toEqual({
+      between: { view: HELD, asked: 0 },
+      view: { name: 'start', note: 'tap-again' },
+      asked: 0,
+    })
+  })
+
+  it('the offer after 1,000 ms and the lock 1,000 ms later: one prompt', async () => {
+    const r = pressedBeforeTheOffer()
+    await vi.advanceTimersByTimeAsync(1_000)
+    r.offerComes()
+    await flush()
+    const between = { view: r.flow.get(), asked: r.asked() }
+    await vi.advanceTimersByTimeAsync(1_000)
+    r.asks[0]!.grant()
+    await settle()
+    expect({ between, asked: r.asked(), lockAsks: r.asks.length }).toEqual({
+      between: { view: HELD, asked: 0 },
+      asked: 1,
+      lockAsks: 1,
+    })
+  })
+
+  it('the two waits end together at the edge of the press’s time: the prompt', async () => {
+    const r = pressedBeforeTheOffer()
+    await vi.advanceTimersByTimeAsync(HELD_PRESS_MS - 1_000)
+    r.offerComes()
+    await flush()
+    await vi.advanceTimersByTimeAsync(1_000)
+    r.asks[0]!.grant()
+    await settle()
+    expect(r.asked()).toBe(1)
+  })
+
+  describe('held the second time for the next challenge, with the lock this tab’s', () => {
+    /** The challenge after the offer's is on its way until the case gives it. */
+    const withNextChallenge = async () => {
+      let next = byHand<void>()
+      let coming: Promise<void> | null = next.answer
+      const r = pressedBeforeTheOffer({ nextChallenge: vi.fn(() => coming) })
+      r.asks[0]!.grant()
+      await flush()
+      return {
+        ...r,
+        challengeComes: () => {
+          coming = null
+          next.give()
+        },
+        /** One more challenge is asked for, and is on its way. */
+        challengeIsOutAgain: () => {
+          next = byHand<void>()
+          coming = next.answer
+        },
+      }
+    }
+
+    it('the offer after 3,000 ms and the challenge 3,000 ms later: "tap again", and no prompt', async () => {
+      const r = await withNextChallenge()
+      await vi.advanceTimersByTimeAsync(3_000)
+      r.offerComes()
+      await flush()
+      const between = { view: r.flow.get(), asked: r.asked() }
+      await vi.advanceTimersByTimeAsync(3_000)
+      r.challengeComes()
+      await settle()
+      expect({ between, view: r.flow.get(), asked: r.asked() }).toEqual({
+        between: { view: HELD, asked: 0 },
+        view: { name: 'start', note: 'tap-again' },
+        asked: 0,
+      })
+    })
+
+    it('the offer after 1,000 ms and the challenge 1,000 ms later: one prompt', async () => {
+      const r = await withNextChallenge()
+      await vi.advanceTimersByTimeAsync(1_000)
+      r.offerComes()
+      await flush()
+      const between = { view: r.flow.get(), asked: r.asked() }
+      await vi.advanceTimersByTimeAsync(1_000)
+      r.challengeComes()
+      await settle()
+      expect({ between, asked: r.asked() }).toEqual({
+        between: { view: HELD, asked: 0 },
+        asked: 1,
+      })
+    })
+
+    it('the tap that "tap again" asked for is a press of its own: held for a challenge, it counts from that tap', async () => {
+      const r = await withNextChallenge()
+      await vi.advanceTimersByTimeAsync(3_000)
+      r.offerComes()
+      await flush()
+      await vi.advanceTimersByTimeAsync(3_000)
+      r.challengeComes()
+      await settle()
+      const late = { view: r.flow.get(), asked: r.asked() }
+      // The reader taps again, 500 ms later, and one more challenge is out.
+      await vi.advanceTimersByTimeAsync(500)
+      r.challengeIsOutAgain()
+      r.flow.create()
+      const tapped = { view: r.flow.get(), asked: r.asked() }
+      await vi.advanceTimersByTimeAsync(500)
+      r.challengeComes()
+      await settle()
+      expect({ late, tapped, asked: r.asked() }).toEqual({
+        late: { view: { name: 'start', note: 'tap-again' }, asked: 0 },
+        tapped: { view: HELD, asked: 0 },
+        asked: 1,
+      })
+    })
+  })
+})
+
 describe('the wait for the lock’s answer always ends', () => {
   let hand = handLocks()
   beforeEach(() => {
