@@ -62,6 +62,16 @@ const hereRefusal = (value: unknown): HereRefusal | null =>
 const short = (amount: { display: string; short?: string }) =>
   amount.short ?? amount.display
 
+/** The press that opened the sheet. Null: built by hand, or lost. */
+export function pressedTip(props: FirstTipProps): TipIntent | null {
+  try {
+    const parsed = parseIntent(props?.intent)
+    return parsed?.kind === 'tip' ? (parsed as TipIntent) : null
+  } catch {
+    return null
+  }
+}
+
 /** What the first tip's sheet (./FirstTipBody) shows for `view`. */
 export function FirstTip({
   props,
@@ -74,14 +84,7 @@ export function FirstTip({
   flow: ReturnType<typeof pageFlow>
   view: View
 }) {
-  const pressed = useMemo(() => {
-    try {
-      const parsed = parseIntent(props?.intent)
-      return parsed?.kind === 'tip' ? (parsed as TipIntent) : null
-    } catch {
-      return null
-    }
-  }, [props])
+  const pressed = useMemo(() => pressedTip(props), [props])
   // Only a well-formed anchor (lib/tiptap/readAnchors' shape), and only
   // for a line tip.
   const anchor =

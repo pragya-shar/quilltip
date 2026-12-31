@@ -1233,6 +1233,26 @@ describe('a passkey prompt nobody answers', () => {
     expect(s.flow.get()).toEqual({ name: 'prompting' })
   })
 
+  it('Try again waits for its new challenge as the tip is let go: nothing names that tip any more, and the answer asks for no passkey', async () => {
+    const challenge = later<Prepared>()
+    const s = await opened(waiting())
+    s.flow.create()
+    s.hint()!.run()
+    vi.mocked(s.services.prepare).mockReturnValueOnce(challenge.promise)
+    s.flow.promptAgain()
+    await tick()
+    const next = { ...intent, amount: gift }
+    expect(s.flow.shown(next)).toEqual(intent)
+    expect(s.flow.tellsOfAnother(next)).toBe(true)
+    expect(s.flow.forgetEnded()).toBe(true)
+    expect(s.flow.shown(next)).toEqual(next)
+    expect(s.flow.tellsOfAnother(next)).toBe(false)
+    challenge.resolve({ create: 'c2', mode: 'grant', gift, perTip })
+    await tick()
+    expect(s.flow.get()).toEqual({ name: 'start', note: null })
+    expect(s.createPasskey).toHaveBeenCalledTimes(1)
+  })
+
   it('answered by the device and not by Quilltip: it says that, and offers no second prompt', async () => {
     const s = await opened(waiting())
     s.flow.create()

@@ -77,6 +77,8 @@ const LINE_OF_IT = tipIntent({
   amount: money(1000),
   writer: 'Tomás Reyes',
 })!
+/** The first one's own line, for another amount. */
+const MORE_FOR_IT = tipIntent({ ...FIRST, amount: money(1000) })!
 /** Whatever would tell of the first press. */
 const TELLS = /Tomás|The Ledger|\/tomas|It is the line|\$1\b/
 
@@ -226,7 +228,7 @@ const WAYS = {
   'once it was not sent': () =>
     (answer.grantGift = async () => ({ ok: false, reason: 'network' })),
 }
-const opensLater = async (way: keyof typeof WAYS) => {
+const opensLater = async (way: keyof typeof WAYS, later = LATER) => {
   WAYS[way]()
   answer.openAccount = async () => {
     paymentsStore.setSession('reader-1|s-reader-1')
@@ -234,77 +236,62 @@ const opensLater = async (way: keyof typeof WAYS) => {
   }
   await firstTip()
   await become(as('reader-1'))
-  await opens('later', LATER)
+  await opens('later', later)
   expect(said()).toMatch(TELLS)
   expect(close).not.toHaveBeenCalled()
 }
 
-describe.each(Object.keys(WAYS) as (keyof typeof WAYS)[])(
-  'opened from another article %s',
-  (way) => {
-    it.each<[string, Page, string | null]>([
-      ['signed out in another tab', NOBODY, null],
-      [
-        'the server ended the sign-in, and this browser still holds it',
-        ...([NOBODY, as('reader-1').pair] as const),
-      ],
-      ['another account came', as('reader-2'), as('reader-2').pair],
-    ])(
-      '%s: nothing of the tip is in the page in the same commit, the sheet closes once, and the page takes no press for a second',
-      async (_, next, stored) => {
-        await opensLater(way)
-        inOneCommit(next, stored)
-        expect(said()).not.toMatch(TELLS)
-        await settle()
-        expect(close).toHaveBeenCalledTimes(1)
-        expect(taken()).toEqual([false, false])
-        // Also in the closing sheet, and whoever comes next.
-        await become(as('reader-1'))
-        expect(said()).not.toMatch(TELLS)
-        expect(close).toHaveBeenCalledTimes(1)
-        passes(SELF_CLOSE_HOLD_MS + 1)
-        expect(taken()).toEqual([true, true])
-      }
-    )
-
-    it('while the page asks again whether the sign-in stands: nothing of the tip; then it is as it was, and takes no press for a second', async () => {
-      await opensLater(way)
-      const before = words()
-      inOneCommit(as('reader-1', 'checking'))
+const [ON_ITS_WAY, NOT_SENT] = Object.keys(WAYS) as (keyof typeof WAYS)[]
+describe.each([
+  [`another article ${ON_ITS_WAY}`, ON_ITS_WAY!, LATER],
+  [`another article ${NOT_SENT}`, NOT_SENT!, LATER],
+  [`another line of its article ${ON_ITS_WAY}`, ON_ITS_WAY!, LINE_OF_IT],
+  [`another line of its article ${NOT_SENT}`, NOT_SENT!, LINE_OF_IT],
+  [`its own line, for more, ${NOT_SENT}`, NOT_SENT!, MORE_FOR_IT],
+])('opened from %s', (_name, way, later) => {
+  it.each<[string, Page, string | null]>([
+    ['signed out in another tab', NOBODY, null],
+    [
+      'the server ended the sign-in, and this browser still holds it',
+      ...([NOBODY, as('reader-1').pair] as const),
+    ],
+    ['another account came', as('reader-2'), as('reader-2').pair],
+  ])(
+    '%s: nothing of the tip is in the page in the same commit, the sheet closes once, and the page takes no press for a second',
+    async (_, next, stored) => {
+      await opensLater(way, later)
+      inOneCommit(next, stored)
       expect(said()).not.toMatch(TELLS)
       await settle()
-      await become(as('reader-1'))
-      expect(words()).toBe(before)
-      const press = () => act(async () => button('Keep reading')!.click())
-      passes(SELF_CLOSE_HOLD_MS - 100)
-      await press()
-      expect(close).not.toHaveBeenCalled()
-      passes(101)
-      await press()
       expect(close).toHaveBeenCalledTimes(1)
-    })
-  }
-)
+      expect(taken()).toEqual([false, false])
+      // Also in the closing sheet, and whoever comes next.
+      await become(as('reader-1'))
+      expect(said()).not.toMatch(TELLS)
+      expect(close).toHaveBeenCalledTimes(1)
+      passes(SELF_CLOSE_HOLD_MS + 1)
+      expect(taken()).toEqual([true, true])
+    }
+  )
 
-it.each<[string, Page]>([
-  ['signed out in another tab', NOBODY],
-  ['another account came', as('reader-2')],
-])(
-  'opened from another line of the same article while its money is on its way, %s: nothing of the tip, and the sheet closes',
-  async (_, next) => {
-    await opensLater('while its money is on its way')
-    sheet = null
-    await act(async () => draw())
-    close.mockClear()
-    await opens('line', LINE_OF_IT)
-    expect(view()).toBe('still-opening')
-    expect(said()).toMatch(TELLS)
-    inOneCommit(next)
+  it('while the page asks again whether the sign-in stands: nothing of the tip; then it is as it was, and takes no press for a second', async () => {
+    await opensLater(way, later)
+    const before = words()
+    inOneCommit(as('reader-1', 'checking'))
     expect(said()).not.toMatch(TELLS)
     await settle()
+    await become(as('reader-1'))
+    expect(words()).toBe(before)
+    const leaves = () => button('Keep reading') ?? button('Not now')
+    const press = () => act(async () => leaves()!.click())
+    passes(SELF_CLOSE_HOLD_MS - 100)
+    await press()
+    expect(close).not.toHaveBeenCalled()
+    passes(101)
+    await press()
     expect(close).toHaveBeenCalledTimes(1)
-  }
-)
+  })
+})
 
 describe('the account that the first tip makes', () => {
   it('is its own: the page hears of it first, then the flow, and the sheet stays open', async () => {
@@ -385,6 +372,27 @@ describe('a new press after the account has left', () => {
     expect(said()).not.toMatch(TELLS)
     expect(createPasskey).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ['another line', LINE_OF_IT, 'And more.'],
+    ['another amount on its line', MORE_FOR_IT, 'It is the line.'],
+  ])(
+    'on the article of a first tip that was not sent, with %s: its own start, never that tip',
+    async (_, next, line) => {
+      await opensLater('once it was not sent')
+      sheet = null
+      await become(NOBODY)
+      close.mockClear()
+      await opens('newest', next)
+      expect(close).not.toHaveBeenCalled()
+      expect(view()).toBe('start')
+      expect(button('Create a passkey and tip $10')).toBeDefined()
+      expect(words()).toContain(line)
+      expect(said()).not.toMatch(/\$1\b/)
+      await act(async () => pageFlow(services).create())
+      expect(pageFlow(services).intent()).toEqual(next)
+    }
+  )
 
   it('while the first tip is still on its way: nothing of it, and that tip goes on', async () => {
     await opensLater('while its money is on its way')

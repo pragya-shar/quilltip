@@ -2229,13 +2229,13 @@ export function createFlow(deps: Deps) {
     /** What the sheet shows for this press: the tip under way, if one
      * is, else this press. The same intent is the one sent. */
     shown: (next: TipIntent): TipIntent => ownIntent() ?? next,
-    /** Whether the sheet for a press on this article tells of another press:
-     * the first tip under way, or how it ended. */
-    tellsOfAnother(articleId: unknown): boolean {
+    /** Whether the sheet for this press tells of another one: the first tip
+     * under way, or how it ended. */
+    tellsOfAnother(next: TipIntent | null): boolean {
       const own = ownIntent()
       return (
         view.name === 'still-opening' ||
-        (own !== null && own.articleId !== articleId)
+        (own !== null && !(next && sameTip(own, next)))
       )
     },
     /** Whose first tip this is: null until the server has named the account. */
@@ -2250,6 +2250,9 @@ export function createFlow(deps: Deps) {
       if (accountOpening || view.name === 'prompting' || firstTipUnderWay())
         return false
       dropRun(accountUser)
+      // Also a press on Try again that waits for its new challenge.
+      heldAt = null
+      repeating = false
       set({ name: 'preparing' })
       return true
     },

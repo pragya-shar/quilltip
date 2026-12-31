@@ -3,6 +3,7 @@
 import {
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -11,6 +12,7 @@ import {
 import { PrivateView, VisiblePair } from '@/lib/auth/privateView'
 import { KeptBody } from '@/shell/sheets/KeptBody'
 import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
+import { pressedTip } from './FirstTip'
 import { ShownFirstTip } from './ShownFirstTip'
 
 /** `checked` while nobody can say yet whose page this is, `gone` once the tip's
@@ -36,9 +38,9 @@ export function OwnFirstTip(sheet: ComponentProps<typeof ShownFirstTip>) {
   const here = visibility === 'current' ? account : undefined
   const [seen, setSeen] = useState(false)
   if (!seen && owner !== null && here === owner) setSeen(true)
+  const pressed = useMemo(() => pressedTip(props), [props])
   const stands = (): Stand => {
-    const { articleId } = (props?.intent ?? {}) as { articleId?: unknown }
-    if (!flow.tellsOfAnother(articleId)) return 'here'
+    if (!flow.tellsOfAnother(pressed)) return 'here'
     if (visibility === 'current') {
       if (!here || here === owner) return 'here'
       return owner === null && flow.opening() ? 'checked' : 'gone'
