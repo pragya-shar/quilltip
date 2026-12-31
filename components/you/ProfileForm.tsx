@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Avatar } from '@/system/components/Avatar'
 import { Button } from '@/system/components/Button'
 import { TextField } from '@/system/components/TextField'
+import { SELF_CLOSE_HOLD_MS, holdPresses } from '@/system/pressGuard'
 import { showToast } from '@/system/toast'
 import { useAvatarEditor } from '@/hooks/profile/useAvatarEditor'
 import { useHandleField } from '@/hooks/profile/useHandleField'
@@ -32,6 +33,10 @@ import type { ProfileFields } from '@/lib/profile/pendingProfile'
  * fails is taken back and a notice says which part and what shows now. A
  * Save the form refuses goes to the first field that needs a change.
  *
+ * A Save pressed while the handle is still asked about waits for the answer,
+ * and shows that it does. A change in the form takes that press back, and so
+ * does a new check of the sign-in or the reader's own Close (`known` is false).
+ *
  * A new account's name and handle were made up by Quilltip: the fields
  * start empty, and until the person edits the handle it follows the name
  * they type ("Ada Reader" suggests @ada_reader). An empty handle keeps the
@@ -40,10 +45,14 @@ import type { ProfileFields } from '@/lib/profile/pendingProfile'
 export function ProfileForm({
   saved,
   shown,
+  known,
   close,
 }: {
   saved: ProfileFields
   shown: ProfileFields
+  /** Whether the server's answer about this account stands now, in a sheet
+   * that is still open. */
+  known: boolean
   close: () => void
 }) {
   const fresh = isGeneratedHandle(saved.username)
@@ -72,22 +81,43 @@ export function ProfileForm({
 
   const nameIssue = name === saved.name ? null : profileNameError(name)
   const bioIssue = bio === oneLine(saved.bio) ? null : profileBioError(bio)
-  const handleBlocked =
-    handle.check.kind === 'checking' ||
-    handle.check.kind === 'taken' ||
-    handle.check.kind === 'invalid'
+  const handleRefused =
+    handle.check.kind === 'taken' || handle.check.kind === 'invalid'
+  const checking = handle.check.kind === 'checking'
+  const [waiting, setWaiting] = useState(false)
+  if (waiting && !known) setWaiting(false)
+  const takeBack = () => setWaiting(false)
+  // What had the focus at the press that waits.
+  const pressedFrom = useRef<Element | null>(null)
+  useEffect(() => {
+    // The same way as a press: every field is looked at again.
+    if (waiting && !checking) form.current?.requestSubmit()
+  }, [waiting, checking])
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
     setTried(true)
     const typedLinks = links.map(completeLink)
-    if (
-      nameIssue ||
-      bioIssue ||
-      handleBlocked ||
-      typedLinks.some(writerLinkError)
-    ) {
-      setGoTo({ field: 'input[aria-invalid="true"]' })
+    const refused =
+      nameIssue !== null ||
+      bioIssue !== null ||
+      handleRefused ||
+      typedLinks.some((link) => writerLinkError(link) !== null)
+    setWaiting(checking && !refused)
+    const at = document.activeElement
+    if (refused) {
+      // Who went to another field during the wait stays in it. A second press
+      // on Save goes nowhere else.
+      const moved =
+        waiting &&
+        at !== document.body &&
+        at !== pressedFrom.current &&
+        !at?.matches('[type="submit"]')
+      if (!moved) setGoTo({ field: 'input[aria-invalid="true"]' })
+      return
+    }
+    if (checking) {
+      pressedFrom.current = at
       return
     }
     const next = {
@@ -95,7 +125,9 @@ export function ProfileForm({
       bio: bio === oneLine(saved.bio) ? saved.bio : cleanProfileText(bio),
       links: writerLinks(typedLinks),
     }
-    // The change shows at once; the sheet closes while it saves.
+    // The change shows at once; the sheet closes while it saves. After a wait
+    // it closes by itself: the next press was not meant for the page.
+    if (waiting) holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
     close()
     void save(saved, next, handle).then(({ failures }) => {
       for (const failure of failures)
@@ -108,7 +140,13 @@ export function ProfileForm({
   }
 
   return (
-    <form ref={form} className="qt-you__form" onSubmit={submit} noValidate>
+    <form
+      ref={form}
+      className="qt-you__form"
+      onSubmit={submit}
+      onChange={takeBack}
+      noValidate
+    >
       <div className="qt-you__photo">
         <Avatar name={shown.name} src={shown.avatar} size={56} decorative />
         <div className="qt-you__photo-actions">
@@ -129,7 +167,10 @@ export function ProfileForm({
           <Button
             variant="secondary"
             loading={avatar.busy}
-            onClick={() => fileInput.current?.click()}
+            onClick={() => {
+              takeBack()
+              fileInput.current?.click()
+            }}
           >
             {shown.avatar ? 'Change photo' : 'Add a photo'}
           </Button>
@@ -213,6 +254,7 @@ export function ProfileForm({
           <Button
             variant="quiet"
             onClick={() => {
+              takeBack()
               setLinks([...links, ''])
               setGoTo({ field: '.qt-you__links .qt-field:last-of-type input' })
             }}
@@ -221,12 +263,7 @@ export function ProfileForm({
           </Button>
         ) : null}
       </fieldset>
-      <Button
-        type="submit"
-        variant="primary"
-        block
-        disabled={handle.check.kind === 'checking'}
-      >
+      <Button type="submit" variant="primary" block loading={waiting}>
         Save
       </Button>
     </form>
