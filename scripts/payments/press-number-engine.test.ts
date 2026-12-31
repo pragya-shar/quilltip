@@ -425,6 +425,29 @@ describe('a saved first tip that was sent, and that the server knows of nobody w
     expect(server.calls.submit).toHaveLength(1)
   }
 
+  it('a refused step updates the number without ever becoming a signature', async () => {
+    server.untold = SAVED
+    server.prepare = (args) => {
+      const { revision, ...answer } = prepared(args)
+      return { ...answer, stoppedRevision: revision }
+    }
+    await ready()
+    await stopped('TAB_TIP_PENDING')
+    expect(server.calls.seen).toEqual([])
+    expect(known()).toBe(at(2))
+    saidSavedTips.add(SAVED)
+    await stopped('EARLIER_TIP_SENT')
+    expect(server.calls.seen).toEqual([TOLD])
+    expect(known()).toBe(at(3))
+    server.prepare = null
+    await sends()
+    expect(server.calls.prepare.map((p) => p.seenRevision)).toEqual([
+      at(1),
+      at(2),
+      at(3),
+    ])
+  })
+
   it('a page that said so, and whose word was lost: one press is stopped and the server is told again, the next is a tip', async () => {
     server.untold = SAVED
     saidSavedTips.add(SAVED)

@@ -5007,6 +5007,30 @@ describe('each step asked by itself', () => {
         expect(stopped.isTip).toBe(false)
         expect(stopped.others).toContain(x.s.requestId)
         expect(stopped.prepared.sameSavedTip).toBe(x.s.requestId)
+        // The ready button of an earlier release refuses to sign
+        // when the answer has no revision.
+        expect(stopped.prepared).not.toHaveProperty('revision')
+        expect(stopped.prepared.stoppedRevision?.from).toBe(p.seen)
+        // The gift can answer for the same prepare. A page that cannot
+        // cache a stopped answer will ask tabs.prepareTip again below.
+        const gift = await as(second.w, second.r).mutation(
+          internal.practiceStore.prepareFirstTip,
+          {
+            userId: second.r.id,
+            keyId: 0,
+            requestId: p.id,
+            articleId: second.w.articleId,
+            amountCents: choice.cents,
+            ...(highlight ? { highlight } : {}),
+            pressId: p.press,
+            seenRevision: p.seen,
+          }
+        )
+        expect(gift).not.toHaveProperty('revision')
+        expect(gift).toMatchObject({
+          sameSavedTip: x.s.requestId,
+          stoppedRevision: stopped.prepared.stoppedRevision,
+        })
         expect((await all(x.w)).receipts).toHaveLength(1)
 
         // The first prepare answer is lost. A different browser hears
@@ -5017,6 +5041,10 @@ describe('each step asked by itself', () => {
         const again = await ask(second, p, choice)
         expect(again.isTip).toBe(false)
         expect(again.prepared.sameSavedTip).toBe(x.s.requestId)
+        expect(again.prepared).not.toHaveProperty('revision')
+        expect(again.prepared.stoppedRevision).toEqual(
+          stopped.prepared.stoppedRevision
+        )
         await release(second, p)
 
         // A fresh, deliberate press for those very words is allowed.
@@ -5024,6 +5052,8 @@ describe('each step asked by itself', () => {
         const next = await ask(second, fresh, choice)
         expect(next.isTip).toBe(true)
         expect(next.others).not.toContain(x.s.requestId)
+        expect(next.prepared).not.toHaveProperty('stoppedRevision')
+        expect(next.prepared.revision?.from).toBe(fresh.seen)
         const accepted = await as(second.w, second.r).mutation(
           api.tabs.submitTip,
           {
@@ -5150,6 +5180,47 @@ describe('each step asked by itself', () => {
       expect(
         tips.filter((t) => t.tabReceiptId).map((t) => t.amountCents)
       ).toEqual([100, 10])
+    })
+
+    it('a stopped press keeps its step under a new request id after the result', async () => {
+      const x = await sent()
+      const choice = { cents: x.row.amountCents }
+      vi.advanceTimersByTime(MINUTE)
+      await checks(x.w)
+      const p = await down(x, { ready: true })
+      const original = await ask(x, p, choice)
+      expect(original.isTip).toBe(false)
+      expect(original.prepared.stoppedRevision).toBeDefined()
+      vi.advanceTimersByTime(MINUTE)
+      await told(x)
+      vi.advanceTimersByTime(MINUTE)
+      await checks(x.w)
+      const renewed = { ...p, id: (await down(x)).id }
+      const retry = await ask(x, renewed, { ...choice, replaces: p.id })
+      expect(retry.isTip).toBe(false)
+      expect(retry.prepared.sameSavedTip).toBe(x.s.requestId)
+      expect(retry.prepared).not.toHaveProperty('revision')
+      expect(retry.prepared.stoppedRevision).toEqual(
+        original.prepared.stoppedRevision
+      )
+      expect((await all(x.w)).receipts).toHaveLength(1)
+    })
+
+    it('a page that names no press receives no step for a different choice', async () => {
+      const x = await sent()
+      vi.advanceTimersByTime(MINUTE)
+      await checks(x.w)
+      const answer = await as(x.w, x.r).mutation(api.tabs.prepareTip, {
+        requestId: nextPress(),
+        articleId: x.w.articleId,
+        keyId: 0,
+        amountCents: 10,
+      })
+      expect(answer).toHaveProperty('prepareId')
+      expect(answer).not.toHaveProperty('revision')
+      expect(answer).not.toHaveProperty('stoppedRevision')
+      expect(answer).not.toHaveProperty('sameSavedTip')
+      expect((await all(x.w)).receipts).toHaveLength(1)
     })
 
     it('the same press again hears what its first answer said, whatever was told since', async () => {
