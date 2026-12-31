@@ -189,6 +189,9 @@ for (const way of ALL)
         ...expected,
       })
       expect([null, 'sending', 'checking']).toContain(got.said)
+      // The page that has it now knows how it ends: this one says so.
+      if (way === 'taken over' && expected.prepared)
+        expect(got.said).toBe('checking')
     })
 
     it('the voucher is on its way: accepted once, and said', async () => {
