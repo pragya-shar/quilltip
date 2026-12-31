@@ -179,7 +179,11 @@ export function LazySheet({
           >
             {belongsToAccount(id) ? (
               <KeptAnswers.Provider value={setKeptAnswers}>
-                <KeptBody away={away} footer={footer}>
+                <KeptBody
+                  away={away}
+                  checking={owner !== 'here'}
+                  footer={footer}
+                >
                   {body}
                 </KeptBody>
               </KeptAnswers.Provider>

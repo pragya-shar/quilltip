@@ -46,10 +46,14 @@ function scrolled(inside: Element) {
  */
 export function KeptBody({
   away,
+  checking = away,
   footer = null,
   children,
 }: {
   away: boolean
+  /** Whether it is away for a check of the sign-in, and not only until its own
+   * reads have answered. */
+  checking?: boolean
   /** The sheet's place for the body's actions, outside the body. They leave
    * and come back with it. */
   footer?: HTMLElement | null
@@ -98,7 +102,7 @@ export function KeptBody({
     <>
       {away ? (
         <div ref={checked}>
-          <CheckedBody />
+          <CheckedBody checking={checking} />
         </div>
       ) : (
         <div ref={placed} style={{ display: 'contents' }} />

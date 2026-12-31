@@ -55,17 +55,22 @@ const answer = (next: string | undefined) =>
     tell()
   })
 
-function Form({ of }: { of: string }) {
+function Form({ of, leave }: { of: string; leave: () => void }) {
   const [step, setStep] = useState(1)
   return h(
     'div',
     null,
     h('p', null, `${of}, step ${step}`),
     h('button', { type: 'button', onClick: () => setStep((n) => n + 1) }, 'On'),
-    h('button', { type: 'button', onClick: () => sent.push(of) }, 'Send')
+    h('button', { type: 'button', onClick: () => sent.push(of) }, 'Send'),
+    h(
+      'button',
+      { type: 'button', 'data-leaves': '', onClick: leave },
+      'Not now'
+    )
   )
 }
-function Body({ footer }: SheetBodyProps<unknown>) {
+function Body({ footer, close }: SheetBodyProps<unknown>) {
   const [, again] = useState(0)
   tell = () => again((n) => n + 1)
   const shown = useKeptAnswer(live, live !== undefined, subject)
@@ -73,7 +78,7 @@ function Body({ footer }: SheetBodyProps<unknown>) {
   return h(
     Fragment,
     null,
-    h(Form, { of: shown }),
+    h(Form, { of: shown, leave: close }),
     footer &&
       createPortal(h('button', { type: 'button' }, 'Its action'), footer)
   )
@@ -112,6 +117,9 @@ const check = async () => {
   await become(CHECKED)
 }
 const WORDS = ['Of reader A', 'Of the account', 'Its action', 'Loading it.']
+/** What the cover says. */
+const said = () =>
+  document.querySelector('[data-sheet-checked] [role="status"]')!.textContent
 const nothingOfIt = (drawn = document_()) => {
   for (const words of WORDS) expect(drawn).not.toContain(words)
 }
@@ -132,7 +140,7 @@ describe('the same reader', () => {
       inOneCommit(back)
       await wait(1_000)
       expect(covered()).toBe(true)
-      expect(dialog()!.textContent).toContain('Checking your sign-in.')
+      expect(said()).toBe('Loading.')
       // In no frame of that last round trip either.
       expect(frames.length).toBeGreaterThan(0)
       frames.forEach(nothingOfIt)
@@ -176,6 +184,46 @@ describe('the same reader', () => {
     expect(sent).toEqual(['Of reader A'])
   })
 
+  it.each(Object.entries(PRESSES))(
+    'leaves it by %s as soon as it is back, also long after the check',
+    async (_, press) => {
+      await toStepTwo()
+      await check()
+      await become(HERE)
+      await wait(5_000)
+      await answer('Of reader A')
+      await press(button('Send')!)
+      expect(sent).toEqual([])
+      await press(button('Not now')!)
+      expect(sheetStack.isOpen('own-read')).toBe(false)
+      expect(sent).toEqual([])
+    }
+  )
+
+  it('reads that the sign-in is checked while it is, and then that the sheet loads', async () => {
+    await toStepTwo()
+    await check()
+    await wait(999)
+    expect(said()).toBe('')
+    await wait(1)
+    expect(said()).toBe('Checking your sign-in.')
+
+    await become(HERE)
+    await wait(999)
+    expect(said()).toBe('Checking your sign-in.')
+    await wait(1)
+    expect(said()).toBe('Loading.')
+    await wait(60_000)
+    expect(said()).toBe('Loading.')
+
+    await become(CHECKED)
+    await wait(1_000)
+    expect(said()).toBe('Checking your sign-in.')
+    await become(HERE)
+    await answer('Of reader A')
+    expect(covered()).toBe(false)
+  })
+
   it('keeps a Close that works while the read never answers', async () => {
     await toStepTwo()
     await check()
@@ -209,6 +257,11 @@ it('a read that lapses only after the check covers the sheet before the browser 
   expect(covered()).toBe(true)
   frames.forEach(nothingOfIt)
   nothingOfIt()
+  // No check of the sign-in is named where there is none.
+  await wait(999)
+  expect(said()).toBe('')
+  await wait(1)
+  expect(said()).toBe('Loading.')
   await answer('Of reader A')
   expect(document_()).toContain('Of reader A, step 2')
 })
