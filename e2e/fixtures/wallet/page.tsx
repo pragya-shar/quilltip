@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { Toaster } from 'sonner'
 import { WalletActivationProvider } from '../../../components/providers/WalletActivationContext'
 import { WalletProvider } from '../../../components/providers/WalletProvider'
+import { SigningButtons } from './SigningButtons'
 import { WalletConnectButton } from './WalletConnectButton'
 import { ArticleTipV2 } from '../../../components/tipping/v2/ArticleTipV2'
 import type { Id } from '../../../types/convex'
@@ -66,6 +67,11 @@ function Fixture() {
       <section aria-label="Wallet" className="mb-8">
         <WalletConnectButton />
       </section>
+      {view === 'signing' && (
+        <section aria-label="Signing" className="mb-8">
+          <SigningButtons />
+        </section>
+      )}
       <section aria-label="Tip">
         <ArticleTipV2
           articleTitle="The words we keep"
