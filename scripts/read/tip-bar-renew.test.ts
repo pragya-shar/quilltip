@@ -2110,24 +2110,41 @@ describe('a press held on it while a tip of its reader gets its result in anothe
       ],
     ]
     for (const [way, goes] of WAYS) {
-      for (const [what, before, meanwhile] of [
-        ['its record stands', () => stored(), () => {}],
+      // Where a record stands that this page had not read, the press that is no
+      // tip has it read: that tip takes the button's place.
+      for (const [what, before, meanwhile, phase, button] of [
+        [
+          'its record stands',
+          () => stored(),
+          () => {},
+          'saved',
+          /^Saved, not sent/,
+        ],
         [
           'its record says that it is being saved',
           () => stored({ saved: undefined, id: 'the-press', saving: id }),
           () => {},
+          'opening',
+          /^Checking \$1/,
         ],
-        ['no record is here, and the word comes that it was sent', () => {}, 1],
+        [
+          'no record is here, and the word comes that it was sent',
+          () => {},
+          1,
+          'idle',
+          /^No new tip\. Tap to tip \$1$/,
+        ],
       ] as const)
         it(`${way}, ${what}: no key request, no price read, no sheet, no tip, and a fresh press after the word is one key request and one tip`, async () => {
           const tip = controller()
           before()
           await goes(tip, meanwhile === 1 ? wasSent : meanwhile)
           expect(now(tip)).toEqual({
-            ...NOTHING,
-            button: 'No new tip. Tap to tip $1',
+            ...{ ...NOTHING, firstTip: phase },
+            button: expect.stringMatching(button),
           })
           if (meanwhile !== 1) wasSent()
+          expect(now(tip)).toMatchObject(NOTHING)
           await freshPressIsOneTip(tip)
         })
 

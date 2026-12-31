@@ -831,10 +831,13 @@ export function TipBar({
     const { pair, was = pair, stood, down } = kept
     if (stood === null || down === null) return false
     if (newcomerOpening) return true
-    if (live?.mayTip) return !mayStill(kept)
     const names = (who: string | null) =>
       !who || (stood + down).includes(`:"${who.split('|')[0]}"`)
-    return !!(stood || down) && (names(pair) || names(was))
+    const stopped = live?.mayTip
+      ? !mayStill(kept)
+      : !!(stood || down) && (names(pair) || names(was))
+    if (stopped) newcomer?.look()
+    return stopped
   }
   /** Whether a kept press may still become a tip, by what stood at both of
    * its ends (`LiveTipValue.mayTip`). */
@@ -2299,7 +2302,13 @@ export function TipBar({
       let other = false
       let stoodHere = false
       if (FIRST_TIP) {
-        if (lineHere) return void (lineFor.current ??= pairNow())
+        if (lineHere) {
+          lineFor.current ??= pairNow()
+          // Said before a first tip took the button's place: there is nothing
+          // to tap now, and that tip has its own words.
+          if (firstTipHere) setSaid((now) => (now === EARLIER_SAID ? '' : now))
+          return
+        }
         stoodHere = lineFor.current !== undefined
         other = stoodHere && lineFor.current !== pairNow()
         lineFor.current = undefined

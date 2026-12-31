@@ -130,6 +130,10 @@ export type FirstTipBar = {
   ) => boolean
   /** What the bar says of a press that has ended, for its line. */
   say: (asking: Asking) => void
+  /** The bar dropped a press beside an earlier tip. That can be a first tip
+   * that another tab began after this page was opened: this page learns of it
+   * now, and asks for its end, so that presses are not dropped for ever. */
+  look: () => void
   /** In the control's place while the account opens, and while the ready
    * tip waits for this bar's balance. */
   opening: (article: IslandArticle, noTips: boolean) => ReactNode
@@ -267,6 +271,15 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
       letGo()
     }
   }, [signedOut, chosen])
+  /** This bar draws its part of a first tip, once the code is here. */
+  const join = (then?: (part: typeof import('./firstTipParts')) => void) =>
+    load().then(
+      ([, p]) => {
+        setParts(() => p)
+        then?.(p)
+      },
+      () => {}
+    )
   // A first tip under way (the root says so: shell/figureHold.ts): this bar
   // takes its part, whatever press started it, so the tip is sent here or
   // its end is said here, on this article or another.
@@ -283,10 +296,7 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
         root.hasAttribute('data-tip-saved') ||
         startedBefore()
       )
-        load().then(
-          ([, p]) => setParts(() => p),
-          () => {}
-        )
+        join()
     }
     look()
     return onWayChanges(look)
@@ -300,6 +310,9 @@ function useFirstTipBar(signedOut: boolean, chosen?: boolean): FirstTipBar {
     ...(parts ? parts.barParts(newcomer, setNewcomer, held, arming) : NONE),
     hold,
     say: setAsking,
+    look() {
+      if (startedBefore()) join((p) => p.look())
+    },
     now: (asked, passage, opener) =>
       !!code?.pressReady(
         ready,

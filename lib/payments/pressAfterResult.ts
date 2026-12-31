@@ -18,9 +18,10 @@
  * - A press made before this code was here brings the outbox as it stood then.
  *   A tip of another tab can end and leave the outbox before this page could
  *   learn of it.
- * - A first tip that is saved, not sent (shell/firstTip.ts), is on its way
- *   too: Quilltip sends it by itself, and its reader hears of it later. It is
- *   in no outbox. The press brings this browser's record of it (`firstTipStood`).
+ * - A first tip that is saved, not sent (shell/firstTip.ts), or that Quilltip
+ *   holds signed, is on its way too: Quilltip sends it by itself, and its
+ *   reader hears of it later. It is in no outbox. The press brings this
+ *   browser's record of it (`firstTipStood`).
  */
 import {
   entriesIn,
@@ -104,28 +105,34 @@ function onItsWay(reader: string, entries: OutboxEntry[]): boolean {
 export const SAVING_COUNTS_MS = 10 * 60_000
 
 /**
- * Whether a first tip of this reader was saved, or being saved with no answer
- * yet, as this text of a press was read (hooks/read/useEarlyPress.ts
- * `tipsStood`: the outbox, and after a line break the browser's record of a
- * first tip), and no end of it is known here. Judged by that text alone, never
- * by the record as it is now: a run of the first tip itself is not a press on
- * the bar, and is not stopped by its own record.
+ * Whether a first tip of this reader was saved, held by Quilltip, or being
+ * saved with no answer yet, as this text of a press was read
+ * (hooks/read/useEarlyPress.ts `tipsStood`: the outbox, and after a line break
+ * the browser's record of a first tip), and no end of it is known here. Judged
+ * by that text alone, never by the record as it is now: a run of the first tip
+ * itself is not a press on the bar, and is not stopped by its own record.
  *
  * A saved tip is known by the record's own id. One being saved is known by the
  * id that it was asked for under; a record of an earlier build has none, and
- * only its age ends it. The record itself can stay after that end, for a page
- * that loads again.
+ * only its age ends it. One that Quilltip holds counts until its end is known,
+ * however long: past the end of its hold the page still asks what became of it.
+ * The record itself can stay after that end, for a page that loads again.
  */
-function firstTipStood(reader: string, at: number, text: string): boolean {
-  const known = ends.get(reader)?.ids
+export function firstTipStood(
+  reader: string,
+  at: number,
+  text: string
+): boolean {
+  const open = (id: string) => !ends.get(reader)?.ids.has(id)
   try {
     const record = JSON.parse(text.split('\n')[1] ?? 'null')
     if (record?.user !== reader) return false
-    return record.saved
-      ? !known?.has(record.id)
-      : !!record.saving &&
-          at - record.at <= SAVING_COUNTS_MS &&
-          !known?.has(record.saving)
+    const { saved, held, saving } = record
+    if (saved) return open(record.id)
+    return (
+      (!!held && open(held.requestId)) ||
+      (!!saving && at - record.at <= SAVING_COUNTS_MS && open(saving))
+    )
   } catch {
     return false
   }
@@ -167,9 +174,10 @@ export function mayBecomeTip(
  * that ended under the finger is not known to the reader yet, so the press is
  * dropped.
  *
- * A first tip that is saved is another matter: the bar says so in the place of
- * this button. A press that still finds the button was made before the page
- * could say it, so it is dropped also while that tip stands.
+ * A first tip that is saved or held is another matter: the bar says so in the
+ * place of this button. A press that still finds the button was made before the
+ * page could say it, so it is dropped also while that tip stands. The page then
+ * asks for its end (shell/firstTip.ts `look`).
  *
  * Another tab's end is seen by what has left the outbox: this page hears of
  * it late, or never. Null: the browser refused the read, at one end or at

@@ -1362,6 +1362,135 @@ describe('a first tip of this reader is saved, and the tip button still stands',
     expect(await freshPress()).toBe(1)
   })
 
+  // A first tip that Quilltip holds signed is submitted by the server. Only the
+  // first tip's code asks what became of it.
+  describe('one that Quilltip holds signed', () => {
+    afterEach(() => vi.unstubAllGlobals())
+    const held = (until = Date.now() + 5 * 60_000) => ({
+      saved: undefined,
+      ...{ id: 'the-press', held: { requestId: id(), until } },
+    })
+    /** What the server says of the hold: null for no answer. Counts the asks. */
+    function holdIs(first: string | null) {
+      const hold = { status: first, asks: 0 }
+      vi.stubGlobal('fetch', async (_url: string, init: { body: string }) => {
+        const { path } = JSON.parse(init.body) as { path: string }
+        if (path !== 'firstTips:state') throw new Error('offline')
+        hold.asks += 1
+        if (!hold.status) throw new Error('offline')
+        const value = { holdId: 'hold', status: hold.status, lifeMs: 300_000 }
+        return {
+          ...{ ok: true, status: 200, text: async () => '' },
+          json: async () => ({ status: 'success', value }),
+        }
+      })
+      return hold
+    }
+    const NO_TIP = [0, 'No new tip. Tap to tip $1']
+
+    for (const [when, scripts] of [
+      ["before the page's scripts", true],
+      ['while the money layer loads', false],
+    ] as const)
+      it(`a press ${when}: no tip`, async () => {
+        stored(held())
+        if (scripts) await pressedBeforeScripts((on) => presses(on, 'finger'))
+        await bareBar({ line: null })
+        await tick(scripts ? 100 : 1_500)
+        if (!scripts) await pressNow()
+        await codeComes()
+        await tick(600)
+        expect([tips(), button().textContent]).toEqual(NO_TIP)
+        expect(saidNow()).toBe(EARLIER_SAID)
+      })
+
+    for (const way of ['finger', 'Enter', 'Space'] as const)
+      it(`a press on the ready button by ${way}, a day after the hold's end with no word of it: no tip`, async () => {
+        stored({
+          ...held(Date.now() - 24 * 3_600_000),
+          at: Date.now() - 25 * 3_600_000,
+        })
+        await settled()
+        expect(await freshPress(way)).toBe(0)
+        expect(button().textContent).toBe('No new tip. Tap to tip $1')
+        expect(saidNow()).toBe(EARLIER_SAID)
+      })
+
+    // This page was open before another tab began the tip, so nothing here has
+    // read its record. The other tab was then closed.
+    for (const end of ['accepted', 'failed'] as const)
+      it(`begun in another tab after this page was open: the press that is no tip asks for its end, and once it is ${end} the next press is one`, async () => {
+        const hold = holdIs('held')
+        await draw({ kit: firstTipKit })
+        await tick(2_000)
+        stored(held())
+        expect(await freshPress()).toBe(0)
+        await act(() => vi.dynamicImportSettled())
+        await tick(100)
+        expect(hold.asks).toBeGreaterThan(0)
+        expect(bar().textContent).toContain('Your first tip')
+        // Nothing to tap is there now, and nothing asks for a tap.
+        expect(words()).not.toMatch(ANY_WORDS)
+        hold.status = end
+        await tick(4_000)
+        expect(button().textContent).toBe('No new tip. Tap to tip $1')
+        expect(await freshPress()).toBe(1)
+      })
+
+    it('saved in another tab after this page was open: the press that is no tip shows it', async () => {
+      await draw({ kit: firstTipKit })
+      await tick(2_000)
+      stored()
+      expect(await freshPress()).toBe(0)
+      await act(() => vi.dynamicImportSettled())
+      await tick(100)
+      expect(bar().textContent).toContain('Saved, not sent')
+      expect(words()).not.toMatch(ANY_WORDS)
+      await word('sent')
+      expect(await freshPress()).toBe(1)
+    })
+
+    it('let go unsigned, its request goes out as the reader’s first tip from this bar: once, and the next press is one more', async () => {
+      await draw({ kit: firstTipKit })
+      await tick(2_000)
+      const run = {
+        ...{ id: 'the-press', articleId: ARTICLE.id, passage: LINE },
+        ...{ amount, about },
+      }
+      const pressedAt = Date.now()
+      await act(async () => {
+        const detail = 'Opening your account'
+        firstTipWriter.set({ ...run, phase: 'opening', detail })
+        firstTipWriter.accountOpened(run.id, server.user)
+        firstTipWriter.heldTip(run.id, {
+          ...{ requestId: id(), endsAt: Date.now() + 5 * 60_000 },
+        })
+        await vi.dynamicImportSettled()
+      })
+      await tick(1_000)
+      expect(button().textContent).toContain('Sending $1')
+      await act(async () => firstTipWriter.heldTip(run.id, null))
+      await tick(1_000)
+      expect(tips()).toBe(0)
+      await act(async () =>
+        firstTipWriter.set({
+          ...{ ...run, phase: 'ready', account: server.user },
+          ...{ pressedAt, priceUsd: 0.125 },
+          first: {
+            ...{ requestId: id(), articleId: ARTICLE.id as never },
+            ...{ amountCents: 100, highlight: LINE },
+            madeAt: { steady: null, wall: pressedAt },
+          },
+        })
+      )
+      await tick(2_000)
+      expect(server.sends.map((s) => s.requestId)).toEqual([id()])
+      await firstResult()
+      await tick(3_000)
+      expect(await freshPress()).toBe(1)
+    })
+  })
+
   for (const [whose, sets] of [
     ['another reader’s record', () => stored({ user: 'somebody-else' })],
     ['no record', () => {}],
