@@ -4964,18 +4964,86 @@ async function watchSignOutQuestions(page: Page) {
 
 async function confirmUnsavedDraftSignOut(you: Page): Promise<number> {
   const question = you.getByRole('alertdialog', { name: 'Sign out?' })
-  await expect(question).toHaveCount(1)
   await expect(question).toBeVisible({ timeout: 15_000 })
+  await expect(question).toHaveCount(1)
   await expect(question).toContainText(UNSAVED_DRAFT_SIGN_OUT_SENTENCE)
   const opened = await you.evaluate(
     () => (window as { __signOutQuestions?: number }).__signOutQuestions ?? 0
   )
   expect(opened).toBe(1)
-  await you.waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
-  await question
-    .getByRole('button', { name: 'Sign out anyway', exact: true })
-    .click()
+  const anyway = question.getByRole('button', {
+    name: 'Sign out anyway',
+    exact: true,
+  })
+  await expect(anyway).toBeVisible({ timeout: 15_000 })
+  // Wait past SELF_CLOSE_HOLD_MS on the browser's own monotonic clock after
+  // the button is mounted so slow Linux CI IPC never clicks inside the hold.
+  const shownAt = await you.evaluate(() => performance.now())
+  await expect
+    .poll(() => you.evaluate((t0) => performance.now() - t0, shownAt), {
+      timeout: 15_000,
+    })
+    .toBeGreaterThanOrEqual(SELF_CLOSE_HOLD_MS + 250)
+  await anyway.click()
+  await expect(anyway).toHaveAttribute('data-loading', 'true', {
+    timeout: 10_000,
+  })
   return opened
+}
+
+/** Waits until the offline edit on `/write` has actually been written to
+ * IndexedDB (`quilltip-drafts` -> `drafts`, `rev > syncedRev`) so `/you`'s
+ * sign-out warning tests the "Sign out?" question for a stored edit.
+ *
+ * Named limit left out by this wait: two visible windows side by side where
+ * sign-out is pressed in the second window within 2 seconds of the last key
+ * while the first window is still writing to IndexedDB (no `visibilitychange`
+ * fires, and `useDraft` does not flush on `blur`). There the "Sign out?"
+ * question can be missing, and the first window still keeps the words. */
+async function waitForUnsyncedDraftStored(page: Page, snippet: string) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          (wanted) =>
+            new Promise<boolean>((resolve) => {
+              const req = indexedDB.open('quilltip-drafts')
+              req.onerror = () => resolve(false)
+              req.onsuccess = () => {
+                const db = req.result
+                if (!db.objectStoreNames.contains('drafts')) {
+                  db.close()
+                  resolve(false)
+                  return
+                }
+                const tx = db.transaction('drafts', 'readonly')
+                const all = tx.objectStore('drafts').getAll()
+                all.onerror = () => {
+                  db.close()
+                  resolve(false)
+                }
+                all.onsuccess = () => {
+                  const rows = (all.result ?? []) as Array<{
+                    rev?: number
+                    syncedRev?: number | null
+                    doc?: unknown
+                  }>
+                  const ok = rows.some(
+                    (row) =>
+                      typeof row.rev === 'number' &&
+                      row.rev > (row.syncedRev ?? -1) &&
+                      JSON.stringify(row.doc ?? null).includes(wanted)
+                  )
+                  db.close()
+                  resolve(ok)
+                }
+              }
+            }),
+          snippet
+        ),
+      { timeout: 15_000 }
+    )
+    .toBe(true)
 }
 
 test.describe('slow sign-out leaves without a retired-client beforeunload prompt', () => {
@@ -5098,6 +5166,7 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
       'Saved',
       { timeout: 10_000 }
     )
+    await waitForUnsyncedDraftStored(page, 'Unsaved ending.')
     await markPage(page)
 
     const you = await context.newPage()
@@ -5187,6 +5256,7 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
       'Saved',
       { timeout: 10_000 }
     )
+    await waitForUnsyncedDraftStored(page, 'Unsaved draft line.')
     await markPage(page)
 
     const you = await context.newPage()
@@ -5270,8 +5340,7 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
 
     const actionUrl = new URL('/api/action', CONVEX_URL!).href
     let completedRefreshes = 0
-    page.on('response', (response) => {
-      const req = response.request()
+    page.on('requestfinished', (req) => {
       if (
         req.method() === 'POST' &&
         req.url() === actionUrl &&
@@ -5289,6 +5358,25 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
     await expect
       .poll(() => completedRefreshes, { timeout: 15_000 })
       .toBeGreaterThan(0)
+    // Wait until Convex Auth releases its refresh mutex and clears its
+    // isRefreshingToken beforeunload guard before pressing Sign out.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            if (navigator.locks) {
+              await navigator.locks.request(
+                '__convexAuthRefreshToken',
+                () => {}
+              )
+            }
+            return window.dispatchEvent(
+              new Event('beforeunload', { cancelable: true })
+            )
+          }),
+        { timeout: 15_000 }
+      )
+      .toBe(true)
     await markPage(page)
 
     const dialogs: string[] = []
