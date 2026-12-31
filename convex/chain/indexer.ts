@@ -19,7 +19,9 @@
  * bounds (`followContracts`). No fault of it reaches the run's own result.
  */
 import { getAuthUserId } from '../lib/liveSession'
+import type { FunctionArgs } from 'convex/server'
 import { ConvexError, v, type Infer } from 'convex/values'
+import { xdr } from '@stellar/stellar-sdk'
 import { internal } from '../_generated/api'
 import type { Doc } from '../_generated/dataModel'
 import {
@@ -59,7 +61,12 @@ import {
 import { markLedger } from '../lib/chain/ledgerMark'
 import { bytesToHex, sha256 } from '../lib/chain/ids'
 import { extraBalanceContracts, namedExtraContract } from '../lib/chain/tokens'
-import { chunksByTransaction } from '../lib/chain/chunks'
+import {
+  CHUNK_TOO_LARGE,
+  chunksByTransaction,
+  halveChunk,
+  isTransactionLimit,
+} from '../lib/chain/chunks'
 import { readView } from './config'
 
 export const INDEXER_LEASE_TTL_MS = 90_000
@@ -310,6 +317,10 @@ async function holdsLease(
  * unless the caller still holds the indexer lease. `tabContractId` names a
  * contract with its own position: only its events are stored and only that
  * position moves. With `release` the run ends here and gives the lease back.
+ *
+ * A chunk past one of Convex's limits is refused whole with
+ * `CHUNK_TOO_LARGE`, and nothing of it stays. The code is a `ConvexError`,
+ * so the run knows the reason also where a deployment hides other texts.
  */
 export const ingestPage = internalMutation({
   args: {
@@ -337,27 +348,36 @@ export const ingestPage = internalMutation({
       })
     }
     const own = namedExtraContract(args.tabContractId)
-    const result = await ingestEvents(ctx, {
-      events: args.events,
-      roles: rolesFor(chain, own),
-      network: chain.network,
-      chainEpoch: chain.chainEpoch,
-      now,
-    })
-    if (args.cursor) {
-      const update = {
+    try {
+      const result = await ingestEvents(ctx, {
+        events: args.events,
+        roles: rolesFor(chain, own),
         network: chain.network,
         chainEpoch: chain.chainEpoch,
-        ...args.cursor,
         now,
+      })
+      if (args.cursor) {
+        const update = {
+          network: chain.network,
+          chainEpoch: chain.chainEpoch,
+          ...args.cursor,
+          now,
+        }
+        if (own)
+          await saveContractCursor(ctx, { ...update, tabContractId: own })
+        else await saveCursor(ctx, update)
       }
-      if (own) await saveContractCursor(ctx, { ...update, tabContractId: own })
-      else await saveCursor(ctx, update)
+      if (args.release) {
+        await releaseLease(ctx, { name: 'indexer', holder: args.holder })
+      }
+      return result
+    } catch (error) {
+      if (!isTransactionLimit(error)) throw error
+      throw new ConvexError({
+        code: CHUNK_TOO_LARGE,
+        message: error instanceof Error ? error.message : String(error),
+      })
     }
-    if (args.release) {
-      await releaseLease(ctx, { name: 'indexer', holder: args.holder })
-    }
-    return result
   },
 })
 
@@ -532,6 +552,77 @@ type PagesResult = PagesRead & {
 }
 
 /**
+ * What a settlement publishes: one event for each voucher, and each names
+ * its own pair. So one of its pairs can be stored before the next one.
+ */
+const VOUCHER_EVENTS = new Set(
+  ['tab_settled', 'voucher_skipped'].map((name) =>
+    xdr.ScVal.scvSymbol(name).toXdr('base64')
+  )
+)
+const ofVoucher = (event: { topic: string[] }) =>
+  VOUCHER_EVENTS.has(event.topic[0] ?? '')
+
+type PageChunk = FunctionArgs<typeof internal.chain.indexer.ingestPage>
+
+/**
+ * Stores one chunk, in parts when Convex refuses it for its size. The events
+ * of a part stay stored when a later part fails, and the next run skips them
+ * as duplicates. The position and the end of the lease go only with the last
+ * part, so no event is ever left behind the position.
+ *
+ * Any other failure ends the run as it is: smaller parts do not help there.
+ */
+async function storeChunk(
+  ctx: ActionCtx,
+  chunk: PageChunk
+): Promise<{ stored: number; duplicates: number }> {
+  try {
+    return await ctx.runMutation(internal.chain.indexer.ingestPage, chunk)
+  } catch (error) {
+    const reason = tooLarge(error)
+    if (reason === null) throw error
+    const { cursor, release, events, ...rest } = chunk
+    const parts = halveChunk(events, (a, b) => ofVoucher(a) && ofVoucher(b))
+    if (!parts) {
+      const first = events[0]
+      throw new Error(
+        `${events.length} event(s) from ${first?.id} of transaction ${first?.txHash} do not fit in one mutation: ${reason}`
+      )
+    }
+    console.log(
+      JSON.stringify({
+        code: 'CHAIN_INDEXER_CHUNK_SPLIT',
+        firstEventId: events[0]!.id,
+        parts: parts.map((part) => part.length),
+      })
+    )
+    const before = await storeChunk(ctx, { ...rest, events: parts[0] })
+    const after = await storeChunk(ctx, {
+      ...rest,
+      events: parts[1],
+      ...(cursor ? { cursor } : {}),
+      ...(release ? { release } : {}),
+    })
+    return {
+      stored: before.stored + after.stored,
+      duplicates: before.duplicates + after.duplicates,
+    }
+  }
+}
+
+/** Convex's own text when it refused a chunk for its size, else null. */
+function tooLarge(error: unknown): string | null {
+  if (error instanceof ConvexError) {
+    return error.data?.code === CHUNK_TOO_LARGE
+      ? String(error.data.message)
+      : null
+  }
+  // A function that ran too long is ended from outside and gives no code.
+  return isTransactionLimit(error) ? (error as Error).message : null
+}
+
+/**
  * Reads pages of events of `contractIds` from `resumeCursor`, or from
  * `firstLedger` without one, and stores each with its position. Ends at the
  * latest ledger, at `maxPages`, or when `mayAsk` says no. With `releaseAtEnd`
@@ -619,7 +710,7 @@ async function readPages(
     for (const [index, chunk] of chunks.entries()) {
       const last = index === chunks.length - 1
       const release = last && finalPage && args.releaseAtEnd === true
-      const result = await ctx.runMutation(internal.chain.indexer.ingestPage, {
+      const result = await storeChunk(ctx, {
         holder,
         ...(args.tabContractId ? { tabContractId: args.tabContractId } : {}),
         events: chunk,

@@ -404,14 +404,15 @@ the settler's balance and records that the settler still runs, and it starts
 `settleDue` if something waits. No setting is needed.
 
 A run holds the `settler` lease and submits at most one `Tab.settle` of up to
-32 vouchers, in this order: closing tabs first, then the soonest key window
+32 vouchers, 60 waiting tips and 500 tips with the paid ones (the first voucher
+always goes), in this order: closing tabs first, then the soonest key window
 end, then the oldest receipt. It verifies each voucher with the shared
 encoder, simulates, and splits a failing batch until the failing voucher is
 isolated; that voucher becomes `REJECTED` for review. The signed envelope is
 recorded before it is sent, so a run that stops halfway is resumed by the next
 one. A run that paid at least one pair and left pairs due starts the next run
-at once, at most 20 more times (21 runs and 672 vouchers in a chain). Receipts
-of a pair whose key window (`valid_until + 7 days`) ended unsettled become
+at once, at most 20 more times (21 runs and at most 672 vouchers in a chain).
+Receipts of a pair whose key window (`valid_until + 7 days`) ended unsettled become
 `UNPAID`, for open and closed tabs alike, and the reader's reservation is
 released.
 

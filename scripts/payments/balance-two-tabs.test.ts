@@ -4,7 +4,7 @@
  * scripts/browser/cross-tab-lock.test.ts). Two queues
  * stand for two tabs of one browser: one stored outbox, one lock manager.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   withCrossTabLock,
   type LockManagerLike,
@@ -36,9 +36,10 @@ function memoryStore() {
   }
 }
 
-/** When each tip here was pressed: one press has one time, however often a
- * case makes its entry. */
-const PRESSED = Date.now()
+/** When every tip here was made, unless a case says otherwise. One time for
+ * the file: the queue knows a press by its id and its time, so a tip that is
+ * stored and one that is queued must carry the same. */
+const MADE_AT = Date.now()
 
 const entry = (o: Partial<OutboxEntry> = {}): OutboxEntry => ({
   requestId: 'req-1',
@@ -47,7 +48,7 @@ const entry = (o: Partial<OutboxEntry> = {}): OutboxEntry => ({
   passage: null,
   amountCents: 100,
   estimate: '10000000',
-  createdAt: PRESSED,
+  createdAt: MADE_AT,
   meta: { articleTitle: 'Article', writerName: 'Ada', href: null },
   ...o,
 })
@@ -316,7 +317,10 @@ describe('a second acceptance from two tabs', () => {
     // Tab 2 starts first and freezes in its sign; tab 1 then runs.
     race.two.queue.enqueue(shared)
     await race.twoFrozen
-    race.one.queue.enqueue(entry())
+    // The clock moves on, and it is still the same tip: the stored one.
+    const frozenAt = Date.now()
+    await vi.waitUntil(() => Date.now() > frozenAt, { interval: 1 })
+    race.one.queue.enqueue(shared)
     await race.one.queue.idle()
     race.oneEnded()
     await race.two.queue.idle()

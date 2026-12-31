@@ -33,7 +33,7 @@ import {
   requestDrain as scheduleDrain,
   requestSettlement,
 } from './lib/chain/settleSchedule'
-import { tabError } from './lib/chain/tabLedger'
+import { tabError, type ClosedSoFar } from './lib/chain/tabLedger'
 import { extraBalanceContracts, namedExtraContract } from './lib/chain/tokens'
 import { openWithdrawal } from './lib/chain/withdrawalPolicy'
 
@@ -142,7 +142,8 @@ export const sweepExpired = internalMutation({
 
 async function sweep(
   ctx: MutationCtx,
-  args: { tabContractId?: string; ledger: number; limit: number }
+  args: { tabContractId?: string; ledger: number; limit: number },
+  done?: ClosedSoFar
 ) {
   const extra = namedExtraContract(args.tabContractId)
   return sweepEndedPairs(ctx, {
@@ -150,6 +151,7 @@ async function sweep(
     ledger: extra ? args.ledger : await indexedLedgerAtMost(ctx, args.ledger),
     limit: args.limit,
     now: Date.now(),
+    done,
   })
 }
 
@@ -184,16 +186,15 @@ export const fallbackRun = internalMutation({
     if (!(await takeSettlerLease(ctx, holder, now))) {
       return { status: 'busy', uncovered }
     }
-    let closed = 0
+    const done: ClosedSoFar = { pairs: 0, tips: 0 }
     let more = false
     const { tabContractId: own } = tabChain()
     for (const id of [own, ...extraBalanceContracts().contracts]) {
-      const swept = await sweep(ctx, {
-        tabContractId: id,
-        ledger,
-        limit: SWEEP_LIMIT - closed,
-      })
-      closed += swept.closed
+      const swept = await sweep(
+        ctx,
+        { tabContractId: id, ledger, limit: SWEEP_LIMIT },
+        done
+      )
       if (swept.uncovered) {
         uncovered.push({ tabContractId: id, count: swept.uncovered })
       }

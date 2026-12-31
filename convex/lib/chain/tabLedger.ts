@@ -194,6 +194,22 @@ export function newDebitBudget(): DebitBudget {
   }
 }
 
+/**
+ * Tips of one pair that can wait for their settlement at one time. The event
+ * that pays a pair marks each of them in one mutation, and that mutation can
+ * read 16 MiB. With the largest rows the app can store, 60 beside 196 paid
+ * tips read about 12, and 83 do not fit. Paid tips do not count
+ * (`MAX_RECEIPTS_PER_PAIR` counts them all).
+ */
+export const MAX_WAITING_TIPS = 60
+
+/**
+ * Tips of the pairs that one mutation closes unpaid at most, the paid ones
+ * too. A pair that is over it alone still goes, alone. With the largest rows
+ * the app can store, 100 waiting tips read about 13 of the 16 MiB.
+ */
+export const MAX_CLOSE_TIPS = 100
+
 /** Covered debit rows deleted per absolute balance (`pruneBalanceDebits`). */
 export const DEBIT_PRUNE_BATCH = 500
 /** Covered debit rows deleted with each new debit, so a backlog drains. */
@@ -402,6 +418,48 @@ export async function renewalStands(ctx: QueryCtx): Promise<boolean> {
     }
   }
   return true
+}
+
+/** The most first tips saved since then that such a look reads. */
+export const MOST_SAVED_SINCE = 50
+
+/**
+ * What an older release began since then. While new tips are held back that is
+ * nothing, so a tip here says that the pause did not hold all the time. That
+ * release keeps nothing of a press: a tip it prepared has no row in
+ * `tipPresses`, and nothing leads from the tip that an open page still offers
+ * to it. A first tip that was saved before then is none of them, whoever sent
+ * it: its names were joined when it was saved. One saved since then counts by
+ * its save. `more`: there may be others.
+ */
+export async function olderTips(
+  ctx: QueryCtx,
+  since: number
+): Promise<{ count: number; more: boolean }> {
+  const saved = await ctx.db
+    .query('savedTips')
+    .withIndex('by_creation_time', (q) => q.gte('_creationTime', since))
+    .take(MOST_SAVED_SINCE)
+  const found = { count: saved.length, more: saved.length === MOST_SAVED_SINCE }
+  for (const table of ['tips', 'highlightTips'] as const) {
+    const { tips, more } = await balanceTips(
+      ctx,
+      ctx.db
+        .query(table)
+        .withIndex('by_creation_time', (q) => q.gte('_creationTime', since)),
+      MOST_RENEWAL_TIPS
+    )
+    if (more) found.more = true
+    for (const row of tips) {
+      if (await pressRowOf(ctx, row._id)) continue
+      const own = await ctx.db
+        .query('savedTips')
+        .withIndex('by_request', (q) => q.eq('requestId', row.requestId!))
+        .first()
+      if (own?.tipRowId !== row._id) found.count += 1
+    }
+  }
+  return found
 }
 
 /**
@@ -1007,6 +1065,26 @@ export async function checkTabTip(
   const seq = (voucher?.seq ?? 0) + 1
   if (seq > MAX_RECEIPTS_PER_PAIR) {
     tabError('TAB_RECEIPT_CAP', 'Register a new session key to keep tipping.')
+  }
+  // A pair's tips are paid in their order, so the one that stands
+  // `MAX_WAITING_TIPS` before this one answers for all that wait.
+  if (voucher && seq > MAX_WAITING_TIPS) {
+    const before = await ctx.db
+      .query('tabReceipts')
+      .withIndex('by_pair_seq', (q) =>
+        q
+          .eq('tabAccountId', account._id)
+          .eq('keyId', args.keyId)
+          .eq('writerAddress', writerAddress)
+          .eq('seq', seq - MAX_WAITING_TIPS)
+      )
+      .first()
+    if (before && big(before.cumulativeAfter) > big(voucher.paidOnChain)) {
+      tabError(
+        'TAB_NOT_READY',
+        'Too many tips to this writer still wait for their settlement.'
+      )
+    }
   }
   // Two pots, as the contract settles them: a granted key spends the gift
   // only, any other key the reader's own money only. Each tip is held to its
@@ -1998,6 +2076,102 @@ async function joinPresses(
     })
     reached.add(otherPressId)
     follow()
+  }
+}
+
+/** So many of the newest joins a look counts, and so many of them it asks. */
+export const MOST_JOINS = 1_000
+export const MOST_JOINS_ASKED = 20
+
+/** Every write of a look that must change nothing ends in this. */
+const LOOKS_ONLY = new Error('This look writes nothing.')
+
+/** The tips that this first press leads to with no join. */
+async function tipsOfFirst(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  first: string
+): Promise<TipRow[]> {
+  const presses = await ctx.db
+    .query('tipPresses')
+    .withIndex('by_first_press', (q) =>
+      q.eq('userId', userId).eq('firstPressId', first)
+    )
+    .take(MOST_OF_ONE_PRESS)
+  const rows = [
+    ...(await Promise.all(presses.map((each) => ctx.db.get(each.prepareId)))),
+    ...(await Promise.all(
+      idsOfPress(first).map((id) => tipRowByRequest(ctx, id))
+    )),
+  ]
+  return rows.flatMap((row) =>
+    row?.tipperId === userId && row.channel === 'tab' ? [row] : []
+  )
+}
+
+/**
+ * Asks the newest joins, of every reader, with the question of a prepare:
+ * does a press that goes on with one of the two find the tip of the other?
+ * Asked is the one with no tip of its own, for which only the join leads on.
+ * Writes nothing.
+ *
+ * - `answered`: it does, or a prepare makes no second tip for other reasons;
+ * - `noTip`: nothing was prepared for either of them;
+ * - `silent`: it does not. So is a question that would have to write a join:
+ *   what it reached was not joined before.
+ *
+ * Only joins made up to `until`, so that a later look asks the same ones.
+ */
+export async function askJoins(ctx: MutationCtx, until: number) {
+  const refuse = () => {
+    throw LOOKS_ONLY
+  }
+  const writes = { insert: refuse, patch: refuse, replace: refuse }
+  const looks: MutationCtx = {
+    ...ctx,
+    db: { ...ctx.db, ...writes, delete: refuse },
+  }
+  const joins = await ctx.db
+    .query('joinedPresses')
+    .withIndex('by_creation_time', (q) => q.lte('_creationTime', until))
+    .order('desc')
+    .take(MOST_JOINS + 1)
+  const found = { asked: 0, answered: 0, noTip: 0, silent: 0 }
+  for (const join of joins.slice(0, MOST_JOINS_ASKED)) {
+    const { bytesRead } = await ctx.meta.getTransactionMetrics()
+    if (bytesRead.remaining < 2 * TIP_BYTES_LEFT) break
+    found.asked += 1
+    const { userId, firstPressId, otherPressId } = join
+    let from = firstPressId
+    let wanted = await tipsOfFirst(ctx, userId, otherPressId)
+    if (wanted.length === 0) {
+      from = otherPressId
+      wanted = await tipsOfFirst(ctx, userId, firstPressId)
+    }
+    const [tip] = wanted
+    if (!tip) {
+      found.noTip += 1
+      continue
+    }
+    const choice = choiceOf(tip, userId)
+    const press = { id: '', first: from }
+    const tips = await tipsOfOnePress(looks, choice, { press }).then(
+      (all) => all && new Set<string>(all.tips.map((each) => each.row._id)),
+      (error) => {
+        if (error !== LOOKS_ONLY) throw error
+        return new Set<string>()
+      }
+    )
+    const leadsOn =
+      !tips ||
+      wanted.every((row) => !isChoice(row, choice) || tips.has(row._id))
+    found[leadsOn ? 'answered' : 'silent'] += 1
+  }
+  return {
+    count: Math.min(joins.length, MOST_JOINS),
+    more: joins.length > MOST_JOINS,
+    newestAt: joins[0]?._creationTime ?? null,
+    ...found,
   }
 }
 
@@ -4420,6 +4594,36 @@ export async function rejectPair(
   return true
 }
 
+/** What one mutation closed so far, over all its queries and contracts. */
+export type ClosedSoFar = { pairs: number; tips: number }
+
+/**
+ * Closes these pairs in their order while they fit in one mutation: at most
+ * `limit` pairs and `MAX_CLOSE_TIPS` tips, but always the first. Returns
+ * whether a pair is left.
+ */
+async function closeWhatFits(
+  ctx: MutationCtx,
+  pairs: AsyncIterable<Doc<'tabVouchers'>>,
+  state: ClosedState,
+  args: { limit: number; now: number; done: ClosedSoFar }
+): Promise<boolean> {
+  const { done } = args
+  const fitting: Doc<'tabVouchers'>[] = []
+  let more = false
+  for await (const pair of pairs) {
+    more =
+      done.pairs >= args.limit ||
+      (done.pairs > 0 && done.tips + pair.seq > MAX_CLOSE_TIPS)
+    if (more) break
+    fitting.push(pair)
+    done.pairs++
+    done.tips += pair.seq
+  }
+  for (const pair of fitting) await closePair(ctx, pair, state, args.now)
+  return more
+}
+
 /** Closes a pair as `UNPAID` (the contract reported its key gone or expired). */
 export async function closeUnpaidPair(
   ctx: MutationCtx,
@@ -4478,11 +4682,10 @@ export async function resolveUnpaidPairs(
   let receipts = 0
   let key: Doc<'tabSessionKeys'> | null = null
   for (const [i, row] of rows.entries()) {
-    // Closing can update every receipt, tip and count for a pair. Budget
-    // one full pair's worth of receipts per transaction, even for small rows.
+    // Closing can update every receipt, tip and count for a pair.
     if (
       i === PAIR_BATCH ||
-      (i > 0 && receipts + row.seq > MAX_RECEIPTS_PER_PAIR)
+      (closed > 0 && receipts + row.seq > MAX_CLOSE_TIPS)
     ) {
       const { keyId, writerAddress } = rows[i - 1]!
       await ctx.scheduler.runAfter(0, internal.tabs.continueUnpaidPairs, {
@@ -4510,7 +4713,8 @@ export async function resolveUnpaidPairs(
 /**
  * Closes pairs whose settle window ended before `ledger`, oldest window
  * first, through `by_queue_settle_by`. Pairs in a settlement that is still
- * open are left until it finishes. Bounded per call.
+ * open are left until it finishes. Bounded per mutation: `done` says what it
+ * closed already, for another contract.
  */
 export async function sweepExpiredPairs(
   ctx: MutationCtx,
@@ -4525,14 +4729,16 @@ export async function sweepExpiredPairs(
       /** Only pairs with no unsettled receipt accepted before this (ms). */
       acceptedFrom?: number
     }
+    done?: ClosedSoFar
   }
 ): Promise<{ closed: number; more: boolean }> {
-  let closed = 0
+  const { of, limit, now, done = { pairs: 0, tips: 0 } } = args
+  const before = done.pairs
   let more = false
-  const { of } = args
   for (const queue of ['ready', 'blocked'] as const) {
     const pairs = ctx.db.query('tabVouchers')
-    const rows = await (
+    more = await closeWhatFits(
+      ctx,
       of
         ? pairs
             .withIndex('by_contract_settle_by', (q) =>
@@ -4549,15 +4755,13 @@ export async function sweepExpiredPairs(
             )
         : pairs.withIndex('by_queue_settle_by', (q) =>
             q.eq('settleQueue', queue).lt('settleBy', args.ledger)
-          )
-    ).take(args.limit)
-    if (rows.length === args.limit) more = true
-    for (const voucher of rows) {
-      await closePair(ctx, voucher, 'UNPAID', args.now)
-      closed++
-    }
+          ),
+      'UNPAID',
+      { limit, now, done }
+    )
+    if (more) break
   }
-  return { closed, more }
+  return { closed: done.pairs - before, more }
 }
 
 /** Keeps `settleBy` in step with the key's `valid_until` (revocation lowers it). */
@@ -4649,18 +4853,18 @@ export async function voidEpochPairs(
   ctx: MutationCtx,
   args: { chainEpoch: string; limit: number; now: number }
 ): Promise<{ voided: number; more: boolean }> {
-  const vouchers = await ctx.db
-    .query('tabVouchers')
-    .withIndex('by_epoch_state', (q) =>
-      q.eq('chainEpoch', args.chainEpoch).eq('state', 'ACTIVE')
-    )
-    .take(args.limit)
-  let voided = 0
-  for (const voucher of vouchers) {
-    await closePair(ctx, voucher, 'VOID_RESET', args.now)
-    voided++
-  }
-  return { voided, more: vouchers.length === args.limit }
+  const done: ClosedSoFar = { pairs: 0, tips: 0 }
+  const more = await closeWhatFits(
+    ctx,
+    ctx.db
+      .query('tabVouchers')
+      .withIndex('by_epoch_state', (q) =>
+        q.eq('chainEpoch', args.chainEpoch).eq('state', 'ACTIVE')
+      ),
+    'VOID_RESET',
+    { limit: args.limit, now: args.now, done }
+  )
+  return { voided: done.pairs, more }
 }
 
 // ---------------------------------------------------------------------------

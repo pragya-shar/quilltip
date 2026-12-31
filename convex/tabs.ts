@@ -38,6 +38,8 @@ import {
   TAB_UNACCEPTED_LOOKBACK_MS,
   TAB_UNACCEPTED_MAX_PAGES,
   TAB_UNACCEPTED_PAGE,
+  askJoins,
+  olderTips,
   expireUnacceptedTabTipsPage,
   goneForGood,
   unacceptedTabTipCutoff,
@@ -77,6 +79,7 @@ import {
 import {
   callerOf,
   endOldPages as setOldPages,
+  isEndedPage,
   pressOf,
   pressRowOf,
   renewRevisions,
@@ -107,7 +110,7 @@ const receiptValidator = v.object({
   seq: v.number(),
 })
 
-const MAX_PENDING_KEYS = 8
+export const MAX_PENDING_KEYS = 8
 
 async function requireCaller(ctx: QueryCtx) {
   const identity = await liveIdentity(ctx)
@@ -552,6 +555,49 @@ export const endOldPages = internalMutation({
       changed,
       // A look alone: a long count never stands in the way of the switch.
       lastDay: isLook ? await preparesByPage(ctx, now - 86_400_000) : null,
+    }
+  },
+})
+
+/**
+ * What must still hold after an older release ran (docs/DEPLOYMENT.md, "Step
+ * back to a release without tip numbers"), before the numbers are renewed and
+ * new tips go on. Run by the operator before the step back and after it. It
+ * writes nothing, and answers with numbers, times and yes or no alone.
+ *
+ * `before`: the time of the first run. Only joins made up to it count, so that
+ * the second run looks at those of the first, and `olderTips` counts what an
+ * older release began since then (`null` without it).
+ */
+export const checkWayBack = internalMutation({
+  args: { before: v.optional(v.string()) },
+  handler: async (ctx, { before }) => {
+    const now = Date.now()
+    const until = before === undefined ? now : Date.parse(before)
+    if (Number.isNaN(until)) tabError('INVALID_TIME', '`before` is no time.')
+    const text = (time: number | null | undefined) =>
+      time ? new Date(time).toISOString() : null
+    // First, so that no later look takes from what they may read.
+    const joins = await askJoins(ctx, until)
+    const renewal = await renewalOf(ctx)
+    const open = await openPrepares(ctx, now)
+    const ended = open.open === 0 && !open.more
+    return {
+      at: new Date(now).toISOString(),
+      paused: newTipsPaused(),
+      joins: { ...joins, newestAt: text(joins.newestAt) },
+      olderTips: before === undefined ? null : await olderTips(ctx, until),
+      cutoff: {
+        since: text(renewal?.oldPagesEndedAt),
+        // The rule of a prepare itself, for a page that names no number.
+        holds: isEndedPage(renewal, undefined),
+      },
+      openPrepares: { ...open, lastEndsAt: text(open.lastEndsAt) },
+      renewal: {
+        at: text(renewal?.renewedAt),
+        count: renewal?.texts.length ?? 0,
+        complete: ended && (await renewalStands(ctx)),
+      },
     }
   },
 })
@@ -1266,4 +1312,15 @@ export const voidResetEpoch = internalMutation({
       now: Date.now(),
     })
   },
+})
+
+/**
+ * Whether this backend holds back new tips, by the question that each prepare
+ * asks. For the operator, after a step back or forward: the setting alone
+ * does not say that the release that runs now reads it. Writes nothing. A
+ * mutation, because a query may answer from its cache.
+ */
+export const newTipsPause = internalMutation({
+  args: {},
+  handler: async () => ({ at: Date.now(), paused: newTipsPaused() }),
 })
