@@ -9945,6 +9945,33 @@ test.describe('a picture that lands on the empty line the caret is on', () => {
     expect(await blocks(page)).toEqual([...now, 'x'])
   })
 
+  test('words and a picture copied from a draft, pasted at its end: the next letter leaves them', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const own = (await pictures(page).getAttribute('src'))!
+    await page.evaluate((src) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/html', `<p>Again.</p><img src="${src}">`)
+      clipboardData.setData('text/plain', 'Again.')
+      document.querySelector('.ProseMirror')!.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    }, own)
+    const now = ['A line.', own, 'Again.', own]
+    await expect.poll(() => blocks(page)).toEqual(now)
+    await page.keyboard.type('x')
+    expect(await blocks(page)).toEqual([...now, 'x'])
+    await expect.poll(saved).toEqual([...now, 'x'])
+  })
+
   test('at the end of a long draft: the page stays there, and the letter’s line is between the bars', async ({
     page,
   }) => {

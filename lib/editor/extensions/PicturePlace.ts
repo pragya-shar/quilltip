@@ -63,6 +63,23 @@ export const PicturePlace = Extension.create({
             return next
           },
         },
+        // A paste that ends with a picture selects it, or the picture below,
+        // and the next letter would replace that one: the caret goes to the
+        // end of what was pasted.
+        appendTransaction(transactions, _old, { doc, selection, tr }) {
+          if (!(selection instanceof NodeSelection)) return null
+          let end: number | null = null
+          for (const one of transactions) {
+            if (one.getMeta('uiEvent') === 'paste')
+              one.mapping.maps.at(-1)?.forEach((_from, _to, _start, stop) => {
+                end = stop
+              })
+            else if (end !== null) end = one.mapping.map(end)
+          }
+          return end === null
+            ? null
+            : tr.setSelection(caretNear(doc.resolve(end)))
+        },
         props: {
           decorations: (state) => picturePlaceKey.getState(state),
           handleDOMEvents: {

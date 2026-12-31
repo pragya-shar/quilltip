@@ -274,3 +274,72 @@ describe('the caret put back beside a picture', () => {
     expect(stored(e)).toEqual(['One.', '[first]', '[second]', 'x'])
   })
 })
+
+describe('a paste that ends with a picture', () => {
+  const own = (name: string) => `<img src="${OWN}/api/storage/${name}">`
+  const places: [string, string[], number, string, string[]][] = [
+    [
+      'under a line',
+      ['One.', ''],
+      1,
+      `<p>Two.</p>${own('p')}`,
+      ['One.', 'Two.', '[p]', 'x'],
+    ],
+    ['alone, in an empty draft', [''], 0, own('p'), ['[p]', 'x']],
+    [
+      'two pictures',
+      ['One.', ''],
+      1,
+      own('p') + own('q'),
+      ['One.', '[p]', '[q]', 'x'],
+    ],
+    [
+      'above another picture',
+      ['One.', '', '[old]'],
+      1,
+      own('p'),
+      ['One.', '[p]', 'x', '[old]'],
+    ],
+    [
+      'above words',
+      ['One.', '', 'Three.'],
+      1,
+      own('p'),
+      ['One.', '[p]', 'xThree.'],
+    ],
+    [
+      'and one from another site after it',
+      ['One.', ''],
+      1,
+      `<p>Two.</p>${own('p')}<img src="https://example.com/1.jpg">`,
+      ['One.', 'Two.', '[p]', 'x'],
+    ],
+    ['words only', ['One.', ''], 1, '<p>Two.</p>', ['One.', 'Two.x']],
+  ]
+  it.each(places)(
+    '%s: the next letter leaves what was pasted',
+    (_name, texts, n, html, typed) => {
+      const e = open(...texts)
+      caretIn(e, n)
+      e.view.pasteHTML(html)
+      letter(e)
+      expect(stored(e)).toEqual(typed)
+    }
+  )
+
+  it('Undo takes the whole paste back', () => {
+    const e = open('One.', '')
+    caretIn(e, 1)
+    e.view.pasteHTML(own('p'))
+    e.commands.undo()
+    expect(stored(e)).toEqual(stored(open('One.', '')))
+  })
+
+  it('a picture the writer selects afterwards is selected', () => {
+    const e = open('One.', '')
+    caretIn(e, 1)
+    e.view.pasteHTML(own('p'))
+    e.commands.setNodeSelection(e.state.doc.child(0).nodeSize)
+    expect(e.state.selection).toBeInstanceOf(NodeSelection)
+  })
+})
