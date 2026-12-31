@@ -127,6 +127,10 @@ export const tipChainFields = {
   /** Null when the event carried no highlight. */
   onChainHighlightKey: v.optional(v.union(v.string(), v.null())),
   onChainClientRef: v.optional(v.string()),
+  /** The number of recipients that the event names. Nothing writes or reads
+   * it yet: the next release does, and a step back from that one to this one
+   * must accept its rows. */
+  onChainSplitCount: v.optional(v.number()),
   // Operator decision on a row flagged for review.
   reviewResolution: v.optional(
     v.union(v.literal('credit_decoded'), v.literal('no_credit'))
