@@ -110,16 +110,24 @@ function useBarsFit(
   // A key or a word, or the caret moved without one, since the page last
   // followed the caret.
   const typed = useRef(false)
+  // Asks the page to follow the caret in the next frame.
+  const ask = useRef<(() => void) | null>(null)
   useEffect(() => {
     if (!editor) return
+    // The text changed, also by itself. The browser says that the caret moved
+    // only later: a slow one after it has drawn, and has told of scrolls from
+    // before the change.
+    const onText = () => ask.current?.()
     // The caret moved in a text that did not change: the writer moved it, by
     // a key or without one (the phone keyboard's trackpad, a screen reader).
     const onCaret = ({ transaction }: { transaction: Transaction }) => {
       if (!transaction.docChanged) typed.current = true
     }
     editor.on('selectionUpdate', onCaret)
+    editor.on('update', onText)
     return () => {
       editor.off('selectionUpdate', onCaret)
+      editor.off('update', onText)
     }
   }, [editor])
   useEffect(() => {
@@ -252,13 +260,24 @@ function useBarsFit(
     // When a wheel or a finger last moved. It need not move the page: a tap
     // that shakes, a wheel over an open menu.
     let handAt = -Infinity
+    // Where the page was then.
+    let handFrom = 0
+    // Where the page was when it last followed or was looked at.
+    let pageAt = window.scrollY
     const atTheLine = () => {
       byHand = false
       offScreen = false
       handAt = -Infinity
+      pageAt = window.scrollY
     }
     const keepCaret = () => {
       caretFrame = 0
+      // A scroll of theirs that the browser has not told of yet.
+      if (
+        performance.now() - handAt < HAND_MS &&
+        Math.abs(window.scrollY - handFrom) >= 1
+      )
+        byHand = true
       if (!typed.current && (byHand || offScreen)) return
       followCaret()
       typed.current = false
@@ -267,13 +286,20 @@ function useBarsFit(
     let lookFrame = 0
     const look = () => {
       lookFrame = 0
+      const by = window.scrollY - pageAt
+      pageAt = window.scrollY
       // A caret that has just moved is not one that was left.
       if (caretFrame || !root?.contains(document.activeElement)) return
       const box = focusBox()
       const reading = readViewport()
       if (!box || !reading) return
       const visible = visibleBand(reading)
-      offScreen = box.bottom <= visible.top || box.top >= visible.bottom
+      const off = (moved: number) =>
+        box.bottom + moved <= visible.top || box.top + moved >= visible.bottom
+      // Only a scroll leaves the line: not a text that grew above it, with the
+      // page in its place or moved by itself before.
+      if (!off(0)) offScreen = false
+      else if (!off(by)) offScreen = true
     }
     const onScroll = () => {
       schedule()
@@ -297,6 +323,7 @@ function useBarsFit(
     const onHand = () => {
       typed.current = false
       handAt = performance.now()
+      handFrom = window.scrollY
       revealUntil = 0
       cancelAnimationFrame(caretFrame)
       caretFrame = 0
@@ -306,6 +333,7 @@ function useBarsFit(
       schedule()
       if (!caretFrame) caretFrame = requestAnimationFrame(keepCaret)
     }
+    ask.current = onSelection
     const onPress = (event: Event) => {
       pressing = event.type === 'pointerdown'
       if (
@@ -352,6 +380,7 @@ function useBarsFit(
     for (const move of moves)
       document.addEventListener(move, onMoved, { capture: true })
     return () => {
+      ask.current = null
       cancelAnimationFrame(frame)
       cancelAnimationFrame(caretFrame)
       cancelAnimationFrame(lookFrame)

@@ -1566,7 +1566,7 @@ test('"No wallet on this phone?" helps and never closes the sheet: a wallet that
   await open(page, '&wallets=phone')
   await skipUnlessPhone(page)
   await tap(page, action(page))
-  await tap(
+  await tapWallet(
     page,
     sheet(page).getByRole('button', { name: 'No wallet on this phone?' })
   )

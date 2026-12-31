@@ -3130,7 +3130,10 @@ describe('the word that a saved first tip was sent', () => {
   const toldMeanwhile = async (w: World, saved: Saved) => {
     await w.pass(3 * SECOND)
     await told(w, saved)
-    expect((await savedRow(w, saved)).seenAt).toBe(Date.now())
+    // It is written now. After several commits in one millisecond the kit gives
+    // a function the next whole one, so it can be 1 ms ahead of the clock here.
+    const { seenAt } = await savedRow(w, saved)
+    expect([0, 1]).toContain(seenAt! - Date.now())
     await w.pass(3 * SECOND)
   }
   /** One more tip than the saved one, with the next press. */

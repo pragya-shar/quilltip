@@ -42,9 +42,6 @@ const ALLOWED_IN_SHARED_COPY: Record<string, string[]> = {
     'Stellar testnet did not accept it. Try again in a minute.',
     'Quilltip can’t convert this amount yet. Try again in a minute.',
     'Try again in a minute.',
-    'Wait a moment, then try again. Nothing was paid.',
-    'can’t convert this amount yet. Try again in a minute. Nothing was paid.',
-    'Try again in a minute. Nothing was paid.',
   ],
   'how long a check on this screen can take': [
     'This takes a moment.',
