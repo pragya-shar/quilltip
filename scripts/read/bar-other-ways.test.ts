@@ -35,6 +35,7 @@ import { firstTipWriter } from '../../shell/firstTip'
 import { SESSION_ATTR } from '../../shell/prePaint'
 import { hearSavedTip } from '../../shell/savedTip'
 import { sheetStack } from '../../shell/sheetStack'
+import { TIP_LOST_WORDS } from '../../system/money/tipNote'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from '../payments/freshLocks'
 import { tokenNames } from '../payments/sessionToken'
@@ -1436,6 +1437,27 @@ describe('a first tip of this reader is saved, and the tip button still stands',
         expect(button().textContent).toBe('No new tip. Tap to tip $1')
         expect(await freshPress()).toBe(1)
       })
+
+    // The server's data was put back to a copy: it can never tell the end.
+    it('begun in another tab, and nobody can tell its end any more: the press that is no tip asks once, the bar says that above the button, and the next press is one tip', async () => {
+      const hold = holdIs('not-here')
+      await draw({ kit: firstTipKit })
+      await tick(2_000)
+      stored(held())
+      expect(await freshPress()).toBe(0)
+      await act(() => vi.dynamicImportSettled())
+      await tick(100)
+      const note = host.querySelector('.qt-read__peek-words')
+      expect([note?.textContent, saidNow()]).toEqual([
+        TIP_LOST_WORDS,
+        TIP_LOST_WORDS,
+      ])
+      expect(button().textContent).toBe('No new tip. Tap to tip $1')
+      expect(host.textContent).not.toMatch(/not (sent|charged)/)
+      expect(await freshPress()).toBe(1)
+      expect(host.querySelector('.qt-read__peek-words')).toBeNull()
+      expect(hold.asks).toBe(1)
+    })
 
     it('saved in another tab after this page was open: the press that is no tip shows it', async () => {
       await draw({ kit: firstTipKit })

@@ -1131,8 +1131,8 @@ describe(
     })
 
     // A server that cannot tell the end of a tip yet says so with a word of
-    // its own (`not-yet`, `not-here`). A page that does not know the word goes
-    // on checking, as with no row.
+    // its own (`not-yet`). A page that does not know the word goes on checking,
+    // as with no row.
     describe.each(['state', 'release'] as const)(
       'a word this page does not know, from %s',
       (method) => {
@@ -1161,7 +1161,7 @@ describe(
           return { checking, toasts: r.toasts(), record: record() }
         }
 
-        it.each(['not-yet', 'not-here', 'a-later-word'])(
+        it.each(['not-yet', 'a-later-word'])(
           '"%s": checking, with no press and no "not sent", then sent',
           async (status) => {
             const seen = await watched({ status })
@@ -1183,6 +1183,54 @@ describe(
         )
       }
     )
+
+    // The server's data was put back to a copy: it can never tell.
+    describe('a server that lost sight of the tip ("not-here")', () => {
+      const lost = { phase: 'refused', id: 'run-1', lost: true }
+      const noEnd = { 'firstTips:state': [{ status: 'not-here' }] }
+
+      it.each(['state', 'release'] as const)(
+        'from %s: the page says once that nobody can tell, and asks no more',
+        async (method) => {
+          await pressedAndHeld()
+          const calls = server(
+            method === 'state'
+              ? noEnd
+              : {
+                  'firstTips:state': [{ holdId: 'h1', status: 'unsigned' }],
+                  'firstTips:release': [{ status: 'not-here' }],
+                }
+          )
+          const r = await reloaded()
+          await r.step(15 * 60_000)
+          expect(r.after.firstTip.get()).toMatchObject(lost)
+          expect(r.toasts()).toEqual([])
+          const asked = ['firstTips:state', 'firstTips:release']
+          expect(calls).toEqual(method === 'state' ? asked.slice(0, 1) : asked)
+        }
+      )
+
+      it('six hours after the press, too: the page says it, and forgets the tip', async () => {
+        await pressedAndHeld()
+        vi.setSystemTime(Date.now() + 6 * 3_600_000)
+        server(noEnd)
+        const r = await reloaded()
+        expect(r.after.firstTip.get()).toMatchObject(lost)
+        expect(record()).toBeNull()
+        expect(r.toasts()).toEqual([])
+      })
+
+      it('after "not-yet", the word of a server that is not back: checking first', async () => {
+        await pressedAndHeld()
+        server({ 'firstTips:state': [{ status: 'not-yet' }] })
+        const r = await reloaded()
+        await r.step(60_000)
+        expect(r.after.firstTip.get()).toMatchObject({ words: 'Checking' })
+        server(noEnd)
+        await r.step(3_001)
+        expect(r.after.firstTip.get()).toMatchObject(lost)
+      })
+    })
 
     it('an outage longer than the hold keeps checking until a receipt arrives', async () => {
       await pressedAndHeld()
@@ -1682,6 +1730,7 @@ describe(
         ['closed', { status: 'failed', failure: 'TAB_NOT_ACCEPTED' }, false],
         ['failed', { status: 'failed', failure: 'SPONSOR_EXPIRED' }, true],
         ['long gone', { status: 'failed', expiredMs: 25 * 60_000 }, false],
+        ['known to nobody any more', { status: 'not-here' }, true],
       ])(
         'read by a reloaded page as %s: the next press may, the earlier ones never',
         async (_end, answer, stays) => {
