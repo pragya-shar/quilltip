@@ -940,6 +940,21 @@ describe.each(KINDS)('a tip that gets a new id, %s', (_name, of) => {
     expect([status(), said()]).toEqual(['Waiting for you', [AGAIN]])
   })
 
+  it('and its list has it before the outbox: found again as the outbox has it', async () => {
+    // The list follows the outbox. The receipt leans on no order of the two.
+    await opened()
+    const old = requestId
+    requestId = `${old}-again`
+    const row = waits()
+    requestId = old
+    await later(20, { items: [row] })
+    expect(button()).toBeUndefined()
+    await later(20, renames)
+    expect([status(), said()]).toEqual(['Waiting for you', [WAITS]])
+    await tap(button()!, 1_100)
+    expect(sends.mock.calls.map(([id]) => id)).toEqual([row.requestId])
+  })
+
   it('and is closed by the server: it was not sent, and nobody was charged', async () => {
     await opened()
     await later(20, renamed)
@@ -989,6 +1004,17 @@ it('a receipt opened on a tip that is on its way stays open as it is accepted', 
   await open(onItsWay())
   await later(1_000, { items: [accepted()] })
   expect(status()).toBe('On its way')
+  expect(closed).toBe(0)
+})
+
+it('opened with another tip, the same receipt starts from that one', async () => {
+  await opened()
+  expect(status()).toBe('Waiting for you')
+  const another = { ...accepted(), id: 'receipt-2', requestId: 'another' }
+  await later(0, { items: [waits(), another] })
+  await open(another)
+  expect(status()).toBe('On its way')
+  expect(button()).toBeUndefined()
   expect(closed).toBe(0)
 })
 
@@ -1108,6 +1134,16 @@ describe('its row and its receipt, side by side', () => {
     await later(1_000, { items: [accepted()] })
     expect(looks()).toEqual(same('On its way'))
     expect(sends).toHaveBeenCalledTimes(2)
+  })
+
+  it('written to be sent, with no press here, and its list does not say so yet: both ask about it', async () => {
+    await both()
+    expect(looks()).toEqual(same('Waiting for you', true))
+    // Only the outbox says so: no press and no lock of this page changes.
+    await later(1_000, () => pageOutbox().put(entry(kind), true))
+    expect(looks()).toEqual(same(CHECKS))
+    await later(20, { items: [onItsWay()] })
+    expect(looks()).toEqual(same('Sending'))
   })
 
   it('closed by the server, also after it got a new id: both say it was not sent, and nobody was charged', async () => {
