@@ -1438,6 +1438,34 @@ describe('saving and signing', () => {
     expect(await errorCode(save(w, r))).toBe('SAVED_TIP_NOT_FIRST')
   })
 
+  it.each([
+    ['gifts are closed', 'SAVED_TIP_CLOSED'],
+    ['the day’s saves are used', 'SAVED_TIP_LIMIT'],
+  ])(
+    'a first tip that went out is named, also when %s',
+    async (why, without) => {
+      const { w, r } = await highWorld()
+      const others = why === 'gifts are closed' ? 0 : SAVES_PER_DAY - 1
+      for (let i = 0; i < others; i++) await save(w, r)
+      await saved(w, r)
+      await feesLow(w)
+      await pass(w)
+      expect((await all(w)).receipts).toHaveLength(1)
+      await feesHigh(w)
+      const next = await newcomer(w)
+      if (others) for (let i = 0; i < SAVES_PER_DAY; i++) await save(w, next)
+      else vi.stubEnv('PRACTICE_GRANTS_ENABLED', 'false')
+      // A reader with no first tip hears why nothing is saved now.
+      expect(await errorCode(save(w, next))).toBe(without)
+      const sessionId = await signedInAgain(w, r)
+      const before = await wholeStore(w.t)
+      expect(await errorCode(save(w, r, { sessionId }))).toBe(
+        'SAVED_TIP_NOT_FIRST'
+      )
+      expect(await wholeStore(w.t)).toEqual(before)
+    }
+  )
+
   it('at most a few a day for one reader', async () => {
     const { w, r } = await highWorld()
     for (let i = 0; i < SAVES_PER_DAY; i++) await save(w, r)

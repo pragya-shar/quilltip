@@ -110,7 +110,7 @@ const receiptValidator = v.object({
   seq: v.number(),
 })
 
-const MAX_PENDING_KEYS = 8
+export const MAX_PENDING_KEYS = 8
 
 async function requireCaller(ctx: QueryCtx) {
   const identity = await liveIdentity(ctx)
@@ -1312,4 +1312,15 @@ export const voidResetEpoch = internalMutation({
       now: Date.now(),
     })
   },
+})
+
+/**
+ * Whether this backend holds back new tips, by the question that each prepare
+ * asks. For the operator, after a step back or forward: the setting alone
+ * does not say that the release that runs now reads it. Writes nothing. A
+ * mutation, because a query may answer from its cache.
+ */
+export const newTipsPause = internalMutation({
+  args: {},
+  handler: async () => ({ at: Date.now(), paused: newTipsPaused() }),
 })

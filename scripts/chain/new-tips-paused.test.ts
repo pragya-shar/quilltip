@@ -101,6 +101,33 @@ const checking = (earlierRequestId?: string) =>
     ...(earlierRequestId ? { earlierRequestId } : {}),
   })
 
+describe('the operator asks whether new tips are held back', () => {
+  it.each([
+    [undefined, false],
+    ['', false],
+    ['false', false],
+    [' false ', false],
+    ['true', true],
+    ['TRUE', true],
+    ['False', true],
+    ['flase', true],
+  ])('the setting %j: %j, as the next press finds it', async (value, held) => {
+    const w = await world(true)
+    if (value !== undefined) paused(value)
+    const before = await wholeStore(w.t)
+    const asked = Date.now()
+    const said = await w.t.mutation(internal.tabs.newTipsPause, {})
+    expect(said).toEqual({ at: expect.any(Number), paused: held })
+    // The server's clock in these cases runs a little ahead.
+    expect(said.at - asked).toBeGreaterThanOrEqual(0)
+    expect(said.at - asked).toBeLessThan(1_000)
+    expect(await wholeStore(w.t)).toEqual(before)
+    if (held) expect(await w.refusal(() => w.make('one'))).toEqual(PAUSED)
+    else await w.send(await w.make('one'))
+    expect(await w.accepted()).toBe(held ? 0 : 1)
+  })
+})
+
 describe.each([
   ['the article', false],
   ['a line', true],
