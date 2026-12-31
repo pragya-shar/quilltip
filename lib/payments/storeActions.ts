@@ -13,7 +13,7 @@
  */
 import { pressAge } from './crossedPress'
 import { clocksNow } from './firstTipRequest'
-import { pageOutbox, pressedOn, waitsForReader } from './outbox'
+import { idsOf, pageOutbox, pressedOn, waitsForReader } from './outbox'
 import { pageLoad } from './pageLoad'
 import { mayBecomeTip } from './pressAfterResult'
 import { reservedTips } from './reservedTips'
@@ -115,7 +115,9 @@ const readerHere = ({ auth, session }: PaymentsState) =>
 
 /** Nothing of a press on Send was written. Said while the tip still waits for
  * the reader who made it in `pair`, and only to them: read again now, for one
- * that has ended, or that another page has, has no Send any more. */
+ * that has ended, or that another page has, has no Send any more. It is said
+ * by the id the tip has now, which can be newer than the press
+ * (`followMissed`). */
 function missSending(requestId: string, pair: string | null) {
   const current = paymentsStore.get()
   const reader = readerOf(pair)
@@ -124,16 +126,39 @@ function missSending(requestId: string, pair: string | null) {
   const mark = pageLoad.mark()
   const waits = pageOutbox()
     .list(reader)
-    .some(
+    .find(
       (entry) =>
-        entry.requestId === requestId &&
+        idsOf(entry).includes(requestId) &&
         pressedOn(entry, mark) &&
         waitsForReader(entry, (here && current.session) || pair)
     )
   if (!waits) return
-  missedTips = { ...(missedOf === reader ? missedTips : {}), [requestId]: true }
+  missedTips = {
+    ...(missedOf === reader ? missedTips : {}),
+    [waits.requestId]: true,
+  }
   missedOf = reader
   if (here) paymentsStore.set({ missedSends: missedTips })
+}
+
+/** A tip that waits can get another id: a prepare from before it was laid back
+ * answers late. What is said of its last press goes with it. */
+function followMissed() {
+  if (missedOf === null) return
+  const next = { ...missedTips }
+  let moved = false
+  for (const entry of pageOutbox().list(missedOf)) {
+    const { requestId } = entry
+    const said = idsOf(entry).filter((id) => id !== requestId && id in next)
+    if (!said.length) continue
+    for (const id of said) delete next[id]
+    next[requestId] = true
+    moved = true
+  }
+  if (!moved) return
+  missedTips = next
+  if (readerHere(paymentsStore.get()) === missedOf)
+    paymentsStore.set({ missedSends: missedTips })
 }
 
 const NOTHING_MISSED: Missed = {}
@@ -340,6 +365,8 @@ export const paymentsActions = {
   },
   /** A press on Send was taken, and nothing of it was written. */
   missWaiting: missSending,
+  /** The outbox changed (`missedSends` names each tip by the id it has now). */
+  followMissed,
   /** The control was pressed again: it no longer says nothing was sent. */
   clearMissed(id: string) {
     const current = paymentsStore.get()

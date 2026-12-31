@@ -38,7 +38,7 @@ import { refreshKey } from '../../lib/auth/rejectedToken'
 import { earlierEnds } from '../../lib/payments/earlierEnds'
 import { pressTooOld } from '../../lib/payments/firstTipRequest'
 import { leftTips } from '../../lib/payments/leftTips'
-import type { OutboxEntry } from '../../lib/payments/outbox'
+import { idsOf, pageOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import { pageLoad } from '../../lib/payments/pageLoad'
 import { PREPARE_KEY } from '../../lib/payments/reconcile'
 import type { QueueSigner } from '../../lib/payments/send-queue'
@@ -1540,6 +1540,35 @@ describe.each([
     isSentOnce()
   })
 
+  it('and the tip gets a new id before an engine takes the press: that press sends nothing, and it is said under the new id', async () => {
+    const id = await keeps()
+    await act(async () => root.render(null))
+    const passes = (ms: number) =>
+      act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+    await passes(200)
+    await send(id)
+    await passes(1_000)
+    // As the answer to a prepare from before it waited gives it one.
+    const next = crypto.randomUUID()
+    const [tip] = stored()
+    pageOutbox().update(id, {
+      requestId: next,
+      originId: tip!.originId ?? id,
+      pastIds: idsOf(tip!).slice(1),
+      replacesRequestId: id,
+      submit: undefined,
+    })
+    await passes(TAP_WAIT_MS)
+    expect(missed()).toEqual({ [next]: true })
+    await runs(11_000)
+    isKept(next)
+    expect(missed()).toEqual({ [next]: true })
+    await send(next)
+    expect(missed()).toEqual({})
+    await runs(3_000)
+    isSentOnce()
+  })
+
   it.each([
     ['TAB_DAILY_LIMIT', 'not-sent'],
     ['TAB_OVER_BALANCE', 'not-sent'],
@@ -1599,6 +1628,82 @@ describe.each([
     expect(books()).toMatchObject({ accepted: 0, stored: [] })
     expect(missed()).toEqual({})
     expect(told()).toEqual(['not-sent'])
+  })
+
+  it.each([
+    [
+      'nobody is here for a moment',
+      { sign: 500 },
+      async () => {
+        await nobodyIsHere()
+        await runs(1_000)
+        await shows('current')
+      },
+    ],
+    [
+      'its reader signs in again',
+      { prepare: 4_000 },
+      async () => {
+        await shows('current', `${A.split('|')[0]}|session-9`)
+        await runs(4_000)
+      },
+    ],
+  ])(
+    'was taken, and %s before it leaves: it waits again, and its press is said to have sent nothing',
+    async (_what, late, happens) => {
+      const id = await keeps()
+      Object.assign(server.late, late)
+      await send(id)
+      await runs(200)
+      expect(missed()).toEqual({})
+      await happens()
+      await runs(11_000)
+      // Under the id that Balance has for it now: a fresh prepare gave it one.
+      const [tip] = stored()
+      expect(stored()).toEqual([tip])
+      expect(tip!.waiting).toBe(true)
+      expect(idsOf(tip!)).toContain(id)
+      expect(books().accepted).toBe(0)
+      expect(told()).toEqual([])
+      expect(missed()).toEqual({ [tip!.requestId]: true })
+      server.late = { prepare: 50, sign: 0, submit: 100 }
+      await send(tip!.requestId)
+      expect(missed()).toEqual({})
+      await runs(3_000)
+      expect(books()).toMatchObject({ accepted: 1, stored: [] })
+      expect(missed()).toEqual({})
+      expect(told()).toEqual([])
+    }
+  )
+
+  it.each([false, true])(
+    'is closed by the server first: it goes, and Balance says so once (its Send pressed in that moment: %s)',
+    async (pressed) => {
+      const id = await keeps()
+      for (let s = 0; stored().length > 0 && s < 900; s++) await runs(1_000)
+      expect(stored()).toEqual([])
+      if (pressed) await send(id)
+      await runs(5_000)
+      expect(missed()).toEqual({})
+      expect(told()).toEqual(['not-sent'])
+      expect(
+        earlierEnds.inBalance(server.pair).map(({ ids }) => ids.includes(id))
+      ).toEqual([true])
+      expect(books().accepted).toBe(0)
+      await runs(60_000, 500)
+      expect(told()).toEqual(['not-sent'])
+    }
+  )
+
+  it('is closed by the server, and Balance is not open: nothing more is said, as its button said it', async () => {
+    await keeps()
+    await act(async () => closesBalance())
+    for (let s = 0; stored().length > 0 && s < 900; s++) await runs(1_000)
+    expect(stored()).toEqual([])
+    await runs(5_000)
+    expect(earlierEnds.forBar(server.pair, ARTICLE, {})).toBeNull()
+    act(() => earlierEnds.takeForBalance())
+    expect(told()).toEqual([])
   })
 
   it('was refused, and the reader is back at the article by then: its button says so, and Balance does not', async () => {

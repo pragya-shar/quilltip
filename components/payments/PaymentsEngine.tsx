@@ -963,6 +963,12 @@ export function PaymentsEngine() {
             }
             // Kept when storage refuses the removal: asked again later.
             if (!outbox.remove(ended.requestId)) continue
+            // One that waits in Balance goes from there: it says how it ended.
+            if (
+              waitsForReader(entry, pair) &&
+              paymentsStore.get().watches.reader > 0
+            )
+              endEarlier(entry, idsOf(entry), fromBalanceOutcome(ended.job))
             noteResult(forUser, idsOf(entry), entry)
             ruleOf(pair).concluded(entry, idsOf(entry), ended.job)
             // The control waits on the id it was pressed with; after a fresh
@@ -1181,10 +1187,20 @@ export function PaymentsEngine() {
   }, [waitingSends, queue, userId, pair, outbox, isClosed])
 
   // A tip that was sent from Balance and refused since. Its row is gone, and no
-  // button was pressed for it: its end is told as an earlier load's is.
+  // button was pressed for it: its end is told as an earlier load's is. One
+  // that was stopped before it left waits there again: its press sent nothing.
   useEffect(() => {
     if (!pair || !userId) return
     for (const [id, entry] of kept.fromBalance) {
+      // As it is stored now: a press of this very moment wrote it since.
+      const back = outbox
+        .list(userId)
+        .find((e) => idsOf(e).includes(id) && waitsForReader(e, pair))
+      if (back) {
+        paymentsActions.missWaiting(back.requestId, pair)
+        kept.fromBalance.delete(id)
+        continue
+      }
       const job = jobs[id]
       if (entry.userId === userId && !ENDED.has(job?.status ?? '')) continue
       if (entry.userId === userId && job) {
@@ -1194,7 +1210,8 @@ export function PaymentsEngine() {
       }
       kept.fromBalance.delete(id)
     }
-  }, [jobs, pair, userId, endEarlier])
+  }, [jobs, entries, outbox, pair, userId, endEarlier])
+  useEffect(() => paymentsActions.followMissed(), [entries])
 
   /** Sends the tip of a press on control `id`: `sending` from here on, also
    * while it waits for the lock of this load. */

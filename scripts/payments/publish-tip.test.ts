@@ -22,7 +22,7 @@ import {
   publishTip,
   type LetGo,
 } from '../../lib/payments/publishTip'
-import { reservedTips } from '../../lib/payments/reservedTips'
+import { onReserved, reservedTips } from '../../lib/payments/reservedTips'
 import { OUTBOX_KEY } from '../../lib/payments/storedTips'
 import { TAP_WAIT_MS, paymentsStore } from '../../lib/payments/store'
 import { paymentsActions } from '../../lib/payments/storeActions'
@@ -119,6 +119,26 @@ describe('the entry of a press', () => {
     expect(heldAt).toEqual([true])
     expect(reservedTips()).toEqual([])
     stop()
+  })
+
+  it('says each change of the presses that wait, and the end of one before it is written', async () => {
+    const heard: [number, number][] = []
+    const stop = onReserved(() =>
+      heard.push([reservedTips().length, ids().length])
+    )
+    press()
+    expect(heard).toEqual([[1, 0]])
+    await pass(401)
+    expect(ids()).toHaveLength(1)
+    // One more look at the lock ends nothing again.
+    await pass(TAP_WAIT_MS)
+    expect(heard).toEqual([
+      [1, 0],
+      [0, 0],
+    ])
+    stop()
+    press()
+    expect(heard).toHaveLength(2)
   })
 
   it('is written in the press itself by a load that holds its lock already', async () => {
