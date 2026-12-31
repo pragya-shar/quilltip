@@ -134,6 +134,10 @@ export type PaymentsState = {
     pair: string | null
     down: RequestClocks
   }[]
+  /** Waiting tips whose last press on Send sent nothing, by request id: said
+   * until the next press (`sendWaiting`, storeActions.ts). It stays through a
+   * new session of their reader, and is never there for anybody else. */
+  missedSends: Record<string, true>
   /** The user and session the server answered for, `<userId>|<sessionId>`,
    * claimed by the engine (`claim`) before it publishes; null when none. */
   owner: string | null
@@ -166,6 +170,7 @@ let state: PaymentsState = {
   registrations: {},
   watches: { reader: 0, writer: 0, earnings: 0 },
   shells: 0,
+  missedSends: {},
   session: null,
   held: null,
 }
