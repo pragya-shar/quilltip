@@ -1,6 +1,6 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterAll, afterEach, expect, test } from 'vitest'
 import { spawn, type ChildProcess } from 'child_process'
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { createServer } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -24,6 +24,7 @@ import { guessPort, PortTakenError, withGuessedPort } from './production-app'
  */
 
 const work = mkdtempSync(join(tmpdir(), 'unpublish-start-'))
+afterAll(() => rmSync(work, { recursive: true, force: true }))
 const BUILD_ID = 'unpublish-test-build-0001'
 mkdirSync(join(work, '.next'))
 writeFileSync(join(work, '.next', 'BUILD_ID'), BUILD_ID)

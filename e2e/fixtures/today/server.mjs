@@ -4,9 +4,9 @@
 // rendered to HTML on the server and hydrated in the browser (as Next.js
 // does), with next/link and next/navigation replaced by plain stand-ins and
 // stand-ins for the session and the rows' queries. No backend, no secrets.
-import os from 'node:os'
 import path from 'node:path'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
+import { serverModule } from '../serverModule.mjs'
 
 const PORT = Number(process.env.TODAY_FIXTURE_PORT ?? 4230)
 const here = import.meta.dirname
@@ -50,18 +50,11 @@ const { buildIconSprite } = await import(
 )
 const sprite = buildIconSprite()
 
-const out = await mkdtemp(path.join(os.tmpdir(), 'today-fixture-'))
-const server = await Bun.build({
+const { render } = await serverModule({
   entrypoints: [path.join(here, 'render.tsx')],
-  target: 'bun',
-  outdir: path.join(out, 'server'),
   define,
   plugins,
 })
-if (!server.success) throw new AggregateError(server.logs)
-const { render } = await import(
-  server.outputs.find((o) => o.path.endsWith('.js')).path
-)
 
 const client = await Bun.build({
   entrypoints: [path.join(here, 'client.tsx')],
