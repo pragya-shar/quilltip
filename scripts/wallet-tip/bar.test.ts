@@ -865,6 +865,29 @@ describe('a tip that could not be confirmed in time', () => {
       expect(note()).toBeNull()
     })
 
+    // The wallet stayed open past the tip's time, and can still send it. The
+    // page that is left holds that tip; the next one has only what the tab keeps.
+    it('so too where the wallet never answered: no second tip goes from the next article', async () => {
+      pay = (input) => {
+        input.onPrepared('sub-1', maxTime, Date.now())
+        input.onSigning()
+        return new Promise(() => {})
+      }
+      draw()
+      await press()
+      await runs(6 * MINUTE + 100)
+      expect(note()).toBeNull()
+      expect(says()).toBe('Approve in your wallet')
+      draw(null, false, another)
+      const first = [note(), says()]
+      await press()
+      expect(requests).toBe(1)
+      expect(first).toEqual([LAST, 'Keep reading'])
+      expect(note()).toBeNull()
+      expect(says()).toBe(OFFER)
+      expect(slot()).toBeNull()
+    })
+
     it('another line does not put it away', async () => {
       draw()
       await press()
