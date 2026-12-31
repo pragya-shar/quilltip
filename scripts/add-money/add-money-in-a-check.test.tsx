@@ -113,7 +113,7 @@ beforeEach(async () => {
   known = true
   prepared = []
   sent = []
-  openPage((page) => h(AddMoneyServicesProvider, { services }, page))
+  openPage((page) => h(AddMoneyServicesProvider, { services, children: page }))
   await become(HERE)
   await open('add-money')
   await wait(2_000)
