@@ -91,7 +91,8 @@ export function EarningsScreen({
           data-testid="earnings-lagging"
         >
           <Clock aria-hidden size={16} />
-          Some tips are taking longer than usual and are not paid out yet.
+          Some tips are taking longer than usual. Quilltip has recorded them,
+          but they have not arrived in your earnings yet.
         </p>
       ) : null}
       {earnings.counts && earnings.counts.onHold > 0 ? (

@@ -314,7 +314,7 @@ export const RESULT_COPY: Record<
   accepted: {
     title: 'Tip sent from your tab',
     detail:
-      'Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.',
+      'Quilltip recorded it, and your tab balance already counts it. It is paid out only after it settles on Stellar testnet.',
   },
   shortfall: {
     title: 'Waiting for the tab balance',

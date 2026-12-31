@@ -407,6 +407,10 @@ test('settlement off with tips waiting: says they settle when quick tips are bac
   await expect(
     visibleText(page, /Tips you already sent from your tab are recorded/)
   ).toBeVisible()
+  // The tip's own row agrees with the notice above it, and names no wait.
+  const row = page.locator('.tab-tip-row')
+  await expect(row).toContainText(RECORDED)
+  await expect(row).not.toContainText(NAMES_A_WAIT)
 })
 
 test('keys not ready, settlement on (#692): the same holds, exits stay, and no settle promise', async ({
@@ -558,7 +562,14 @@ test('recent tab tips label every receipt status', async ({ page }) => {
 // (its name matches "keyboard and screen readers").
 
 const WAITING = 'Waiting for balance'
-const TIMED = 'Settles on Stellar testnet, usually within a minute'
+const RECORDED = 'Recorded by Quilltip, not settled on Stellar testnet yet'
+/** The receipt of the same tip. */
+const RECEIPT =
+  'Sent from a tab and recorded by Quilltip. It is paid out only after it settles on Stellar testnet.'
+/** How long a tip takes is not known, and settlement can be stopped. */
+const NAMES_A_WAIT = /\b(?:usually|soon|shortly|within|minutes?)\b/i
+const history = (page: Page) =>
+  page.locator('section[aria-labelledby="tab-history-title"]')
 const ACCEPTED_TITLE = 'The quiet economics of attention'
 const SETTLED_TITLE = 'Why marginalia matter'
 
@@ -575,11 +586,8 @@ for (const width of [375, 1440]) {
         .filter({ hasText: ACCEPTED_TITLE })
       await expect(accepted.locator('.pay-status')).toHaveText(WAITING)
       expect(await accepted.ariaSnapshot()).toContain(WAITING)
-      const history = page.locator(
-        'section[aria-labelledby="tab-history-title"]'
-      )
-      expect(await history.ariaSnapshot()).not.toContain(TIMED)
-      await expect(history.getByText(TIMED)).toHaveCount(0)
+      expect(await history(page).ariaSnapshot()).not.toContain(RECORDED)
+      await expect(history(page).getByText(RECORDED)).toHaveCount(0)
       await expect(
         page
           .locator('.tab-tip-row')
@@ -588,7 +596,7 @@ for (const width of [375, 1440]) {
       ).toHaveText('Settled')
     })
 
-    test('a funded tab: the accepted tip keeps its settling time', async ({
+    test('a funded tab: the accepted tip is recorded and not settled yet, with no time named', async ({
       page,
     }) => {
       await open(page, 'home-open')
@@ -596,7 +604,8 @@ for (const width of [375, 1440]) {
         .locator('.tab-tip-row')
         .filter({ hasText: ACCEPTED_TITLE })
       await expect(accepted.locator('.pay-status')).toHaveText('Settling')
-      expect(await accepted.ariaSnapshot()).toContain(TIMED)
+      expect(await accepted.ariaSnapshot()).toContain(RECORDED)
+      await expect(history(page)).not.toContainText(NAMES_A_WAIT)
       // In this state the settled tip is the second row.
       await expect(
         page
@@ -612,17 +621,9 @@ for (const width of [375, 1440]) {
         WAITING,
         'This tip is recorded, but the tab ran short. It settles after the next top-up.',
       ],
-      [
-        'wallet-funded',
-        'Settling',
-        `Sent from a tab and not settled yet. ${TIMED}.`,
-      ],
+      ['wallet-funded', 'Settling', RECEIPT],
       // Available exactly 0: the tab covers its tips, so it is not short.
-      [
-        'wallet-zero',
-        'Settling',
-        `Sent from a tab and not settled yet. ${TIMED}.`,
-      ],
+      ['wallet-zero', 'Settling', RECEIPT],
     ] as const) {
       test(`${id}: the history row and its receipt agree`, async ({ page }) => {
         await open(page, id)
@@ -636,7 +637,8 @@ for (const width of [375, 1440]) {
         const tree = await receipt.ariaSnapshot()
         expect(tree).toContain(label)
         expect(tree).toContain(note)
-        if (id === 'wallet-short') expect(tree).not.toContain(TIMED)
+        if (id === 'wallet-short') expect(tree).not.toContain(RECEIPT)
+        await expect(receipt).not.toContainText(NAMES_A_WAIT)
         await page.keyboard.press('Escape')
         await expect(receipt).toBeHidden()
         const settled = page
@@ -646,7 +648,7 @@ for (const width of [375, 1440]) {
       })
     }
 
-    test('while the tab is still loading, the history waits and shows no timed wording', async ({
+    test('while the tab is still loading, the history waits and says nothing of the tip yet', async ({
       page,
     }) => {
       await open(page, 'wallet-short-tab-loading')
@@ -657,8 +659,10 @@ for (const width of [375, 1440]) {
       // The tips are known; only the tab is not. Nothing renders early.
       await page.waitForTimeout(500)
       await expect(page.locator('.account-tip-row')).toHaveCount(0)
-      await expect(page.getByText(TIMED)).toHaveCount(0)
-      expect(await page.locator('.tab-ui').ariaSnapshot()).not.toContain(TIMED)
+      await expect(page.getByText(RECEIPT)).toHaveCount(0)
+      expect(await page.locator('.tab-ui').ariaSnapshot()).not.toContain(
+        RECEIPT
+      )
     })
   })
 }
