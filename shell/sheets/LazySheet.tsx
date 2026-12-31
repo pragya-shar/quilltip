@@ -174,7 +174,9 @@ export function LazySheet({
             }
           >
             {belongsToAccount(id) ? (
-              <KeptBody away={owner !== 'here'}>{body}</KeptBody>
+              <KeptBody away={owner !== 'here'} footer={footer}>
+                {body}
+              </KeptBody>
             ) : (
               body
             )}

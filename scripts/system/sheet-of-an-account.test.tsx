@@ -75,7 +75,12 @@ function PrivateBody({ props, open }: SheetBodyProps<{ name?: string }>) {
 
 /** A body whose action stands in the sheet's footer, outside the body. */
 const FooterBody = ({ footer }: SheetBodyProps<unknown>) =>
-  footer ? createPortal(h('button', null, `Pay ${SECRET}`), footer) : null
+  footer
+    ? createPortal(
+        h('button', { id: 'pay', onClick: () => sent++ }, `Pay ${SECRET}`),
+        footer
+      )
+    : null
 
 type Stand = {
   view: Visibility
@@ -193,15 +198,22 @@ const click = (on: Element, detail = 1) =>
   on.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true, detail })
   )
-const key = (type: string, on: Element, repeat = false) =>
+const key = (type: string, on: Element, repeat = false, name = 'Enter') =>
   on.dispatchEvent(
     new KeyboardEvent(type, {
       bubbles: true,
       cancelable: true,
-      key: 'Enter',
+      key: name,
       repeat,
     })
   )
+const tap = (on: Element) => {
+  pointer('pointerdown', on)
+  pointer('pointerup', on)
+  click(on)
+}
+/** The window loses the focus: whatever comes up now is not heard here. */
+const leaveWindow = () => window.dispatchEvent(new FocusEvent('blur'))
 
 beforeEach(() => {
   vi.useFakeTimers({
@@ -293,6 +305,16 @@ describe('while the sign-in is checked', () => {
     await become(HERE)
     await open()
     button('Send')!.focus()
+    await become(CHECKED)
+    expect(document.activeElement).toBe(title())
+    await become(HERE)
+    expect(document.activeElement).toBe(title())
+  })
+
+  it('the focus of an action in the footer goes to the title too', async () => {
+    await become(HERE)
+    await open('own-footer')
+    document.querySelector<HTMLElement>('#pay')!.focus()
     await become(CHECKED)
     expect(document.activeElement).toBe(title())
     await become(HERE)
@@ -591,6 +613,88 @@ describe('a press as the sheet comes back', () => {
     expect(sent).toBe(1)
   })
 
+  // Its first keydown was before the return, so only its repeats are heard.
+  it('Enter that was down before sends nothing until it is up and pressed again', async () => {
+    await become(HERE)
+    await open()
+    await wait(1_000)
+    await become(CHECKED)
+    key('keydown', title()!)
+    await wait(500)
+    await become(HERE)
+    for (let n = 0; n < 40; n++) {
+      await wait(50)
+      key('keydown', send(), true)
+      click(send(), 0)
+    }
+    expect(sent).toBe(0)
+    key('keyup', send())
+    await wait(100)
+    key('keydown', send())
+    click(send(), 0)
+    expect(sent).toBe(1)
+  })
+
+  it('Space that was down before sends nothing as it comes up', async () => {
+    await become(HERE)
+    await open()
+    await wait(1_000)
+    await become(CHECKED)
+    key('keydown', title()!, false, ' ')
+    await wait(500)
+    await become(HERE)
+    for (let n = 0; n < 30; n++) {
+      await wait(50)
+      key('keydown', send(), true, ' ')
+    }
+    // Space presses a button when it comes up.
+    key('keyup', send(), false, ' ')
+    click(send(), 0)
+    expect(sent).toBe(0)
+    await wait(400)
+    key('keydown', send(), false, ' ')
+    key('keyup', send(), false, ' ')
+    click(send(), 0)
+    expect(sent).toBe(1)
+  })
+
+  it('a key that came up outside the window does not refuse a later press', async () => {
+    await back()
+    await wait(500)
+    key('keydown', send())
+    click(send(), 0)
+    leaveWindow()
+    await wait(5_000)
+    click(send(), 0)
+    expect(sent).toBe(1)
+  })
+
+  it('a key that is still down when the window has the focus again sends nothing', async () => {
+    await back()
+    await wait(500)
+    key('keydown', send())
+    click(send(), 0)
+    leaveWindow()
+    await wait(5_000)
+    for (let n = 0; n < 20; n++) {
+      key('keydown', send(), true)
+      click(send(), 0)
+      await wait(50)
+    }
+    expect(sent).toBe(0)
+  })
+
+  it('a field that loses the focus lets no key go', async () => {
+    await back()
+    await wait(500)
+    key('keydown', send())
+    click(send(), 0)
+    document.querySelector('input')!.dispatchEvent(new FocusEvent('blur'))
+    await wait(1_000)
+    click(send(), 0)
+    expect(sent).toBe(0)
+  })
+
   it('an assistive press, which has no finger or key, waits the second and then counts', async () => {
     await back()
     await wait(999)
@@ -622,6 +726,35 @@ describe('a press as the sheet comes back', () => {
       click(button('Close')!)
     })
     expect(sheetStack.isOpen('own-sheet')).toBe(false)
+  })
+
+  /** By finger, by key, by an assistive press with neither. */
+  it.each([
+    ['a tap', tap],
+    [
+      'Enter',
+      (on: Element) => {
+        key('keydown', on)
+        click(on, 0)
+        key('keyup', on)
+      },
+    ],
+    ['an assistive press', (on: Element) => click(on, 0)],
+  ])('%s on an action in the footer waits the second too', async (_, press) => {
+    await become(HERE)
+    await open('own-footer')
+    await wait(1_000)
+    await become(CHECKED)
+    await wait(500)
+    await become(HERE)
+    for (const step of [0, 500, 499]) {
+      await wait(step)
+      press(document.querySelector('#pay')!)
+      expect(sent).toBe(0)
+    }
+    await wait(1_001)
+    press(document.querySelector('#pay')!)
+    expect(sent).toBe(1)
   })
 
   it('a sheet that never left holds nothing', async () => {
@@ -731,5 +864,44 @@ describe('whose a sheet is', () => {
     expectNothing()
     await wait(300)
     expect(sheetStack.get()).toEqual([])
+  })
+
+  it('and takes no press for a second when it comes back, in it or beside it', async () => {
+    const { Sheet } = await import('@/system/components/Sheet')
+    registerSheet('own-drawn', ({ open: isOpen, onClose }) =>
+      h(
+        Sheet,
+        { open: isOpen, onClose, title: 'A tip' } as never,
+        h('button', { id: 'drawn', onClick: () => sent++ }, 'Send')
+      )
+    )
+    const drawn = () => document.querySelector('#drawn')!
+    const page = () => document.querySelector('#under')!
+    await become(HERE)
+    await open('own-drawn')
+    // As the reader opened it, it takes presses at once.
+    click(drawn(), 0)
+    expect(sent).toBe(1)
+    await wait(1_000)
+    await become(CHECKED)
+    await wait(500)
+    await become(HERE)
+    for (const step of [0, 500, 499]) {
+      await wait(step)
+      tap(drawn())
+      key('keydown', drawn())
+      click(drawn(), 0)
+      key('keyup', drawn())
+      click(page(), 0)
+      expect([sent, under]).toEqual([1, 0])
+    }
+    await wait(1)
+    key('keydown', drawn())
+    click(drawn(), 0)
+    key('keyup', drawn())
+    expect(sent).toBe(2)
+    await wait(400)
+    tap(drawn())
+    expect(sent).toBe(3)
   })
 })
