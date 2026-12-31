@@ -311,6 +311,14 @@ export function forgetEngineMemory(): void {
   forgetResults()
 }
 
+/** What a control says of a tip that this browser has not heard back about. */
+const checkingOf = (entry: OutboxEntry): TipPhase => ({
+  phase: 'checking',
+  requestId: entry.requestId,
+  amount: tipAmount(entry.amountCents),
+  ...(entry.leftover ? { earlier: true as const } : {}),
+})
+
 function subscribeOnline(listener: () => void) {
   window.addEventListener('online', listener)
   window.addEventListener('offline', listener)
@@ -1165,7 +1173,10 @@ export function PaymentsEngine() {
           pair,
           outbox,
           now,
-          written: (confirmed) => queue.enqueue(confirmed, closings),
+          written: (confirmed) => {
+            takeUpRef.current(confirmed)
+            queue.enqueue(confirmed, closings)
+          },
           // It stays in Balance as it was, with its button.
           letGo: () => {},
         })
@@ -1818,12 +1829,7 @@ export function PaymentsEngine() {
         const entry = pending.get(targetKey(reg.target))
         const t = all[id]
         if (!entry || (t && t.phase.phase !== 'idle')) continue
-        const phase: TipPhase = {
-          phase: 'checking',
-          requestId: entry.requestId,
-          amount: tipAmount(entry.amountCents),
-          ...(entry.leftover ? { earlier: true as const } : {}),
-        }
+        const phase = checkingOf(entry)
         phases.current[id] = phase
         next[id] = { phase, chosen: t?.chosen ?? null }
         changed = true
@@ -1876,6 +1882,27 @@ export function PaymentsEngine() {
     phases.current = {}
     chosenByTarget.current = {}
   }
+
+  /** The tip goes out again. A control that still says of this same tip that it
+   * was not sent takes it up, as one that comes now does: from here on it says
+   * how the tip ends, and takes no press before that. */
+  const takeUp = (entry: OutboxEntry) => {
+    const tip = choiceKey({ ...entry, highlight: entry.passage })
+    const { registrations: here } = paymentsStore.get()
+    for (const [id, { target }] of Object.entries(here)) {
+      const now = phases.current[id]
+      if (now?.phase !== 'failed') continue
+      if (choiceKey(leftChoiceOf(target, now.amount.cents)) !== tip) continue
+      const phase = checkingOf(entry)
+      phases.current[id] = phase
+      setTipState((all) => ({
+        ...all,
+        [id]: { phase, chosen: all[id]?.chosen ?? null },
+      }))
+    }
+  }
+  const takeUpRef = useRef(takeUp)
+  takeUpRef.current = takeUp
 
   // Back online, a control that said "Offline" is ready again; nothing is
   // sent by that.

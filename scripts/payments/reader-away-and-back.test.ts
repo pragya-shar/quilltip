@@ -89,6 +89,8 @@ const server = vi.hoisted(() => ({
   read: true,
   /** Whether it takes this page's token: not, for a moment. */
   takesToken: true,
+  /** The code that it refuses each prepare with; null: none. */
+  refuses: null as string | null,
   answers: new Map<string, unknown>(),
 }))
 const ARTICLE = 'jh7777s11fpgcd26ntb8fzy45s8k1jkb'
@@ -193,6 +195,11 @@ vi.mock('convex/react', async () => {
         const byId = (id: string) =>
           [...server.rows.values()].find(({ prepareId }) => prepareId === id)
         if (name === 'tabs:prepareTip') {
+          if (server.refuses) {
+            const code = server.refuses
+            await after(server.late.prepare, null)
+            throw refusal(code)
+          }
           const { articleId, amountCents, highlight } = args
           const tip = JSON.stringify([articleId, amountCents, highlight])
           const user = (pair: string) => pair.split('|')[0]
@@ -222,6 +229,9 @@ vi.mock('convex/react', async () => {
           }
           server.rows.set(args.requestId, row)
           await after(server.late.prepare, null)
+          // One of a session that ended: its press goes on under a new id.
+          if (row.state === 'open' && row.pair !== server.pair)
+            throw refusal('TAB_PREPARE_EXPIRED', { tipRevision: numberNow() })
           if (row.state === 'closed')
             throw refusal('TAB_PREPARE_EXPIRED', { tipRevision: numberNow() })
           return {
@@ -540,6 +550,7 @@ beforeEach(() => {
   server.status = 'open'
   server.read = true
   server.takesToken = true
+  server.refuses = null
   server.lateEnds = 0
   server.rows.clear()
   server.calls = []
@@ -1473,4 +1484,107 @@ describe('a tip on its way as its reader signs in again, and then the first sess
       expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
     }
   )
+})
+
+describe.each([
+  [
+    'signed here, and it never left',
+    async () => {
+      server.late = { prepare: 50, sign: 500, submit: 100 }
+      await press()
+      await runs(200)
+      await nobodyIsHere()
+      await runs(1_000)
+      await shows('current')
+    },
+  ],
+  [
+    'not signed yet as its reader signed in again',
+    async () => {
+      server.late = { prepare: 4_000, sign: 0, submit: 100 }
+      await press()
+      await runs(500)
+      await shows('current', A_AGAIN)
+      await runs(4_000)
+    },
+  ],
+])('"Send" on a tip that waits in Balance: %s', (_kind, waits) => {
+  /** The tip waits in Balance, and its article stands behind with the button. */
+  const keeps = async () => {
+    await opens()
+    await waits()
+    await usable()
+    server.late = { prepare: 50, sign: 0, submit: 100 }
+    expect(stored()).toMatchObject([{ waiting: true }])
+    expect(books().accepted).toBe(0)
+    server.calls = []
+    return stored()[0]!.requestId
+  }
+  const send = (id: string) => act(async () => paymentsActions.sendWaiting(id))
+  const isSentOnce = () =>
+    expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+
+  it('is one tip: the button says so, and never that the tip was not sent. A press meanwhile sends nothing, and the next one is one tip', async () => {
+    const id = await keeps()
+    server.late.prepare = 1_000
+    await send(id)
+    await runs(200)
+    expect(phase()).toBe('checking')
+    await press()
+    await runs(3_000)
+    isSentOnce()
+    expect(phase()).toBe('sent')
+    await press()
+    await runs(3_000)
+    isSentOnce()
+    await nextIsOneTip()
+    expect(books().accepted).toBe(2)
+  })
+
+  it('and that button was pressed once more before: one tip, and the button says so', async () => {
+    const id = await keeps()
+    if (phase() !== 'failed') return
+    await press()
+    await runs(3_000)
+    // The one that waits is in the way of another.
+    expect(control()!.state).toMatchObject({ code: 'TAB_TIP_PENDING' })
+    server.calls = []
+    await send(id)
+    await runs(3_000)
+    isSentOnce()
+    expect(phase()).toBe('sent')
+    await nextIsOneTip()
+    expect(books().accepted).toBe(2)
+  })
+
+  it.each(['TAB_DAILY_LIMIT', 'TAB_TIP_PENDING'])(
+    'and the server refuses it with %s: the button says so, and its next press is one tip',
+    async (code) => {
+      const id = await keeps()
+      server.refuses = code
+      await send(id)
+      await runs(3_000)
+      expect(books()).toMatchObject({ signed: 0, accepted: 0, stored: [] })
+      expect(control()!.state).toMatchObject({ phase: 'failed', code })
+      server.refuses = null
+      await nextIsOneTip()
+      expect(books().accepted).toBe(1)
+    }
+  )
+
+  it('a button that was refused another amount keeps its words', async () => {
+    const id = await keeps()
+    await act(async () => control()!.setAmount(200))
+    server.refuses = 'TAB_DAILY_LIMIT'
+    await press()
+    await runs(1_000)
+    const refused = control()!.state
+    expect(refused).toMatchObject({ phase: 'failed', amount: { cents: 200 } })
+    server.refuses = null
+    server.calls = []
+    await send(id)
+    await runs(3_000)
+    isSentOnce()
+    expect(control()!.state).toEqual(refused)
+  })
 })
