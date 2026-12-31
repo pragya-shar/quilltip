@@ -625,6 +625,28 @@ describe('the shares cannot be told yet, or never', () => {
     }
   )
 
+  it('the newest change before the tip is found in front of 201 older ones', async () => {
+    const { t, s, key } = await world()
+    const tip = await signedIn(t, s, key)
+    await read(t, ...others(201, L + 2))
+    await read(t, changed(key, shared(4_000), { ledger: L + 3 }))
+    await read(t, tipped(tip, TWO, { ledger: L + 4 }))
+    await read(t, changed(key, shared(5_000), { ledger: L + 5 }))
+    await creditedOnce(t)
+    expect(await both(t, s)).toEqual(PAID[40])
+  })
+
+  it('a row with no count of its own: the author alone needs no shares, so none have to be found', async () => {
+    const { t, s, key } = await world([])
+    const tip = await signedIn(t, s, key)
+    await read(t, ...others(201, L + 2))
+    await read(t, tipped(tip, { writers: 0 }, at))
+    await read(t, changed(key, shared(4_000), { ledger: L + 4 }))
+    await t.run((ctx) => ctx.db.patch(tip.id, { onChainSplitCount: undefined }))
+    await creditedOnce(t)
+    expect(await both(t, s)).toEqual(ALL_TO_AUTHOR)
+  })
+
   it('sixty tips that wait hold up no other, and do not keep the sync running', async () => {
     const { t, s, key } = await world()
     const waiting: Array<{

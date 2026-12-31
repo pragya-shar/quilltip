@@ -499,6 +499,25 @@ describe('the operator’s count of tips that the list lacks', () => {
     expect(await count(t)).toEqual({ ...one, tipsWithoutRow: 0 })
   })
 
+  it('counts each tip that one writer lacks', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const first = await paidTip(t, s, 1)
+    const second = await paidTip(t, s, 2)
+    await paidTip(t, s, 3)
+    await without(t, first)
+    await without(t, second)
+    expect(await count(t)).toEqual({
+      ...NONE,
+      writers: 1,
+      counted: 3,
+      listed: 1,
+      writersShort: 1,
+      missing: 2,
+      tipsWithoutRow: 2,
+    })
+  })
+
   it('counts a tip that was split once for each writer who lacks it', async () => {
     const t = newWorld()
     const s = await seed(t)
