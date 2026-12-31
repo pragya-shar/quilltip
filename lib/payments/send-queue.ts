@@ -531,6 +531,9 @@ export function createSendQueue(
       if (current !== fresh.requestId) deps.report(current, job)
     }
     const askPrepare = guardOurs(deps.convex.prepareTip)
+    // Only a prepare can tell us about an earlier tip for this choice.
+    // Its refusal says nothing about a voucher that may have left.
+    let earlierTipSent = false
     /** One ask, and what it says of its press now (rule 9). */
     const prepareTip = async (
       args: Parameters<BalanceTipDeps['prepareTip']>[0]
@@ -543,7 +546,11 @@ export function createSendQueue(
         const at = 'receivedAt' in answer ? answer.receivedAt : undefined
         return { answer, received: at ?? clocksNow() }
       } catch (error) {
-        if (sent) rule?.refused(sent, convexErrorCode(error)?.tipRevision)
+        if (sent) {
+          const refusal = convexErrorCode(error)
+          rule?.refused(sent, refusal?.tipRevision)
+          earlierTipSent = refusal?.earlierTipSent === true
+        }
         throw error
       }
     }
@@ -828,6 +835,8 @@ export function createSendQueue(
       // the entry stays for the answer for its request id. With nothing signed,
       // nothing left the device.
       if (saved) report({ status: 'checking' })
+      else if (outcome.code === 'TAB_TIP_CROSSED' && earlierTipSent)
+        finishRefusal('EARLIER_TIP_SENT')
       else finishRefusal(NOT_SENT)
       return
     }

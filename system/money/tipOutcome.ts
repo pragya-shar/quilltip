@@ -127,8 +127,8 @@ const outcomes = {
   // say that it was not sent or not charged (`CHARGE_NOT_CLAIMED`).
   OUTCOME_LOST: 'refused',
   // This press was stopped, with nothing signed, for an earlier tip of the
-  // same choice that was sent, and this page has told the reader so
-  // (`onUntoldSavedTip`, lib/payments/send-queue.ts).
+  // same choice that was sent. The page has said so or the prepare proved
+  // it. The raw TAB_TIP_CROSSED remains unknown after a signed submit.
   EARLIER_TIP_SENT: 'refused',
   // The prepare could not be reached: nothing was signed
   // (lib/tab-ui/tip-flow.ts).

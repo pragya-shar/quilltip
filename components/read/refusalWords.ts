@@ -59,21 +59,20 @@ const SET_UP = 'Set it up'
  * again gives the button other words (`leave`); every other one keeps Try
  * again. A code with no row here says the tip did not go through.
  *
- * Not those of an earlier tip that can still be accepted, or was
- * (`HELD_CODES`): its words say only that it is on its way, or sent. Nor a
- * code that makes no promise about a charge (`CHARGE_NOT_CLAIMED`).
+ * An earlier tip can still have been paid when this press sent nothing.
+ * Never promise otherwise or offer a retry in its place.
  */
 export function refusalWords(code: string, facts: Facts): ReadRefusal {
   const { words, ...rest } = reasonFor(code, facts)
-  if (HELD_CODES.has(code) || CHARGE_NOT_CLAIMED.has(code))
+  if (EARLIER_OR_STOPPED.has(code) || CHARGE_NOT_CLAIMED.has(code))
     return { words, ...rest }
   return { words: `${words} You were not charged.`, ...rest }
 }
 
-/** Refusals for an earlier tip of the reader's (their first tip, held, or the
- * same choice sent before): never "not charged", since the earlier one can
- * still be accepted, or was. */
-const HELD_CODES = new Set([
+/** An earlier tip, or a stop that tells us nothing about earlier tips. */
+const EARLIER_OR_STOPPED = new Set([
+  'NOT_SENT',
+  'UNREACHABLE',
   'TAB_FIRST_TIP_HELD',
   'HOLD_LIVE',
   'TAB_TIP_PENDING',
@@ -172,7 +171,10 @@ function reasonFor(
       return { words: 'The price moved before your tip was sent.' }
     case 'NOT_SENT':
     case 'UNREACHABLE':
-      return { words: 'Your tip did not reach Quilltip.' }
+      return {
+        words: 'This press sent nothing. Check Balance for earlier tips.',
+        leave: KEEP_READING,
+      }
     // A tip that was being checked, proved not sent by the server.
     case 'EXPIRED_CONFIRMED':
       return { words: 'Not sent.', again: 'Tip' }

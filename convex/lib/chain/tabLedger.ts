@@ -60,6 +60,7 @@ import {
   isEndedPage,
   isPresentId,
   keepPress,
+  lastOtherChange,
   noteEndedByWithdrawal,
   oldId,
   presentRevision,
@@ -237,7 +238,7 @@ function revisionError(
   code: string,
   message: string,
   present: PresentRevision,
-  more: { because?: 'withdrawal' } = {}
+  more: { because?: 'withdrawal'; earlierTipSent?: true } = {}
 ): never {
   const { revision: tipRevision } = present
   throw new ConvexError({ code, message, tipRevision, ...more })
@@ -1856,6 +1857,58 @@ async function hasEnded(ctx: QueryCtx, row: TipRow, now: number) {
 const REFUSED_CHOICE_ROWS = 20
 
 /**
+ * A stale press cannot tell whether a similar tip was sent. Name one only
+ * when its acceptance, or the word of a saved first tip, made the current
+ * number. This is a read: it neither acknowledges the tip nor ends the press.
+ */
+async function earlierTipSent(
+  ctx: QueryCtx,
+  args: PrepareArgs,
+  present: PresentRevision,
+  pressId: string
+): Promise<boolean> {
+  const { row, renewal, revision } = present
+  // A prepare, a renewal or no change at all cannot prove a payment.
+  if (!row || row.changedBy !== undefined) return false
+  const saved = toldTipOf(await savedTipsOf(ctx, args.userId))
+  const seen = saved?.seenAt
+  // The saved tip has no revision of its own. The same mutation wrote
+  // seenAt and changed the number. A tie or a clock that went backwards
+  // cannot identify that change, nor can a word from before a renewal.
+  if (
+    saved?.status === 'sent' &&
+    seen !== undefined &&
+    seen === lastOtherChange(present, pressId) &&
+    seen > (row.otherChangedAt ?? 0) &&
+    seen > (renewal?.renewedAt ?? 0) &&
+    isSavedChoice(saved, args) &&
+    saved.tipRowId &&
+    (await holdReceiptState(ctx, saved)) === 'accepted'
+  ) {
+    const tip = await ctx.db.get(saved.tipRowId)
+    if (tip && isChoice(tip, args)) return true
+  }
+
+  // An ordinary acceptance keeps the exact number, including its renewal.
+  // The index omits the selected text, so compare the full choice here.
+  const choices = await tabChoiceRows(
+    ctx,
+    args.userId,
+    args,
+    0,
+    REFUSED_CHOICE_ROWS
+  )
+  for (const tip of choices) {
+    if (!tip.clientRef || !isChoice(tip, args)) continue
+    const press = await pressRowOf(ctx, tip._id)
+    if (press?.acceptance?.to !== revision) continue
+    const known = await acceptanceKnown(ctx, { row: tip, press })
+    return !!known && typeof known === 'object'
+  }
+  return false
+}
+
+/**
  * Names an earlier tip in place of a refusal that a page reads as "You were
  * not charged", and writes nothing. The reader means the tip, not the id: the
  * same one may have gone out under another id that this page does not know. So
@@ -2588,9 +2641,13 @@ export async function prepareTabTip(
     if (crossed)
       revisionError(
         'TAB_TIP_CROSSED',
-        'Another tip was made after this press. Press again.',
+        'This press sent nothing. Check Balance for earlier tips.',
         present,
-        again && ownPress!.endedBy ? BY_WITHDRAWAL : {}
+        again && ownPress!.endedBy
+          ? BY_WITHDRAWAL
+          : (await earlierTipSent(ctx, args, present, press.id))
+            ? { earlierTipSent: true }
+            : {}
       )
   }
 

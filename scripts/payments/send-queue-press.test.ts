@@ -410,6 +410,59 @@ describe('a press that is no tip any more', () => {
     expect(left()).toBeNull()
   })
 
+  it('names the earlier tip only for the stopped prepare and keeps its number and offer', async () => {
+    server.prepare = () => {
+      throw refusal('TAB_TIP_CROSSED', {
+        tipRevision: at(7),
+        earlierTipSent: true,
+      })
+    }
+    const tip = press()
+    expect(await done(tip)).toEqual({
+      status: 'failed',
+      code: 'EARLIER_TIP_SENT',
+    })
+    expect(signed).toEqual([])
+    expect(calls.submit).toEqual([])
+    expect(inOutbox()).toEqual([])
+    server.prepare = (args) => prepared(args)
+    expect(await done(press())).toEqual({ status: 'sent' })
+    expect(calls.prepare[1]).toMatchObject({
+      requestId: tip.requestId,
+      seenRevision: at(7),
+      firstPressId: tip.press.id,
+    })
+    expect(signed).toHaveLength(1)
+    expect(calls.submit).toHaveLength(1)
+  })
+
+  it('a crossed answer after signing cannot end a voucher or report an earlier tip', async () => {
+    server.submit = async () => {
+      throw refusal('TAB_TIP_CROSSED', {
+        tipRevision: at(7),
+        earlierTipSent: true,
+      })
+    }
+    const tip = press()
+    expect(await done(tip)).toEqual({ status: 'checking' })
+    expect(inOutbox()).toEqual([tip.requestId])
+    expect(calls.submit).toHaveLength(1)
+  })
+
+  it.each([
+    { earlierTipSent: true },
+    { tipRevision: at(7), earlierTipSent: 'true' },
+  ])(
+    'a crossed answer without a number or clear proof says only that this press stopped (%j)',
+    async (fields) => {
+      server.prepare = () => {
+        throw refusal('TAB_TIP_CROSSED', fields)
+      }
+      expect(await done(press())).toEqual(NOT_SENT_END)
+      expect(signed).toEqual([])
+    }
+  )
+
   it('is refused as crossed: the next press goes on with it, and with the number of that answer', async () => {
     server.prepare = () => {
       throw refusal('TAB_TIP_CROSSED', { tipRevision: at(7) })
