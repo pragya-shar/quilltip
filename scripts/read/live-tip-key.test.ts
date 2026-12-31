@@ -132,6 +132,37 @@ describe("the bar's key check always answers", () => {
   })
 })
 
+it('its first report replaces the button that has focus: focus is on the new one', async () => {
+  state.balance = { status: 'ready' }
+  // happy-dom lays nothing out: every element counts as shown.
+  const rects = vi
+    .spyOn(HTMLElement.prototype, 'getClientRects')
+    .mockReturnValue([{}] as unknown as DOMRectList)
+  const slot = document.createElement('div')
+  slot.setAttribute('data-focus-slot', '')
+  const button = (words: string) => {
+    const made = document.createElement('button')
+    made.textContent = words
+    slot.replaceChildren(made)
+    return made
+  }
+  document.body.append(slot)
+  button('first paint').focus()
+  await act(async () => {
+    root.render(
+      createElement(LiveTip, {
+        article: ARTICLE,
+        passage: null,
+        onLive: (live) => void (live && button('its own')),
+      })
+    )
+  })
+  expect(slot.textContent).toBe('its own')
+  expect(document.activeElement).toBe(slot.querySelector('button'))
+  document.body.replaceChildren()
+  rects.mockRestore()
+})
+
 describe("the account's kind with no answer", () => {
   it('an empty busy line while the profile is only slow, then plainly not available; the kind once known takes over', async () => {
     vi.useFakeTimers()

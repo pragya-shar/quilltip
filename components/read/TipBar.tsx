@@ -17,7 +17,6 @@ import {
 import { LineActsPart } from './lineActsPart'
 import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { TipControl } from '@/system/components/TipControl'
-import { watchFocusSlot } from '@/system/focusSlot'
 import { SELF_CLOSE_HOLD_MS, pressedAt } from '@/system/pressGuard'
 import { Dock } from '@/shell/Dock'
 import { sheetStack } from '@/shell/sheetStack'
@@ -1662,7 +1661,7 @@ export function TipBar({
       </p>
     )
   } else if (stopLine) {
-    // It takes the focus the button had (`watchFocusSlot`), and gives it to
+    // It takes the focus the button had (`useSlotWatch`), and gives it to
     // the button that comes back.
     held = (
       <p className="qt-read__dock-line" tabIndex={-1} data-focus-main="">
@@ -2245,10 +2244,20 @@ export function TipBar({
   }, [liveFailed])
 
   const controlBox = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const box = controlBox.current
-    return box ? watchFocusSlot(box) : undefined
-  }, [])
+  // Focus on a control in the slot that this draw replaces goes to the one
+  // now there, never to the page. Here only while the money layer is not: it
+  // brings the slot's watch with it (`useSlotWatch`), which this page's first
+  // load has no room for. A control that is not shown takes no focus, so the
+  // first shown one gets it.
+  const hadFocus = !live && controlBox.current?.contains(document.activeElement)
+  useLayoutEffect(() => {
+    if (!hadFocus) return
+    for (const el of controlBox.current!.querySelectorAll<HTMLElement>(
+      'a, button'
+    ))
+      if (document.activeElement === document.body)
+        el.focus({ preventScroll: true })
+  })
   // A press that was not sent is said once, in a region mounted empty,
   // when a button can take the next tap: while a line stands in its place
   // (`deviceWay`, `stopLine`), it waits for the button.

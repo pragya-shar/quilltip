@@ -101,7 +101,7 @@ const offersRefill = (way: DockAddMoney | undefined): way is DockRefill =>
  * busy while it asks, still in the tab order, and a second press sends
  * nothing. Any answer that is not the money itself is one line in the
  * button's place; the line can take focus, so focus that was on the button
- * goes to it (`watchFocusSlot`), and from it to the button that comes next:
+ * goes to it (`useSlotWatch`), and from it to the button that comes next:
  * this one again where a press may ask again, or the tip button once the
  * balance covers the tip.
  */

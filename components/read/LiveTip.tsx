@@ -85,6 +85,7 @@ import type { ChosenLine } from './LineEngine'
 import type { TippedLine } from '@/hooks/read/tippedLines'
 import type { IslandArticle } from './readModel'
 import { PassageHeatSlot } from './PassageHeatSlot'
+import { useSlotWatch } from './slotWatch'
 
 /** What the money layer says for the tip bar, once its code has loaded. */
 export type LiveTipValue = {
@@ -280,6 +281,8 @@ export function LiveTip({
   unpriced = false,
   onLive,
 }: LiveTipProps) {
+  // First: before the report below replaces the first paint's button.
+  useSlotWatch()
   const balance = useBalance()
   const profile = useProfile()
   const passkey = profile.status === 'ready' ? profile.passkeyAccount : null
