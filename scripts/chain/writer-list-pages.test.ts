@@ -180,11 +180,10 @@ describe('the writer’s balance list with the switch off', () => {
       before2
     )
     expect(await writer(t, s, { cursor: null }, 'reader')).toEqual(reader1)
-    // The direct list is empty while the switch is off.
-    expect(
-      await as(t, s.authorId).query(api.activity.mineDirect, {
-        paginationOpts: { cursor: null, numItems: 20 },
-      })
-    ).toEqual({ page: [], isDone: true, continueCursor: '' })
+    // They stand in their own list, whatever the switch says.
+    const direct = await as(t, s.authorId).query(api.activity.mineDirect, {
+      paginationOpts: { cursor: null, numItems: 20 },
+    })
+    expect([direct.page.length, direct.isDone]).toEqual([20, false])
   })
 })
