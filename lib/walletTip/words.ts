@@ -71,7 +71,7 @@ export const WORDS = {
   failedAfterSend:
     'The tip did not go through. Your wallet may have paid a network fee.',
   unconfirmed:
-    'We could not confirm this tip in time. If your wallet sent it, it still arrives. You can tip again now.',
+    'We could not confirm this tip in time. If your wallet sent it, it still arrives.',
 } as const
 
 /** The one thing that helps after a tip that ended without being sent, or
