@@ -147,11 +147,17 @@ const draw = (state: TipController['state'] = { phase: 'idle' }) => {
 const wait = (ms: number) =>
   act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
 
-/** In view: nothing of the stylesheet's rules hides it. */
+/** In view: nothing of the stylesheet's rules hides it. Asked of the whole
+ * page, because the shell's marker stands on <html>. */
 const inView = (el: Element) =>
   !HIDDEN.some((rule) =>
-    [...host.querySelectorAll(rule)].some((hidden) => hidden.contains(el))
+    [...document.querySelectorAll(rule)].some((hidden) => hidden.contains(el))
   )
+/** The shell's marker: which part of the row the page shows (shell.css). */
+const showSignedIn = (held: boolean) =>
+  held
+    ? document.documentElement.setAttribute('data-session', 'held')
+    : document.documentElement.removeAttribute('data-session')
 const each = (selector: string) =>
   [...host.querySelectorAll<HTMLElement>(selector)].filter(inView)
 const warning = () =>
@@ -190,6 +196,7 @@ beforeEach(async () => {
     PENDING_KEY,
     JSON.stringify({ unconfirmed: true, reader: null })
   )
+  showSignedIn(true)
   tip.mockClear()
   h.load.mockReset()
   host = document.createElement('div')
@@ -206,6 +213,7 @@ afterEach(() => {
   host.remove()
   walletTip.stop()
   sessionStorage.clear()
+  showSignedIn(false)
   vi.useRealTimers()
 })
 
@@ -231,6 +239,22 @@ describe('beside the warning of a wallet tip that was never confirmed', () => {
     expect(warning()).toBeNull()
     expect(reason()).toHaveLength(1)
     expect(buttons()).toHaveLength(1)
+  })
+
+  it('the sign-in link never stands there, whatever the hidden part says', async () => {
+    draw({ phase: 'failed', code: 'TAB_DAILY_LIMIT', amount } as never)
+    await wait(5_000)
+    const link = host.querySelector('[data-when="signed-out"] a')!
+    expect(reason()).toHaveLength(1)
+    // The page's first moments, before the session has answered.
+    showSignedIn(false)
+    expect(warning()).toBe(WORDS.unconfirmedLast)
+    expect(host.querySelectorAll(`${ROW} .qt-tip__note`)).toHaveLength(1)
+    expect([inView(link), reason()]).toEqual([false, []])
+    expect(inView(leave())).toBe(true)
+    await tap(leave())
+    expect(warning()).toBeNull()
+    expect(inView(link)).toBe(true)
   })
 
   it('a tip from the balance with no answer yet still says that it is checked, and takes no press', async () => {

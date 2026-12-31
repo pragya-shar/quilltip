@@ -541,7 +541,12 @@
   }
   /* A wallet tip that may have been paid: no other tip beside its warning.
    * What the bar says of a tip from the balance stays: that it is checked, and
-   * why one was refused, without the button and the amounts of a next one. */
+   * why one was refused, without the button and the amounts of a next one. It
+   * says so in the signed-in part only: while the shell's marker shows the
+   * sign-in link, the whole row goes, whatever the hidden part holds. */
+  :root:not([data-session='held'])
+    .qt-read__dock:has([data-unconfirmed])
+    > .qt-read__dock-row,
   .qt-read__dock:has([data-unconfirmed])
     > .qt-read__dock-row:not(:has(.qt-tip__note, [aria-busy='true'])),
   .qt-read__dock:has([data-unconfirmed])
