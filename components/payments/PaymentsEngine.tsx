@@ -1004,9 +1004,9 @@ export function PaymentsEngine() {
    * One that was sent from Balance, or that waited there (`waited`), is told
    * there while its reader is there: a control for it stands behind. With
    * Balance closed, a control on the page that names it says it. One that is
-   * not on the page now says it as it comes back, so no bar does: Balance does,
-   * if it opens first. Of a tip that waited, such a control has said already
-   * that it was not sent. */
+   * not on the page now says it if it comes back, so no bar does. Its reader
+   * may never go back there: until then the end is kept, and Balance says it
+   * if it opens first. */
   const endEarlier = useCallback(
     (
       entry: OutboxEntry,
@@ -1028,8 +1028,7 @@ export function PaymentsEngine() {
         const held = Object.values(tipStateRef.current).some(({ phase }) =>
           names(phase)
         )
-        if (!balanceOpen && (onPage || (held && waited)))
-          return earlierEnds.note(ids)
+        if (!balanceOpen && onPage) return earlierEnds.note(ids)
         return earlierEnds.add(end, balanceOpen || waited || held)
       }
       const pressedHere = Object.values(phases.current).some(
@@ -1217,14 +1216,15 @@ export function PaymentsEngine() {
     if (!pair || !userId) return
     for (const [id, entry] of kept.fromBalance) {
       // As it is stored now: a press of this very moment wrote it since.
-      const back = outbox
-        .list(userId)
-        .find((e) => idsOf(e).includes(id) && waitsForReader(e, pair))
-      if (back) {
-        paymentsActions.missWaiting(back.requestId, pair)
+      const stored = outbox.list(userId).find((e) => idsOf(e).includes(id))
+      if (stored && waitsForReader(stored, pair)) {
+        paymentsActions.missWaiting(stored.requestId, pair)
         kept.fromBalance.delete(id)
         continue
       }
+      // On its way it can get a new id. Its end is told under the last one: a
+      // receipt that is open knows the tip by that.
+      if (stored) kept.fromBalance.set(id, stored)
       if (entry.userId === userId) {
         // Under any id it had: a later run knows only the one it has now.
         const more = readTipIds(userId, id)?.ids ?? []
@@ -1233,7 +1233,7 @@ export function PaymentsEngine() {
           .map((id) => jobs[id])
           .find((job) => ENDED.has(job?.status ?? ''))
         if (!job) continue
-        endEarlier(entry, ids, fromBalanceOutcome(job))
+        endEarlier(stored ?? entry, ids, fromBalanceOutcome(job))
       }
       kept.fromBalance.delete(id)
     }

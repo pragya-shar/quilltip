@@ -1719,24 +1719,33 @@ describe.each([
     }
   )
 
-  // The prepare of a session that ended is no use: its press goes on under a
-  // new id, and a later try knows only that one.
-  it('was taken, its signed tip got no answer, and a later try is refused: Balance says so once', async () => {
-    const id = await keeps()
-    server.submits = 'lost'
-    await send(id)
-    await runs(16_000)
-    expect(stored()).toMatchObject([{ submit: { signature: 'signed' } }])
-    expect(stored()[0]!.requestId === id).toBe(stands === 'failed')
-    expect(told()).toEqual([])
-    server.submits = 'TAB_DAILY_LIMIT'
-    await runs(12_000)
-    expect(books()).toMatchObject({ accepted: 0, stored: [] })
-    expect(missed()).toEqual({})
-    expect(told()).toEqual(['not-sent'])
-    await runs(60_000, 500)
-    expect(told()).toEqual(['not-sent'])
-  })
+  // A prepare that the server has closed is no use, nor one of a session that
+  // ended: its press goes on under a new id, and a later try knows only that.
+  it.each([false, true])(
+    'was taken, its signed tip got no answer, and a later try is refused: Balance says so once (its prepare was closed before: %s)',
+    async (closed) => {
+      const id = await keeps()
+      if (closed) for (const row of server.rows.values()) row.state = 'closed'
+      server.submits = 'lost'
+      await send(id)
+      await runs(16_000)
+      expect(stored()).toMatchObject([{ submit: { signature: 'signed' } }])
+      const last = stored()[0]!.requestId
+      expect(last === id).toBe(stands === 'failed' && !closed)
+      expect(told()).toEqual([])
+      server.submits = 'TAB_DAILY_LIMIT'
+      await runs(12_000)
+      expect(books()).toMatchObject({ accepted: 0, stored: [] })
+      expect(missed()).toEqual({})
+      expect(told()).toEqual(['not-sent'])
+      // Its receipt, if it is open, finds it by the last id.
+      expect(
+        earlierEnds.inBalance(server.pair).map(({ entry }) => entry.requestId)
+      ).toEqual([last])
+      await runs(60_000, 500)
+      expect(told()).toEqual(['not-sent'])
+    }
+  )
 
   it.each([false, true])(
     'is closed by the server first: it goes, and Balance says so once (its Send pressed in that moment: %s)',
@@ -1768,28 +1777,34 @@ describe.each([
     expect(inBar()).toBeNull()
   }
 
-  it('is closed by the server, and Balance is not open: Balance says so once as it opens, unless its button said it', async () => {
+  it('is closed by the server, Balance is not open, and its button does not come back: Balance says so once as it opens', async () => {
     await goesUnseen()
     await balanceOpens()
-    expect(told()).toEqual(stands === 'failed' ? [] : ['not-sent'])
+    expect(told()).toEqual(['not-sent'])
     expect(inBar()).toBeNull()
     await balanceIsLeft()
     await balanceOpens()
     expect(told()).toEqual([])
   })
 
-  it('is closed by the server, Balance is not open, and somebody else opens it: nothing is said to them, nor to its reader after them', async () => {
-    await goesUnseen()
-    await shows('current', B)
-    await runs(1_000)
-    await balanceOpens()
-    expect(told()).toEqual([])
-    await balanceIsLeft()
-    await shows('current', stands === 'failed' ? A : A_AGAIN)
-    await runs(1_000)
-    await balanceOpens()
-    expect(told()).toEqual([])
-  })
+  it.each([true, false])(
+    'is closed by the server, Balance is not open, and somebody else comes: nothing is said to them, nor to its reader after them (they open Balance: %s)',
+    async (opened) => {
+      await goesUnseen()
+      const its = server.pair
+      await shows('current', B)
+      await runs(1_000)
+      if (opened) {
+        await balanceOpens()
+        expect(told()).toEqual([])
+        await balanceIsLeft()
+      }
+      await shows('current', its)
+      await runs(1_000)
+      await balanceOpens()
+      expect(told()).toEqual([])
+    }
+  )
 
   it('was refused, and the reader is back at the article by then: its button says so, and Balance does not', async () => {
     const id = await keeps()
@@ -2029,6 +2044,57 @@ describe.each([
       expect(inBar()).toBe(bar)
       await balanceOpens()
       expect(told()).toEqual(bar ? [bar] : [])
+    })
+
+    it('once the server has refused the tip, and Balance opens before that: both say it, each once', async () => {
+      const id = await keeps(false)
+      server.late.prepare = 1_000
+      server.refuses = 'TAB_DAILY_LIMIT'
+      await leaves()
+      await send(id)
+      await balanceIsLeft()
+      await runs(3_000)
+      expect(books()).toMatchObject({ signed: 0, accepted: 0, stored: [] })
+      await balanceOpens()
+      expect(told()).toEqual(['not-sent'])
+      await balanceIsLeft()
+      await comesBack()
+      expect(control()!.state).toMatchObject(
+        stands === 'failed'
+          ? { phase: 'failed', code: 'TAB_DAILY_LIMIT' }
+          : { phase: 'idle' }
+      )
+      expect(inBar()).toBeNull()
+      server.refuses = null
+      await nextIsOneTip()
+      expect(books().accepted).toBe(1)
+      expect(inBar()).toBeNull()
+      await balanceOpens()
+      expect(told()).toEqual([])
+    })
+
+    it('once the server has closed the tip, with Balance closed: it says so, or else Balance does as it opens', async () => {
+      await keeps(false)
+      await leaves()
+      await balanceIsLeft()
+      for (let s = 0; stored().length > 0 && s < 900; s++)
+        await runs(1_000, 500)
+      await runs(5_000)
+      expect(stored()).toEqual([])
+      await comesBack()
+      const says = stands === 'failed'
+      expect(control()!.state).toMatchObject(
+        says ? NOT_SENT : { phase: 'idle' }
+      )
+      // No bar says it: that could stand under a tip that was sent since.
+      expect(inBar()).toBeNull()
+      await balanceOpens()
+      expect(told()).toEqual(says ? [] : ['not-sent'])
+      await balanceIsLeft()
+      await balanceOpens()
+      expect(told()).toEqual([])
+      await nextIsOneTip()
+      expect(books().accepted).toBe(1)
     })
 
     it('and was pressed once more before it left: it says that the tip was sent', async () => {
