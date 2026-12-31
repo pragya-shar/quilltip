@@ -1725,7 +1725,11 @@ describe.each([
     'was taken, its signed tip got no answer, and a later try is refused: Balance says so once (its prepare was closed before: %s)',
     async (closed) => {
       const id = await keeps()
-      if (closed) for (const row of server.rows.values()) row.state = 'closed'
+      if (closed) {
+        for (const row of server.rows.values()) row.state = 'closed'
+        // The new prepare is there before the page hears how the old one ended.
+        server.lateEnds = 1_000
+      }
       server.submits = 'lost'
       await send(id)
       await runs(16_000)
@@ -1746,6 +1750,34 @@ describe.each([
       expect(told()).toEqual(['not-sent'])
     }
   )
+
+  // The other order. "Send" puts the voucher of a signed tip aside, and the page
+  // asks at once how that one ended. Of a tip not signed yet it asks nothing.
+  it('is closed by the server a moment before its "Send", and the page hears so first: a signed one ends there, and nothing of it leaves', async () => {
+    const id = await keeps()
+    for (const row of server.rows.values()) row.state = 'closed'
+    await send(id)
+    await runs(16_000)
+    const ends = stands === 'failed'
+    const isSo = () => {
+      expect(count('tabs:submitTip')).toBe(ends ? 0 : 1)
+      const sent = ends ? 0 : 1
+      expect(books()).toMatchObject({
+        signed: sent,
+        accepted: sent,
+        stored: [],
+      })
+      // Nor was it prepared again.
+      if (ends) expect(books().rows).toEqual(['closed'])
+      expect(missed()).toEqual({})
+      expect(told()).toEqual(ends ? ['not-sent'] : [])
+    }
+    isSo()
+    await runs(60_000, 500)
+    isSo()
+    await act(async () => registers())
+    await nextIsOneTip()
+  })
 
   it.each([false, true])(
     'is closed by the server first: it goes, and Balance says so once (its Send pressed in that moment: %s)',
