@@ -1,19 +1,15 @@
 'use client'
 
-import { useEffect, useSyncExternalStore } from 'react'
-import { useMissedSend } from '@/hooks/payments/useMissedSend'
+import { useSyncExternalStore } from 'react'
 import type {
   ActivityItem,
   ActivityView,
   BalanceView,
 } from '@/lib/pocket/types'
-import {
-  sendPresses,
-  waitingState,
-  type WaitingState,
-} from '@/lib/pocket/waitingTip'
+import { onSendPress, sendPressOf } from '@/lib/pocket/sendPress'
+import { waitingState, type WaitingState } from '@/lib/pocket/waitingTip'
 
-const none = () => false
+const none = () => null
 
 /**
  * What stands for a tip kept unsent (`waitingState`), for its row and its
@@ -32,24 +28,15 @@ export function useWaitingState(
     list?: ActivityView['status']
     listed?: boolean
   }
-): { state: WaitingState | null; missed: boolean } {
+): WaitingState | null {
   const { requestId } = item
-  const missed = useMissedSend(requestId)
-  const pressed = useSyncExternalStore(
-    sendPresses.subscribe,
-    () => sendPresses.has(requestId),
+  const press = useSyncExternalStore(
+    onSendPress,
+    () => sendPressOf(requestId),
     none
   )
   const waits = item.role === 'reader' && !!item.waiting && requestId !== null
-  const taken = pressed && !waits
-  useEffect(() => {
-    if (taken && requestId !== null) sendPresses.taken(requestId)
-  }, [taken, requestId])
-  return {
-    state:
-      waits && balance
-        ? waitingState({ balance, list, listed, pressed, missed })
-        : null,
-    missed,
-  }
+  return waits && balance
+    ? waitingState({ balance, list, listed, press })
+    : null
 }

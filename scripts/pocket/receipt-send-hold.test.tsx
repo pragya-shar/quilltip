@@ -14,6 +14,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OutboxEntry } from '@/lib/payments/outbox'
 import type { ActivityItem } from '@/lib/payments/types'
+import { A, writeToken } from '../payments/sessionToken'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -54,14 +55,16 @@ async function receiptCode() {
   const { PocketSourceContext, unwiredSource } =
     await import('@/lib/pocket/source')
   const { paymentsActions } = await import('@/lib/payments/storeActions')
+  const { pageOutbox } = await import('@/lib/payments/outbox')
   const { sendingItemOf } = await import('@/lib/payments/views')
   const { formatMoney, formatTokenAmount } =
     await import('@/lib/payments/money')
-  // Every press is taken at once: the tip is on its way, and the receipt
-  // closes for that.
+  // Every press is taken at once: its tip is written to be sent, the list
+  // shows it on its way, and the receipt closes for that.
   vi.spyOn(paymentsActions, 'sendWaiting').mockImplementation(
     (requestId: string) => {
       sent.push(requestId)
+      pageOutbox().put(entry(false))
       list = [tip(false)]
       listeners.forEach((changed) => changed())
     }
@@ -96,23 +99,23 @@ async function receiptCode() {
   }
   /** A $1 tip of this page load, not sent yet: waiting for its reader's
    * press after an account switch, or still on its way out. */
-  const tip = (waiting: boolean) =>
-    sendingItemOf(
-      {
-        requestId: 'r1',
-        articleId: 'article-1',
-        passage: { text: 'It came with the house.' },
-        amountCents: 100,
-        createdAt: NOW - 2_000,
-        meta: {
-          articleTitle: 'Leave It Overnight',
-          writerName: 'Theo Park',
-          href: '/theo/l',
-        },
-        ...(waiting ? { waiting: true } : {}),
-      } as unknown as OutboxEntry,
-      NOW
-    )
+  const entry = (waiting: boolean) =>
+    ({
+      requestId: 'r1',
+      userId: 'user-a',
+      pressedFor: A,
+      articleId: 'article-1',
+      passage: { text: 'It came with the house.' },
+      amountCents: 100,
+      createdAt: NOW - 2_000,
+      meta: {
+        articleTitle: 'Leave It Overnight',
+        writerName: 'Theo Park',
+        href: '/theo/l',
+      },
+      ...(waiting ? { waiting: true } : {}),
+    }) as unknown as OutboxEntry
+  const tip = (waiting: boolean) => sendingItemOf(entry(waiting), NOW)
   /** Draws the receipt for `item` at `at`, as its row opens it. */
   const draw = (item: ActivityItem, at: number) => {
     clock = at
@@ -183,6 +186,8 @@ const keySend = (at: number) => {
 }
 
 beforeEach(() => {
+  localStorage.clear()
+  writeToken(A)
   sent = []
   closed = 0
   list = []

@@ -1,5 +1,8 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { money } from '../../../lib/payments/money'
+import { pageOutbox, type OutboxEntry } from '../../../lib/payments/outbox'
+import { pageLoad } from '../../../lib/payments/pageLoad'
+import { reserveTip } from '../../../lib/payments/reservedTips'
 import { paymentsStore } from '../../../lib/payments/store'
 import { paymentsActions } from '../../../lib/payments/storeActions'
 import type {
@@ -12,7 +15,8 @@ import { notSentTip, scenario } from './scenarios'
 /**
  * `?waiting-tip`: the reader's tip that is sending was kept unsent (an account
  * switch), a $1 tip that goes only on their press. This is what the payments
- * engine does with it, and nothing goes by itself here either:
+ * engine does with it, on the page's own store and outbox, and nothing goes by
+ * itself here either:
  *
  *   ?waiting-tip          a press on Send is taken: the tip is on its way
  *   ?waiting-tip=missed   it is not taken: the tip waits as before
@@ -49,6 +53,31 @@ export function waitingTipFixture(params: URLSearchParams, now: number) {
     return () => void listeners.delete(listener)
   }
 
+  const requestId = 'request-waiting'
+  const outbox = pageOutbox()
+  const { session } = paymentsStore.get()
+  const kept: OutboxEntry = {
+    requestId,
+    load: pageLoad.mark(),
+    userId: session?.split('|')[0] ?? '',
+    pressedFor: session ?? '',
+    articleId: 'article-waiting',
+    passage: null,
+    amountCents: 100,
+    estimate: '1',
+    createdAt: Date.now(),
+    waiting: true,
+    meta: { articleTitle: 'An article', writerName: 'A writer', href: null },
+  }
+  if (answer !== null && session) outbox.put(kept)
+  /** The press waits for the lock of this page load, until its answer. */
+  let unlock: () => void = () => {}
+  const take = () => {
+    if (!session) return
+    paymentsActions.claim(session)
+    if (paymentsActions.takeWaiting(session).length) unlock = reserveTip(kept)
+  }
+
   const sends: string[] = []
   const send = paymentsActions.sendWaiting
   window.__sends = () => [...sends]
@@ -60,27 +89,16 @@ export function waitingTipFixture(params: URLSearchParams, now: number) {
     place = next
     changed()
   }
-  // The tip leaves the engine's list and gets its answer in one step.
   window.answerSend = (how) => {
-    const { waitingSends, missedSends } = paymentsStore.get()
-    paymentsStore.set({
-      waitingSends: [],
-      ...(how === 'missed'
-        ? {
-            missedSends: {
-              ...missedSends,
-              ...Object.fromEntries(
-                waitingSends.map((sent) => [sent.requestId, true as const])
-              ),
-            },
-          }
-        : {}),
-    })
-    if (how === 'taken') window.moveWaiting('sending')
+    unlock()
+    if (how === 'missed') return paymentsActions.missWaiting(requestId, session)
+    outbox.update(requestId, { waiting: undefined })
+    window.moveWaiting('sending')
   }
-  paymentsActions.sendWaiting = (requestId, down) => {
-    sends.push(requestId)
-    send(requestId, down)
+  paymentsActions.sendWaiting = (id, down) => {
+    sends.push(id)
+    send(id, down)
+    take()
     if (answer !== 'held')
       setTimeout(
         () => window.answerSend(answer === 'missed' ? 'missed' : 'taken'),
@@ -90,7 +108,6 @@ export function waitingTipFixture(params: URLSearchParams, now: number) {
 
   const itemNow = (item: ActivityItem): ActivityItem[] => {
     if (item.status !== 'sending') return [item]
-    const requestId = item.requestId ?? 'request-waiting'
     const tip = { ...item, requestId, amount: money(100) }
     if (place === 'gone') return []
     if (place === 'refused') return [{ ...notSentTip(now), requestId }]

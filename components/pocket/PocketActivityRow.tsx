@@ -40,7 +40,7 @@ export function PocketActivityRow({
   /** What the reader can tip from, for a tip kept unsent. */
   balance?: BalanceView
 }) {
-  const words = rowWords(item, useWaitingState(item, { balance }).state)
+  const words = rowWords(item, useWaitingState(item, { balance }))
   const short = words.short || (underWords ?? '')
   const reader = item.role === 'reader'
   // A tip kept through a sign-out has no writer or line: its title alone.

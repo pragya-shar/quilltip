@@ -1,5 +1,6 @@
 import { balanceStop } from '@/lib/payments/balanceStop'
-import type { ActivityItem, ActivityView, BalanceView } from './types'
+import type { SendPress } from './sendPress'
+import type { ActivityView, BalanceView } from './types'
 
 /**
  * What stands for a tip kept unsent ("Waiting for you"). It never left this
@@ -45,64 +46,26 @@ export function waitingByBalance(
 /**
  * What its row and its receipt say. `listed`: the list as shown now holds it,
  * still unsent. "Not sent" stands only for a tip that no press can have sent:
- * from a press on Send until its own answer (`pressed`), it is asked about,
- * whatever the balance says, also while the list does not hold the tip.
+ * while a press on Send is undecided it is asked about, whatever the balance
+ * says, also while the list does not hold the tip.
  */
 export function waitingState({
   balance,
   list,
   listed,
-  pressed,
-  missed,
+  press,
 }: {
   balance: BalanceView
   list: ActivityView['status']
   listed: boolean
-  /** Send was pressed on this page load, the only one that can send this
-   * tip, and nothing has been seen of what came of it (`sendPresses`). */
-  pressed: boolean
-  /** The last press on Send sent nothing (`missedSends`). */
-  missed: boolean
+  /** The last press on Send, on this page load: no other can send it. */
+  press: SendPress
 }): WaitingState {
-  if (pressed && !missed) return 'asked'
+  if (press === 'undecided') return 'asked'
   const stop = waitingByBalance(balance)
   // The reason stays, also once the server has ended the tip meanwhile.
   if (stop === 'closing' || stop === 'none') return stop
   if (list === 'unavailable' || (list === 'ready' && !listed)) return 'over'
   if (list === 'loading') return 'reading'
-  return stop === 'send' && missed ? 'again' : stop
-}
-
-/** Send was taken: the tip is on its way, or further. A tip that is only
- * asked about, or whose end is told, is not that. */
-export const wentOut = (item: ActivityItem): boolean =>
-  !item.waiting && !item.checking && !item.notSent && !item.lost
-
-/** The tips whose Send was pressed on this page load, by request id, until the
- * list shows one on its way. In this page's memory only: its row, and a
- * receipt opened again, know of a press that is still under way. Another page
- * load never offers Send for the same tip: there it is only asked about. */
-let pressed: readonly string[] = []
-const listeners = new Set<() => void>()
-const set = (next: readonly string[]) => {
-  pressed = next
-  for (const listener of listeners) listener()
-}
-
-export const sendPresses = {
-  note(requestId: string) {
-    if (!pressed.includes(requestId)) set([...pressed, requestId])
-  },
-  /** The list showed it on its way. Laid back to wait after that, it never
-   * left (`waiting` in lib/payments/outbox.ts), and Send can stand again. */
-  taken(requestId: string) {
-    if (pressed.includes(requestId))
-      set(pressed.filter((id) => id !== requestId))
-  },
-  has: (requestId: string | null) =>
-    requestId !== null && pressed.includes(requestId),
-  subscribe(listener: () => void) {
-    listeners.add(listener)
-    return () => void listeners.delete(listener)
-  },
+  return stop === 'send' && press === 'missed' ? 'again' : stop
 }

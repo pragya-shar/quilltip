@@ -14,7 +14,10 @@ import Receipt from '@/components/pocket/sheets/Receipt'
 import { ActivitySection } from '@/components/pocket/ActivitySection'
 import { activityLists } from '@/components/pocket/activityModel'
 import { formatMoney, formatTokenAmount, money } from '@/lib/payments/money'
-import type { OutboxEntry } from '@/lib/payments/outbox'
+import { entryFor, pageOutbox, type OutboxEntry } from '@/lib/payments/outbox'
+import { pageLoad } from '@/lib/payments/pageLoad'
+import { publishTip } from '@/lib/payments/publishTip'
+import { reservedTips, reserveTip } from '@/lib/payments/reservedTips'
 import { paymentsStore } from '@/lib/payments/store'
 import { paymentsActions } from '@/lib/payments/storeActions'
 import { NO_THANKS } from '@/lib/payments/thanks'
@@ -25,6 +28,8 @@ import type {
   ActivityView,
   BalanceView,
 } from '@/lib/pocket/types'
+import { browserGives } from '../payments/lateLocks'
+import { A, tokenNames } from '../payments/sessionToken'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -107,7 +112,9 @@ let closed: number
 const entry = (over: Partial<OutboxEntry> = {}) =>
   ({
     requestId,
-    userId: 'reader-1',
+    load: pageLoad.mark(),
+    userId: 'user-a',
+    pressedFor: A,
     articleId: 'article-1',
     passage: { text: 'It came with the house.' },
     amountCents: 100,
@@ -173,8 +180,40 @@ const later = (after: number, patch: Partial<World> | (() => void)) => {
     await frame()
   })
 }
-/** The press on Send came to nothing: the engine's own word for it. */
-const notTaken = () => paymentsStore.set({ missedSends: { [requestId]: true } })
+/** What the payments engine does with a press on Send, on the page's own store
+ * and outbox (PaymentsEngine.tsx, lib/payments/publishTip.ts): it takes the
+ * press, and the press waits for the lock of its page load. */
+let unlock: () => boolean
+const engineTakes = () => {
+  expect(paymentsActions.takeWaiting(A)).toMatchObject([{ requestId }])
+  unlock = reserveTip(entry({ ...kind, waiting: true }))
+}
+/** Its tip is written to be sent, or nothing of it is. */
+const writes = () => {
+  unlock()
+  pageOutbox().put(entry(kind), true)
+}
+const letsGo = () => {
+  unlock()
+  paymentsActions.missWaiting(requestId, A)
+}
+const written = () => {
+  engineTakes()
+  writes()
+}
+const notTaken = () => {
+  engineTakes()
+  letsGo()
+}
+/** The list as it is from now on, in the same frame as what comes with it. */
+const listed = (...items: ActivityItem[]) => {
+  world = { ...world, items }
+  listeners.forEach((changed) => changed())
+}
+const goesOut = () => {
+  written()
+  listed(onItsWay())
+}
 
 const open = (item: ActivityItem = waits()) =>
   act(async () => {
@@ -189,6 +228,7 @@ const open = (item: ActivityItem = waits()) =>
   })
 /** The receipt, long enough after it opened for any press to count. */
 const opened = async (patch: Partial<World> = {}) => {
+  pageOutbox().put(entry({ ...kind, waiting: true }), true)
   world = { balance: OPEN, list: 'ready', items: [waits()], ...patch }
   await open()
   clock += 5_000
@@ -238,7 +278,10 @@ beforeEach(() => {
   kind = {}
   closed = 0
   listeners.clear()
-  paymentsStore.set({ missedSends: {} })
+  localStorage.clear()
+  tokenNames(A)
+  paymentsStore.setAuth('signed-in')
+  paymentsActions.claim(A)
   sends = vi.fn<typeof paymentsActions.sendWaiting>((...press) =>
     sendWaiting(...press)
   )
@@ -255,7 +298,9 @@ beforeEach(() => {
 afterEach(async () => {
   await act(() => root.unmount())
   host.remove()
-  paymentsStore.set({ missedSends: {}, waitingSends: [] })
+  pageLoad.renew()
+  paymentsStore.setAuth('signed-out')
+  tokenNames(null)
   vi.restoreAllMocks()
 })
 
@@ -273,7 +318,7 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     // Until its answer it is asked about, and there is no other press.
     expect(button()).toBeUndefined()
     expect([status(), said()]).toEqual([CHECKS, [ASKED]])
-    await later(100, { items: [onItsWay()] })
+    await later(100, goesOut)
     expect(closed).toBe(1)
     expect(sends).toHaveBeenCalledTimes(1)
   })
@@ -323,7 +368,7 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     expect(paymentsStore.get().missedSends).toEqual({})
     expect(button()).toBeUndefined()
     expect([status(), said()]).toEqual([CHECKS, [ASKED]])
-    await later(20, { items: [onItsWay()] })
+    await later(20, goesOut)
     expect(closed).toBe(1)
   })
 
@@ -371,17 +416,75 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     async (_when, patch) => {
       await opened()
       await tap(button()!)
-      await later(20, patch)
+      await later(10, engineTakes)
+      await later(10, patch)
       for (const wait of [1_000, 60_000, 600_000]) {
         expect([status(), said()]).toEqual([CHECKS, [ASKED]])
         expect(button()).toBeUndefined()
         await later(wait, {})
       }
       expect(closed).toBe(0)
-      await later(20, { items: [accepted()] })
+      await later(20, writes)
       expect(closed).toBe(1)
     }
   )
+
+  it('closed by the server in the moment of the press: it was not sent, and it says so', async () => {
+    await opened()
+    await tap(button()!)
+    await later(20, engineTakes)
+    await later(20, () => {
+      pageOutbox().remove(requestId)
+      listed()
+    })
+    // The press still waits for its lock.
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+    await later(1_000, letsGo)
+    expect(button()).toBeUndefined()
+    expect([status(), said()]).toEqual(['Not sent', [OVER]])
+    expect(closed).toBe(0)
+  })
+
+  it('taken, and ended before a frame showed it on its way: the receipt closes as for every taken press', async () => {
+    await opened()
+    await tap(button()!)
+    await later(20, () => {
+      written()
+      pageOutbox().remove(requestId)
+      listed()
+    })
+    expect(closed).toBe(1)
+  })
+
+  it('another tip that waits for its lock, and goes out, says nothing of this one', async () => {
+    const other = entry({ requestId: 'request-other', waiting: true })
+    pageOutbox().put(other, true)
+    await opened()
+    let end = () => false
+    await later(20, () => void (end = reserveTip(other)))
+    expect([status(), said()]).toEqual(['Waiting for you', [WAITS]])
+    await tap(button()!, 1_000)
+    await later(20, () => {
+      end()
+      pageOutbox().update('request-other', { waiting: undefined })
+    })
+    expect(closed).toBe(0)
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+    // Its own turn.
+    await later(20, goesOut)
+    expect(closed).toBe(1)
+  })
+
+  it('a tip of this reader that another page load has taken over is not a press that was taken', async () => {
+    await opened()
+    await tap(button()!)
+    await later(20, () => {
+      pageOutbox().takeOver(requestId)
+      listed(asked())
+    })
+    expect(closed).toBe(0)
+    expect([status(), button()]).toEqual([CHECKS, undefined])
+  })
 
   it('opened again while a press on it is still under way: no second Send', async () => {
     await opened()
@@ -391,7 +494,7 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     expect(button()).toBeUndefined()
     expect([status(), said()]).toEqual([CHECKS, [ASKED]])
     // It goes on its way: this receipt sent nothing, so it stays.
-    await later(20, { items: [onItsWay()] })
+    await later(20, goesOut)
     expect(status()).toBe('Sending')
     expect(closed).toBe(0)
   })
@@ -399,22 +502,43 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
   it('the page was put away after the press: only its outcome is asked, and the receipt says so', async () => {
     await opened()
     await tap(button()!)
-    await later(5_000, { items: [asked()] })
+    await later(5_000, () => {
+      pageLoad.renew()
+      listed(asked())
+    })
     expect(closed).toBe(0)
     expect(button()).toBeUndefined()
     expect(status()).toBe(CHECKS)
   })
+
+  /** Signed, and stopped before it left (`holdIfUnsent`, send-queue.ts). */
+  const comesBack = () => {
+    pageOutbox().update(requestId, { waiting: true })
+    listed(waits())
+  }
 
   it('taken, then kept unsent again as it could not leave: Send stands again, and one press sends it', async () => {
     await opened()
     await tap(button()!)
     await act(() => root.render(null))
     await open()
-    await later(1_000, { items: [onItsWay()] })
+    await later(1_000, goesOut)
     expect(button()).toBeUndefined()
-    await later(3_000, { items: [waits()] })
+    await later(3_000, comesBack)
     expect([status(), said()]).toEqual(['Waiting for you', [WAITS]])
     await tap(button()!, 1_000)
+    expect(sends).toHaveBeenCalledTimes(2)
+  })
+
+  it('taken and kept unsent again while no row and no receipt was drawn: Send stands again', async () => {
+    await opened()
+    await tap(button()!)
+    await act(() => root.render(null))
+    await later(1_000, goesOut)
+    await later(3_000, comesBack)
+    await open()
+    expect([status(), said()]).toEqual(['Waiting for you', [WAITS]])
+    await tap(button()!, 5_000)
     expect(sends).toHaveBeenCalledTimes(2)
   })
 
@@ -612,6 +736,7 @@ describe('its row and its receipt, side by side', () => {
     )
   }
   const both = async (patch: Partial<World> = {}) => {
+    pageOutbox().put(entry({ waiting: true }), true)
     world = { balance: OPEN, list: 'ready', items: [waits()], ...patch }
     await act(async () => {
       root.render(
@@ -681,7 +806,7 @@ describe('its row and its receipt, side by side', () => {
     expect(looks()).toEqual(same('Waiting for you', true))
     await tap(button()!, 1_100)
     expect(looks()).toEqual(same(CHECKS))
-    await later(1_000, { items: [onItsWay()] })
+    await later(1_000, goesOut)
     expect(looks()).toEqual(same('Sending'))
     await later(1_000, { items: [accepted()] })
     expect(looks()).toEqual(same('On its way'))
@@ -691,10 +816,11 @@ describe('its row and its receipt, side by side', () => {
   it('a press in a receipt that was closed: the row says it is asked about, and so does the next receipt', async () => {
     await both()
     await tap(button()!)
+    await later(20, engineTakes)
     await act(() => root.render(null))
     await both()
     expect(looks()).toEqual(same(CHECKS))
-    await later(1_000, notTaken)
+    await later(1_000, letsGo)
     expect(looks()).toEqual(same('Waiting for you', true))
   })
 
@@ -726,5 +852,102 @@ describe('its row and its receipt, side by side', () => {
     await later(60_000, { items: [accepted()] })
     expect(looks()).toEqual(same('On its way'))
     expect(sends).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('on the way of a real press: the store, the lock of this page load, the outbox and its list', () => {
+  /** The browser gives the page its lock, or refuses it, in its own time. */
+  let gives: () => void
+  let refuses: () => void
+  let stop = () => {}
+  const outbox = pageOutbox()
+  const stored = () => outbox.list('user-a')
+
+  beforeEach(() => {
+    browserGives({
+      request: (_name: string, _how: object, held: (lock: object) => unknown) =>
+        new Promise((resolve, reject) => {
+          gives = () => resolve(held({}))
+          refuses = () => reject(new Error('refused'))
+        }),
+    })
+    stop = outbox.subscribe(() => listed(...fromOutbox()))
+  })
+  afterEach(() => {
+    stop()
+    browserGives(undefined)
+    expect(reservedTips()).toEqual([])
+  })
+  const fromOutbox = () =>
+    stored().map((tip) =>
+      sendingItemOf(entryFor(tip, A, pageLoad.mark()), NOW + clock)
+    )
+  /** As the engine takes presses on Send (PaymentsEngine.tsx). */
+  const engine = () => {
+    for (const { requestId: id } of paymentsActions.takeWaiting(A)) {
+      const now = () => {
+        const tip = stored().find((kept) => kept.requestId === id)
+        return tip ? { ...tip, waiting: undefined, pressedFor: A } : null
+      }
+      publishTip({
+        entry: now()!,
+        pair: A,
+        outbox,
+        now,
+        written: () => {},
+        letGo: () => paymentsActions.missWaiting(id, A),
+      })
+    }
+  }
+  const pressed = async () => {
+    await opened()
+    await tap(button()!)
+    await later(50, engine)
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+    expect(stored()).toMatchObject([{ waiting: true }])
+  }
+
+  it('the lock comes: the tip is written once, and the receipt closes', async () => {
+    await pressed()
+    await later(800, gives)
+    expect(stored()).toHaveLength(1)
+    expect(stored()[0]!.waiting).toBeUndefined()
+    expect(closed).toBe(1)
+  })
+
+  it('the lock is refused: nothing is written, the receipt says so, and the next press sends it', async () => {
+    await pressed()
+    await later(800, refuses)
+    expect(closed).toBe(0)
+    expect([status(), said()]).toEqual(['Waiting for you', [AGAIN]])
+    expect(stored()).toMatchObject([{ waiting: true }])
+    await tap(button()!, 1_100)
+    await later(50, engine)
+    await later(50, gives)
+    expect(closed).toBe(1)
+    expect(sends).toHaveBeenCalledTimes(2)
+  })
+
+  it('the server has closed the tip as the lock comes: nothing is written, and it was not sent', async () => {
+    await pressed()
+    await later(400, () => void outbox.remove(requestId))
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+    await later(400, gives)
+    expect(stored()).toEqual([])
+    expect([status(), said()]).toEqual(['Not sent', [OVER]])
+    expect(closed).toBe(0)
+  })
+
+  it('the page is put away meanwhile: only the outcome is asked, with no Send', async () => {
+    await pressed()
+    await later(400, () => {
+      pageLoad.renew()
+      listed(...fromOutbox())
+    })
+    expect(status()).toBe(CHECKS)
+    expect(button()).toBeUndefined()
+    await later(400, gives)
+    expect(closed).toBe(0)
+    expect(stored()).toMatchObject([{ waiting: true }])
   })
 })

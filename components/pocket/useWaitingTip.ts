@@ -4,12 +4,9 @@ import { useEffect, useRef, useState } from 'react'
 import { watchPresses } from '@/components/newcomer/watchPresses'
 import { paymentsActions } from '@/lib/payments/storeActions'
 import type { RequestClocks } from '@/lib/payments/types'
+import { onSendTaken } from '@/lib/pocket/sendPress'
 import type { ActivityView, BalanceView } from '@/lib/pocket/types'
-import {
-  sendPresses,
-  wentOut,
-  type WaitingState,
-} from '@/lib/pocket/waitingTip'
+import type { WaitingState } from '@/lib/pocket/waitingTip'
 import type { ItemNow } from './itemNow'
 import { useWaitingState } from './useWaitingState'
 
@@ -39,7 +36,7 @@ export function useWaitingTip({
 } {
   const { requestId } = item
   const [presses, setPresses] = useState(0)
-  const { state, missed } = useWaitingState(item, { balance, list, listed })
+  const state = useWaitingState(item, { balance, list, listed })
 
   // How the press began whose click comes next; null where nobody saw it.
   const down = useRef<RequestClocks | null>(null)
@@ -53,7 +50,9 @@ export function useWaitingTip({
 
   // Only for a press of this receipt: one opened on a tip that is on its way
   // stays open.
-  const done = presses > 0 && !missed && wentOut(item)
+  const [done, setDone] = useState(false)
+  const stopWatching = useRef<(() => void) | null>(null)
+  useEffect(() => () => stopWatching.current?.(), [])
   useEffect(() => {
     if (done) taken()
   }, [done]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -63,7 +62,7 @@ export function useWaitingTip({
     presses,
     send: () => {
       if (requestId === null) return
-      sendPresses.note(requestId)
+      stopWatching.current ??= onSendTaken(requestId, () => setDone(true))
       paymentsActions.sendWaiting(requestId, down.current ?? undefined)
       down.current = null
       setPresses((n) => n + 1)
