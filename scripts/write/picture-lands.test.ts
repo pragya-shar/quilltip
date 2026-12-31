@@ -7,7 +7,8 @@
 import { Editor, type JSONContent } from '@tiptap/core'
 import { GapCursor } from '@tiptap/pm/gapcursor'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { focusBox } from '@/components/write/editor/viewportFit'
 import { wordCount } from '@/lib/drafts/documentText'
 import { caretNear, caretOf, placeCaret } from '@/lib/editor/caretPlace'
 import {
@@ -21,6 +22,7 @@ import { writingExtensions } from '@/lib/editor/writingExtensions'
 const OWN = 'https://quiet-river-123.convex.cloud'
 const editors: Editor[] = []
 afterEach(() => {
+  vi.unstubAllGlobals()
   while (editors.length) editors.pop()!.destroy()
 })
 
@@ -438,6 +440,42 @@ describe('a picture lands on the empty line the caret is on', () => {
         if (kept) expect(document.getSelection()!.anchorNode).toBe(quote)
       }
     })
+
+    it.each(['in the text', 'in a quote'])(
+      'the page keeps the caret’s mark in view, not only the picture’s foot: %s',
+      (place) => {
+        const quoted = place === 'in a quote'
+        const e = quoted
+          ? open('One.', {
+              type: 'blockquote',
+              content: [block('Two.'), block('')],
+            })
+          : open('One.', '')
+        e.commands.setTextSelection(e.state.doc.content.size - (quoted ? 2 : 1))
+        choose(e)
+        land(e, 'p')
+        e.view.focus()
+        const mark = e.view.dom.querySelector('.ProseMirror-gapcursor')!
+        const around = mark.parentElement!
+        expect(around.matches('blockquote')).toBe(quoted)
+        const box = (el: Element, top: number, bottom: number) => {
+          el.getBoundingClientRect = () => ({ top, bottom }) as DOMRect
+        }
+        box(around, -900, 520)
+        box(mark, 500, 500)
+        const own = [...around.children].filter(
+          (c) => !c.matches('.ProseMirror-gapcursor, .qt-write__gap-line')
+        )
+        box(own.at(-1)!, 100, 500)
+        const real = window.getComputedStyle
+        vi.stubGlobal('getComputedStyle', (el: Element, part?: string) =>
+          el === mark && part === '::after'
+            ? { top: '9px', borderTopWidth: '2px' }
+            : real(el)
+        )
+        expect(focusBox()).toEqual({ top: 500, bottom: 511 })
+      }
+    )
 
     it('Backspace selects the picture first, and only the next one takes it', () => {
       const e = landed()

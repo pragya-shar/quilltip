@@ -10244,25 +10244,60 @@ test.describe('a picture that lands on the empty line the caret is on', () => {
     await expect.poll(saved).toEqual([...now, 'x'])
   })
 
-  test('at the end of a long draft: the page stays there, and the letter’s line is between the bars', async ({
-    page,
-  }) => {
-    await signedIn(page)
-    await page.keyboard.type(
-      Array.from({ length: 40 }, (_, i) => `Row ${i + 1} is here.`).join('\n')
-    )
-    await page.keyboard.press('Enter')
-    await add(page, 'chosen')
-    await page.waitForTimeout(400)
-    const between = async (at: number) =>
-      at >= (await span(page.locator('.qt-write__top'))).bottom &&
-      at <= (await span(page.locator('.qt-write__toolbar'))).top
-    expect(await between((await span(pictures(page))).bottom)).toBe(true)
-    await page.keyboard.type('x')
-    const line = body(page).locator('p').last()
-    await expect(line).toHaveText('x')
-    await expect.poll(async () => between((await span(line)).bottom)).toBe(true)
-  })
+  for (const [place, before, text] of [
+    ['a long draft', '', 100],
+    ['a long draft in large text', '', 200],
+    ['a long quote', '> ', 100],
+  ] as const)
+    test(`at the end of ${place}: the caret under the picture is seen, and so is the letter’s line`, async ({
+      page,
+    }) => {
+      await signedIn(page)
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}%`
+      }, text)
+      await page.keyboard.type(
+        before +
+          Array.from({ length: 40 }, (_, i) => `Row ${i + 1} is here.`).join(
+            '\n'
+          )
+      )
+      await page.keyboard.press('Enter')
+      await add(page, 'chosen')
+      await expect(body(page).locator('blockquote img')).toHaveCount(
+        before ? 1 : 0
+      )
+      const between = async (at: number) =>
+        at >= (await span(page.locator('.qt-write__top'))).bottom &&
+        at <= (await span(page.locator('.qt-write__toolbar'))).top
+      // The caret's own line is generated content: its place is worked out.
+      const mark = body(page).locator('.ProseMirror-gapcursor')
+      const foot = () =>
+        mark.evaluate((el) => {
+          const line = getComputedStyle(el, '::after')
+          return (
+            el.getBoundingClientRect().top +
+            parseFloat(line.top) +
+            parseFloat(line.borderTopWidth)
+          )
+        })
+      await expect.poll(async () => between(await foot())).toBe(true)
+      await page.waitForTimeout(400)
+      expect(await between(await foot())).toBe(true)
+      expect(await between((await span(pictures(page))).bottom)).toBe(true)
+      await page.keyboard.type('x')
+      const line = body(page).locator('p').last()
+      await expect(line).toHaveText('x')
+      // The letter's own box: the line's has an empty strip under it, higher in
+      // the stand-in face, and only the letter has to be seen.
+      const letter = () =>
+        line.evaluate((el) => {
+          const words = document.createRange()
+          words.selectNodeContents(el)
+          return words.getClientRects()[0]!.bottom
+        })
+      await expect.poll(async () => between(await letter())).toBe(true)
+    })
 
   // The first case scrolls with no wheel or finger, as a scrollbar does, and
   // waits for a page at rest: in the moment of the choice the page follows the
