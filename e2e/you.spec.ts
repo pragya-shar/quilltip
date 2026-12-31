@@ -372,6 +372,48 @@ test('a handle is checked as it is typed; reserved and taken ones cannot be save
   expect(await writes(page, 'handles:changeHandle')).toEqual([])
 })
 
+// The server is asked 300 ms after the last letter: these presses come before
+// it has answered. A tap can take longer than that to be made, so the answer
+// about the taken handle waits for the tap.
+for (const [when, ms] of [
+  ['at once', 0],
+  ['250 ms later', 250],
+] as const) {
+  test(`Save pressed before the answer about a free handle, which comes ${when}, saves once`, async ({
+    page,
+  }) => {
+    await open(page)
+    await page.evaluate((after) => window.__you.handleAnswer(after), ms)
+    await openProfile(page)
+    const field = profileSheet(page).getByLabel('Handle')
+    await field.fill('kim_m')
+    await field.press('Enter')
+    await expect(profileSheet(page)).toBeHidden()
+    await expect(head(page)).toContainText('quilltip.me/kim_m')
+    await expect
+      .poll(async () => (await backend(page)).user?.username)
+      .toBe('kim_m')
+    expect(await writes(page, 'handles:changeHandle')).toHaveLength(1)
+  })
+
+  test(`Save pressed before the answer about a taken handle, which comes ${when}, goes to it`, async ({
+    page,
+  }) => {
+    await open(page)
+    await page.evaluate(() => window.__you.handleAnswer(null))
+    await openProfile(page)
+    const sheet = profileSheet(page)
+    await sheet.getByLabel('Handle').fill('noor')
+    await sheet.getByLabel('Name').focus()
+    await tap(page, sheet.getByRole('button', { name: 'Save' }))
+    await expect(sheet).not.toContainText('That handle is taken.')
+    await page.evaluate((after) => window.__you.handleAnswer(after), ms)
+    await expect(sheet).toContainText('That handle is taken.')
+    await expect(sheet.getByLabel('Handle')).toBeFocused()
+    expect(await writes(page, 'handles:changeHandle')).toEqual([])
+  })
+}
+
 test('a new handle shows at once and is saved; a failure takes it back', async ({
   page,
 }) => {
