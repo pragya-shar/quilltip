@@ -57,12 +57,15 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+// Neither state here asks for anything.
+const noAnswer = () => new Promise<never>(() => {})
+
 function makeSource(read: PasskeysRead): PasskeysSource {
   return {
     usePasskeys: () => read,
-    ready: async () => ({ kind: 'unread' }),
-    press: async () => ({ kind: 'unread' }),
-    look: async () => ({ kind: 'unread' }),
+    ready: noAnswer,
+    press: noAnswer,
+    look: noAnswer,
     letGo: () => {},
     useSignOut: () => hoisted.signOut,
   }
