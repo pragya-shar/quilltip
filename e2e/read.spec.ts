@@ -7571,6 +7571,95 @@ test('when the money layer fails to load, the bar says so, sends nothing and tri
   expect((await server(page)).requests).toBe(0)
 })
 
+// The money layer comes, fails or breaks while the reader's focus is on the
+// bar: it stays there, on the one control that now stands in the place.
+/** Every button and link that a reader sees in the bar's place. */
+const inPlace = (page: Page) =>
+  page
+    .locator('.qt-read__dock [data-focus-slot]')
+    .locator('a, button')
+    .filter({ visible: true })
+/** One control stands in the place, by this name, and it has the focus. */
+async function onlyControlHasFocus(page: Page, name: RegExp) {
+  await expect(inPlace(page)).toHaveAccessibleName(name)
+  await expect(inPlace(page)).toBeFocused()
+}
+const focusInPlace = (page: Page) =>
+  page.evaluate(
+    () => !!document.activeElement?.closest('.qt-read__dock [data-focus-slot]')
+  )
+
+test('the money layer replaces the button that has the focus: it is on the new one', async ({
+  page,
+}) => {
+  await open(page, '&pay=no-balance&tipbar=hold')
+  await tipButton(page).focus()
+  await onlyControlHasFocus(page, /^Tip Tomás \$1$/)
+  await loadMoneyLayer(page)
+  await onlyControlHasFocus(page, /^Add money to tip/)
+  await expect(tipButton(page)).toHaveCount(0)
+})
+
+test('the money layer does not load, and loads when tried again: the focus stays on the bar', async ({
+  page,
+}) => {
+  await open(page, '&pay=no-balance&tipbar=hold-fail')
+  await tipButton(page).focus()
+  await page.evaluate(() => window.loadReadFixtureTip!())
+  await onlyControlHasFocus(page, /^Try again$/)
+  await page.keyboard.press('Enter')
+  await liveIn(page)
+  await onlyControlHasFocus(page, /^Add money to tip/)
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('the money layer breaks, and comes back when tried again: the focus stays on the bar', async ({
+  page,
+}) => {
+  await open(page, '&pay=no-balance&tipbar=breaks')
+  await liveIn(page)
+  await inPlace(page).focus()
+  await onlyControlHasFocus(page, /^Add money to tip/)
+  await page.evaluate(() => window.breakReadFixtureTip!())
+  await onlyControlHasFocus(page, /^Try again$/)
+  // The article is as it was.
+  await expect(page.locator('#read-body')).toContainText(LINES.opening)
+  await page.keyboard.press('Enter')
+  await liveIn(page)
+  await onlyControlHasFocus(page, /^Add money to tip/)
+})
+
+for (const by of ['a key', 'a press'] as const)
+  for (const [then, query] of [
+    ['comes', 'hold'],
+    ['does not load', 'hold-fail'],
+  ] as const)
+    test(`focus that the reader moved off the bar by ${by} is not taken back when the money layer ${then}`, async ({
+      page,
+    }) => {
+      await open(page, `&pay=no-balance&tipbar=${query}`)
+      await tipButton(page).focus()
+      if (by === 'a key')
+        await expect(async () => {
+          await page.keyboard.press(`Shift+${tabKey(page)}`)
+          expect(await focusInPlace(page)).toBe(false)
+        }).toPass({ timeout: 10_000 })
+      else {
+        await press(page, page.getByRole('heading', { level: 1, name: TITLE }))
+        expect(await focusInPlace(page)).toBe(false)
+      }
+      const there = await page.evaluateHandle(() => document.activeElement)
+      await page.evaluate(() => window.loadReadFixtureTip!())
+      await expect(inPlace(page)).toHaveAccessibleName(
+        query === 'hold' ? /^Add money to tip/ : /^Try again$/
+      )
+      // Past the frame that a late move would need.
+      await page.waitForTimeout(200)
+      expect(
+        await there.evaluate((node) => node === document.activeElement)
+      ).toBe(true)
+    })
+
 test('signed out, a press before the money layer loads opens sign-in with the intent', async ({
   page,
 }) => {
