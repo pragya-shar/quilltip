@@ -78,12 +78,12 @@ describe('a button that takes a press as its sheet comes back', () => {
   })
 
   it('does one of these things and no other', () => {
-    const does = marked.map(
-      ({ tag }) => /onClick=\{(?:\(\) => )?\{?\s*(.*)\}$/.exec(tag)?.[1]
+    const does = marked.map(({ tag }) =>
+      /onClick=\{(?:\(\) => )?\{?\s*(.*)\}$/.exec(tag)?.[1]?.trim()
     )
     for (const what of does)
       expect(what).toMatch(
-        /^(?:close|onCancel|onNotNow|choseNotTo|leaveLink|cancelled\(.*\)|(?:\/\/ .*? )?attempt\.current\+\+ (?:choseNotTo\(\)|setStep\(\{ at: 'start', note: WALLET_WORDS\.nothingLinked \}\)) ?\}?)$/
+        /^(?:close|onCancel|onNotNow|choseNotTo|leaveLink|cancelled\([^()]*\)|(?:\/\/ .*? )?attempt\.current\+\+ (?:choseNotTo\(\)|setStep\(\{ at: 'start', note: WALLET_WORDS\.nothingLinked \}\)) ?\}?)$/
       )
     expect(does).toHaveLength(26)
   })
