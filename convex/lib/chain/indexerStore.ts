@@ -28,6 +28,7 @@ import {
   fenceForRetry,
   handledAfter,
 } from './tabEventHandlers'
+import { isTransactionLimit } from './chunks'
 import { markLedger } from './ledgerMark'
 import { newDebitBudget, type DebitBudget } from './tabLedger'
 import { listedBalanceContract } from './tokens'
@@ -155,6 +156,9 @@ async function dispatch(
   try {
     result = await handler(ctx, { doc, role, now, budget })
   } catch (error) {
+    // No bug of the handler: this transaction is full. Nothing of the chunk
+    // may stay, and the caller hands it again in smaller parts.
+    if (isTransactionLimit(error)) throw error
     // A handler bug must not block the cursor: the event is kept as `error`
     // for review and can be dispatched again after a fix. A Tab account it
     // belongs to is fenced (`afterTabEvent`).
