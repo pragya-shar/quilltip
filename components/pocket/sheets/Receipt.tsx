@@ -75,7 +75,7 @@ export default function ReceiptBody({
   // A tip kept unsent: whether it can still go out, and its press on Send.
   // The receipt closes once that press was taken, not at the press: one that
   // sent nothing has its answer here.
-  const { state, presses, send } = useWaitingTip({
+  const { state, waited, presses, send } = useWaitingTip({
     now,
     list: activity.status,
     balance,
@@ -100,6 +100,9 @@ export default function ReceiptBody({
   const why = useRef<HTMLParagraphElement>(null)
   const words = rowWords(item, state)
   const neverSent = state !== null && words.status === 'failed'
+  // Once the tip has waited here, what comes of it is said in the same
+  // sentence: the focus may be on it, or on the Send that goes.
+  const inPlace = state !== null || (waited && !words.waitingForBalance)
   // What arrived and what did not, in this side's terms: the tip for the
   // reader, the share for the writer. Written by the money layer.
   const paid = reader ? item.paid : item.paidNet
@@ -265,12 +268,17 @@ export default function ReceiptBody({
           testnet line itself, once. The exact amount and, for the reader,
           the public record stay: they are the tip's true record. */}
       <TestnetNote />
-      {state ? (
+      {inPlace ? (
         <div className="qt-pocket__add">
           {/* It has the focus from the press on, so its next words are said
-              as they come. */}
+              as they come. Words that the status shows already are not shown
+              twice. */}
           <p
-            className="qt-pocket__fine"
+            className={
+              words.long === words.short
+                ? 'qt-visually-hidden'
+                : 'qt-pocket__fine'
+            }
             ref={why}
             tabIndex={-1}
             aria-live={presses > 0 ? 'polite' : undefined}

@@ -31,6 +31,8 @@ export function useWaitingTip({
 }): {
   /** Null for a tip that does not wait. */
   state: WaitingState | null
+  /** It has waited in this receipt, also once it has its end. */
+  waited: boolean
   /** The presses on Send in this receipt. */
   presses: number
   send: () => void
@@ -38,6 +40,8 @@ export function useWaitingTip({
   const { requestId } = item
   const [presses, setPresses] = useState(0)
   const state = useWaitingState(item, { balance, list, listed })
+  const [waited, setWaited] = useState(false)
+  if (state && !waited) setWaited(true)
 
   // How the press began whose click comes next; null where nobody saw it.
   const down = useRef<RequestClocks | null>(null)
@@ -60,6 +64,7 @@ export function useWaitingTip({
 
   return {
     state,
+    waited,
     presses,
     send: () => {
       if (requestId === null) return

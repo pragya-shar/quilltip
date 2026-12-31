@@ -21,7 +21,11 @@ import { reservedTips, reserveTip } from '@/lib/payments/reservedTips'
 import { paymentsStore } from '@/lib/payments/store'
 import { paymentsActions } from '@/lib/payments/storeActions'
 import { NO_THANKS } from '@/lib/payments/thanks'
-import { activityItemOf, sendingItemOf } from '@/lib/payments/views'
+import {
+  activityItemOf,
+  notSentItemOf,
+  sendingItemOf,
+} from '@/lib/payments/views'
 import { PocketSourceContext, unwiredSource } from '@/lib/pocket/source'
 import type {
   ActivityItem,
@@ -51,6 +55,9 @@ const CLOSING =
 const NONE =
   'You have no testnet balance for tips. This tip won’t be sent automatically.'
 const OVER = 'You can’t send this tip now. It won’t be sent automatically.'
+const NOT_CHARGED = 'Not sent, not charged'
+const NOT_SENT = 'Your earlier tip was not sent. You were not charged.'
+const LOST = 'We can’t tell whether this tip was sent.'
 
 /** A balance that a tip can go out from. */
 const OPEN: BalanceView = {
@@ -231,6 +238,14 @@ const goesOut = () => {
   written()
   listed(onItsWay())
 }
+/** The tip is over, and its list says so in a row of its own, under the id the
+ * tip had last (`endEarlier`, PaymentsEngine.tsx). `lost`: nobody can tell
+ * whether it was sent. */
+const ends = (lost = false) => {
+  const last = entry(kind)
+  pageOutbox().remove(requestId)
+  listed(notSentItemOf(last, lost))
+}
 
 const open = (item: ActivityItem = waits()) =>
   act(async () => {
@@ -261,6 +276,11 @@ const status = () =>
 const labels = () =>
   [...host.querySelectorAll('dt')].map((dt) => dt.textContent)
 const readMore = () => host.querySelector('.qt-pocket__article a')!
+/** What a screen reader stands on, as long as it is in the page. */
+const focused = () =>
+  host.contains(document.activeElement)
+    ? document.activeElement!.textContent
+    : null
 
 const dispatch = (on: EventTarget, type: string, detail = 0) => {
   const event = new MouseEvent(type, {
@@ -575,6 +595,47 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     expect(words().textContent).toBe(AGAIN)
   })
 
+  it('closed by the server while Send has the focus: the sentence says it was not sent, and has the focus', async () => {
+    await opened()
+    act(() => button()!.focus())
+    await later(20, () => ends())
+    expect([status(), said()]).toEqual([NOT_CHARGED, [NOT_SENT]])
+    expect(focused()).toBe(NOT_SENT)
+    expect(button()).toBeUndefined()
+    expect(labels()).not.toContain('From')
+    expect(sends).not.toHaveBeenCalled()
+    expect(closed).toBe(0)
+  })
+
+  it('closed by the server after a press that sent nothing: the focus stays on the sentence, which says so', async () => {
+    await opened()
+    act(() => button()!.focus())
+    await tap(button()!)
+    await later(20, notTaken)
+    expect(focused()).toBe(AGAIN)
+    await later(1_000, () => ends())
+    expect([status(), said()]).toEqual([NOT_CHARGED, [NOT_SENT]])
+    expect(focused()).toBe(NOT_SENT)
+    expect(sends).toHaveBeenCalledTimes(1)
+    expect(closed).toBe(0)
+  })
+
+  it('put away after the press, and its outcome is never known: every word comes where the focus is, and is shown once', async () => {
+    await opened()
+    act(() => button()!.focus())
+    await tap(button()!)
+    expect(focused()).toBe(ASKED)
+    await later(5_000, () => {
+      pageLoad.renew()
+      listed(asked())
+    })
+    expect(focused()).toBe(`${CHECKS}. Nothing new is sent for it.`)
+    await later(60_000, () => ends(true))
+    expect(focused()).toBe(LOST)
+    expect([status(), said()]).toEqual([LOST, []])
+    expect(closed).toBe(0)
+  })
+
   it('a second tap on what stands where Send was presses nothing', async () => {
     await opened()
     await tap(button()!)
@@ -802,6 +863,31 @@ describe.each(KINDS)('a tip that gets a new id, %s', (_name, of) => {
     expect([status(), said()]).toEqual(['Not sent', [OVER]])
     expect(button()).toBeUndefined()
   })
+
+  it('and its end comes in a row of its own: the receipt says it was not sent, and nobody was charged', async () => {
+    await opened()
+    await later(20, renamed)
+    await later(20, () => ends())
+    expect([status(), said()]).toEqual([NOT_CHARGED, [NOT_SENT]])
+    expect(button()).toBeUndefined()
+    expect(labels()).not.toContain('From')
+    expect(closed).toBe(0)
+  })
+})
+
+it('a tip on its way that gets a new id and is then refused: its open receipt says it was not sent', async () => {
+  pageOutbox().put(entry(), true)
+  world = { balance: OPEN, list: 'ready', items: [onItsWay()] }
+  await open(onItsWay())
+  await later(1_000, () => {
+    renames()
+    listed(onItsWay())
+  })
+  expect(status()).toBe('Sending')
+  await later(1_000, () => ends())
+  expect([status(), said()]).toEqual([NOT_CHARGED, [NOT_SENT]])
+  expect(labels()).not.toContain('From')
+  expect(closed).toBe(0)
 })
 
 it('a tip on its way that gets a new id: its open receipt goes on with it, and says when it is accepted', async () => {
@@ -830,14 +916,26 @@ it('a receipt opened on a tip that is on its way stays open as it is accepted', 
   expect(closed).toBe(0)
 })
 
+it('a tip that waited here and then waits for the balance still offers to add money', async () => {
+  await opened()
+  await later(60_000, { items: [accepted()] })
+  expect(status()).toBe('On its way')
+  await later(60_000, {
+    items: [{ ...accepted(), status: 'not-paid', reason: 'shortfall' }],
+  })
+  expect(status()).toBe('Waiting for balance')
+  expect(
+    [...host.querySelectorAll('.qt-pocket__add a')].map((a) => a.textContent)
+  ).toEqual(['Add testnet money'])
+})
+
 it('a tip of which nobody can tell whether it was sent says that once', async () => {
   const item: ActivityItem = { ...asked(), checking: undefined, lost: true }
   const lost: ActivityItem = { ...item, status: 'not-paid' }
   world = { balance: OPEN, list: 'ready', items: [lost] }
   await open(lost)
-  const words = 'We can’t tell whether this tip was sent.'
-  expect(host.textContent!.split(words)).toHaveLength(2)
-  expect(status()).toBe(words)
+  expect(host.textContent!.split(LOST)).toHaveLength(2)
+  expect(status()).toBe(LOST)
 })
 
 describe('its row and its receipt, side by side', () => {
@@ -884,17 +982,19 @@ describe('its row and its receipt, side by side', () => {
   })
   /** Both say `short`. A tip that may go, or may have gone, has its minus and
    * where it comes from; one that was not sent has neither. */
-  const same = (short: string, send = false) => ({
-    row: short,
-    receipt: short,
-    name:
-      short === 'Not sent'
+  const same = (short: string, send = false) => {
+    const never = short.startsWith('Not sent')
+    return {
+      row: short,
+      receipt: short,
+      name: never
         ? `Theo Park, ${short}, 1 dollar, open receipt`
         : `Theo Park, ${short}, minus 1 dollar, open receipt`,
-    amount: [short === 'Not sent' ? '$1.00' : '−$1.00', '$1.00'],
-    from: short !== 'Not sent',
-    send,
-  })
+      amount: [never ? '$1.00' : '−$1.00', '$1.00'],
+      from: !never,
+      send,
+    }
+  }
 
   it.each<[string, Partial<BalanceView>, string]>([
     ['it can go out', {}, 'Waiting for you'],
@@ -932,6 +1032,18 @@ describe('its row and its receipt, side by side', () => {
     await later(1_000, { items: [accepted()] })
     expect(looks()).toEqual(same('On its way'))
     expect(sends).toHaveBeenCalledTimes(2)
+  })
+
+  it('closed by the server, also after it got a new id: both say it was not sent, and nobody was charged', async () => {
+    await both()
+    await later(1_000, () => {
+      renames()
+      listed(waits())
+    })
+    expect(looks()).toEqual(same('Waiting for you', true))
+    await later(1_000, () => ends())
+    expect(looks()).toEqual(same(NOT_CHARGED))
+    expect(said()).toEqual([NOT_SENT])
   })
 
   it('a press in a receipt that was closed: the row says it is asked about, and so does the next receipt', async () => {
