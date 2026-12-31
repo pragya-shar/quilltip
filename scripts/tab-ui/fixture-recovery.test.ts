@@ -9,7 +9,7 @@ import {
 import { seedScenario } from '../../e2e/fixtures/tab-ui/scenarios'
 
 function start() {
-  const state = seedScenario('tip-two-tabs')
+  const state = seedScenario('home-open')
   const keyId = 0
   state.tab = { ...state.tab!, keys: [serverKey(keyId, '00'.repeat(32))] }
   const args = {

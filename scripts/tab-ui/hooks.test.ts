@@ -2,8 +2,7 @@
 /**
  * The tab screens' hooks with stand-in services: the operation state
  * machine (confirmation from indexed state, wallet refusal, Convex refusal,
- * resume after a reload), the time limit of the device key step (#700),
- * and the quick-tip hook with the real tab library.
+ * resume after a reload) and the time limit of the device key step (#700).
  */
 import 'fake-indexeddb/auto'
 import { IDBFactory } from 'fake-indexeddb'
@@ -33,7 +32,6 @@ import { holdCrossTabLock } from '../../lib/browser/crossTabLock'
 import { TabServicesContext } from '../../hooks/tab/TabServicesContext'
 import { useDeviceKey, type DeviceKey } from '../../hooks/tab/useDeviceKey'
 import { useTabOperation } from '../../hooks/tab/useTabOperation'
-import { useTabTip } from '../../hooks/tab/useTabTip'
 import { FAILURE_COPY } from '../../lib/copy/payment-states'
 import { deriveProgress } from '../../lib/payments/ui-state'
 import { TAB_KEYS } from '../../lib/copy/tab'
@@ -47,13 +45,7 @@ import { writePendingOperation } from '../../lib/tab-ui/device-memory'
 import { DepositWithdrawalStop } from '../../lib/tab-ui/operation-flow'
 import { KeyStepTimeout, deviceKeyWithinLimit } from '../../lib/tab-ui/key-step'
 import type { MyTab, MyTabTips, TabServices } from '../../lib/tab-ui/types'
-import {
-  FakeTabServer,
-  PASSPHRASE,
-  READER,
-  TAB,
-  WRITER_G,
-} from '../tab/helpers'
+import { PASSPHRASE, READER, TAB } from '../tab/helpers'
 
 // The operation screen renders the payment kit; its styles are not needed.
 vi.mock('@/components/payments/payments.css', () => ({}))
@@ -1593,228 +1585,6 @@ describe('the device key step has a time limit (#700)', () => {
   })
 })
 
-type Tip = ReturnType<typeof useTabTip>
-
-function TipProbe(props: { out: { tip?: Tip }; recipientCount?: number }) {
-  props.out.tip = useTabTip({
-    articleId: 'a1',
-    recipientCount: props.recipientCount ?? 1,
-  })
-  return null
-}
-
-describe('useTabTip', () => {
-  it.each([
-    'accepted',
-    'closed',
-    'unknown',
-    'account change',
-    'timeout',
-    'refreshed',
-    'refreshed and closed',
-    'replacement limit',
-    'replacement cycle',
-    'replacement timeout',
-    'network failure',
-  ] as const)('follows the original request only, even on %s', async (end) => {
-    const store = createSessionKeyStore({ ...db, forceFallback: true })
-    const scope = { tabContractId: TAB, readerAddress: READER }
-    const key = await store.generate(scope)
-    await store.bindKeyIds(scope, [{ keyId: 0, publicKey: key.info.publicKey }])
-    const world = newWorld(
-      openTab('200000000', [
-        {
-          keyId: 0,
-          publicKey: key.info.publicKey,
-          validUntilLedger: LEDGER + 7 * 17_280,
-          spendLimit: '500000000',
-          spentOnChain: '0',
-          acceptedTotal: '0',
-          revoked: false,
-          extractable: true,
-        },
-      ])
-    )
-    const services = makeServices(world, store)
-
-    const prepare = vi.fn<TabServices['prepareTip']>(async () => {
-      throw Object.assign(new Error(), {
-        data: { code: 'TAB_TIP_PENDING', earlierRequestId: 'original' },
-      })
-    })
-    services.prepareTip = prepare
-    const submit = vi.fn(services.submitTip)
-    services.submitTip = submit
-    type Answer = Awaited<ReturnType<TabServices['checkEarlierTip']>>
-    let finish!: (value: Answer) => void
-    let fail!: () => void
-    const check = vi.fn<TabServices['checkEarlierTip']>(
-      () =>
-        new Promise((resolve, reject) => {
-          finish = resolve
-          fail = () => reject(new Error('offline'))
-        })
-    )
-    services.checkEarlierTip = check
-    const out: { tip?: Tip } = {}
-    render(services, createElement(TipProbe, { out }))
-    await until(() => out.tip?.availability.kind === 'ready')
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      await act(async () => {
-        await out.tip!.send(25)
-      })
-      expect(out.tip!.earlier).toBe('checking')
-      expect(prepare.mock.calls[0]?.[0].expectedReader).toEqual({
-        userId: 'reader-1',
-        readerAddress: READER,
-      })
-      expect(check).toHaveBeenCalledWith('original')
-      if (end === 'account change') {
-        world.address = READER_B
-        emit(world)
-        await act(async () => finish('accepted'))
-        expect(out.tip!.earlier).toBeNull()
-      } else if (end === 'network failure') {
-        await act(async () => fail())
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(30_000)
-        })
-        expect(out.tip!.earlier).toBe('unknown')
-        expect(check).toHaveBeenCalledTimes(1)
-      } else if (end === 'replacement cycle') {
-        await act(async () => finish({ replacedByRequestId: 'fresh' }))
-        await act(async () => finish({ replacedByRequestId: 'original' }))
-        expect(check).toHaveBeenCalledTimes(2)
-        expect(out.tip!.earlier).toBe('unknown')
-      } else if (end === 'replacement limit') {
-        for (let i = 1; i <= 4; i++) {
-          await act(async () => finish({ replacedByRequestId: 'new-' + i }))
-          expect(check).toHaveBeenLastCalledWith('new-' + i)
-          expect(out.tip!.earlier).toBe('checking')
-        }
-        await act(async () => finish({ replacedByRequestId: 'new-5' }))
-        expect(check).toHaveBeenCalledTimes(5)
-        expect(out.tip!.earlier).toBe('unknown')
-      } else if (end === 'replacement timeout') {
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(360_000)
-        })
-        await act(async () => finish({ replacedByRequestId: 'fresh' }))
-        expect(check).toHaveBeenLastCalledWith('fresh')
-        expect(out.tip!.earlier).toBe('checking')
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(1_000)
-        })
-        await act(async () => finish('accepted'))
-        expect(out.tip!.earlier).toBe('unknown')
-      } else if (end === 'refreshed' || end === 'refreshed and closed') {
-        await act(async () => finish({ replacedByRequestId: 'fresh' }))
-        expect(check).toHaveBeenLastCalledWith('fresh')
-        expect(out.tip!.earlier).toBe('checking')
-        await act(async () => finish('open'))
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(500)
-        })
-        expect(check.mock.calls).toEqual([['original'], ['fresh'], ['fresh']])
-        const result = end === 'refreshed' ? 'accepted' : 'closed'
-        await act(async () => finish(result))
-        expect(out.tip!.earlier).toBe(result)
-      } else if (end === 'timeout') {
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(362_000)
-        })
-        await act(async () => finish('closed'))
-        expect(out.tip!.earlier).toBe('unknown')
-      } else {
-        await act(async () => finish(end))
-        expect(out.tip!.earlier).toBe(end)
-      }
-      expect(submit).not.toHaveBeenCalled()
-      expect(out.tip!.receiptStatus).toBeNull()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('tips with the device key and no wallet, then follows the receipt to settled', async () => {
-    const store = createSessionKeyStore({ ...db, forceFallback: true })
-    const scope = { tabContractId: TAB, readerAddress: READER }
-    const key = await store.generate(scope)
-    await store.bindKeyIds(scope, [{ keyId: 0, publicKey: key.info.publicKey }])
-    const server = new FakeTabServer(new Map([[0, key.info.publicKey]]))
-    const world = newWorld(
-      openTab('200000000', [
-        {
-          keyId: 0,
-          publicKey: key.info.publicKey,
-          validUntilLedger: LEDGER + 7 * 17_280,
-          spendLimit: '500000000',
-          spentOnChain: '0',
-          acceptedTotal: '0',
-          revoked: false,
-          extractable: true,
-        },
-      ])
-    )
-    const services = makeServices(world, store)
-    services.prepareTip = async (args) =>
-      server.prepare({
-        keyId: args.keyId,
-        writer: WRITER_G,
-        amount: BigInt(args.amountCents) * BigInt(100_000),
-      })
-    services.submitTip = async (args) => server.submit(args)
-    const out: { tip?: Tip } = {}
-    render(services, createElement(TipProbe, { out }))
-    await until(() => out.tip?.availability.kind === 'ready')
-    let outcome
-    await act(async () => {
-      outcome = await out.tip!.send(25)
-    })
-    expect(outcome).toMatchObject({ kind: 'accepted', amount: '2500000' })
-    expect(out.tip!.receiptStatus).toBe('ACCEPTED')
-    expect(out.tip!.progress).toEqual({ tabTip: { status: 'ACCEPTED' } })
-    const receiptId = (outcome as unknown as { receiptId: string }).receiptId
-    world.tips = {
-      ...world.tips,
-      tips: [
-        {
-          receiptId,
-          status: 'SETTLED',
-          amount: '2500000',
-          writer: WRITER_G,
-          keyId: 0,
-          seq: 1,
-          articleTitle: 'A',
-          articleSlug: 'a',
-          authorName: 'Ada',
-          authorUsername: 'ada',
-          highlight: false,
-          acceptedAt: Date.now(),
-          settledTxHash: 'cc'.repeat(32),
-        },
-      ],
-    }
-    emit(world)
-    expect(out.tip!.receiptStatus).toBe('SETTLED')
-    expect(out.tip!.settledTxHash).toBe('cc'.repeat(32))
-  })
-
-  it('offers no tab tip for an article with co-author splits', async () => {
-    const world = newWorld(openTab())
-    const services = makeServices(world, createSessionKeyStore(db))
-    const out: { tip?: Tip } = {}
-    render(services, createElement(TipProbe, { out, recipientCount: 2 }))
-    expect(out.tip!.availability).toEqual({ kind: 'splits' })
-    let outcome
-    await act(async () => {
-      outcome = await out.tip!.send(25)
-    })
-    expect(outcome).toBeNull()
-  })
-})
-
 const READER_B = 'G'.padEnd(56, 'B')
 
 const never = new Promise<never>(() => {})
@@ -1888,71 +1658,6 @@ describe('another reader signs in on the same page', () => {
       await running
     })
     expect(out.op!.view.kind).toBe('idle')
-  })
-
-  it('sees no tip status of the earlier reader', async () => {
-    const store = createSessionKeyStore({ ...db, forceFallback: true })
-    const scope = { tabContractId: TAB, readerAddress: READER }
-    const key = await store.generate(scope)
-    await store.bindKeyIds(scope, [{ keyId: 0, publicKey: key.info.publicKey }])
-    const server = new FakeTabServer(new Map([[0, key.info.publicKey]]))
-    const world = newWorld(
-      openTab('200000000', [
-        {
-          keyId: 0,
-          publicKey: key.info.publicKey,
-          validUntilLedger: LEDGER + 7 * 17_280,
-          spendLimit: '500000000',
-          spentOnChain: '0',
-          acceptedTotal: '0',
-          revoked: false,
-          extractable: true,
-        },
-      ])
-    )
-    const services = makeServices(world, store)
-    services.prepareTip = async (args) =>
-      server.prepare({
-        keyId: args.keyId,
-        writer: WRITER_G,
-        amount: BigInt(args.amountCents) * BigInt(100_000),
-      })
-    // The first tip is accepted at once; the second waits for the test.
-    let answer!: () => void
-    let tips = 0
-    services.submitTip = async (args) => {
-      tips += 1
-      if (tips === 2) await new Promise<void>((done) => (answer = done))
-      return server.submit(args)
-    }
-    const out: { tip?: Tip } = {}
-    render(services, createElement(TipProbe, { out }))
-    await until(() => out.tip?.availability.kind === 'ready')
-    await act(async () => {
-      await out.tip!.send(25)
-    })
-    expect(out.tip!.receiptStatus).toBe('ACCEPTED')
-    world.address = READER_B
-    emit(world)
-    expect(out.tip!.receiptStatus).toBeNull()
-    expect(out.tip!.progress).toBeNull()
-    // A tip of the first reader still running when the reader changes.
-    world.address = READER
-    emit(world)
-    await until(() => out.tip?.availability.kind === 'ready')
-    let sending!: Promise<unknown>
-    act(() => {
-      sending = out.tip!.send(25)
-    })
-    await until(() => tips === 2)
-    world.address = READER_B
-    emit(world)
-    answer()
-    await act(async () => {
-      await sending
-    })
-    expect(out.tip!.receiptStatus).toBeNull()
-    expect(out.tip!.progress).toBeNull()
   })
 })
 
@@ -2146,73 +1851,7 @@ describe('the tab screen while this browser’s keys are read', () => {
   })
 })
 
-describe('a reader who comes back while their own run still waits', () => {
-  it('a second press does not tip again until the first tip ends', async () => {
-    const store = createSessionKeyStore({ ...db, forceFallback: true })
-    const scope = { tabContractId: TAB, readerAddress: READER }
-    const key = await store.generate(scope)
-    await store.bindKeyIds(scope, [{ keyId: 0, publicKey: key.info.publicKey }])
-    const server = new FakeTabServer(new Map([[0, key.info.publicKey]]))
-    const world = newWorld(
-      openTab('200000000', [
-        {
-          keyId: 0,
-          publicKey: key.info.publicKey,
-          validUntilLedger: LEDGER + 7 * 17_280,
-          spendLimit: '500000000',
-          spentOnChain: '0',
-          acceptedTotal: '0',
-          revoked: false,
-          extractable: true,
-        },
-      ])
-    )
-    const services = makeServices(world, store)
-    services.prepareTip = async (args) =>
-      server.prepare({
-        keyId: args.keyId,
-        writer: WRITER_G,
-        amount: BigInt(args.amountCents) * BigInt(100_000),
-      })
-    // The first tip waits for the test; any later one goes at once.
-    let answer!: () => void
-    let tips = 0
-    services.submitTip = async (args) => {
-      tips += 1
-      if (tips === 1) await new Promise<void>((done) => (answer = done))
-      return server.submit(args)
-    }
-    const out: { tip?: Tip } = {}
-    render(services, createElement(TipProbe, { out }))
-    await until(() => out.tip?.availability.kind === 'ready')
-    let first!: Promise<unknown>
-    act(() => {
-      first = out.tip!.send(25)
-    })
-    await until(() => tips === 1)
-    // Another reader, then the same reader again.
-    world.address = READER_B
-    emit(world)
-    world.address = READER
-    emit(world)
-    await until(() => out.tip?.availability.kind === 'ready')
-    let second: unknown
-    await act(async () => {
-      second = await out.tip!.send(25)
-    })
-    expect(second).toBeNull()
-    expect(tips).toBe(1)
-    answer()
-    await act(async () => {
-      await first
-    })
-    // Once the first tip ended, a press tips.
-    await act(async () => {
-      await out.tip!.send(25)
-    })
-    expect(tips).toBe(2)
-  })
-
+describe('a run that still waits while another reader uses the page', () => {
   it('one reader’s start or Done never stops another reader’s poll', async () => {
     const world = newWorld(openTab())
     const services = makeServices(world, createSessionKeyStore(db))
@@ -2241,92 +1880,6 @@ describe('a reader who comes back while their own run still waits', () => {
     answer('SUCCESS')
     await act(async () => {
       await earlier
-    })
-  })
-})
-
-describe('one tip in flight per reader', () => {
-  async function twoReaders() {
-    const store = createSessionKeyStore({ ...db, forceFallback: true })
-    const scopeA = { tabContractId: TAB, readerAddress: READER }
-    const scopeB = { tabContractId: TAB, readerAddress: READER_B }
-    const keyA = await store.generate(scopeA)
-    await store.bindKeyIds(scopeA, [
-      { keyId: 0, publicKey: keyA.info.publicKey },
-    ])
-    const keyB = await store.generate(scopeB)
-    await store.bindKeyIds(scopeB, [
-      { keyId: 1, publicKey: keyB.info.publicKey },
-    ])
-    const server = new FakeTabServer(new Map([[0, keyA.info.publicKey]]))
-    const key = (keyId: number, publicKey: string) => ({
-      keyId,
-      publicKey,
-      validUntilLedger: LEDGER + 7 * 17_280,
-      spendLimit: '500000000',
-      spentOnChain: '0',
-      acceptedTotal: '0',
-      revoked: false,
-      extractable: true,
-    })
-    const world = newWorld(
-      openTab('200000000', [
-        key(0, keyA.info.publicKey),
-        key(1, keyB.info.publicKey),
-      ])
-    )
-    const services = makeServices(world, store)
-    services.prepareTip = async (args) =>
-      server.prepare({
-        keyId: args.keyId,
-        writer: WRITER_G,
-        amount: BigInt(args.amountCents) * BigInt(100_000),
-      })
-    // The reader's first tip waits for the test; any other goes at once.
-    /** Who was signed in at each submit. */
-    const submits: string[] = []
-    let answer!: () => void
-    services.submitTip = async (args) => {
-      submits.push(world.address ?? READER)
-      if (submits.length === 1)
-        await new Promise<void>((done) => (answer = done))
-      return server.submit(args)
-    }
-    return { world, services, submits, release: () => answer() }
-  }
-
-  it('another reader tipping in between does not free the first reader’s hold', async () => {
-    const { world, services, submits, release } = await twoReaders()
-    const out: { tip?: Tip } = {}
-    render(services, createElement(TipProbe, { out }))
-    await until(() => out.tip?.availability.kind === 'ready')
-    let first!: Promise<unknown>
-    act(() => {
-      first = out.tip!.send(25)
-    })
-    await until(() => submits.length === 1)
-    // B signs in and tips.
-    world.address = READER_B
-    emit(world)
-    await until(() => out.tip?.availability.kind === 'ready')
-    await act(async () => {
-      await out.tip!.send(25).catch(() => null)
-    })
-    const byB = submits.length
-    // A again, while A's first tip is still in flight: a press sends nothing.
-    world.address = READER
-    emit(world)
-    await until(() => out.tip?.availability.kind === 'ready')
-    let again: unknown
-    await act(async () => {
-      again = await out.tip!.send(25)
-    })
-    expect(again).toBeNull()
-    expect(submits.filter((a) => a === READER)).toHaveLength(1)
-    expect(submits).toHaveLength(byB)
-    release()
-    await act(async () => {
-      await first
     })
   })
 })

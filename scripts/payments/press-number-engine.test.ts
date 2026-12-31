@@ -22,6 +22,7 @@ import { pageLoad } from '@/lib/payments/pageLoad'
 import { shellController } from '@/lib/payments/runtime'
 import { paymentsStore } from '@/lib/payments/store'
 import { paymentsActions } from '@/lib/payments/storeActions'
+import { saidSavedTips } from '@/lib/payments/saidSavedTips'
 import { NOT_SENT, sendBalanceTip } from '@/lib/payments/tip'
 import { tipNumber } from '@/lib/payments/tipNumber'
 import { tipOffers } from '@/lib/payments/tipOffers'
@@ -30,7 +31,7 @@ import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
 import { pressNow } from './pressNow'
 import { browserGives, createLateLocks } from './lateLocks'
-import { A, tokenNames } from './sessionToken'
+import { A, B, tokenNames } from './sessionToken'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -55,8 +56,14 @@ const server = vi.hoisted(() => ({
   accepted: [] as string[],
   release: true as boolean | 'another-press',
   states: new Map<string, object>(),
-  calls: { prepare: [], submit: [], release: [] } as Record<
-    'prepare' | 'submit' | 'release',
+  /** A saved first tip for the whole article, sent and told to nobody. */
+  untold: null as string | null,
+  /** How many of the page's words that it was told are lost. */
+  lost: 0,
+  /** The number that the server gave with the word that came. */
+  word: null as number | null,
+  calls: { prepare: [], submit: [], release: [], seen: [] } as Record<
+    'prepare' | 'submit' | 'release' | 'seen',
     Record<string, unknown>[]
   >,
   signed: [] as string[],
@@ -64,9 +71,26 @@ const server = vi.hoisted(() => ({
 
 /** The server changes its number by one tip's step. */
 const step = () => ({ from: at(server.now), to: at(++server.now) })
+/** The server hears that the reader was told of the saved first tip. That
+ * changes the number too, and a press from before it is refused. The page has
+ * the new number only once its read brings it (`readsNumber`). */
+const hears = () => {
+  server.untold = null
+  server.word = ++server.now
+}
+const readsNumber = () => {
+  server.number = { ...NUMBER, revision: at(server.now) }
+}
+const isBeforeWord = (seen: unknown) =>
+  server.word !== null &&
+  typeof seen === 'string' &&
+  Number(seen.split(':')[1]) < server.word
 const prepared = ({ requestId }: { requestId: string }, over: object = {}) => ({
   ...{ prepareId: `p-${requestId}`, existing: false, keyId: 1 },
   ...{ revision: step(), otherChangeAgoMs: null, otherOpen: [] },
+  ...(server.untold
+    ? { otherOpen: [server.untold], sameSavedTip: server.untold }
+    : {}),
   ...over,
 })
 const refusal = (code: string, more: object = {}) =>
@@ -123,6 +147,8 @@ vi.mock('convex/react', async () =>
       return async (args: Args) => {
         if (name === 'tabs:prepareTip') {
           server.calls.prepare.push(args)
+          if (isBeforeWord(args.seenRevision))
+            throw refusal('TAB_TIP_CROSSED', { tipRevision: at(server.now) })
           return (server.prepare ?? prepared)(args as never)
         }
         if (name === 'tabs:submitTip') {
@@ -137,6 +163,12 @@ vi.mock('convex/react', async () =>
         if (name === 'tabs:releasePrepare') {
           server.calls.release.push(args)
           return server.release
+        }
+        if (name === 'savedTips:seen') {
+          server.calls.seen.push(args)
+          if (server.lost-- > 0) throw new Error('lost')
+          if (args.requestId === server.untold) hears()
+          return null
         }
         if (name === 'tabs:checkTipRequests')
           return [
@@ -282,8 +314,12 @@ beforeEach(() => {
   server.accepted = []
   server.release = true
   server.states.clear()
-  server.calls = { prepare: [], submit: [], release: [] }
+  server.calls = { prepare: [], submit: [], release: [], seen: [] }
   server.signed = []
+  server.untold = null
+  server.lost = 0
+  server.word = null
+  saidSavedTips.clear()
 })
 afterEach(async () => {
   forgetEngineMemory()
@@ -380,6 +416,184 @@ describe('the number that a press carries', () => {
       number: at(5),
     })
     expect(offered).toEqual([[at(5), []]])
+  })
+})
+
+describe('a saved first tip that was sent, and that the server knows of nobody who was told', () => {
+  const SAVED = 'saved-tip'
+  const TOLD = { requestId: SAVED }
+  /** A press that is stopped for it: nothing is signed, and its bar goes on.
+   * Only a page that said how that tip ended says so again. */
+  async function stopped(code: 'TAB_TIP_PENDING' | 'EARLIER_TIP_SENT') {
+    const { prepare, release } = server.calls
+    const [asked, closed] = [prepare.length, release.length]
+    await press()
+    await ends('whole', 'failed')
+    expect(control().state).toMatchObject({ code })
+    await until(() => expect(release).toHaveLength(closed + 1))
+    expect(prepare).toHaveLength(asked + 1)
+    expect(server.signed).toEqual([])
+    expect(entries()).toEqual([])
+    await act(async () => control().reset())
+  }
+  /** The number that the server gave with that word is on the page. */
+  async function knowsOfWord() {
+    readsNumber()
+    await draw()
+    expect(server.word).toBe(server.now)
+    expect(known()).toBe(at(server.now))
+  }
+  /** The next press is one tip. */
+  async function sends() {
+    await press()
+    await ends('whole', 'sent')
+    expect(server.signed).toHaveLength(1)
+    expect(server.calls.submit).toHaveLength(1)
+  }
+
+  it('a refused step updates the number without ever becoming a signature', async () => {
+    server.untold = SAVED
+    server.prepare = (args) => {
+      const { revision, ...answer } = prepared(args)
+      return { ...answer, stoppedRevision: revision }
+    }
+    await ready()
+    await stopped('TAB_TIP_PENDING')
+    expect(server.calls.seen).toEqual([])
+    expect(known()).toBe(at(2))
+    saidSavedTips.add(SAVED)
+    await stopped('EARLIER_TIP_SENT')
+    expect(server.calls.seen).toEqual([TOLD])
+    expect(known()).toBe(at(3))
+    await knowsOfWord()
+    server.prepare = null
+    await sends()
+    expect(server.calls.prepare.map((p) => p.seenRevision)).toEqual([
+      at(1),
+      at(2),
+      at(4),
+    ])
+  })
+
+  it('a page that said so, and whose word was lost: one press is stopped and the server is told again, the next is a tip', async () => {
+    server.untold = SAVED
+    saidSavedTips.add(SAVED)
+    await ready()
+    await stopped('EARLIER_TIP_SENT')
+    expect(server.calls.seen).toEqual([TOLD])
+    await knowsOfWord()
+    await sends()
+    expect(server.calls.seen).toEqual([TOLD])
+  })
+
+  it('a press before the number of that word is here: refused once, and the next one is a tip', async () => {
+    server.untold = SAVED
+    saidSavedTips.add(SAVED)
+    await ready()
+    await stopped('EARLIER_TIP_SENT')
+    expect(known()).toBe(at(2))
+    await press()
+    await ends('whole', 'failed')
+    expect(control().state).toMatchObject({ code: 'NOT_SENT' })
+    expect(server.signed).toEqual([])
+    await act(async () => control().reset())
+    await sends()
+    expect(server.calls.prepare.map((p) => p.seenRevision)).toEqual([
+      at(1),
+      at(2),
+      at(3),
+    ])
+  })
+
+  it('that word is lost once more: once for each press that is stopped, by no clock', async () => {
+    server.untold = SAVED
+    server.lost = 1
+    saidSavedTips.add(SAVED)
+    await ready()
+    await stopped('EARLIER_TIP_SENT')
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)))
+    expect(server.calls.seen).toEqual([TOLD])
+    await stopped('EARLIER_TIP_SENT')
+    expect(server.calls.seen).toEqual([TOLD, TOLD])
+    await knowsOfWord()
+    await sends()
+  })
+
+  it.each([
+    ['nothing', []],
+    ['the end of another tip', ['tip-of-an-earlier-reader']],
+  ])(
+    'a page that has said %s writes nothing: each press is stopped until it has',
+    async (_, said) => {
+      server.untold = SAVED
+      for (const id of said) saidSavedTips.add(id)
+      await ready()
+      await stopped('TAB_TIP_PENDING')
+      await stopped('TAB_TIP_PENDING')
+      expect(server.calls.seen).toEqual([])
+      expect(server.untold).toBe(SAVED)
+      // It says it now, and the server hears so at once.
+      saidSavedTips.add(SAVED)
+      hears()
+      await knowsOfWord()
+      await sends()
+      expect(server.calls.seen).toEqual([])
+    }
+  )
+
+  it('another reader comes before the answer: nothing is written in their name', async () => {
+    server.untold = SAVED
+    saidSavedTips.add(SAVED)
+    let answer = () => {}
+    server.prepare = (args) =>
+      new Promise((resolve) => {
+        answer = () => resolve(prepared(args))
+      })
+    await ready()
+    await press()
+    await until(() => expect(server.calls.prepare).toHaveLength(1))
+    tokenNames(B)
+    await act(async () => {
+      paymentsStore.readSession()
+      answer()
+    })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    expect(server.calls.seen).toEqual([])
+    expect(server.signed).toEqual([])
+    expect(server.calls.submit).toEqual([])
+  })
+
+  it('two pages are open: only the one that said so tells the server, and then a press is a tip on both', async () => {
+    server.untold = SAVED
+    /** The other page of this browser: a memory of its own. */
+    const other = async (said: string[]) => {
+      await act(async () => root?.unmount())
+      forgetEngineMemory()
+      saidSavedTips.clear()
+      for (const id of said) saidSavedTips.add(id)
+      readsNumber()
+      await mount()
+      await until(() => expect(control()?.ready).toBe(true))
+    }
+    await ready()
+    await stopped('TAB_TIP_PENDING')
+    expect(server.calls.seen).toEqual([])
+    await other([SAVED])
+    await stopped('EARLIER_TIP_SENT')
+    expect(server.calls.seen).toEqual([TOLD])
+    await other([])
+    await sends()
+    expect(server.calls.seen).toEqual([TOLD])
+  })
+
+  it('a server that names none, or another choice: a press is a tip, and nothing is written', async () => {
+    server.untold = SAVED
+    saidSavedTips.add(SAVED)
+    server.prepare = (args) =>
+      prepared(args, { otherOpen: [SAVED], sameSavedTip: undefined })
+    await ready()
+    await sends()
+    expect(server.calls.seen).toEqual([])
   })
 })
 
@@ -703,7 +917,12 @@ describe('a server that compares no tips', () => {
     await press()
     await ends('whole', 'failed')
     expect(control().state).toMatchObject({ code: NOT_SENT })
-    expect(server.calls).toEqual({ prepare: [], submit: [], release: [] })
+    expect(server.calls).toEqual({
+      prepare: [],
+      submit: [],
+      release: [],
+      seen: [],
+    })
     await says({ session: {} })
     await press()
     await ends('whole', 'sent')

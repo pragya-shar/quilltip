@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   contactChannels,
   contactIntro,
@@ -120,6 +120,46 @@ test('the study says it needs an iPhone, and asks for no other phone', async ({
   await expect(study).not.toContainText(/android|chrome/i)
 })
 
+/** Signs a reader up with the keyboard, as far as the press. */
+async function signUp(page: Page, email: string) {
+  await page.goto('/contact#volunteer')
+  const study = page.locator('#volunteer')
+  const form = study.getByRole('form', { name: 'Volunteer signup' })
+  await form.getByLabel('Read', { exact: true }).check()
+  await form.getByLabel('Email address').fill(email)
+  await form.getByRole('checkbox').check()
+  await form.getByRole('button', { name: 'Volunteer' }).press('Enter')
+  return { form, study }
+}
+
+/** The address in a sentence of the form opens the mail app, with nothing
+ * written for the reader, and is a full tap target that takes no tap meant
+ * for the button above it. */
+async function opensMail(words: Locator) {
+  const link = words.getByRole('link', { name: 'support@quilltip.me' })
+  await expect(link).toHaveAttribute('href', 'mailto:support@quilltip.me')
+  expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(HIT_PX)
+  // Over the button above, no tap is the link's. Its corners are round: a point
+  // in one meets the form behind it.
+  const over = await words
+    .page()
+    .getByRole('button', { name: 'Volunteer' })
+    .evaluate(
+      (button, link) => {
+        button.scrollIntoView({ block: 'center' })
+        const { left, right, bottom, top } = button.getBoundingClientRect()
+        let taken = 0
+        for (let x = left + 1; x < right; x += 3)
+          for (let y = top + 1; y < bottom; y += 3)
+            if (link!.contains(document.elementFromPoint(x, y))) taken += 1
+        const foot = document.elementFromPoint((left + right) / 2, bottom - 2)
+        return { taken, foot: button.contains(foot) }
+      },
+      await link.elementHandle()
+    )
+  expect(over).toEqual({ taken: 0, foot: true })
+}
+
 test('each policy links the other, and names its date', async ({ page }) => {
   await page.goto('/privacy')
   await expect(page.getByText(/^Last updated: /)).toBeVisible()
@@ -181,24 +221,129 @@ test.describe('with script', () => {
     page,
   }) => {
     await page.clock.install()
-    await page.goto('/contact#volunteer')
-    const form = page.getByRole('form', { name: 'Volunteer signup' })
-    await form.getByLabel('Read', { exact: true }).check()
-    await form.getByLabel('Email address').fill('slow@example.test')
-    await form.getByRole('checkbox').check()
-    const submit = form.getByRole('button', { name: 'Volunteer' })
-    await submit.press('Enter')
-    await expect(form.getByRole('status')).toHaveText('Saving your interest…')
+    const { form, study } = await signUp(page, 'slow@example.test')
+    await expect(study.getByRole('status')).toHaveText('Saving your interest…')
     await page.clock.fastForward(16_000)
-    await expect(form.getByRole('status')).toContainText(
-      'email support@quilltip.me'
+    const notice = study.getByRole('status')
+    await expect(notice).toHaveText(
+      'Still saving. If this doesn’t finish, email support@quilltip.me.'
     )
-    await expect(form.getByRole('status')).toBeFocused()
-    await expect(submit).toBeDisabled()
+    await expect(notice).toBeFocused()
+    await expect(form.getByRole('button', { name: 'Volunteer' })).toBeDisabled()
+    await opensMail(notice)
+    // A screen reader says new words in a region that it knows already.
+    await notice.evaluate((node) => {
+      ;(window as { __region?: Element }).__region = node
+    })
     await page.clock.fastForward(5_000)
-    await expect(page.getByText(/Thanks for volunteering/)).toBeFocused()
+    const thanks = page.getByText(/Thanks for volunteering/)
+    await expect(thanks).toBeFocused()
+    await expect(thanks).toBeInViewport()
     await expect(form).toHaveCount(0)
+    expect(
+      await thanks.evaluate(
+        (node) => (window as { __region?: Element }).__region === node
+      )
+    ).toBe(true)
   })
+
+  // The notice has the focus as the form over it goes. In large text the form
+  // is taller than the screen: the thanks would end above it.
+  test('a late success in large text brings the thanks into view', async ({
+    page,
+  }) => {
+    await page.clock.install()
+    const { form, study } = await signUp(page, 'slow@example.test')
+    await page.addStyleTag({ content: 'html { font-size: 200% !important }' })
+    await page.clock.fastForward(16_000)
+    const notice = study.getByRole('status')
+    await expect(notice).toContainText('Still saving.')
+    await expect(notice).toBeFocused()
+    await page.clock.fastForward(5_000)
+    const thanks = page.getByText(/Thanks for volunteering/)
+    await expect(thanks).toBeFocused()
+    await expect(form).toHaveCount(0)
+    await expect(thanks).toBeInViewport({ ratio: 1 })
+  })
+
+  test('a refusal with its own words keeps the address a link', async ({
+    page,
+  }) => {
+    const { study } = await signUp(page, 'busy@example.test')
+    const alert = study.getByRole('alert')
+    await expect(alert).toHaveText(
+      'Please try again in a minute or volunteer by email at support@quilltip.me.'
+    )
+    await expect(alert).toBeFocused()
+    await opensMail(alert)
+  })
+
+  // Where the reader is as the answer comes. The words show in each case. The
+  // focus follows them only for a reader who has not gone on.
+  for (const at of [
+    'still at the form',
+    'at the page itself, as after a click in Safari',
+    'at the address in the notice',
+    'at another link since before the notice',
+    'at another link since the notice',
+  ] as const)
+    for (const answer of ['a late success', 'a late refusal'] as const)
+      test(`${answer}, the reader ${at}: ${at.startsWith('at another') ? 'the focus stays there' : 'the focus goes to the words'}`, async ({
+        page,
+      }) => {
+        await page.clock.install()
+        const { form, study } = await signUp(
+          page,
+          answer === 'a late success'
+            ? 'slow@example.test'
+            : 'refused@example.test'
+        )
+        const elsewhere = page.getByRole('link', { name: 'Back to Today' })
+        const notice = study.getByRole('status')
+        await expect(notice).toHaveText('Saving your interest…')
+        const moved = at.startsWith('at another')
+        if (at === 'at another link since before the notice')
+          await elsewhere.focus()
+        if (at.startsWith('at the page itself'))
+          await page.getByRole('main').focus()
+        await page.clock.fastForward(16_000)
+        await expect(notice).toContainText('Still saving.')
+        if (at === 'at another link since before the notice')
+          await expect(elsewhere).toBeFocused()
+        else await expect(notice).toBeFocused()
+        if (at === 'at another link since the notice') await elsewhere.focus()
+        if (at.startsWith('at the page itself'))
+          await page.getByRole('main').focus()
+        if (at === 'at the address in the notice')
+          await notice.getByRole('link').focus()
+
+        await page.clock.fastForward(5_000)
+        const words =
+          answer === 'a late success'
+            ? page.getByText(/Thanks for volunteering/)
+            : study.getByRole('alert')
+        await expect(words).toBeVisible()
+        await expect(moved ? elsewhere : words).toBeFocused()
+        // The focus is not moved a moment later either.
+        await page.clock.fastForward(1_000)
+        await expect(moved ? elsewhere : words).toBeFocused()
+        if (answer === 'a late success') {
+          await expect(form).toHaveCount(0)
+          return
+        }
+        await expect(words).toHaveText(
+          'We couldn’t save your interest. Please try again or email support@quilltip.me.'
+        )
+        await opensMail(words)
+        // Everything typed is still there, and the second try goes through.
+        await expect(form.getByLabel('Email address')).toHaveValue(
+          'refused@example.test'
+        )
+        await expect(form.getByRole('checkbox')).toBeChecked()
+        await form.getByRole('button', { name: 'Volunteer' }).press('Enter')
+        await expect(page.getByText(/Thanks for volunteering/)).toBeFocused()
+        await expect(study.getByRole('alert')).toHaveCount(0)
+      })
 
   test('Contact stays usable if the script never loads', async ({ page }) => {
     await page.route('**/*.js', (route) => route.abort())

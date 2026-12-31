@@ -14,7 +14,7 @@ const NAMES_A_TIME =
 
 const ALLOWED: Record<string, string[]> = {
   'when a press may be tried again': [
-    'Your money is safe and nothing you sent is lost. Reading works as usual; try again in a moment.',
+    'Reading works as usual; try again in a moment.',
     'Quilltip is catching up with Stellar testnet. Try again in a minute.',
     'Quilltip does not list this approval yet. Try again in a minute.',
     'Dollar amounts are not available right now. Try again in a few minutes.',
@@ -26,9 +26,6 @@ const ALLOWED: Record<string, string[]> = {
   ],
   'how far an estimate can move': [
     'The time follows Stellar testnet and can move by a few minutes.',
-  ],
-  'how long a tip usually takes, not the balance': [
-    'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.',
   ],
   'a withdrawal’s wait, once its estimated day has passed': ['Unlocks soon'],
   'the name of that state in code, never shown': ['soon'],
@@ -45,18 +42,10 @@ const ALLOWED_IN_SHARED_COPY: Record<string, string[]> = {
     'Stellar testnet did not accept it. Try again in a minute.',
     'Quilltip can’t convert this amount yet. Try again in a minute.',
     'Try again in a minute.',
-    'Wait a moment, then try again. Nothing was paid.',
-    'can’t convert this amount yet. Try again in a minute. Nothing was paid.',
-    'Try again in a minute. Nothing was paid.',
   ],
   'how long a check on this screen can take': [
     'This takes a moment.',
     'Checking whether this payment went through. This can take several minutes. If it did not go through, you can try again when the check ends.',
-  ],
-  'how long a tip usually takes, not the balance': [
-    'Settles on Stellar testnet, usually within a minute',
-    'No wallet prompt. Quilltip settles it on Stellar testnet, usually within a minute.',
-    'Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.',
   ],
   'a withdrawal’s wait, once its estimated day has passed': ['Unlocks soon'],
   // The upload starts when the picture is chosen, not when the article is
@@ -115,6 +104,7 @@ describe('no sentence names a time that Quilltip cannot keep', () => {
           "const e = 'Your balance will show it soon.'",
           "const f = 'Your balance shows it right away.'",
           "const g = 'Your balance shows it as soon as Quilltip reads it back.'",
+          "const h = 'A tip usually arrives within a minute on Stellar testnet.'",
           '// It follows a minute or more later.',
         ].join('\n')
       )
@@ -124,6 +114,7 @@ describe('no sentence names a time that Quilltip cannot keep', () => {
       'Your balance shows it in 5 minutes.',
       'Your balance will show it soon.',
       'Your balance shows it right away.',
+      'A tip usually arrives within a minute on Stellar testnet.',
     ])
   })
 })

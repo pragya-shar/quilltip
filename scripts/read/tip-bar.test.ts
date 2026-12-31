@@ -31,6 +31,16 @@ const reading = vi.hoisted(() => ({
   },
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
+// A sent tip's receipt loads after the page, and its Share asks the Convex
+// client for the line's address. No client stands here: nothing is asked
+// before a press on Share, and no case here presses it. The receipt is
+// drawn the same way whether its code came early or late.
+vi.mock('convex/react', async (original) => ({
+  ...(await original<typeof import('convex/react')>()),
+  useConvex: () => null,
+  useMutation: () => async () => null,
+  useQuery: () => undefined,
+}))
 
 import { TipBar, type SentTip } from '@/components/read/TipBar'
 import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
@@ -649,6 +659,22 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     act(() => vi.advanceTimersByTime(500))
     press()
     expect(failed.tip).not.toHaveBeenCalled()
+  })
+
+  it('the same choice sent before, and this page has told that it was sent: the same words again, never "not charged", and a button that only leaves them', () => {
+    expect(refusal('EARLIER_TIP_SENT')).toEqual({
+      words: 'Your earlier tip was sent.',
+      leave: 'Keep reading',
+    })
+    const failed = failedAfter('EARLIER_TIP_SENT')
+    render({ live: { ...live(failed), refusal: refusal('EARLIER_TIP_SENT') } })
+    expect(text()).toContain('Your earlier tip was sent.')
+    expect(text()).not.toMatch(/not charged|Checking/)
+    expect(button()!.textContent).toContain('Keep reading')
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
+    press()
+    expect(failed.tip).not.toHaveBeenCalled()
+    expect(sent).toHaveLength(0)
   })
 
   it('an earlier tip for the present choice with no outcome yet: the button reads as that tip being checked, is named by its words, takes no press, and the amounts stay', () => {

@@ -100,9 +100,26 @@ export function convexSettlementLedger(
 ): SettlementLedger {
   const t = internal.tabSettlement
   const of = tabContractId ? { tabContractId } : {}
+  let acquired:
+    | {
+        holder: string
+        scope: {
+          network: 'TESTNET' | 'MAINNET'
+          chainEpoch: string
+          tabContractId: string
+        }
+      }
+    | undefined
   return {
-    acquireLease: (holder) =>
-      ctx.runMutation(t.acquireSettlerLease, { holder }),
+    acquireLease: async (holder) => {
+      const { network, chainEpoch, tabContractId: primary } = readChainEnv()
+      const ok = await ctx.runMutation(t.acquireSettlerLease, { holder })
+      acquired =
+        ok && primary && !tabContractId
+          ? { holder, scope: { network, chainEpoch, tabContractId: primary } }
+          : undefined
+      return ok
+    },
     releaseLease: async (holder) => {
       await ctx.runMutation(t.releaseSettlerLease, { holder })
     },
@@ -147,7 +164,8 @@ export function convexSettlementLedger(
       })
     },
     recordRun: async (at) => {
-      await ctx.runMutation(t.recordSettlerRun, { at })
+      if (acquired)
+        await ctx.runMutation(t.recordSettlerRun, { at, ...acquired })
     },
     finish: async (settlementId, result) => {
       await ctx.runMutation(t.finish, {
@@ -247,7 +265,14 @@ export const settleFallback = internalAction({
       const { latestLedger: ledger } = await rpcClient.getHealth()
       const { status, uncovered } = await ctx.runMutation(
         internal.tabSettlement.fallbackRun,
-        { ledger }
+        {
+          ledger,
+          scope: {
+            network: config.chain.network,
+            chainEpoch: config.chain.chainEpoch,
+            tabContractId: config.chain.tabContractId,
+          },
+        }
       )
       for (const { tabContractId, count } of uncovered) {
         log('TAB_SETTLER_PAIRS_UNCOVERED', { tabContractId, count })

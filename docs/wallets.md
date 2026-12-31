@@ -83,7 +83,7 @@ wallet code, so a page can show the reader's last wallet without loading the
 kit.
 
 The restore is silent, or it does not happen. Where the wallet runtime is
-loaded (the wallet page, the tab page, an open tip dialog, the NFT panel once
+loaded (the wallet page, the tab page, the NFT panel once
 opened), it reconnects the remembered wallet only through a read that cannot
 prompt, and only when the wallet still reports the remembered address.
 Otherwise the wallet stays disconnected and the wallet controls show the

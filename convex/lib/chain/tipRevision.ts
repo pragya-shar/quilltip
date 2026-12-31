@@ -4,12 +4,13 @@
  * called from outside.
  *
  * Each reader has one number (`tipRevisions`), a new random text at each
- * change. It changes with a prepared tip, with an accepted one and with the
- * end of a withdrawal, always in the mutation that writes that. A page reads
+ * change. It changes with a prepared tip, with an accepted one, with the end of
+ * a withdrawal and with the word that a saved first tip was sent
+ * (`savedTips.seen`), always in the mutation that writes that. A page reads
  * it (`balance.tipRevision`), keeps the one it held as the finger
- * went down and sends it with the prepare. Another number now means that a tip
- * came between the finger and the prepare, and the page did not know of it:
- * the press is then no tip.
+ * went down and sends it with the prepare. Another number now means that a tip,
+ * or that word, came between the finger and the prepare, and the page did not
+ * know of it: the press is then no tip.
  *
  * What the page gets is `<renewal text>:<the reader's text>`. The first part
  * is the same for everybody (`tipRenewals`) and is written new after the
@@ -337,8 +338,8 @@ function lastOtherChange(
 }
 
 /**
- * Whether this account may have a number. Asked at each of the three places
- * that change one, so an account that is being removed leaves no row behind: a
+ * Whether this account may have a number. Asked at each of the places that
+ * change one, so an account that is being removed leaves no row behind: a
  * withdrawal can end days after the removal began.
  */
 async function mayHaveRevision(
@@ -358,8 +359,8 @@ export type RevisionChange = {
 
 /**
  * Gives the reader a new number. `by`: the press whose prepare changes it. An
- * acceptance and the end of a withdrawal name nobody, so they count as another
- * press's change for every press.
+ * acceptance, the end of a withdrawal and the word of a saved first tip name
+ * nobody, so they count as another press's change for every press.
  */
 export async function changeRevision(
   ctx: MutationCtx,

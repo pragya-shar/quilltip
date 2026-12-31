@@ -20,6 +20,7 @@ import {
 } from '@/components/newcomer/services'
 import { pageFlow, resetPageFlow } from '@/components/newcomer/pageFlow'
 import { PREPARED_MAX_MS } from '@/components/newcomer/flow'
+import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 import { ShownFirstTip } from '@/components/newcomer/sheets/ShownFirstTip'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -100,10 +101,24 @@ beforeAll(async () => {
   FirstTip = (await import('@/components/newcomer/sheets/FirstTipBody')).default
 })
 
+/** The machine's clock, and how far the page's is ahead of it. */
+const machine = performance.now.bind(performance)
+let ahead = 0
+/** The reader saw the button for a second before the press. A button that
+ * sends the tip again with no prompt comes by itself, and takes no press in
+ * its first second (components/newcomer/sheets/StartPress.tsx). The test DOM
+ * stamps each event from the same clock. */
+const seenForASecond = () => {
+  ahead += SELF_CLOSE_HOLD_MS
+  vi.spyOn(performance, 'now').mockImplementation(() => machine() + ahead)
+}
+
 let root: Root | null = null
 afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
+  if (ahead) vi.mocked(performance.now).mockRestore()
+  ahead = 0
   // No reader carried into the next test.
   const { paymentsStore } = await import('@/lib/payments/store')
   paymentsStore.setSession(null)
@@ -564,6 +579,7 @@ describe('true words on every view', () => {
       await act(async () => pageFlow(services).create())
       await settle()
       expect(buttons(el)).toEqual(['Try again', 'Keep reading'])
+      seenForASecond()
       await act(async () => el.querySelector('button')!.click())
       await settle()
       expect(retry).toHaveBeenCalledOnce()
@@ -600,6 +616,7 @@ describe('true words on every view', () => {
       }
       await act(async () => flow.create())
       await settle()
+      seenForASecond()
       await tap('Try again')
       expect(buttons(el)).toEqual(['Keep reading'])
       expect(asked).toEqual(['gift', 'account', 'gift'])
@@ -721,6 +738,7 @@ describe('true words on every view', () => {
       await act(async () => flow.create())
       await settle()
       expect(sheetStack.isOpen(FIRST_TIP_SHEET)).toBe(true)
+      seenForASecond()
       await act(async () => el.querySelector('button')!.click())
       // Keep reading closes the entry before its body unmounts. Another
       // opening of the same tip also cannot inherit the old press.

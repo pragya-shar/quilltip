@@ -6,16 +6,15 @@
 import {
   Account,
   Contract,
-  Keypair,
   TransactionBuilder,
   rpc,
   scValToNative,
-  xdr,
 } from '@stellar/stellar-sdk'
 import { Client as TabClient } from '@/lib/stellar/v2/bindings/tab'
 import type { ContractCall } from '@/lib/stellar/v2/tx'
-import { walletFundsFromAccount } from './amounts'
-import type { TabCall, TabCallRequest, TabLimits, WalletFunds } from './types'
+import type { TabCall, TabCallRequest, TabLimits } from './types'
+
+export { readWalletFunds } from './walletFunds'
 
 /** Any valid account works as the source of a view simulation. */
 const VIEW_SOURCE = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
@@ -193,51 +192,4 @@ export async function readTabLimits(
     minDeposit: BigInt(config.min_deposit).toString(),
     maxBalance: BigInt(config.max_balance).toString(),
   }
-}
-
-type AccountServer = Pick<rpc.Server, 'getLedgerEntries' | 'getLatestLedger'>
-
-/**
- * What the wallet can spend now: its native balance minus the minimum
- * balance (from the latest ledger header's base reserve) and selling
- * liabilities. Null when the network answers that it has no such account.
- * A read that failed throws: `getAccountEntry` of the SDK would call that
- * "Account not found" too, so this asks for the ledger entry itself.
- */
-export async function readWalletFunds(
-  server: AccountServer,
-  address: string
-): Promise<WalletFunds | null> {
-  const { entries } = await server.getLedgerEntries(
-    xdr.LedgerKey.account(
-      new xdr.LedgerKeyAccount({
-        accountId: Keypair.fromPublicKey(address).xdrAccountId(),
-      })
-    )
-  )
-  const found = entries[0]?.val
-  if (!found) return null
-  if (found.type !== 'account')
-    throw new Error(`Expected an account entry, not ${found.type}.`)
-  const entry = found.value
-  const ledger = await server.getLatestLedger()
-  let sellingLiabilities = '0'
-  let numSponsoring = 0
-  let numSponsored = 0
-  if (entry.ext.type === 'v1') {
-    const v1 = entry.ext.v1
-    sellingLiabilities = v1.liabilities.selling.toString()
-    if (v1.ext.type === 'v2') {
-      numSponsoring = v1.ext.v2.numSponsoring
-      numSponsored = v1.ext.v2.numSponsored
-    }
-  }
-  return walletFundsFromAccount({
-    balance: entry.balance.toString(),
-    numSubEntries: entry.numSubEntries,
-    numSponsoring,
-    numSponsored,
-    sellingLiabilities,
-    baseReserve: ledger.headerXdr.baseReserve.toString(),
-  })
 }

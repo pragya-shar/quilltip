@@ -22,6 +22,7 @@ import {
 import { createRoot, type Root } from 'react-dom/client'
 import { getFunctionName } from 'convex/server'
 import {
+  afterAll,
   afterEach,
   beforeAll,
   beforeEach,
@@ -52,7 +53,16 @@ import { paymentsStore } from '../../lib/payments/store'
 import { BalanceSourceContext } from '../../shell/balance'
 import { sheetStack } from '../../shell/sheetStack'
 import { useLiveBalance } from '../../shell/liveBalance'
+import { SheetLayer } from '../../shell/SheetLayer'
+import { SHEET_DECLARATIONS } from '../../shell/sheets'
+import { forgetSheet, preloadSheet } from '../../shell/sheets/loadSheet'
+import { useSheets } from '../../shell/useSheets'
 import { SESSION_ATTR } from '../../shell/prePaint'
+import {
+  SELF_CLOSE_HOLD_MS,
+  holdPresses,
+  resetPresses,
+} from '../../system/pressGuard'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from '../payments/freshLocks'
 import { tokenNames, writeToken } from '../payments/sessionToken'
@@ -102,6 +112,8 @@ const server = vi.hoisted(() => ({
   /** The requests the server accepted: its reads list them from then on. */
   accepted: [] as string[],
 }))
+/** This device's key, as the chain lists it. */
+const device = vi.hoisted(() => ({ keyId: 1 }))
 const reads = vi.hoisted(() => {
   const at = Date.now()
   const session = (user: string, cents: number, accepted: string[]) => ({
@@ -137,8 +149,8 @@ const reads = vi.hoisted(() => {
     },
     devices: [
       {
-        keyId: 1,
-        publicKey: 'PUBLIC',
+        keyId: device.keyId,
+        publicKey: `PUBLIC-${device.keyId}`,
         validUntilLedger: 1_000_000,
         revoked: false,
       },
@@ -150,7 +162,7 @@ const reads = vi.hoisted(() => {
   const cache = new Map<string, unknown>()
   return {
     of(name: string, user: string, cents: number, accepted: string[]): unknown {
-      const key = `${name}:${user}:${cents}:${accepted}`
+      const key = `${name}:${user}:${cents}:${accepted}:${device.keyId}`
       if (!cache.has(key))
         cache.set(
           key,
@@ -210,7 +222,11 @@ vi.mock('convex/react', async () =>
 vi.mock('@/lib/payments/live/signer', () => ({
   createSigner: (readerAddress: string) => ({
     scope: { tabContractId: 'CTAB', readerAddress },
-    deviceState: async () => ({ state: 'ready', keyId: 1, view: 'ready' }),
+    deviceState: async () => ({
+      state: 'ready',
+      keyId: device.keyId,
+      view: 'ready',
+    }),
     retireAfterBind: async () => [],
     send: async (entry: OutboxEntry) => {
       const { requestId, amountCents: cents, passage } = entry
@@ -366,6 +382,12 @@ function NotReady({ on }: { on: boolean }) {
   return null
 }
 
+/** The page's own sheets, where a case needs the real ones. */
+const withSheets = { on: false }
+function Sheets() {
+  return h(SheetLayer, { entries: useSheets(), wide: false })
+}
+
 /** The page: the session's provider as it answers, the payments shell, the
  * live balance, the bar's live part once its code has loaded, and the bar. */
 function Page({
@@ -451,7 +473,8 @@ function Page({
             // (components/read/ArticleIsland.tsx).
             fine: h(ColdFine),
           }),
-          h(NotReady, { key: 'not-ready', on: thrownAway !== undefined })
+          h(NotReady, { key: 'not-ready', on: thrownAway !== undefined }),
+          withSheets.on ? h(Sheets, { key: 'sheets' }) : null
         )
       )
     )
@@ -1242,7 +1265,10 @@ const NO_ANSWER = { kind: 'unconfirmed' }
  * engine gives the signer a request again when it comes back to it. */
 const tips = () => [
   ...new Map(
-    server.sends.map(({ requestId, cents }) => [requestId, cents])
+    server.sends.map(({ requestId, pressId, cents }) => [
+      pressId ?? requestId,
+      cents,
+    ])
   ).values(),
 ]
 const answers = (answer?: unknown) =>
@@ -3373,6 +3399,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
     for (const [code, words, sheet] of [
       ['TAB_OVER_BALANCE', 'Add money', 'add-money'],
       ['TAB_KEY_EXPIRED', 'Set it up', 'quick-tips'],
+      ['TAB_OVER_KEY_LIMIT', 'Set it up', 'quick-tips'],
     ] as const)
       for (const how of ['finger', 'Space'] as const) {
         for (const [down, up] of [
@@ -3458,6 +3485,236 @@ describe('a refusal with a button that only leaves it, and the tip button that c
           expect(loads).toHaveBeenCalledTimes(1)
         })
     }
+  })
+
+  // A wallet's approval for this device has less left than the tip, or it
+  // ended. The sheet asks the wallet for a new one, and sends no tip: the
+  // tip is the reader's next press on the tip button, and nothing else.
+  describe('a refusal that leads to a new approval, and the tip after it', () => {
+    let asked: { id: string; props: unknown }[] = []
+    let opens: { mockRestore: () => void }
+    beforeEach(() => {
+      account.passkey = false
+      asked = []
+      opens = vi.spyOn(sheetStack, 'open').mockImplementation((id, props) => {
+        asked.push({ id, props })
+        return true
+      })
+    })
+    afterEach(() => {
+      account.passkey = true
+      device.keyId = 1
+      resetPresses()
+      opens.mockRestore()
+    })
+    /** The refused tip was $2, and its button was pressed. */
+    async function opensTheSheet(code = 'TAB_OVER_KEY_LIMIT') {
+      await settled()
+      await act(async () => pick('$2')!.click())
+      await tick(100)
+      await press()
+      await tick(300)
+      await answers({ kind: 'refused', code })
+      await tick(1_105)
+      expect(says()).toBe('Set it up')
+      await presses('finger', 60)
+      expect(asked).toHaveLength(1)
+    }
+    /** The wallet approved: this device's new key is listed, and the sheet
+     * closes by itself as the real one does (QuickTipsFlow). */
+    async function approvedAndClosed() {
+      device.keyId = 2
+      await draw()
+      holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
+      await tick(0)
+    }
+
+    it.each([
+      ['TAB_OVER_KEY_LIMIT', { verb: 'renew', limitReached: true }],
+      ['TAB_KEY_EXPIRED', { verb: 'renew' }],
+      ['TAB_KEY_REVOKED', { verb: 'set-up' }],
+    ])('%s: the sheet gets the tip and why it opens', async (code, why) => {
+      await opensTheSheet(code)
+      expect(asked).toEqual([
+        {
+          id: 'quick-tips',
+          props: { need: expect.objectContaining({ cents: 200 }), ...why },
+        },
+      ])
+    })
+
+    it('approved, and 11 seconds with no press: no tip. Then one press is one tip of the same amount', async () => {
+      await opensTheSheet()
+      await approvedAndClosed()
+      await tick(11_000)
+      expect(tips()).toEqual([200])
+      expect(server.sends).toHaveLength(1)
+      expect(server.accepted).toEqual([])
+      expect(says()).toBe('Tip this line $2')
+      await presses('finger', 60)
+      await tick(400)
+      await answers()
+      await tick(PAST_EVERY_WAIT)
+      expect(tips()).toEqual([200, 200])
+      // The second press goes on with the refused tip: one id, so one tip.
+      expect(new Set(server.sends.map((sent) => sent.requestId)).size).toBe(1)
+      expect(server.accepted).toHaveLength(1)
+      expect(asked).toHaveLength(1)
+    })
+
+    for (const how of ['finger', 'Space', 'Enter'] as const)
+      it(`the sheet closes under the same ${how}: pressed 0 to 900 ms later, no tip`, async () => {
+        await opensTheSheet()
+        await approvedAndClosed()
+        let at = 0
+        for (const ms of [0, 120, 300, 600, 900]) {
+          await tick(ms - at)
+          at = ms
+          await presses(how)
+        }
+        await tick(11_000)
+        expect(server.sends).toHaveLength(1)
+        expect(server.accepted).toEqual([])
+      })
+
+    it('closed with no approval, and 11 seconds: no tip, and the amounts are there again', async () => {
+      await opensTheSheet()
+      await tick(11_000)
+      expect(server.sends).toHaveLength(1)
+      expect(picks()).toEqual(['$1', '$2', '$5'])
+      expect(choosable()).toBe(true)
+    })
+
+    it('another amount is chosen after it: the next press is one tip of that amount, and none of the refused one', async () => {
+      await opensTheSheet()
+      await approvedAndClosed()
+      await tick(1_100)
+      await act(async () => pick('$1')!.click())
+      await tick(11_000)
+      expect(chosen()).toBe('$1')
+      expect(server.sends).toHaveLength(1)
+      await presses('finger', 60)
+      await tick(400)
+      await answers()
+      await tick(PAST_EVERY_WAIT)
+      expect(tips()).toEqual([200, 100])
+      expect(server.accepted).toHaveLength(1)
+    })
+
+    it('another account signs in while the sheet is open: nothing of the refused tip is left, and its first press is one tip of its own amount', async () => {
+      await opensTheSheet()
+      await answersOther()
+      await approvedAndClosed()
+      await tick(11_000)
+      expect(server.sends).toHaveLength(1)
+      expect(host.textContent).not.toContain('above your limit')
+      expect(says()).toBe('Tip this line $1')
+      await presses('finger', 60)
+      await tick(400)
+      await answers()
+      await tick(PAST_EVERY_WAIT)
+      expect(tips()).toEqual([200, 100])
+      expect(server.accepted).toHaveLength(1)
+    })
+  })
+
+  // The page's own sheets over the bar, with a stand-in for what the sheet
+  // says. It belongs to the reader it was opened by, and closes with them.
+  describe('the account leaves while the sheet from a refused tip is open', () => {
+    const FIGURE = 'You have $3.00 left of this approval'
+    const declared = SHEET_DECLARATIONS['quick-tips']!
+    let opened: string[] = []
+    let opens: { mockRestore: () => void }
+    beforeAll(async () => {
+      SHEET_DECLARATIONS['quick-tips'] = {
+        title: 'Set up quick tips',
+        load: async () => ({ default: (() => h('p', null, FIGURE)) as never }),
+      }
+      await preloadSheet('quick-tips')
+    }, 60_000)
+    afterAll(() => {
+      SHEET_DECLARATIONS['quick-tips'] = declared
+      forgetSheet('quick-tips')
+    })
+    beforeEach(() => {
+      account.passkey = false
+      withSheets.on = true
+      opened = []
+      const open = sheetStack.open.bind(sheetStack)
+      opens = vi.spyOn(sheetStack, 'open').mockImplementation((id, props) => {
+        opened.push(id)
+        return open(id, props)
+      })
+    })
+    afterEach(async () => {
+      await act(async () => sheetStack.closeAll())
+      await tick(1_000)
+      opens.mockRestore()
+      withSheets.on = false
+      account.passkey = true
+      resetPresses()
+    })
+    async function openFromARefusedTip() {
+      await settled()
+      await act(async () => pick('$2')!.click())
+      await tick(100)
+      await press()
+      await tick(300)
+      await answers({ kind: 'refused', code: 'TAB_OVER_KEY_LIMIT' })
+      await tick(1_105)
+      expect(says()).toBe('Set it up')
+      await presses('finger', 60)
+      await tick(1_500)
+      expect(opened).toEqual(['quick-tips'])
+      expect(document.querySelector('dialog')?.open).toBe(true)
+      expect(document.body.textContent).toContain(FIGURE)
+    }
+
+    for (const [why, leaves] of [
+      ['a sign-out', answersSignedOut],
+      ['another account signs in', answersOther],
+    ] as const) {
+      it(`${why}: the sheet closes with every word of it, and nothing of the refused tip is left in the bar`, async () => {
+        await openFromARefusedTip()
+        await leaves()
+        expect(sheetStack.isOpen('quick-tips')).toBe(false)
+        expect(document.body.textContent).not.toContain(FIGURE)
+        await tick(11_000)
+        expect(document.querySelector('dialog')).toBeNull()
+        expect(host.textContent).not.toContain('above your limit')
+        expect(says()).toBe('Tip this line $1')
+        expect(tips()).toEqual([200])
+        expect(server.accepted).toEqual([])
+        expect(opened).toEqual(['quick-tips'])
+      })
+
+      for (const how of ['finger', 'Space', 'Enter'] as const)
+        it(`${why}, and ${how} was on its way: pressed 0 to 900 ms later, no tip and no sheet`, async () => {
+          await openFromARefusedTip()
+          await leaves()
+          let at = 0
+          for (const ms of [0, 60, 120, 300, 390, 450, 600, 900]) {
+            await tick(ms - at)
+            at = ms
+            await presses(how)
+          }
+          await tick(PAST_EVERY_WAIT)
+          expect(tips()).toEqual([200])
+          expect(opened).toEqual(['quick-tips'])
+        })
+    }
+
+    it('another account signs in, and its first press after the full second is one tip of its own amount', async () => {
+      await openFromARefusedTip()
+      await answersOther()
+      await tick(1_105)
+      await presses('finger', 60)
+      await tick(400)
+      await answers()
+      await tick(PAST_EVERY_WAIT)
+      expect(tips()).toEqual([200, 100])
+      expect(server.accepted).toHaveLength(1)
+    })
   })
 
   // A button that sends again keeps the full second after the result.
@@ -3547,5 +3804,208 @@ describe('a refusal with a button that only leaves it, and the tip button that c
         expect(server.accepted).toHaveLength(1)
       })
     }
+  })
+})
+
+describe('the amounts take no press for a second after they came, went or changed by themselves', () => {
+  /** Inside that second. */
+  const INSIDE = [0, 300, 700]
+  /** A finger's tap on an amount. */
+  const tap = (words: string) =>
+    act(async () => {
+      const on = pick(words)!
+      const finger = { bubbles: true, isPrimary: true }
+      on.dispatchEvent(new PointerEvent('pointerdown', finger))
+      on.dispatchEvent(new PointerEvent('pointerup', finger))
+      on.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+      )
+    })
+  const sent = () => server.sends.map(({ cents }) => cents)
+
+  // 40 cents: "$0.10" and "$0.25" come to stand where the first paint has
+  // "$1", "$2" and "$5".
+  async function othersCame() {
+    server.cents = 40
+    await loads()
+    await liveCodeComes()
+    await tick(500)
+    await answersSame()
+    for (let step = 0; step < 200 && pick('$5'); step++) await tick(10)
+    expect(picks()).toEqual(['$0.10', '$0.25'])
+    expect(chosen()).toBe('$0.10')
+    expect(choosable()).toBe(true)
+  }
+
+  for (const after of INSIDE)
+    it(`other amounts stand there: a tap on "$0.25" ${after} ms after they came chooses nothing, and the button then sends the amount it states`, async () => {
+      await othersCame()
+      await tick(after)
+      await tap('$0.25')
+      await tick(100)
+      expect(chosen()).toBe('$0.10')
+      expect(button().textContent).toBe('Tip this line $0.10')
+      await tick(1_100)
+      await press()
+      await tick(2_000)
+      expect(sent()).toEqual([10])
+    })
+
+  it('other amounts stand there: a tap on "$0.25" 1,500 ms after they came chooses it', async () => {
+    await othersCame()
+    await tick(1_500)
+    await tap('$0.25')
+    await tick(100)
+    expect(chosen()).toBe('$0.25')
+    expect(button().textContent).toBe('Tip this line $0.25')
+    expect(sent()).toEqual([])
+  })
+
+  it('other amounts stand there: two taps on "$0.25", 120 and 300 ms after they came, choose nothing', async () => {
+    await othersCame()
+    await tick(120)
+    await tap('$0.25')
+    await tick(180)
+    await tap('$0.25')
+    await tick(100)
+    expect(chosen()).toBe('$0.10')
+    expect(button().textContent).toBe('Tip this line $0.10')
+  })
+
+  it('other amounts stand there: a finger that goes down on "$0.25" 900 ms after they came and comes up 300 ms later chooses nothing, since it began inside the second', async () => {
+    await othersCame()
+    await tick(900)
+    const on = pick('$0.25')!
+    const finger = { bubbles: true, isPrimary: true }
+    await act(async () =>
+      on.dispatchEvent(new PointerEvent('pointerdown', finger))
+    )
+    await tick(300)
+    await act(async () => {
+      on.dispatchEvent(new PointerEvent('pointerup', finger))
+      on.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+      )
+    })
+    await tick(100)
+    expect(chosen()).toBe('$0.10')
+    expect(button().textContent).toBe('Tip this line $0.10')
+  })
+
+  it('other amounts stand there: a key that chooses "$0.25" 300 ms after they came chooses it, since a key is not aimed at a place', async () => {
+    await othersCame()
+    await tick(300)
+    // An arrow key in the group is a click on the amount's own input, with
+    // no pointer.
+    await act(async () => pick('$0.25')!.querySelector('input')!.click())
+    await tick(100)
+    expect(chosen()).toBe('$0.25')
+    expect(button().textContent).toBe('Tip this line $0.25')
+  })
+
+  // $2.54: "$5" goes, and "$1" and "$2" share its room.
+  for (const after of INSIDE)
+    it(`an amount went: a tap on "$2" ${after} ms after that chooses nothing`, async () => {
+      server.cents = 254
+      await loads()
+      await liveCodeComes()
+      await tick(500)
+      await answersSame()
+      for (let step = 0; step < 200 && pick('$5'); step++) await tick(10)
+      expect(picks()).toEqual(['$1', '$2'])
+      expect(choosable()).toBe(true)
+      await tick(after)
+      await tap('$2')
+      await tick(100)
+      expect(chosen()).toBe('$1')
+      expect(button().textContent).toBe('Tip this line $1')
+    })
+
+  // Ten cents: one amount, so none stands beside the button, which has the
+  // whole row. Then the reader has $20 (money added in another tab), and
+  // the amounts come to stand beside it by themselves.
+  async function cameBeside() {
+    server.cents = 10
+    await loads()
+    await liveCodeComes()
+    await tick(500)
+    await answersSame()
+    for (let step = 0; step < 200 && picks().length; step++) await tick(10)
+    expect(picks()).toEqual([])
+    expect(button().textContent).toBe('Tip this line $0.10')
+    await tick(2_000)
+    server.cents = 2000
+    await draw()
+    for (let step = 0; step < 400 && !pick('$2'); step++) await tick(10)
+    expect(picks()).toEqual(['$1', '$2', '$5'])
+    expect(choosable()).toBe(true)
+  }
+
+  for (const after of INSIDE)
+    it(`the amounts came to stand where the button stood: a tap on "$2" ${after} ms after that chooses nothing`, async () => {
+      await cameBeside()
+      await tick(after)
+      await tap('$2')
+      await tick(100)
+      expect(chosen()).toBe('$1')
+      expect(button().textContent).not.toContain('$2')
+      await tick(PAST_EVERY_WAIT)
+      expect(sent()).toEqual([])
+    })
+
+  it('the amounts came to stand where the button stood: a tap on "$2" 1,500 ms after that chooses it', async () => {
+    await cameBeside()
+    await tick(1_500)
+    await tap('$2')
+    await tick(100)
+    expect(chosen()).toBe('$2')
+  })
+
+  it('the amounts stood through the wait: a tap on "$2" right after the answer chooses it', async () => {
+    await settled()
+    await asksAgain()
+    await tick(1_200)
+    await answersSame()
+    for (let step = 0; step < 200 && !choosable(); step++) await tick(10)
+    expect(choosable()).toBe(true)
+    await tap('$2')
+    await tick(100)
+    expect(chosen()).toBe('$2')
+    expect(button().textContent).toBe('Tip this line $2')
+  })
+
+  it('the bar is drawn anew with its amounts, as when the reader comes back to the article: a tap on "$2" right after chooses it', async () => {
+    await settled()
+    await draw({ bar: 2 })
+    for (let step = 0; step < 200 && !choosable(); step++) await tick(10)
+    expect(picks()).toEqual(['$1', '$2', '$5'])
+    await tap('$2')
+    await tick(100)
+    expect(chosen()).toBe('$2')
+  })
+
+  it('amounts the bar has not seen drawn (the control can draw them by itself): a tap on one chooses nothing, and one 1,100 ms later chooses it', async () => {
+    await settled()
+    // As the control's own draw would leave them: other words at a place.
+    const words = pick('$5')!.lastChild as Text
+    words.data = '$3'
+    await tap('$2')
+    await tick(100)
+    expect(chosen()).toBe('$1')
+    await tick(1_000)
+    await tap('$2')
+    await tick(100)
+    expect(chosen()).toBe('$2')
+    words.data = '$5'
+  })
+
+  it('a choice of the reader holds nothing: "$2", then "$5" 50 ms later, is "$5"', async () => {
+    await settled()
+    await tap('$2')
+    await tick(50)
+    await tap('$5')
+    await tick(100)
+    expect(chosen()).toBe('$5')
+    expect(button().textContent).toBe('Tip this line $5')
   })
 })

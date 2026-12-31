@@ -47,6 +47,7 @@ import {
 } from '@/lib/payments/outbox'
 import { pageLoad } from '@/lib/payments/pageLoad'
 import { createLeftovers, type Leftovers } from '@/lib/payments/leftovers'
+import { saidSavedTips } from '@/lib/payments/saidSavedTips'
 import { sentOnce } from '@/lib/payments/sentOnce'
 import {
   earlierEnds,
@@ -215,6 +216,7 @@ const kept: {
       prepareTip: ReactMutation<typeof api.tabs.prepareTip>
       releasePrepare: ReactMutation<typeof api.tabs.releasePrepare>
       submitTip: ReactMutation<typeof api.tabs.submitTip>
+      seenSavedTip: ReactMutation<typeof api.savedTips.seen>
     } | null
     onJobs:
       | ((jobs: { key: string; jobs: Record<string, JobStatus> }) => void)
@@ -309,6 +311,14 @@ export function forgetEngineMemory(): void {
   forgetResults()
 }
 
+/** What a control says of a tip that this browser has not heard back about. */
+const checkingOf = (entry: OutboxEntry): TipPhase => ({
+  phase: 'checking',
+  requestId: entry.requestId,
+  amount: tipAmount(entry.amountCents),
+  ...(entry.leftover ? { earlier: true as const } : {}),
+})
+
 function subscribeOnline(listener: () => void) {
   window.addEventListener('online', listener)
   window.addEventListener('offline', listener)
@@ -383,6 +393,7 @@ export function PaymentsEngine() {
   const prepareTip = useMutation(api.tabs.prepareTip)
   const releasePrepare = useMutation(api.tabs.releasePrepare)
   const submitTip = useMutation(api.tabs.submitTip)
+  const seenSavedTip = useMutation(api.savedTips.seen)
   const stopKey = useMutation(api.tabs.prepareRevokeKey)
   const checkTipRequests = useMutation(api.tabs.checkTipRequests)
 
@@ -710,7 +721,7 @@ export function PaymentsEngine() {
   const isClosed = !!session && session.status !== 'open'
   if (isClosed && !kept.live.closed) kept.live.closings += 1
   kept.live.closed = isClosed
-  kept.live.mutations = { prepareTip, releasePrepare, submitTip }
+  kept.live.mutations = { prepareTip, releasePrepare, submitTip, seenSavedTip }
   const releaseMutation = useRef(releasePrepare)
   releaseMutation.current = releasePrepare
 
@@ -764,6 +775,13 @@ export function PaymentsEngine() {
         }
       },
       closings: () => kept.live.closings,
+      // This page has said how it ended, but its word to the server was lost
+      // (shell/savedTip.ts): told again, so that the next press is a tip.
+      onUntoldSavedTip: (requestId) => {
+        if (!saidSavedTips.has(requestId)) return false
+        kept.live.mutations!.seenSavedTip({ requestId }).catch(() => {})
+        return true
+      },
       mine: (entry) => pressedOn(entry, pageLoad.mark()),
       outbox,
       convex: {
@@ -1155,7 +1173,10 @@ export function PaymentsEngine() {
           pair,
           outbox,
           now,
-          written: (confirmed) => queue.enqueue(confirmed, closings),
+          written: (confirmed) => {
+            takeUpRef.current(confirmed)
+            queue.enqueue(confirmed, closings)
+          },
           // It stays in Balance as it was, with its button.
           letGo: () => {},
         })
@@ -1808,12 +1829,7 @@ export function PaymentsEngine() {
         const entry = pending.get(targetKey(reg.target))
         const t = all[id]
         if (!entry || (t && t.phase.phase !== 'idle')) continue
-        const phase: TipPhase = {
-          phase: 'checking',
-          requestId: entry.requestId,
-          amount: tipAmount(entry.amountCents),
-          ...(entry.leftover ? { earlier: true as const } : {}),
-        }
+        const phase = checkingOf(entry)
         phases.current[id] = phase
         next[id] = { phase, chosen: t?.chosen ?? null }
         changed = true
@@ -1866,6 +1882,44 @@ export function PaymentsEngine() {
     phases.current = {}
     chosenByTarget.current = {}
   }
+
+  /** The tip goes out again. A control that still says of this same tip that it
+   * was not sent takes it up, as one that comes now does: from here on it says
+   * how the tip ends, and takes no press before that. So does a control that is
+   * not on the page now, for its phase is kept until it comes back. Its target
+   * is not known here, only the ids of its press and what this page saw of
+   * them. */
+  const takeUp = (entry: OutboxEntry) => {
+    const tipOf = (e: OutboxEntry) => choiceKey({ ...e, highlight: e.passage })
+    const [tip, ids, phase] = [tipOf(entry), idsOf(entry), checkingOf(entry)]
+    const { registrations: here } = paymentsStore.get()
+    const seen = kept.seen.tips
+    const saysNotSent = (id: string, now: TipPhase | undefined) => {
+      if (now?.phase !== 'failed') return false
+      const pressed = now.requestId ?? ''
+      if (ids.includes(pressed)) return true
+      const target = here[id]?.target
+      if (target)
+        return choiceKey(leftChoiceOf(target, now.amount.cents)) === tip
+      const was = seen.get(pressed)
+      return !!was && tipOf(was) === tip
+    }
+    // What a tap sees at once.
+    for (const id of Object.keys(here))
+      if (saysNotSent(id, phases.current[id])) phases.current[id] = phase
+    setTipState((all) => {
+      const taken = Object.entries(all).filter(([id, t]) =>
+        saysNotSent(id, t.phase)
+      )
+      if (taken.length === 0) return all
+      return {
+        ...all,
+        ...Object.fromEntries(taken.map(([id, t]) => [id, { ...t, phase }])),
+      }
+    })
+  }
+  const takeUpRef = useRef(takeUp)
+  takeUpRef.current = takeUp
 
   // Back online, a control that said "Offline" is ready again; nothing is
   // sent by that.

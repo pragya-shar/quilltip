@@ -67,7 +67,7 @@ export function ActivitySection({
         </div>
       ) : activity.status === 'unavailable' ? (
         <p className="qt-pocket__plain">
-          Your activity cannot be shown right now. Nothing you sent is lost.
+          Your activity cannot be shown right now.
         </p>
       ) : activity.status === 'empty' ? (
         <p className="qt-pocket__plain">Your tips show up here.</p>

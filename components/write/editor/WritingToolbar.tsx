@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, type RefObject } from 'react'
 import type { Editor } from '@tiptap/core'
+import type { Transaction } from '@tiptap/pm/state'
 import { IconButton } from '@/system/components/IconButton'
 import { AddImageIcon, LinkIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
@@ -24,6 +25,7 @@ import {
   readViewport,
   toolbarFits,
   topBarPins,
+  visibleBand,
   type BarsFit,
 } from './viewportFit'
 
@@ -49,6 +51,23 @@ function textLine(root: Element | null): number {
 /** How long after focus moves, or the keyboard comes up, the page follows
  * the caret into the band between the bars. */
 const REVEAL_MS = 700
+
+/** Keys that can scroll the page, or do nothing, with the caret in its line.
+ * (Control with Home or End takes it to an end of the draft: the browser
+ * scrolls there by itself, clear of the bars.) */
+const LEAVE_THE_CARET = new Set([
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+  'Shift',
+  'Control',
+  'Alt',
+  'Meta',
+])
+
+/** How long after a wheel or a finger a scroll of the page is theirs. */
+const HAND_MS = 150
 
 const LIMIT_WORDS: Record<LimitName, string> = {
   size: 'of the size an article can be',
@@ -76,13 +95,41 @@ const LIMIT_WORDS: Record<LimitName, string> = {
  *
  * The caret's line comes first: while the writer types or moves the caret
  * with keys, the page follows it into the band between what is pinned.
- * A scroll of the writer's own, and a tap, are left alone.
+ * A scroll of the writer's own, and a tap, are left alone: after one the
+ * page follows again at their next key or word, not where the text changes
+ * by itself (a picture that is in, or was refused).
  *
  * While the screen slides in, its transform holds the dock to the page's
  * box, not the screen: nothing is measured then, and the fit runs again
  * when an animation or transition of an ancestor of the dock ends.
  */
-function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
+function useBarsFit(
+  toolbarRef: RefObject<HTMLDivElement | null>,
+  editor: Editor | null
+) {
+  // A key or a word, or the caret moved without one, since the page last
+  // followed the caret.
+  const typed = useRef(false)
+  // Asks the page to follow the caret in the next frame.
+  const ask = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    if (!editor) return
+    // The text changed, also by itself. The browser says that the caret moved
+    // only later: a slow one after it has drawn, and has told of scrolls from
+    // before the change.
+    const onText = () => ask.current?.()
+    // The caret moved in a text that did not change: the writer moved it, by
+    // a key or without one (the phone keyboard's trackpad, a screen reader).
+    const onCaret = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.docChanged) typed.current = true
+    }
+    editor.on('selectionUpdate', onCaret)
+    editor.on('update', onText)
+    return () => {
+      editor.off('selectionUpdate', onCaret)
+      editor.off('update', onText)
+    }
+  }, [editor])
   useEffect(() => {
     const toolbar = toolbarRef.current
     const vv = window.visualViewport
@@ -203,8 +250,63 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
     // where they see it, or is choosing words).
     let pressing = false
     let caretFrame = 0
+    // The writer left the caret's line: a wheel or a finger moved the page,
+    // or a scroll by whatever means took the line off the screen. Then only a
+    // key or a word brings it back. The page's own moves (to a field, or to
+    // hold the text still under a notice) keep the line on the screen: they
+    // do not count.
+    let byHand = false
+    let offScreen = false
+    // When a wheel or a finger last moved. It need not move the page: a tap
+    // that shakes, a wheel over an open menu.
+    let handAt = -Infinity
+    // Where the page was then.
+    let handFrom = 0
+    // Where the page was when it last followed or was looked at.
+    let pageAt = window.scrollY
+    const atTheLine = () => {
+      byHand = false
+      offScreen = false
+      handAt = -Infinity
+      pageAt = window.scrollY
+    }
     const keepCaret = () => {
       caretFrame = 0
+      // A scroll of theirs that the browser has not told of yet.
+      if (
+        performance.now() - handAt < HAND_MS &&
+        Math.abs(window.scrollY - handFrom) >= 1
+      )
+        byHand = true
+      if (!typed.current && (byHand || offScreen)) return
+      followCaret()
+      typed.current = false
+      atTheLine()
+    }
+    let lookFrame = 0
+    const look = () => {
+      lookFrame = 0
+      const by = window.scrollY - pageAt
+      pageAt = window.scrollY
+      // A caret that has just moved is not one that was left.
+      if (caretFrame || !root?.contains(document.activeElement)) return
+      const box = focusBox()
+      const reading = readViewport()
+      if (!box || !reading) return
+      const visible = visibleBand(reading)
+      const off = (moved: number) =>
+        box.bottom + moved <= visible.top || box.top + moved >= visible.bottom
+      // Only a scroll leaves the line: not a text that grew above it, with the
+      // page in its place or moved by itself before.
+      if (!off(0)) offScreen = false
+      else if (!off(by)) offScreen = true
+    }
+    const onScroll = () => {
+      schedule()
+      if (performance.now() - handAt < HAND_MS) byHand = true
+      if (!lookFrame) lookFrame = requestAnimationFrame(look)
+    }
+    const followCaret = () => {
       if (!root || pressing || !root.contains(document.activeElement)) return
       if (pinchedNow()) return
       if (!window.getSelection()?.isCollapsed) return
@@ -212,13 +314,34 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
       const by = box ? clearBandScroll(root, box) : null
       if (by) window.scrollBy({ top: by, behavior: 'instant' })
     }
+    const onType = (event: Event) => {
+      if (event instanceof KeyboardEvent && LEAVE_THE_CARET.has(event.key))
+        return
+      typed.current = true
+    }
+    // A wheel or a finger moves the page: nothing asked for before it does.
+    const onHand = () => {
+      typed.current = false
+      handAt = performance.now()
+      handFrom = window.scrollY
+      revealUntil = 0
+      cancelAnimationFrame(caretFrame)
+      caretFrame = 0
+    }
     const onSelection = () => {
       // The caret's block sets the line the room is counted in.
       schedule()
       if (!caretFrame) caretFrame = requestAnimationFrame(keepCaret)
     }
+    ask.current = onSelection
     const onPress = (event: Event) => {
       pressing = event.type === 'pointerdown'
+      if (
+        event.type === 'pointerup' &&
+        event.target instanceof Element &&
+        event.target.closest('.qt-write__body')
+      )
+        atTheLine()
     }
     function schedule() {
       if (!frame) frame = requestAnimationFrame(apply)
@@ -226,6 +349,7 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
     // Focus moving to another field while the keyboard stays up.
     const onFocusIn = () => {
       revealUntil = performance.now() + REVEAL_MS
+      atTheLine()
       schedule()
     }
     // An ancestor of the dock done moving (the screen's slide, ended or
@@ -243,23 +367,33 @@ function useBarsFit(toolbarRef: RefObject<HTMLDivElement | null>) {
     apply()
     vv.addEventListener('resize', schedule)
     vv.addEventListener('scroll', schedule)
-    window.addEventListener('scroll', schedule, { passive: true })
+    window.addEventListener('scroll', onScroll, { passive: true })
     window.addEventListener('resize', schedule)
     root?.addEventListener('focusin', onFocusIn)
     document.addEventListener('selectionchange', onSelection)
+    for (const type of ['keydown', 'beforeinput'])
+      root?.addEventListener(type, onType, { capture: true })
+    for (const hand of ['wheel', 'touchmove'])
+      window.addEventListener(hand, onHand, { capture: true, passive: true })
     for (const press of ['pointerdown', 'pointerup', 'pointercancel'])
       window.addEventListener(press, onPress, { capture: true })
     for (const move of moves)
       document.addEventListener(move, onMoved, { capture: true })
     return () => {
+      ask.current = null
       cancelAnimationFrame(frame)
       cancelAnimationFrame(caretFrame)
+      cancelAnimationFrame(lookFrame)
       document.removeEventListener('selectionchange', onSelection)
+      for (const type of ['keydown', 'beforeinput'])
+        root?.removeEventListener(type, onType, { capture: true })
+      for (const hand of ['wheel', 'touchmove'])
+        window.removeEventListener(hand, onHand, { capture: true })
       for (const press of ['pointerdown', 'pointerup', 'pointercancel'])
         window.removeEventListener(press, onPress, { capture: true })
       vv.removeEventListener('resize', schedule)
       vv.removeEventListener('scroll', schedule)
-      window.removeEventListener('scroll', schedule)
+      window.removeEventListener('scroll', onScroll)
       window.removeEventListener('resize', schedule)
       root?.removeEventListener('focusin', onFocusIn)
       for (const move of moves)
@@ -307,7 +441,7 @@ export function WritingToolbar({
   imageBlocked: string | null
 }) {
   const toolbarRef = useRef<HTMLDivElement>(null)
-  useBarsFit(toolbarRef)
+  useBarsFit(toolbarRef, editor)
   const doc = useSettledDoc(session) ?? session.editorDoc
   const { words, minutes, limit } = useMemo(() => {
     // How close the draft is to a limit, and the count.

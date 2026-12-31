@@ -604,6 +604,35 @@ describe("the press's price goes with the ready tip", () => {
     expect(ready()).toBe(0.2)
   })
 
+  it('pressed while the sheet still loads: the tip carries the time and the price of that press', async () => {
+    const offer = manual<Prepared>()
+    // At the press, then as the prompt opens.
+    const prices = [0.2]
+    const r = rig({
+      prepare: offer.fn,
+      notePress: vi.fn(async () => (prices.length ? prices.shift()! : 0.3)),
+    })
+    r.flow.open(one)
+    await flush()
+    const pressed = Date.now()
+    r.flow.create()
+    await vi.advanceTimersByTimeAsync(3_000)
+    offer.calls[0]!.resolve({
+      create: 'challenge-1',
+      mode: 'grant',
+      gift,
+      perTip: gift,
+    })
+    for (let i = 0; i < 6; i++) await flush()
+    const tip = firstTip.get()
+    expect({
+      phase: tip.phase,
+      ...(tip.phase === 'ready'
+        ? { price: tip.priceUsd, waited: (tip.pressedAt ?? 0) - pressed }
+        : {}),
+    }).toEqual({ phase: 'ready', price: 0.2, waited: 0 })
+  })
+
   it('no price could be read at the press: never handed, not sent and not charged', async () => {
     const r = rig({ notePress: vi.fn(async () => null) })
     r.flow.open(one)
@@ -795,7 +824,10 @@ describe('"sign in again" of a passkey made on this page', () => {
 
   describe('tapped before its challenge is here', () => {
     /** On the sheet, with the challenge of the next prompt on its way. */
-    async function early(opts: Parameters<typeof rig>[1] = {}) {
+    async function early(
+      opts: Parameters<typeof rig>[1] = {},
+      over: Parameters<typeof rig>[0] = {}
+    ) {
       let come!: () => void
       let fail!: (error: Error) => void
       const ready = new Promise<void>((ok, no) => {
@@ -813,6 +845,7 @@ describe('"sign in again" of a passkey made on this page', () => {
         {
           grantGift: answers(wantsSignIn, { ok: true }),
           signInWithPasskey,
+          ...over,
         },
         opts
       )
@@ -864,6 +897,26 @@ describe('"sign in again" of a passkey made on this page', () => {
         tip: 'ready',
         waited: [0, 0],
         gifts: 2,
+      })
+    })
+
+    it.each([
+      ['the price of the tap, also where it changes in the wait', 0.2, 0.2],
+      ['a price read once more, where the tap found none', null, 0.3],
+    ])('its tip carries %s', async (_, atTap, carried) => {
+      // The first press, then the tap, then all that comes after it.
+      const prices = [0.1, atTap]
+      const r = await early(
+        {},
+        {
+          notePress: vi.fn(async () => (prices.length ? prices.shift()! : 0.3)),
+        }
+      )
+      await vi.advanceTimersByTimeAsync(3_000)
+      await r.come()
+      expect(firstTip.get()).toMatchObject({
+        phase: 'ready',
+        priceUsd: carried,
       })
     })
 

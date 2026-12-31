@@ -33,7 +33,12 @@ import {
 // The fixture's port: WRITE_FIXTURE_PORT, as the server reads it.
 const BASE = `http://127.0.0.1:${process.env.WRITE_FIXTURE_PORT ?? 4300}`
 
-type Node = { type?: string; text?: string; content?: Node[] }
+type Node = {
+  type?: string
+  text?: string
+  attrs?: Record<string, unknown>
+  content?: Node[]
+}
 type Article = {
   _id: string
   title: string
@@ -72,6 +77,22 @@ async function account(): Promise<{
   calls: { name: string; args: { id?: string } }[]
 }> {
   return (await fetch(`${BASE}/__state?run=${encodeURIComponent(run)}`)).json()
+}
+
+/**
+ * Waits until a sign-out from the page's own control has ended: this device
+ * is cleaned up, and then the page loads the front page by itself. The
+ * session goes first, so a test that waits only for that and moves on cuts
+ * the clean-up off, and the next page still holds the drafts it takes away.
+ */
+async function signedOut(page: Page) {
+  await page.waitForURL(`${BASE}/`)
+  expect(
+    await page.evaluate(() => ({
+      user: document.cookie.includes('qt_user='),
+      marker: localStorage.getItem('quilltip:shell:signed-in'),
+    }))
+  ).toEqual({ user: false, marker: null })
 }
 
 const body = (page: Page) => page.getByRole('textbox', { name: 'Article' })
@@ -179,6 +200,106 @@ async function twoTouches(page: Page, asked: number) {
       `This run proves nothing: the second touch came ${Math.round(gap)} ms after the first, asked for ${asked}. Run it again on a quieter machine.`
     ).toBeLessThan(HELD_MS)
   return { gap, on: second.on, moved: second.top - first.top }
+}
+
+/** What the second tap of a double tap meets: a row of the list that the first
+ * one brought, or the scrim of the sheet around that list. */
+type Meets = 'row' | 'scrim'
+type DoubleTap = {
+  first: number
+  drawn: number
+  second: number
+  meets: Meets
+  on: string
+}
+/**
+ * From now on, the second tap of a double tap: the page sends it to `at`
+ * itself, so the gap does not depend on the way from the test to the browser.
+ * It keeps no set time, which a slow machine would miss: it comes as soon as a
+ * list of `rows` is drawn and what it `meets` is under the finger (a sheet can
+ * need a frame or two to be there). The first tap is the test's own, and comes
+ * after this. Each time is by the page's own clock.
+ */
+const tapAgainAsDrawn = (
+  page: Page,
+  rows: string,
+  meets: Meets,
+  at: { x: number; y: number }
+) =>
+  page.evaluate(
+    ({ rows, meets, at }) => {
+      const w = window as unknown as { __doubleTap?: DoubleTap }
+      let first = NaN
+      window.addEventListener(
+        'pointerdown',
+        (event) => {
+          first = event.timeStamp
+        },
+        { capture: true, once: true }
+      )
+      const tap = (drawn: number) => {
+        const under =
+          document.elementFromPoint(at.x, at.y) ?? document.documentElement
+        const finger = {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          clientX: at.x,
+          clientY: at.y,
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+        }
+        const on =
+          under.closest('button, a')?.textContent?.trim() ?? under.tagName
+        under.dispatchEvent(new PointerEvent('pointerdown', finger))
+        under.dispatchEvent(new PointerEvent('pointerup', finger))
+        under.dispatchEvent(new PointerEvent('click', { ...finger, detail: 1 }))
+        w.__doubleTap = { first, drawn, second: performance.now(), meets, on }
+      }
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector(rows)) return
+        observer.disconnect()
+        const drawn = performance.now()
+        const look = () => {
+          const there = document.elementFromPoint(at.x, at.y)
+          const scrim = document.querySelector(rows)?.closest('dialog')
+          if (meets === 'row' ? there?.closest(rows) : there && there === scrim)
+            tap(drawn)
+          else requestAnimationFrame(look)
+        }
+        look()
+      })
+      observer.observe(document, { childList: true, subtree: true })
+    },
+    { rows, meets, at }
+  )
+
+/**
+ * The second tap of `tapAgainAsDrawn` was one that Write holds. A wallet row
+ * takes no press for 400 ms from its first frame, however late it came
+ * (`useFreshAction`). The sheet around it holds until 400 ms after the first
+ * tap, or for 100 ms after a change that followed the first within a second
+ * (`holdAfterChange`). A slow page can bring the tap later. Then it is no
+ * double tap, and the case fails with the times in place of blaming the page.
+ * Returns what it landed on.
+ */
+async function secondTapInTime(page: Page) {
+  await page.waitForFunction(
+    () => !!(window as unknown as { __doubleTap?: DoubleTap }).__doubleTap,
+    null,
+    { timeout: 15_000 }
+  )
+  const { first, drawn, second, meets, on } = await page.evaluate(
+    () => (window as unknown as { __doubleTap: DoubleTap }).__doubleTap
+  )
+  expect(
+    meets === 'row'
+      ? second - drawn < 400
+      : second - first < 400 || (drawn - first <= 1000 && second - drawn < 50),
+    `This run proves nothing: the second tap came ${Math.round(second - first)} ms after the first and ${Math.round(second - drawn)} ms after what it lands on (${on}). Run it again on a quieter machine.`
+  ).toBe(true)
+  return on
 }
 
 /** Resolves on the frame the page changes, so the next tap follows the
@@ -672,14 +793,8 @@ test.describe('fault journeys', () => {
     await signIn(context, 'u2')
     await page.goto('/you')
     await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect
-      .poll(() =>
-        context
-          .cookies(BASE)
-          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
-      )
-      .toBe(false)
-    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    // Nothing is asked: a question would hold the sign-out.
+    await signedOut(page)
   })
 
   test('9d. an older article of the same draft never takes the place of words whose first save failed', async ({
@@ -695,13 +810,7 @@ test.describe('fault journeys', () => {
     // The sign-out clears this device; the account keeps the article.
     await page.goto('/you')
     await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect
-      .poll(() =>
-        context
-          .cookies(BASE)
-          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
-      )
-      .toBe(false)
+    await signedOut(page)
     await signIn(context, 'u1')
     const saves = async () =>
       (await account()).calls.filter((c) => c.name === 'write:saveDraft').length
@@ -760,14 +869,8 @@ test.describe('fault journeys', () => {
     }
     await page.goto('/you')
     await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect
-      .poll(() =>
-        context
-          .cookies(BASE)
-          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
-      )
-      .toBe(false)
-    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    // Nothing is asked: a question would hold the sign-out.
+    await signedOut(page)
   })
 
   test('10. an old draft with a node outside the schema: notice, nothing changed', async ({
@@ -3370,6 +3473,14 @@ test.describe('the editor', () => {
       document.documentElement.style.fontSize = '200%'
     })
     const said = page.getByText(refused)
+    // The caret's line follows the last key in a later frame: the scrolls
+    // below come after it.
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        )
+    )
     // The page may be at the caret by now or still at its top. From both, a
     // writer who scrolls to the sentence has all of it between the two bars,
     // and the page leaves it there.
@@ -5557,13 +5668,14 @@ test.describe('publishing', () => {
     await expect(sheet).toBeVisible()
     expect(await lead()).toBe('Literata Fixture')
     expect(await face()).toBe(before)
+    const drawn = (await sheet.elementHandle())!
     await page.keyboard.press('Escape')
-    await expect(sheet).toHaveCount(0)
-    // Faces switch only at a change of page with no sheet on screen, a
-    // closing one included (it stays drawn while it slides away).
-    await expect(
-      page.locator('dialog[open], dialog[data-closing]')
-    ).toHaveCount(0)
+    // Faces switch only at a change of page with no sheet on screen. A sheet
+    // counts until its element has left the page: a moment longer than it is
+    // seen to slide away.
+    await expect
+      .poll(() => drawn.evaluate((dialog) => dialog.isConnected))
+      .toBe(false)
     // A real change of page upgrades the face, as everywhere else.
     await moveTo(page, '/write')
     await expect.poll(lead).toBe('Literata Fixture Next')
@@ -5639,6 +5751,8 @@ test.describe('turning tips on after publishing', () => {
     context,
     page,
   }) => {
+    // Long enough to be read: a look comes up to a second after the last one.
+    await control('/__chain?confirmMs=5000')
     const sheet = await publishAs(context, page)
     await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
     const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
@@ -5662,6 +5776,9 @@ test.describe('turning tips on after publishing', () => {
       ).toHaveCount(0)
     // A wallet that cannot work on this page is not offered.
     await expect(picker.getByText('Hana')).toHaveCount(0)
+    // The wallet's row has the focus before a slow page has drawn it, and
+    // takes no key until then.
+    await drawn(page)
     await page.keyboard.press('Enter')
     await expect(sheet.getByText('Checking that tips are on.')).toBeVisible()
     await expect(
@@ -5707,6 +5824,7 @@ test.describe('turning tips on after publishing', () => {
     const sheet = await publishAs(context, page)
     const turnOn = sheet.getByRole('button', { name: 'Turn on tips' })
     await turnOn.focus()
+    await drawn(page)
     await page.keyboard.press('Enter')
     await expect(
       page.getByRole('dialog', { name: 'Choose your wallet' })
@@ -5809,7 +5927,7 @@ test.describe('turning tips on after publishing', () => {
       context,
       page,
     }) => {
-      await control(`/__chain?outcome=${outcome}&confirmMs=1500`)
+      await control(`/__chain?outcome=${outcome}&confirmMs=5000`)
       const sheet = await publishAs(context, page)
       await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
       await chooseFreighter(page)
@@ -6313,17 +6431,26 @@ test.describe('turning tips on after publishing', () => {
   test('a double tap on Turn on tips asks once, and its second tap never chooses a wallet; a tap once the picker settles works', async ({
     context,
     page,
-  }) => {
+  }, info) => {
+    const phone = !!info.project.use.hasTouch
     const sheet = await publishAs(context, page)
+    // On a phone the rows come under the finger. There the picker comes with
+    // no slide, so a row is there within a frame or two on any machine.
+    if (phone) await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.waitForTimeout(500)
     await countPresses(page)
     const at = await centre(sheet.getByRole('button', { name: 'Turn on tips' }))
-    await page.mouse.click(at.x, at.y)
-    await changed(
+    await tapAgainAsDrawn(
       page,
-      `!!document.querySelector('[aria-label="Wallets you can use"] button')`
+      '[aria-label="Wallets you can use"] button',
+      phone ? 'row' : 'scrim',
+      at
     )
     await page.mouse.click(at.x, at.y)
+    // On a wide screen the page around the picker is under the finger, and a
+    // tap on it closes the picker.
+    const on = await secondTapInTime(page)
+    expect(on).toMatch(phone ? /Installed$|new window$/ : /^DIALOG$/)
     await page.waitForTimeout(600)
     expect(await presses(page)).toBe(1)
     const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
@@ -6378,28 +6505,65 @@ test.describe('turning tips on after publishing', () => {
     context,
     page,
   }) => {
+    await page.clock.install()
     const sheet = await publishAs(context, page, { qt_wallet: 'slow-connect' })
+    // The request does not end here, so nothing else changes in the sheet
+    // under the picker and holds a tap of its own.
+    await control('/__hold?name=chain/submissions:recordSubmitted&on=1')
     await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
-    const row = page
-      .getByRole('dialog', { name: 'Choose your wallet' })
-      .getByRole('button', { name: /Freighter/ })
+    const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
+    const row = picker.getByRole('button', { name: /Freighter/ })
     await expect(row).toBeVisible()
     await settle(page)
-    const go = sheet.getByRole('button', { name: 'Go to your article' })
-    const at = await centre(go)
+    // The page's clock stands still from here. The close is timed in the page,
+    // by that clock: a slow test run sees the picker gone later than that, and
+    // cannot move it.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000)
+    await page.evaluate(() => {
+      const closing = [...document.querySelectorAll('dialog[open]')].find((d) =>
+        d.textContent?.includes('Choose your wallet')
+      )!
+      new MutationObserver((_, observer) => {
+        if (!closing.hasAttribute('data-closing')) return
+        observer.disconnect()
+        document.body.dataset.closedAt = String(performance.now())
+      }).observe(closing, { attributes: true })
+    })
+    const sinceClose = () =>
+      page.evaluate(() => {
+        const at = document.body.dataset.closedAt
+        return at === undefined ? null : performance.now() - Number(at)
+      })
     await row.click()
     await countPresses(page)
-    // The picker has gone, closed by the wallet's late answer.
-    await changed(
-      page,
-      `![...document.querySelectorAll('dialog[open]')].some((d) => d.textContent?.includes('Choose your wallet'))`
-    )
-    await page.mouse.click(at.x, at.y)
-    await page.waitForTimeout(500)
-    expect(await presses(page)).toBe(0)
+    // The wallet takes 700 ms to answer. Small steps, so the close is seen
+    // within a few milliseconds of it.
+    const end = Date.now() + 15_000
+    while ((await sinceClose()) === null && Date.now() < end)
+      await page.clock.runFor(10)
+    expect(await sinceClose(), 'the picker closed').not.toBeNull()
+    const afterClose = async (ms: number) => {
+      await page.clock.runFor(ms - (await sinceClose())!)
+      expect(await sinceClose()).toBe(ms)
+    }
+    const go = sheet.getByRole('button', { name: 'Go to your article' })
+    // The picker is gone 200 ms after it began to close: the first moment a
+    // tap can reach the sheet under it. Then shortly before the hold ends.
+    for (const ms of [200, 340]) {
+      await afterClose(ms)
+      await expect(picker).toHaveCount(0)
+      await go.scrollIntoViewIfNeeded()
+      const at = await centre(go)
+      await page.mouse.click(at.x, at.y)
+      expect(await presses(page), `a tap ${ms} ms after`).toBe(0)
+    }
     await expect(page).toHaveURL(/\/write\//)
+    await afterClose(500)
     await go.click()
+    await page.clock.resume()
     await expect(page).toHaveURL(/\/kim\/the-shelf/)
+    // That tap alone reached the page.
+    expect(await presses(page)).toBe(1)
   })
 
   test('a double tap on Go to your article goes once, and its second tap presses nothing on the article', async ({
@@ -8034,6 +8198,360 @@ const caretSpan = (page: Page) =>
   })
 const forty = Array.from({ length: 40 }, (_, i) => `Line ${i + 1}.`)
 
+test.describe('a writer who scrolls away from the caret', () => {
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+    'base64'
+  )
+  const sixty = Array.from({ length: 60 }, (_, i) => `Row ${i + 1} is here.`)
+  /** The caret's line has followed the last key. */
+  const followed = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        )
+    )
+  /** The page rests: a wheel and a finger go on for some frames. */
+  const rests = async (page: Page) => {
+    let was = NaN
+    await expect
+      .poll(
+        async () => {
+          const before = was
+          was = await page.evaluate(() => window.scrollY)
+          return was === before
+        },
+        { intervals: [150] }
+      )
+      .toBe(true)
+    return was
+  }
+  /** The page goes up, by a finger where the screen has touch. */
+  const up = async (page: Page, touch: boolean) => {
+    if (!touch) {
+      await page.mouse.move(200, 300)
+      return page.mouse.wheel(0, -700)
+    }
+    // Each step sent by itself: a gesture made by the browser moves nothing in
+    // Chromium on Linux. The finger stays inside the screen, and rests at the
+    // end, so the page does not glide on.
+    const cdp = await page.context().newCDPSession(page)
+    const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', y: number) =>
+      cdp.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: type === 'touchEnd' ? [] : [{ x: 195, y }],
+      })
+    const from = 120
+    const to = 700
+    await send('touchStart', from)
+    for (let y = from + 29; y <= to; y += 29) await send('touchMove', y)
+    await page.waitForTimeout(100)
+    await send('touchMove', to)
+    await send('touchEnd', to)
+  }
+  const byFinger = (info: { project: { name: string } }) =>
+    info.project.name === 'chromium-390'
+  /** The caret's line. Beside a picture, or its mark, a caret has no box: the
+   * line is its block's. */
+  const caretLine = (page: Page) =>
+    page.evaluate(() => {
+      const selection = getSelection()!
+      const box = selection.getRangeAt(0).getClientRects()[0]
+      const node = selection.focusNode!
+      const block = node instanceof Element ? node : node.parentElement!
+      const line = box?.height ? box : block.getBoundingClientRect()
+      return { top: line.top, bottom: line.bottom }
+    })
+  /** Whether the caret's line is in the window at all. */
+  const caretInView = async (page: Page) => {
+    const { top, bottom } = await caretLine(page)
+    return bottom > 0 && top < page.viewportSize()!.height
+  }
+  const start = async (page: Page) => {
+    // Pictures are for a signed-in writer.
+    await signIn(page.context(), 'u1')
+    await startDraft(page)
+    await typeInBody(page, sixty.join('\n'))
+    await expect(body(page)).toContainText('Row 60 is here.')
+    await followed(page)
+    expect(await caretInView(page)).toBe(true)
+  }
+  const upload = async (page: Page, kind: string) => {
+    await control('/__hold?name=uploadIngress:issueTicket&on=1')
+    await page.locator('input[type=file]').setInputFiles(
+      kind === 'is refused'
+        ? {
+            name: 'torn.gif',
+            mimeType: 'image/gif',
+            buffer: Buffer.from('GIF89a, and no more'),
+          }
+        : { name: 'shelf.png', mimeType: 'image/png', buffer: png }
+    )
+    await expect(page.getByText(/Adding the picture/)).toHaveCount(1)
+    await page.keyboard.type(' And on.')
+    await followed(page)
+  }
+
+  /** A picture of some height, chosen; it stays on its way until `lands`. */
+  const choose = async (page: Page) => {
+    await control('/__hold?name=uploadIngress:issueTicket&on=1')
+    const url = await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 900
+      canvas.height = 600
+      canvas.getContext('2d')!.fillRect(0, 0, 900, 600)
+      return canvas.toDataURL('image/png')
+    })
+    await page.locator('input[type=file]').setInputFiles({
+      name: 'wall.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(url.split(',')[1]!, 'base64'),
+    })
+    await expect(page.getByText(/Adding the picture/)).toHaveCount(1)
+    await followed(page)
+  }
+  const lands = async (page: Page) => {
+    await control('/__hold?name=uploadIngress:issueTicket&on=0')
+    const picture = body(page).locator('figure img')
+    await expect(picture).toHaveCount(1)
+    await expect
+      .poll(() => picture.evaluate((node) => node.clientHeight))
+      .toBeGreaterThan(100)
+    await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
+    await page.waitForTimeout(400)
+  }
+  /** The caret's line stands between the bars. */
+  const betweenBars = async (page: Page) => {
+    const caret = await caretLine(page)
+    return (
+      caret.top >= (await span(page.locator('.qt-write__top'))).bottom &&
+      caret.bottom <= (await span(page.locator('.qt-write__toolbar'))).top
+    )
+  }
+  /** Row `n` low on the screen, over the tools, and the caret in its words: a
+   * picture chosen there parts the row, and the caret's line goes under it. */
+  const tapLow = async (page: Page, n: number) => {
+    const row = body(page).locator('p').nth(n)
+    await row.evaluate((node) => {
+      const tools = document.querySelector('.qt-write__toolbar')!
+      window.scrollBy(
+        0,
+        node.getBoundingClientRect().bottom -
+          tools.getBoundingClientRect().top +
+          16
+      )
+    })
+    await rests(page)
+    await row.click()
+    for (let i = 0; i < 4; i++)
+      await page.keyboard.press('ArrowLeft', { delay: 30 })
+    await followed(page)
+    expect(await betweenBars(page)).toBe(true)
+  }
+
+  for (const place of ['at the end', 'in the middle'])
+    test(`who does not: a picture chosen ${place} lands, with no key and no scroll, and the caret’s line is between the bars`, async ({
+      page,
+    }) => {
+      await start(page)
+      if (place === 'in the middle') await tapLow(page, 30)
+      await choose(page)
+      await page.waitForTimeout(400)
+      await lands(page)
+      expect(await betweenBars(page)).toBe(true)
+    })
+
+  for (const then of ['nothing', 'the page to its line'])
+    test(`who does not: a tap shakes and moves ${then}, and the picture lands with the caret’s line between the bars`, async ({
+      page,
+    }) => {
+      await start(page)
+      await tapLow(page, 30)
+      await body(page).evaluate((node, moves) => {
+        const send = (type: string) =>
+          node.dispatchEvent(new Event(type, { bubbles: true }))
+        send('touchmove')
+        if (!moves) return
+        // As a phone's browser does when its keyboard comes up.
+        send('pointerup')
+        window.scrollBy(0, 24)
+      }, then !== 'nothing')
+      await page.waitForTimeout(200)
+      await choose(page)
+      await lands(page)
+      expect(await betweenBars(page)).toBe(true)
+    })
+
+  test('and then moves the caret without a key: its line is between the bars', async ({
+    page,
+  }, info) => {
+    await start(page)
+    await tapLow(page, 50)
+    await up(page, byFinger(info))
+    await rests(page)
+    expect(await caretInView(page)).toBe(false)
+    await page.evaluate(() =>
+      getSelection()!.modify('move', 'backward', 'line')
+    )
+    await followed(page)
+    expect(await betweenBars(page)).toBe(true)
+  })
+
+  test('a little, with the line still on the screen: the picture lands, and the page stays', async ({
+    page,
+  }, info) => {
+    test.skip(byFinger(info), 'a wheel’s small step')
+    await start(page)
+    await tapLow(page, 30)
+    await choose(page)
+    await page.mouse.move(200, 300)
+    await page.mouse.wheel(0, -40)
+    await rests(page)
+    expect(await caretInView(page)).toBe(true)
+    await lands(page)
+    expect(await caretInView(page)).toBe(false)
+  })
+
+  test('who does not, with the on-screen keyboard up: the page keeps to a caret moved without a key, and to its line when a picture lands above', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await start(page)
+    await body(page).locator('p').nth(20).click()
+    await followed(page)
+    await choose(page)
+    await tapLow(page, 32)
+    const before = await page.evaluate(() => window.scrollY)
+    await keyboard(page, 336)
+    await expect.poll(() => betweenBars(page)).toBe(true)
+    // The page follows the keyboard for 700 ms, whatever moves the caret.
+    await page.waitForTimeout(800)
+    // The page moved by itself, to the line over the keyboard.
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(before)
+    for (let line = 0; line < 5; line++) {
+      await page.evaluate(() =>
+        getSelection()!.modify('move', 'forward', 'line')
+      )
+      await followed(page)
+      expect(await betweenBars(page)).toBe(true)
+    }
+    await lands(page)
+    // Safari does not hold the text still when a picture lands above it. The
+    // line can go under the tools there, until the next key.
+    if (info.project.name.startsWith('webkit')) {
+      await page.keyboard.type('!')
+      await followed(page)
+    }
+    expect(await betweenBars(page)).toBe(true)
+  })
+
+  for (const kind of ['is in', 'is refused', 'is stopped'])
+    for (const means of ['by hand', 'by another way'])
+      test(`${means}, and the picture ${kind}: the page stays, and the next word brings the caret back`, async ({
+        page,
+      }, info) => {
+        await start(page)
+        await upload(page, kind)
+        if (means === 'by hand') await up(page, byFinger(info))
+        // As a scrollbar or a screen reader moves it: no wheel, no finger.
+        else await page.evaluate(() => window.scrollBy(0, -700))
+        await rests(page)
+        expect(await caretInView(page)).toBe(false)
+        const pictures = body(page).locator('figure img')
+        if (kind === 'is stopped')
+          // The press itself moves no page.
+          await page
+            .getByRole('button', { name: 'Stop' })
+            .evaluate((button: HTMLElement) => button.click())
+        else await control('/__hold?name=uploadIngress:issueTicket&on=0')
+        await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
+        await expect(pictures).toHaveCount(kind === 'is in' ? 1 : 0)
+        await page.waitForTimeout(400)
+        expect(await caretInView(page)).toBe(false)
+        await page.keyboard.type('!')
+        await expect.poll(() => caretInView(page)).toBe(true)
+        await expect(body(page)).toContainText('Row 60 is here. And on.!')
+      })
+
+  test('at once after a key, before the page has followed it: the page stays', async ({
+    page,
+  }, info) => {
+    // A busy device: the frames asked for by the page wait.
+    await page.addInitScript(() => {
+      const real = window.requestAnimationFrame.bind(window)
+      const cancel = window.cancelAnimationFrame.bind(window)
+      const kept = new Map<number, FrameRequestCallback>()
+      let next = -1
+      const busy = window as unknown as { __busy: (on: boolean) => void }
+      let on = false
+      window.requestAnimationFrame = (frame) => {
+        if (!on) return real(frame)
+        kept.set(next, frame)
+        return next--
+      }
+      window.cancelAnimationFrame = (id) => {
+        if (!kept.delete(id)) cancel(id)
+      }
+      busy.__busy = (now) => {
+        on = now
+        if (on) return
+        for (const frame of kept.values()) real(frame)
+        kept.clear()
+      }
+    })
+    const busy = (on: boolean) =>
+      page.evaluate(
+        (now) =>
+          (window as unknown as { __busy: (on: boolean) => void }).__busy(now),
+        on
+      )
+    await start(page)
+    await busy(true)
+    await page.keyboard.type('!')
+    await expect(body(page)).toContainText('Row 60 is here.!')
+    await up(page, byFinger(info))
+    await rests(page)
+    expect(await caretInView(page)).toBe(false)
+    await busy(false)
+    await followed(page)
+    await page.waitForTimeout(400)
+    expect(await caretInView(page)).toBe(false)
+    // The next arrow key is theirs again.
+    await page.keyboard.press('ArrowLeft')
+    await expect.poll(() => caretInView(page)).toBe(true)
+  })
+
+  test('with the on-screen keyboard up: a scroll is left alone, and each word is typed over the keyboard', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await start(page)
+    // In the middle of the draft: the page has room to move under the caret.
+    await body(page).locator('p').nth(35).click()
+    await keyboard(page, 336)
+    const root = page.locator('.qt-write')
+    await expect(root).toHaveAttribute('data-keyboard', '')
+    const toolbar = page.locator('.qt-write__toolbar')
+    const clear = async () =>
+      (await caretSpan(page)).bottom <= (await span(toolbar)).top
+    await expect.poll(clear).toBe(true)
+    // Right after the keyboard came, while the page still follows it.
+    await up(page, byFinger(info))
+    await rests(page)
+    await page.waitForTimeout(400)
+    expect(await caretInView(page)).toBe(false)
+    for (const word of [' Over', ' the', ' keys', ' and', ' on']) {
+      await page.keyboard.type(word)
+      await followed(page)
+      expect(await clear()).toBe(true)
+      expect(await caretInView(page)).toBe(true)
+    }
+  })
+})
+
 test.describe('the editor with the on-screen keyboard up', () => {
   test('the top bar and the toolbar stay in the visible part, the toolbar on the keyboard, the caret between them', async ({
     page,
@@ -9310,4 +9828,733 @@ test.describe('the desk and the Publish sheet, laid out', () => {
     await expect(copy).toBeInViewport()
     await copy.click({ trial: true })
   })
+})
+
+test.describe('a picture that lands on the empty line the caret is on', () => {
+  /** A picture of some height, as a file's bytes. Each colour is a file of
+   * its own. */
+  const drawnPicture = (page: Page, colour = 'black') =>
+    page.evaluate((fill) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 900
+      canvas.height = 600
+      const context = canvas.getContext('2d')!
+      context.fillStyle = fill
+      context.fillRect(0, 0, 900, 600)
+      return canvas.toDataURL('image/png').split(',')[1]!
+    }, colour)
+  const pictures = (page: Page) => body(page).locator('figure img')
+  const add = async (page: Page, how: string, colour?: string) => {
+    const had = await pictures(page).count()
+    const b64 = await drawnPicture(page, colour)
+    if (how === 'chosen')
+      await page.locator('input[type=file]').setInputFiles({
+        name: 'wall.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(b64, 'base64'),
+      })
+    else
+      await page.evaluate((data) => {
+        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+        const clipboardData = new DataTransfer()
+        clipboardData.items.add(
+          new File([bytes], 'wall.png', { type: 'image/png' })
+        )
+        document.querySelector('.ProseMirror')!.dispatchEvent(
+          new ClipboardEvent('paste', {
+            clipboardData,
+            bubbles: true,
+            cancelable: true,
+          })
+        )
+      }, b64)
+    await expect(pictures(page)).toHaveCount(had + 1)
+    await expect
+      .poll(() =>
+        pictures(page)
+          .last()
+          .evaluate((img) => img.clientHeight)
+      )
+      .toBeGreaterThan(100)
+    await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
+  }
+  /** The blocks on the screen, in order: words, or a picture's address. */
+  const blocks = (page: Page) =>
+    body(page).evaluate((el) =>
+      [...el.children]
+        .filter(
+          (c) => !c.matches('.ProseMirror-gapcursor, .qt-write__gap-line')
+        )
+        .map((c) => c.querySelector('img')?.src ?? c.textContent ?? '')
+    )
+  /** The draft in the account, in the same form. */
+  const saved = async () =>
+    ((await account()).articles[0]?.content.content ?? []).map((block) =>
+      block.type === 'resizableImage'
+        ? String(block.attrs?.src)
+        : words({ type: 'doc', content: [block] })
+    )
+  const signedIn = async (page: Page) => {
+    await signIn(page.context(), 'u1')
+    await startDraft(page)
+    await title(page).fill('Walls')
+    await body(page).click()
+  }
+
+  for (const how of ['chosen', 'pasted'])
+    for (const first of ['A line.', ''])
+      test(`${how}, ${first ? 'under a line' : 'in an empty draft'}: the next letter goes to a line below it, and no empty line is saved`, async ({
+        page,
+      }) => {
+        await signedIn(page)
+        if (first) {
+          await page.keyboard.type(first)
+          await page.keyboard.press('Enter')
+        }
+        await add(page, how)
+        const src = (await pictures(page).getAttribute('src'))!
+        const before = first ? [first] : []
+        await expect.poll(saved).toEqual([...before, src])
+        // The caret under it has the colour of the caret in the words.
+        const caret = body(page).locator('.ProseMirror-gapcursor')
+        await expect(caret).toHaveCount(1)
+        expect(
+          await caret.evaluate((el) => [
+            getComputedStyle(el, '::after').borderTopColor,
+            getComputedStyle(el).display,
+          ])
+        ).toEqual([
+          await body(page).evaluate((el) => getComputedStyle(el).caretColor),
+          'block',
+        ])
+        // And it is seen under the picture, not on it.
+        const mark = await caret.evaluate((el) => {
+          const after = getComputedStyle(el, '::after')
+          return {
+            top: el.getBoundingClientRect().top + parseFloat(after.top),
+            thick: parseFloat(after.borderTopWidth),
+          }
+        })
+        const foot = (await span(pictures(page))).bottom
+        expect(mark.top).toBeGreaterThan(foot + 4)
+        expect(mark.top).toBeLessThan(foot + 24)
+        expect(mark.thick).toBe(2)
+        await page.keyboard.type('x')
+        expect(await blocks(page)).toEqual([...before, src, 'x'])
+        await expect.poll(saved).toEqual([...before, src, 'x'])
+      })
+
+  test('a word given whole, as a phone’s keyboard suggests it: it goes to a line below the picture', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const src = (await pictures(page).getAttribute('src'))!
+    await page.keyboard.insertText('Below')
+    await expect.poll(() => blocks(page)).toEqual(['A line.', src, 'Below'])
+    await page.keyboard.type(' it.')
+    await expect.poll(saved).toEqual(['A line.', src, 'Below it.'])
+  })
+
+  test('the line the caret stands in under a picture is only drawn, and Backspace does what it did', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const src = (await pictures(page).getAttribute('src'))!
+    const line = body(page).locator('.qt-write__gap-line')
+    await expect(line).toHaveCount(1)
+    await expect(line).toHaveAttribute('aria-hidden', 'true')
+    expect(await line.evaluate((el: HTMLElement) => el.isContentEditable)).toBe(
+      true
+    )
+    await expect.poll(saved).toEqual(['A line.', src])
+    await page.keyboard.type('x')
+    await expect.poll(() => blocks(page)).toEqual(['A line.', src, 'x'])
+    await expect(line).toHaveCount(0)
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Backspace')
+    await expect(pictures(page)).toHaveCount(1)
+    await page.keyboard.press('ArrowUp')
+    await expect(line).toHaveCount(0)
+    await expect
+      .poll(async () => (await saved()).slice(0, 2))
+      .toEqual(['A line.', src])
+  })
+
+  test.describe('a press under a picture', () => {
+    /** Pressed `x`, `y` px from the picture's lower left corner. */
+    const press = async (
+      page: Page,
+      info: { project: { use: { hasTouch?: boolean } } },
+      x: number,
+      y: number
+    ) => {
+      const at = await pictures(page).evaluate((img) => {
+        const box = img.getBoundingClientRect()
+        return { left: box.left, bottom: box.bottom }
+      })
+      if (info.project.use.hasTouch)
+        await page.touchscreen.tap(at.left + x, at.bottom + y)
+      else await page.mouse.click(at.left + x, at.bottom + y)
+      // Two presses within 500 ms are one double press for the editor.
+      await page.waitForTimeout(600)
+    }
+    const under = (page: Page) => body(page).locator('.ProseMirror-gapcursor')
+    const landed = async (page: Page, first = 'A line.') => {
+      await signedIn(page)
+      await page.keyboard.type(first)
+      await page.keyboard.press('Enter')
+      await add(page, 'chosen')
+      await expect(under(page)).toHaveCount(1)
+      return (await pictures(page).getAttribute('src'))!
+    }
+    const phoneSafari = (info: { project: { name: string } }) =>
+      test.skip(
+        info.project.name !== 'webkit-390',
+        'Safari on a phone moves its own caret to the line above'
+      )
+
+    test('where the caret already is: it stays, and the next letter goes there', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      await press(page, info, 4, 14)
+      await expect(under(page)).toHaveCount(1)
+      await press(page, info, 120, 14)
+      await expect(under(page)).toHaveCount(1)
+      await page.keyboard.type('x')
+      await expect.poll(() => blocks(page)).toEqual(['A line.', src, 'x'])
+    })
+
+    test('twice and three times, quickly: it stays, no word is chosen, and the next letter goes there', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      const at = await pictures(page).evaluate((img) => {
+        const box = img.getBoundingClientRect()
+        return [box.left + 4, box.bottom + 14] as const
+      })
+      for (const times of [2, 3]) {
+        for (let i = 0; i < times; i++) await page.touchscreen.tap(...at)
+        await page.waitForTimeout(600)
+        await expect(under(page)).toHaveCount(1)
+        expect(await page.evaluate(() => getSelection()!.toString())).toBe('')
+      }
+      await page.mouse.dblclick(...at)
+      await page.waitForTimeout(600)
+      await expect(under(page)).toHaveCount(1)
+      await page.keyboard.type('x')
+      await expect.poll(saved).toEqual(['A line.', src, 'x'])
+    })
+
+    test('after the writer was in the words above: the caret comes back, and stays at a second press', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      await page.reload()
+      await expect(pictures(page)).toHaveCount(1)
+      await body(page).locator('p').first().tap()
+      await expect(under(page)).toHaveCount(0)
+      await page.waitForTimeout(600)
+      await press(page, info, 4, 14)
+      await expect(under(page)).toHaveCount(1)
+      await press(page, info, 4, 14)
+      await expect(under(page)).toHaveCount(1)
+      await page.keyboard.type('x')
+      await expect.poll(() => blocks(page)).toEqual(['A line.', src, 'x'])
+    })
+
+    test('a picture that begins the article: the caret does not go above it, and the next letter goes under it', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      await signedIn(page)
+      await add(page, 'chosen')
+      await expect(under(page)).toHaveCount(1)
+      const src = (await pictures(page).getAttribute('src'))!
+      await press(page, info, 4, 14)
+      await press(page, info, 120, 14)
+      await expect(under(page)).toHaveCount(1)
+      await page.keyboard.type('x')
+      await expect.poll(saved).toEqual([src, 'x'])
+    })
+
+    test('with a mouse: a click, a press that is held and a double press all keep it there', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      const at = await pictures(page).evaluate((img) => {
+        const box = img.getBoundingClientRect()
+        return [box.left + 4, box.bottom + 14] as const
+      })
+      for (const how of ['click', 'hold', 'double'] as const) {
+        if (how === 'click') await page.mouse.click(...at)
+        else if (how === 'double') await page.mouse.dblclick(...at)
+        else {
+          await page.mouse.move(...at)
+          await page.mouse.down()
+          await page.waitForTimeout(300)
+          await page.mouse.up()
+        }
+        await page.waitForTimeout(600)
+        await expect(under(page)).toHaveCount(1)
+      }
+      await page.keyboard.type('x')
+      await expect.poll(saved).toEqual(['A line.', src, 'x'])
+    })
+
+    test('a mouse that moves on from there still chooses the words above', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      const at = await pictures(page).evaluate((img) => {
+        const box = img.getBoundingClientRect()
+        return [box.left + 4, box.bottom + 14] as const
+      })
+      const line = (await body(page).locator('p').first().boundingBox())!
+      await page.mouse.move(...at)
+      await page.mouse.down()
+      await page.mouse.move(line.x + 1, line.y + line.height / 2, { steps: 8 })
+      await page.mouse.up()
+      await expect
+        .poll(() => page.evaluate(() => getSelection()!.toString()))
+        .toBe('A line.')
+      expect(await blocks(page)).toEqual(['A line.', src])
+    })
+
+    test('with the focus elsewhere: one tap there gives it back, and the letter goes there', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+      await page.waitForTimeout(300)
+      await press(page, info, 4, 14)
+      await expect(body(page)).toBeFocused()
+      await expect(under(page)).toHaveCount(1)
+      await page.keyboard.type('x')
+      await expect.poll(saved).toEqual(['A line.', src, 'x'])
+    })
+
+    for (const how of ['tap', 'click'])
+      test(`a ${how} on a divider directly under it: the divider is chosen, and the caret goes`, async ({
+        page,
+      }, info) => {
+        phoneSafari(info)
+        await signedIn(page)
+        await page.keyboard.type('A line.')
+        await page.keyboard.press('Enter')
+        await page.keyboard.press('Enter')
+        await page.keyboard.type('---', { delay: 40 })
+        const divider = body(page).locator('hr')
+        await expect(divider).toHaveCount(1)
+        await body(page).locator('p').nth(1).click()
+        await add(page, 'chosen')
+        await expect(
+          body(page).locator('.qt-write__figure ~ hr ~ p')
+        ).toHaveCount(1)
+        await expect(under(page)).toHaveCount(1)
+        await page.waitForTimeout(700)
+        // It is 1 px high, and Safari gives a press in whole pixels.
+        const box = (await divider.boundingBox())!
+        const at = [box.x + box.width / 2, box.y + box.height / 2] as const
+        if (how === 'tap') await page.touchscreen.tap(...at)
+        else await page.mouse.click(...at)
+        await expect(divider).toHaveClass(/ProseMirror-selectednode/)
+        await expect(under(page)).toHaveCount(0)
+      })
+
+    test('elsewhere is as ever: on the picture, in the words, and on words to choose them', async ({
+      page,
+    }, info) => {
+      const src = await landed(page, 'Some words are here.')
+      const chosen = () => page.evaluate(() => getSelection()!.toString())
+      // Near its foot too, on either side.
+      for (const [x, y] of [
+        [60, -60],
+        [8, -4],
+        [300, -4],
+      ] as const) {
+        await press(page, info, x, y)
+        await expect(under(page)).toHaveCount(0)
+        await expect(
+          body(page).locator('.qt-write__figure.ProseMirror-selectednode')
+        ).toHaveCount(1)
+        await page.keyboard.press('ArrowRight')
+        await expect(under(page)).toHaveCount(1)
+      }
+      const line = (await body(page).locator('p').first().boundingBox())!
+      const y = line.y + line.height / 2
+      await page.mouse.dblclick(line.x + 60, y)
+      await expect.poll(async () => (await chosen()).trim()).toBe('words')
+      await page.waitForTimeout(600)
+      await page.mouse.move(line.x + 2, y)
+      await page.mouse.down()
+      await page.mouse.move(line.x + 90, y, { steps: 6 })
+      await page.mouse.up()
+      await expect.poll(chosen).toMatch(/^Some wo/)
+      await page.waitForTimeout(600)
+      // Beside the chosen words: a finger on them keeps them in Chromium.
+      if (info.project.use.hasTouch) await page.touchscreen.tap(line.x + 150, y)
+      else await page.mouse.click(line.x + 150, y)
+      await expect.poll(chosen).toBe('')
+      await page.keyboard.type('Q')
+      await expect
+        .poll(async () => (await blocks(page))[0]!.replace('Q', ''))
+        .toBe('Some words are here.')
+      expect((await blocks(page))[0]).toContain('Q')
+      expect((await blocks(page)).slice(1)).toEqual([src])
+    })
+  })
+
+  test('above a first picture: the caret is seen over it, not on it, and the next letter goes to a line there', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await add(page, 'chosen')
+    const src = (await pictures(page).getAttribute('src'))!
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('ArrowLeft')
+    const caret = body(page).locator('.ProseMirror-gapcursor')
+    await expect
+      .poll(() =>
+        caret.evaluate((el) => !!el.nextElementSibling?.querySelector('img'))
+      )
+      .toBe(true)
+    const foot = await caret.evaluate((el) => {
+      const after = getComputedStyle(el, '::after')
+      return (
+        el.getBoundingClientRect().top +
+        parseFloat(after.top) +
+        parseFloat(after.borderTopWidth)
+      )
+    })
+    expect(foot).toBeLessThanOrEqual((await span(pictures(page))).top)
+    await page.keyboard.type('x')
+    await expect.poll(() => blocks(page)).toEqual(['x', src])
+  })
+
+  test('two in a row stand in the order they were chosen, and the next letter leaves both', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const one = (await pictures(page).getAttribute('src'))!
+    await add(page, 'chosen', 'white')
+    const both = await blocks(page)
+    expect(both).toHaveLength(3)
+    expect(both.slice(0, 2)).toEqual(['A line.', one])
+    expect(both[2]).not.toBe(one)
+    await page.keyboard.type('x')
+    expect(await blocks(page)).toEqual([...both, 'x'])
+    await expect.poll(saved).toEqual([...both, 'x'])
+  })
+
+  test('above a picture that was there before: the next letter leaves that one too', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const old = (await pictures(page).getAttribute('src'))!
+    // An empty line between the words and the picture: a click past the end
+    // of the words, then Enter.
+    const line = body(page).getByText('A line.')
+    const { width } = (await line.boundingBox())!
+    await line.click({ position: { x: width - 4, y: 8 } })
+    await page.keyboard.press('Enter')
+    expect(await blocks(page)).toEqual(['A line.', '', old])
+    await add(page, 'chosen', 'white')
+    const now = await blocks(page)
+    expect(now).toHaveLength(3)
+    expect(now[1]).not.toBe(old)
+    expect(now[2]).toBe(old)
+    await page.keyboard.type('x')
+    expect(await blocks(page)).toEqual(['A line.', now[1], 'x', old])
+    await expect.poll(saved).toEqual(['A line.', now[1], 'x', old])
+  })
+
+  test('Undo takes the letter back, then the picture, and gives the empty line', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    // Changes within half a second are one step.
+    await page.waitForTimeout(600)
+    await add(page, 'chosen')
+    const src = (await pictures(page).getAttribute('src'))!
+    await page.waitForTimeout(600)
+    await page.keyboard.type('x')
+    expect(await blocks(page)).toEqual(['A line.', src, 'x'])
+    await pressMod(page, 'z')
+    expect(await blocks(page)).toEqual(['A line.', src])
+    await pressMod(page, 'z')
+    expect(await blocks(page)).toEqual(['A line.', ''])
+    await page.keyboard.type('y')
+    expect(await blocks(page)).toEqual(['A line.', 'y'])
+  })
+
+  test('the draft opens again with the picture at its end: the next letter leaves it', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const src = (await pictures(page).getAttribute('src'))!
+    await expect.poll(saved).toEqual(['A line.', src])
+    // The caret's place is kept a moment after it rests.
+    await page.waitForTimeout(1_500)
+    const saves = async () =>
+      (await account()).calls.filter((c) => c.name === 'write:saveDraft').length
+    const revision = () =>
+      page.evaluate(
+        (id) =>
+          new Promise<string>((done) => {
+            const open = indexedDB.open('quilltip-drafts')
+            open.onsuccess = () => {
+              const all = open.result
+                .transaction('drafts')
+                .objectStore('drafts')
+                .getAll()
+              all.onsuccess = () => {
+                const own = all.result.find(
+                  (d) => d.localId === id || d.serverId === id
+                )
+                done(`${own?.rev} ${own?.syncedRev}`)
+              }
+            }
+          }),
+        new URL(page.url()).pathname.split('/').pop()!
+      )
+    const was = await revision()
+    const calls = await saves()
+    expect(calls).toBeGreaterThan(0)
+    expect(was).toMatch(/^\d+ \d+$/)
+    await page.reload()
+    await expect(pictures(page)).toHaveCount(1)
+    if (!(await body(page).evaluate((el) => el === document.activeElement)))
+      await body(page).focus()
+    await afterFocusCheck(page)
+    // Longer than a save waits after a change.
+    await page.waitForTimeout(3_000)
+    expect(await revision()).toBe(was)
+    expect(await saves()).toBe(calls)
+    await expect(status(page)).toHaveText('Saved')
+    await page.keyboard.type('x')
+    await expect.poll(() => blocks(page)).toEqual(['A line.', src, 'x'])
+  })
+
+  test('Upload where a pasted picture was not added, directly under another picture: both stay, in their order', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const own = (await pictures(page).getAttribute('src'))!
+    await page.evaluate((src) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData(
+        'text/html',
+        `<p>Before.</p><img src="${src}"><img src="https://example.com/2.jpg">`
+      )
+      clipboardData.setData('text/plain', 'Before.')
+      document.querySelector('.ProseMirror')!.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    }, own)
+    const missing = body(page).getByRole('note')
+    await expect(missing).toHaveCount(1)
+    await expect(pictures(page)).toHaveCount(2)
+    const file = Buffer.from(await drawnPicture(page, 'white'), 'base64')
+    const chooser = page.waitForEvent('filechooser')
+    await missing.getByRole('button', { name: 'Upload' }).click()
+    await (
+      await chooser
+    ).setFiles({ name: 'wall.png', mimeType: 'image/png', buffer: file })
+    await expect(pictures(page)).toHaveCount(3)
+    await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
+    const now = await blocks(page)
+    expect(now).toHaveLength(5)
+    expect(now.slice(0, 4)).toEqual(['A line.', own, 'Before.', own])
+    expect(now[4]).not.toBe(own)
+    await body(page).focus()
+    await afterFocusCheck(page)
+    await page.keyboard.type('x')
+    expect(await blocks(page)).toEqual([...now, 'x'])
+  })
+
+  test('words and a picture copied from a draft, pasted at its end: the next letter leaves them', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const own = (await pictures(page).getAttribute('src'))!
+    await page.evaluate((src) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/html', `<p>Again.</p><img src="${src}">`)
+      clipboardData.setData('text/plain', 'Again.')
+      document.querySelector('.ProseMirror')!.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    }, own)
+    const now = ['A line.', own, 'Again.', own]
+    await expect.poll(() => blocks(page)).toEqual(now)
+    await page.keyboard.type('x')
+    expect(await blocks(page)).toEqual([...now, 'x'])
+    await expect.poll(saved).toEqual([...now, 'x'])
+  })
+
+  for (const [place, before, text] of [
+    ['a long draft', '', 100],
+    ['a long draft in large text', '', 200],
+    ['a long quote', '> ', 100],
+  ] as const)
+    test(`at the end of ${place}: the caret under the picture is seen, and so is the letter’s line`, async ({
+      page,
+    }) => {
+      await signedIn(page)
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${size}%`
+      }, text)
+      await page.keyboard.type(
+        before +
+          Array.from({ length: 40 }, (_, i) => `Row ${i + 1} is here.`).join(
+            '\n'
+          )
+      )
+      await page.keyboard.press('Enter')
+      await add(page, 'chosen')
+      await expect(body(page).locator('blockquote img')).toHaveCount(
+        before ? 1 : 0
+      )
+      const between = async (at: number) =>
+        at >= (await span(page.locator('.qt-write__top'))).bottom &&
+        at <= (await span(page.locator('.qt-write__toolbar'))).top
+      // The caret's own line is generated content: its place is worked out.
+      const mark = body(page).locator('.ProseMirror-gapcursor')
+      const foot = () =>
+        mark.evaluate((el) => {
+          const line = getComputedStyle(el, '::after')
+          return (
+            el.getBoundingClientRect().top +
+            parseFloat(line.top) +
+            parseFloat(line.borderTopWidth)
+          )
+        })
+      await expect.poll(async () => between(await foot())).toBe(true)
+      await page.waitForTimeout(400)
+      expect(await between(await foot())).toBe(true)
+      expect(await between((await span(pictures(page))).bottom)).toBe(true)
+      await page.keyboard.type('x')
+      const line = body(page).locator('p').last()
+      await expect(line).toHaveText('x')
+      // The letter's own box: the line's has an empty strip under it, higher in
+      // the stand-in face, and only the letter has to be seen.
+      const letter = () =>
+        line.evaluate((el) => {
+          const words = document.createRange()
+          words.selectNodeContents(el)
+          return words.getClientRects()[0]!.bottom
+        })
+      await expect.poll(async () => between(await letter())).toBe(true)
+    })
+
+  // The first case scrolls with no wheel or finger, as a scrollbar does, and
+  // waits for a page at rest: in the moment of the choice the page follows the
+  // caret once under the new notice, and undoes such a scroll. The second case
+  // covers the moment that wait skips, for a wheel, which is left alone there.
+  for (const when of [
+    'while it was on its way',
+    'by hand in the moment it was chosen',
+  ])
+    test(`scrolled away ${when}: the page stays there, and the next letter brings its line between the bars`, async ({
+      page,
+    }) => {
+      const atOnce = when !== 'while it was on its way'
+      await signedIn(page)
+      await page.keyboard.type(
+        Array.from({ length: 40 }, (_, i) => `Row ${i + 1} is here.`).join('\n')
+      )
+      await page.keyboard.press('Enter')
+      const file = Buffer.from(await drawnPicture(page), 'base64')
+      await control('/__hold?name=uploadIngress:issueTicket&on=1')
+      // Before the page has drawn anything for the choice.
+      if (atOnce)
+        await page.evaluate(() =>
+          document.querySelector('input[type=file]')!.addEventListener(
+            'change',
+            () => {
+              window.dispatchEvent(new WheelEvent('wheel', { deltaY: -900 }))
+              window.scrollBy(0, -900)
+            },
+            { capture: true, once: true }
+          )
+        )
+      await page.locator('input[type=file]').setInputFiles({
+        name: 'wall.png',
+        mimeType: 'image/png',
+        buffer: file,
+      })
+      await expect(page.getByText(/Adding the picture/)).toHaveCount(1)
+      if (!atOnce) {
+        // The page has followed the caret under the new notice, and rests.
+        let was = NaN
+        await expect
+          .poll(
+            async () => {
+              const before = was
+              was = await page.evaluate(() => window.scrollY)
+              return was === before
+            },
+            { intervals: [150] }
+          )
+          .toBe(true)
+        await page.evaluate(() => window.scrollBy(0, -900))
+      }
+      await page.waitForTimeout(200)
+      await control('/__hold?name=uploadIngress:issueTicket&on=0')
+      await expect(pictures(page)).toHaveCount(1)
+      await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
+      await page.waitForTimeout(400)
+      const top = async () =>
+        (await span(page.locator('.qt-write__top'))).bottom
+      const tools = async () =>
+        (await span(page.locator('.qt-write__toolbar'))).top
+      expect((await span(pictures(page))).top).toBeGreaterThan(await tools())
+      await page.keyboard.type('x')
+      const line = body(page).locator('p').last()
+      await expect(line).toHaveText('x')
+      await expect
+        .poll(async () => {
+          const at = (await span(line)).bottom
+          return at >= (await top()) && at <= (await tools())
+        })
+        .toBe(true)
+    })
 })

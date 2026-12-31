@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 // The wallet kit reaches the browser's wallets; the tests stand in for it.
 vi.mock('@/lib/stellar/v2/wallet-kit', () => ({ wallet: {} }))
 
-import { FUNDS_READ_MS, type LiveDeps } from '@/lib/addMoney/live/services'
+import type { LiveDeps } from '@/lib/addMoney/live/services'
+import { FUNDS_READ_MS } from '@/lib/tab-ui/walletFunds'
 import { FEE_CEILING_STROOPS } from '@/lib/addMoney/fee'
 import { StepError } from '@/lib/addMoney/services'
 import {

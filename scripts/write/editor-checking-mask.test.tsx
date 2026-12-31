@@ -43,7 +43,15 @@ import {
 import { createRoot, type Root } from 'react-dom/client'
 import { ConvexProvider } from 'convex/react'
 import type { JSONContent } from '@tiptap/core'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
 import { isPrivateId, newLocalId, type DraftRecord } from '@/lib/drafts/record'
 import { emergencyCopies } from '@/lib/drafts/deviceStore'
 import { DraftSession } from '@/lib/drafts/session'
@@ -93,7 +101,12 @@ const hoisted = vi.hoisted(() => ({
     holds?: string | null
   },
   resumed: null as {
-    intent: { kind: 'publish'; draftId: string }
+    intent: {
+      kind: 'publish'
+      draftId: string
+      name?: string
+      handle?: string
+    }
     created: boolean
     account: string
   } | null,
@@ -104,6 +117,8 @@ const hoisted = vi.hoisted(() => ({
   surfaceMounts: 0,
   surfaceUnmounts: 0,
   finePointer: true,
+  /** The page reaches the account (its connection stands). */
+  connected: true,
   publishMutation: vi.fn(),
   updateProfileMutation: vi.fn(),
   keepFirstMutation: vi.fn(),
@@ -258,7 +273,7 @@ vi.mock('@/components/write/editor/ReadIt', () => ({
 
 const fakeConvex = {
   retired: false,
-  connectionState: () => ({ isWebSocketConnected: true }),
+  connectionState: () => ({ isWebSocketConnected: hoisted.connected }),
 } as never
 
 const CLOCK_STEP_MS = 100
@@ -321,6 +336,7 @@ async function flush(ms = 20) {
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   hoisted.finePointer = true
+  hoisted.connected = true
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: (query: string) => ({
@@ -1534,6 +1550,161 @@ describe('R75 editor cover during sign-in re-check', () => {
     expect(hoisted.account!.creates).toBe(1)
   })
 
+  /** The writer presses Publish on a guest's draft, and the account takes its
+   * time to add it. `typed`: they wrote in it first, so it is a draft of their
+   * own. `kept`: the press comes back from signing up, with the name and link
+   * typed before. `openings`: the sheets that opened since. */
+  async function publishWaits({
+    typed,
+    kept,
+  }: { typed?: string; kept?: { name: string; handle: string } } = {}) {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words.')
+    hoisted.auth = { ...as(WRITER), holds: WRITER._id }
+    // A new account has no name and no link yet.
+    if (kept) hoisted.auth.user = { _id: WRITER._id }
+    const render = await open(localId)
+    if (typed) {
+      await type(typed)
+      await flush(200)
+    }
+    const account = hoisted.account!
+    account.mode = 'hang'
+    const openings = new Set<number>()
+    onTestFinished(
+      sheetStack.subscribe(() => {
+        for (const entry of sheetStack.get())
+          if (entry.id === 'write-publish' && entry.open)
+            openings.add(entry.key)
+      })
+    )
+    const press = async () => {
+      const button = Array.from(main().querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Publish'
+      )!
+      await act(async () => button.click())
+      await flush(200)
+    }
+    if (kept) {
+      hoisted.resumed = {
+        intent: { kind: 'publish', draftId: localId, ...kept },
+        created: true,
+        account: WRITER._id,
+      }
+      await render()
+      await flush(200)
+    } else await press()
+    expect(account.calls).toHaveLength(1)
+    expect(openings.size).toBe(0)
+    /** The account answers what it holds, and nothing that comes after. */
+    const answerOnce = async () => {
+      await act(async () => account.release())
+      await flush(500)
+    }
+    const answer = async () => {
+      account.mode = 'ok'
+      await act(async () => account.release())
+      await flush(500)
+    }
+    /** No answer at all: the save is given up in its own time. */
+    const silence = () => flush(35_000)
+    return { render, press, openings, answer, answerOnce, silence }
+  }
+
+  it('a Publish that waits for the account opens its sheet once it has answered', async () => {
+    const { openings, answer } = await publishWaits()
+    await answer()
+    expect(openings.size).toBe(1)
+    expect(sheetStack.isOpen('write-publish')).toBe(true)
+    expect(covered(sheets())).toBe(false)
+  })
+
+  it.each([
+    ['signs out', 'answer', null],
+    ['signs out', 'silence', null],
+    ['gives way to another account', 'answer', OTHER],
+    ['gives way to another account', 'silence', OTHER],
+  ] as const)(
+    'a Publish that waits opens nothing once its account %s, then %s',
+    async (_name, then, viewer) => {
+      const waiting = await publishWaits()
+      if (viewer) hoisted.account = new FakeAccount(viewer._id, 100)
+      hoisted.auth = { ...as(viewer), holds: viewer?._id ?? null }
+      await waiting.render()
+      await waiting[then]()
+      expect(waiting.openings.size).toBe(0)
+      expect(sheets().firstChild).toBeNull()
+      expect(held()).not.toContain('Guest')
+      // The press made the draft the writer's: its words wait here for them.
+      expect(await kept()).toEqual([
+        { private: false, ownerId: 'user-b', words: 'Guest words.' },
+      ])
+    }
+  )
+
+  it.each([
+    ['the same writer', WRITER, true],
+    ['another account', OTHER, false],
+    ['no one', null, false],
+  ])(
+    'a Publish that waits while the sign-in is checked opens under the cover, and the check ends on %s',
+    async (_name, viewer, shown) => {
+      const { render, openings, silence } = await publishWaits()
+      hoisted.auth = { ...CHECKING, ended: true, holds: 'user-b' }
+      await render()
+      await silence()
+      expect(openings.size).toBe(1)
+      expect(covered(sheets())).toBe(true)
+      hoisted.auth = { ...as(viewer), holds: viewer?._id ?? null }
+      await render()
+      expect(covered(sheets())).toBe(!shown)
+      await flush(SHEET_LEAVES_MS)
+      expect(sheetStack.isOpen('write-publish')).toBe(shown)
+      expect(sheets().firstChild === null).toBe(!shown)
+    }
+  )
+
+  it('two presses in the wait open one sheet, and it stays closed once the writer closed it', async () => {
+    const { press, openings, answer } = await publishWaits()
+    await press()
+    expect(openings.size).toBe(1)
+    await act(async () => sheetStack.close('write-publish'))
+    await flush(SHEET_LEAVES_MS)
+    await answer()
+    expect(openings.size).toBe(1)
+    expect(sheetStack.isOpen('write-publish')).toBe(false)
+  })
+
+  it('a draft of the writer’s own, added while their later words still wait: a sheet they closed stays closed', async () => {
+    const waiting = await publishWaits({ typed: 'The writer’s words' })
+    await type('The writer’s words, and more')
+    await flush(200)
+    await waiting.answerOnce()
+    expect(waiting.openings.size).toBe(0)
+    await waiting.press()
+    expect(waiting.openings.size).toBe(1)
+    await act(async () => sheetStack.close('write-publish'))
+    await flush(SHEET_LEAVES_MS)
+    await waiting.answer()
+    expect(waiting.openings.size).toBe(1)
+    expect(sheetStack.isOpen('write-publish')).toBe(false)
+  })
+
+  it('a second press while the one kept through signing up waits: one sheet, with the name and link typed before', async () => {
+    const { press, openings, answer } = await publishWaits({
+      kept: { name: 'Kim Typed', handle: 'kim-typed' },
+    })
+    await press()
+    expect(openings.size).toBe(0)
+    await answer()
+    expect(openings.size).toBe(1)
+    const fields = Array.from(sheets().querySelectorAll('input'))
+    expect(fields.map((field) => field.value)).toEqual([
+      'Kim Typed',
+      'kim-typed',
+    ])
+  })
+
   it('gives the words their full time after a slow name and link', async () => {
     const localId = newLocalId()
     await seedOwnedDraft(localId, 'user-b', 'Slow Line', 'Words.', {
@@ -1933,6 +2104,71 @@ describe('R75 editor cover during sign-in re-check', () => {
     ])
   })
 
+  it('a guest’s draft that becomes the writer’s own at the first letter, while no answer comes: stays open', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+    hoisted.auth = { ...as(WRITER), holds: 'user-b' }
+    const render = await open(localId)
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    expect(covered(main())).toBe(true)
+    await flush(CHECK_ANSWER_MS)
+    expect(openToKeys()).toBe(true)
+    await type('Guest words, and a letter')
+    expect(openToKeys()).toBe(true)
+    await flush(100)
+    expect(openToKeys()).toBe(true)
+    await type('Guest words, and a letter more')
+    await flush(CHECK_ANSWER_MS)
+    expect(await kept()).toEqual(
+      expect.arrayContaining([
+        { private: false, ownerId: null, words: 'Guest words' },
+        {
+          private: true,
+          ownerId: 'user-b',
+          words: 'Guest words, and a letter more',
+        },
+      ])
+    )
+    // The session ends: the draft is the writer's own now, and is covered.
+    hoisted.auth = { ...CHECKING, ended: true, holds: 'user-b' }
+    await render()
+    expect(covered(main())).toBe(true)
+  })
+
+  it('a guest’s draft while a sign-in made in this browser gets no answer: open again after ten seconds, and its words stay here', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+    hoisted.auth = { ...as(null), holds: null }
+    const render = await open(localId)
+    const calls = hoisted.account!.calls.length
+    hoisted.auth = { ...as(null), confirming: true, holds: 'user-b' }
+    await render()
+    await flush(CHECK_ANSWER_MS - 1)
+    expect(covered(main())).toBe(true)
+    await flush(1)
+    expect(openToKeys()).toBe(true)
+    await type('Guest words, and more')
+    await flush(600)
+    expect(await kept()).toEqual([
+      { private: false, ownerId: null, words: 'Guest words, and more' },
+    ])
+    expect(hoisted.account!.calls).toHaveLength(calls)
+  })
+
+  it('a guest’s own Publish sheet stays open to them while their sign-in waits for its answer', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words.')
+    hoisted.auth = { ...as(null), holds: null }
+    const render = await open(localId)
+    await pressPublish()
+    expect(covered(sheets())).toBe(false)
+    hoisted.auth = { ...as(null), confirming: true, holds: 'user-b' }
+    await render()
+    expect(covered(main())).toBe(true)
+    expect(covered(sheets())).toBe(false)
+  })
+
   it('the answer is the same writer while they type on in the open draft: nothing is lost', async () => {
     const localId = newLocalId()
     await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
@@ -2062,6 +2298,47 @@ describe('R75 editor cover during sign-in re-check', () => {
     await flush(1_000)
     expect(hoisted.publishMutation).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ['gone', false, 0],
+    ['there', true, 1],
+  ])(
+    'a check that starts while Publish waits for the words: with the connection %s when the same writer is confirmed, it says so or goes out once',
+    async (_name, connected, times) => {
+      const localId = newLocalId()
+      await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Words.', {
+        serverId: articleId(6),
+        baseUpdatedAt: 1000,
+        syncedRev: 1,
+      })
+      hoisted.publishMutation.mockResolvedValue({ slug: 'private-title' })
+      const render = await open(localId)
+      await pressPublish()
+      const { session } = sheetStack.get()[0]!.props as unknown as {
+        session: DraftSession
+      }
+      let saved!: () => void
+      vi.spyOn(session, 'saveNow').mockImplementationOnce(
+        () => new Promise((done) => (saved = done))
+      )
+      const press = Array.from(sheets().querySelectorAll('button')).find((b) =>
+        /^Publish/.test(b.textContent!.trim())
+      )!
+      await act(async () => press.click())
+      hoisted.auth = { ...CHECKING, holds: 'user-b' }
+      await render()
+      await act(async () => saved())
+      await flush(1_000)
+      expect(hoisted.publishMutation).not.toHaveBeenCalled()
+
+      hoisted.connected = connected
+      hoisted.auth = { ...as(WRITER), holds: 'user-b' }
+      await render()
+      await flush(1_000)
+      expect(hoisted.publishMutation).toHaveBeenCalledTimes(times)
+      expect(sheets().textContent!.includes(OFFLINE_WORDS)).toBe(!connected)
+    }
+  )
 
   it('the Publish sheet stays open to its writer offline, and its Publish sends nothing before the answer', async () => {
     const localId = newLocalId()

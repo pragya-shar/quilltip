@@ -1054,7 +1054,7 @@ export function AddMoneyFlow({
       body = (
         <>
           <p className="qt-add__body">
-            Stellar testnet could not be read right now. Your balance is safe.
+            Stellar testnet could not be read right now.
           </p>
           <Button
             variant="quiet"

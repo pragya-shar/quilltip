@@ -16,6 +16,7 @@ import {
   type Prepared,
 } from '@/components/newcomer/services'
 import { HELD_PRESS_MS } from '@/components/newcomer/flowLimit'
+import { pressMoment } from '@/components/newcomer/pressMoment'
 import { tabLock } from '@/components/newcomer/tabLock'
 
 /**
@@ -337,10 +338,15 @@ describe('a held press that waits a second time keeps the time of the finger', (
   })
   /** Save is pressed while the sheet prepares: no offer yet, and the lock's
    * first ask is out. */
-  const pressedBeforeTheOffer = (over: Partial<NewcomerServices> = {}) => {
+  const pressedBeforeTheOffer = (
+    over: Partial<NewcomerServices> = {},
+    /** The finger went down this long before its click. */
+    held = 0
+  ) => {
     const prepared = byHand<Prepared>()
     const r = rig({ prepare: vi.fn(() => prepared.answer), ...over })
     r.opens(one)
+    r.flow.pressBegan(pressMoment(Date.now() - held, performance.now() - held))
     r.flow.create()
     expect({ view: r.flow.get(), asks: r.asks.length }).toEqual({
       view: HELD,
@@ -392,6 +398,37 @@ describe('a held press that waits a second time keeps the time of the finger', (
     await settle()
     expect(r.asked()).toBe(1)
   })
+
+  it.each([
+    ['nothing else is pressed', false],
+    ['another button of the page is pressed in the second wait', true],
+  ])(
+    'the tip carries the time and the price of the press: %s',
+    async (_, more) => {
+      // XLM's price at the press, then at each later read.
+      const prices = [0.2]
+      const r = pressedBeforeTheOffer(
+        { notePress: async () => prices.shift() ?? 0.3 },
+        90
+      )
+      const down = Date.now() - 90
+      await vi.advanceTimersByTimeAsync(1_000)
+      r.offerComes()
+      await flush()
+      await vi.advanceTimersByTimeAsync(500)
+      if (more) r.flow.pressBegan(pressMoment())
+      await vi.advanceTimersByTimeAsync(500)
+      r.asks[0]!.grant()
+      await settle()
+      const tip = firstTip.get()
+      expect({
+        phase: tip.phase,
+        ...(tip.phase === 'ready'
+          ? { price: tip.priceUsd, after: (tip.pressedAt ?? 0) - down }
+          : {}),
+      }).toEqual({ phase: 'ready', price: 0.2, after: 0 })
+    }
+  )
 
   describe('held the second time for the next challenge, with the lock this tab’s', () => {
     /** The challenge after the offer's is on its way until the case gives it. */

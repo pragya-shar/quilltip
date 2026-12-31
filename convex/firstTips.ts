@@ -74,8 +74,8 @@ import {
 import { requestSettlement } from './lib/chain/settleSchedule'
 import {
   centsToStroops,
-  tabReceiptEvidence,
   checkTipArticle,
+  holdReceiptState,
   prepareTabTip,
   requirePublishedTipArticle,
   requireTabChain,
@@ -625,46 +625,6 @@ async function resolvedHold(ctx: QueryCtx, row: HoldRow) {
   const state = await holdReceiptState(ctx, row)
   if (!state) holdError('HOLD_UNCONFIRMED', 'Checking your first tip.')
   return state
-}
-
-/** Also what became of a sent saved first tip (`savedTips.mine`). */
-export async function holdReceiptState(
-  ctx: QueryCtx,
-  row: Pick<
-    HoldRow,
-    | 'receiptId'
-    | 'tipRowId'
-    | 'network'
-    | 'amountCents'
-    | 'reader'
-    | 'userId'
-    | 'requestId'
-    | 'articleId'
-    | 'amount'
-    | 'writerAddress'
-    | 'clientRef'
-    | 'chainEpoch'
-  >
-) {
-  if (!row.receiptId || !row.tipRowId) return null
-  const receipt = await ctx.db.get(row.receiptId)
-  const tip = await ctx.db.get(row.tipRowId)
-  if (
-    !receipt ||
-    !tip ||
-    receipt.network !== row.network ||
-    tip.amountCents !== row.amountCents ||
-    tip.expectedTipperAddress !== row.reader ||
-    tip.tipperId !== row.userId ||
-    tip.requestId !== row.requestId ||
-    receipt.articleId !== row.articleId ||
-    receipt.amount !== row.amount ||
-    receipt.writerAddress !== row.writerAddress ||
-    receipt.clientRef !== row.clientRef ||
-    receipt.chainEpoch !== row.chainEpoch
-  )
-    return null
-  return (await tabReceiptEvidence(ctx, tip, receipt))?.state ?? null
 }
 
 /**

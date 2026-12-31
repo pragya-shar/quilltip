@@ -39,4 +39,9 @@
   .qt-volunteer button {
     justify-self: start;
   }
+  /* The address in a sentence: a full tap target, with the line as it is. The
+   * padding stands around the letters, which are lower than the line. */
+  .qt-volunteer__outcome a {
+    padding-block: calc((var(--qt-hit) - 1em) / 2);
+  }
 }

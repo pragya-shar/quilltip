@@ -34,20 +34,27 @@ export type RevisionStep = { from: TipRevision; to: TipRevision }
 
 /** What the answer to a prepare says of the reader's other tips. */
 export type OtherTips = {
-  /** The step this prepare made. Missing: this server knows no such rule. */
+  /** No signature without this step, even on a page from an older release. */
   revision?: RevisionStep
+  /** A saved first tip stopped this press. Advance the page's number only. */
+  stoppedRevision?: RevisionStep
   /** How long ago the last change before this prepare was made. A repeat
    * brings back the same moment, not a later one. Null: there was none. */
   otherChangeAgoMs?: number | null
   /** The request ids of the other tips that could still be accepted when this
    * press was prepared, and did not end unsent since: one that was accepted
-   * meanwhile stays in the list. None of a session that has ended, which
-   * nobody can send or close. One that this
+   * meanwhile stays in the list. So does a saved first tip that was sent
+   * before this press was prepared, until its reader was told of it. None of a
+   * session that has ended, which nobody can send or close. One that this
    * browser asked for and never signed (lib/payments/leftTips.ts) can be
    * closed on the server first, when nothing else stops the press. It is left
    * out only when the server says that it is closed: another tab may be
    * signing it, and this one can hear of that late. */
   otherOpen?: readonly string[]
+  /** The request id of a saved first tip for this very choice: it was sent, but
+   * its result was still unseen at the step of the press. Even a ready button
+   * can repeat it. */
+  sameSavedTip?: string
 }
 
 export type Press = {
@@ -95,7 +102,7 @@ export function crossed(
   received: RequestClocks
 ): boolean {
   const { revision } = answer
-  if (!revision) return true
+  if (!revision || answer.sameSavedTip || answer.stoppedRevision) return true
   if (press.step)
     return press.step.from !== revision.from || press.step.to !== revision.to
   const waited = press.waited || press.seen === null

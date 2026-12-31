@@ -456,14 +456,22 @@ export function createFlow(deps: Deps) {
   let heldSheet: unknown = null
   /** What its button promised: the offer read by then, if any. */
   let heldMode: Offer['mode'] | null = null
+  /** How it began, and XLM's price as it was held. */
+  let heldDown: PressMoment | null = null
+  let heldPrice: Promise<number | null> = Promise.resolve(null)
+  const readPrice = () => services.notePress().catch(() => null)
   const holdPress = (
     at: number,
     sheet: unknown,
-    mode: Offer['mode'] | null | undefined = offered()?.mode
+    mode: Offer['mode'] | null | undefined = offered()?.mode,
+    own = { down: began ?? pressMoment(), price: readPrice() }
   ) => {
     heldAt = at
+    heldDown = own.down
+    heldPrice = own.price
     heldSheet = sheet
     heldMode = mode ?? null
+    began = null
   }
   /** The held press that create() is called for just now (preparedFor), or
    * null for a press of its own. */
@@ -471,24 +479,33 @@ export function createFlow(deps: Deps) {
     at: number
     sheet: unknown
     mode: Offer['mode'] | null
+    down: PressMoment
+    price: Promise<number | null>
   } | null = null
   /**
    * create() holds its press for an answer. A press that stands for a held
    * one waits a second time (the offer came, the lock's answer or the next
-   * challenge has not): it keeps that press's time, sheet and promise, so
-   * HELD_PRESS_MS counts from the finger and never starts again.
+   * challenge has not): it keeps that press's time, beginning, price, sheet
+   * and promise, so HELD_PRESS_MS counts from the finger and never starts
+   * again.
    */
   const holdThisPress = () => {
     const from = standsFor
-    if (from) holdPress(from.at, from.sheet, from.mode)
+    if (from) holdPress(from.at, from.sheet, from.mode, from)
     else holdPress(now(), ui.shown?.() ?? null)
   }
   /** The offer as last read, for a start. */
   const offered = (): Offer | null => prepared ?? early
   /** The flow's own create(), for a held press that comes due. */
   let createNow: () => void = () => {}
-  /** The tap that `onceReady` does once more just now: when, and its press. */
-  let repeatedTap: { at: number; press: Press | null } | null = null
+  /** The press that waited and goes on just now (`onceReady`, a held one):
+   * when it was made, its two ends where they were kept, and XLM's price
+   * then. */
+  let repeatedTap: {
+    at: number
+    press: Press | null
+    price: Promise<number | null>
+  } | null = null
   /** The tap that waits for its challenge there: the latest one, and never
    * one of a sheet that was closed since. */
   let waitingTap: object | null = null
@@ -503,7 +520,7 @@ export function createFlow(deps: Deps) {
     const ready = error instanceof NewcomerError && error.detail.ready
     if (!ready || repeated !== null) return
     const [at, here, sheet] = [now(), view, ui.shown?.()]
-    const made = press
+    const [made, price] = [press, runPrice]
     const reader = deps.sessionUser?.()
     const mine = (waitingTap = {})
     ready.then(
@@ -513,7 +530,7 @@ export function createFlow(deps: Deps) {
         // Another account, or a sign-out, in another tab since the tap.
         if (deps.sessionUser?.() !== reader) return
         if (now() - at > HELD_PRESS_MS || !activation()) return
-        repeatedTap = { at, press: made }
+        repeatedTap = { at, press: made, price }
         try {
           tap()
         } finally {
@@ -600,7 +617,11 @@ export function createFlow(deps: Deps) {
     began = null
     runPress = repeatedTap?.at ?? now()
     runDown = { steady: press.down.steady, wall: press.down.at }
-    runPrice = services.notePress().catch(() => null)
+    // A press that waited keeps the price it was made at. Where none could be
+    // read then, it is read once more.
+    runPrice = repeatedTap
+      ? repeatedTap.price.then((price) => price ?? readPrice())
+      : readPrice()
   }
   /** Whose gift this browser knew of (`giftMark`) as this start opened, or as
    * the run began, and of its own gift since. */
@@ -1154,11 +1175,16 @@ export function createFlow(deps: Deps) {
     if (!letGo && current().name === 'start') {
       if (late) set({ name: 'start', note: 'tap-again' })
       else if (at !== null) {
-        standsFor = { at, sheet: heldIn, mode: promised }
+        // It goes on as the press it was, also where another tap on the page
+        // came meanwhile.
+        const [down, price] = [heldDown ?? pressMoment(), heldPrice]
+        standsFor = { at, sheet: heldIn, mode: promised, down, price }
+        repeatedTap = { at, press: null, price }
+        began = down
         try {
           createNow()
         } finally {
-          standsFor = null
+          standsFor = repeatedTap = began = null
         }
       }
     }

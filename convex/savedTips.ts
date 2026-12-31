@@ -16,7 +16,8 @@
  * 4. `practice.sendSaved` (the run): makes the account if it is not there,
  *    gives the first gift, then `accept`, step by step (`step`), with every
  *    check of `lib/chain/savedChecks.ts` before each one.
- * 5. `drop`: the reader takes it back. `seen`: the reader read how it ended.
+ * 5. `drop`: the reader takes it back. `seen`: the reader read how it ended;
+ *    where it was sent, a press from before that makes no tip any more.
  *    `signedOut`: the browser that saved it signed out, and says so with no
  *    sign-in, for a sign-out that the server never heard of.
  *
@@ -44,7 +45,7 @@ import {
   type QueryCtx,
 } from './_generated/server'
 import { currentAnchor } from './chain/articles'
-import { holdReceiptState, notFirstTip } from './firstTips'
+import { notFirstTip } from './firstTips'
 import { creditOf } from './lib/articleCredit'
 import { requireProtectedKey } from './lib/chain/keyProtection'
 import { isHexOfLength, newClientRefHex } from './lib/chain/ids'
@@ -58,6 +59,7 @@ import { requestSettlement } from './lib/chain/settleSchedule'
 import {
   centsToStroops,
   checkTipArticle,
+  isToldAsSent,
   newTipsPaused,
   otherTipsOf,
   prepareTabTip,
@@ -92,11 +94,13 @@ import {
   retryDelayMs,
   savedTipsEnabled,
   savedTipsOf,
+  toldTipOf,
   type SavedEndReason,
   type SavedRow,
 } from './lib/chain/savedTip'
 import {
   callerOf,
+  changeRevision,
   isPresentId,
   oldId,
   presentRevision,
@@ -668,9 +672,8 @@ export const mine = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return null
-    // A tip that was never signed is nothing the reader was told of.
     const rows = await savedTipsOf(ctx, userId)
-    const row = rows.find((r) => r.signedAt !== undefined)
+    const row = toldTipOf(rows)
     const now = Date.now()
     if (!row || row.seenAt !== undefined)
       return startsAgain(ctx, userId, rows, now)
@@ -739,8 +742,7 @@ function outcomeOf(row: SavedRow): Outcome {
 /** The same as the reader is told it: a tip that was sent and closed unpaid
  * since is not told as sent any more. */
 async function toldOutcome(ctx: QueryCtx, row: SavedRow): Promise<Outcome> {
-  return row.status === 'sent' &&
-    (await holdReceiptState(ctx, row)) === 'failed'
+  return row.status === 'sent' && !(await isToldAsSent(ctx, row))
     ? { status: 'ended', reason: 'other' }
     : outcomeOf(row)
 }
@@ -854,7 +856,15 @@ export const signedOut = mutation({
   },
 })
 
-/** The reader read how the tip ended: it is not told again. */
+/**
+ * The reader read how the tip ended: it is not told again.
+ *
+ * Until then a press for the same tip is stopped (`untoldSavedTip`). One that
+ * went down before this and is still on its way, on this page or another, may
+ * have been made for it as well. So the first word of a tip that was sent gives
+ * the reader a new number, and a prepare that comes later for such a press
+ * makes no tip. What is prepared already goes on.
+ */
 export const seen = mutation({
   args: { requestId: v.string() },
   handler: async (ctx, args): Promise<null> => {
@@ -866,8 +876,11 @@ export const seen = mutation({
       if (!reason) return null
       await endSavedTip(ctx, row, reason, now)
     }
-    if (row.status !== 'unsigned' && row.seenAt === undefined)
+    if (row.status !== 'unsigned' && row.seenAt === undefined) {
       await ctx.db.patch(row._id, { seenAt: now })
+      if (await isToldAsSent(ctx, row))
+        await changeRevision(ctx, row.userId, now)
+    }
     return null
   },
 })

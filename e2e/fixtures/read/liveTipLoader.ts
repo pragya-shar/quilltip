@@ -3,25 +3,44 @@
 // - `delay-<ms>`: loads after that many milliseconds;
 // - `hold`: loads when the test calls `window.loadReadFixtureTip()`;
 // - `fail`, `fail-<ms>`: the load fails once (after that many milliseconds);
-//   Try again then loads it.
+//   Try again then loads it;
+// - `hold-fail`: that one failure comes when the test calls
+//   `window.loadReadFixtureTip()`;
+// - `breaks`: loads, and throws while it draws when the test calls
+//   `window.breakReadFixtureTip()`; Try again then draws it whole.
+import { createElement, useEffect, useState } from 'react'
 import type { LiveTipModule } from '../../../components/read/liveTipLoader'
+import type { LiveTipProps } from '../../../components/read/LiveTip'
 
 export type { LiveTipModule }
 
 declare global {
   interface Window {
     loadReadFixtureTip?: () => void
+    breakReadFixtureTip?: () => void
   }
 }
 
 const setting = new URLSearchParams(location.search).get('tipbar') ?? ''
-const released =
-  setting === 'hold'
-    ? new Promise<void>((resolve) => {
-        window.loadReadFixtureTip = resolve
-      })
-    : undefined
-let failures = setting.startsWith('fail') ? 1 : 0
+const released = setting.startsWith('hold')
+  ? new Promise<void>((resolve) => {
+      window.loadReadFixtureTip = resolve
+    })
+  : undefined
+let failures = setting.startsWith('fail') || setting === 'hold-fail' ? 1 : 0
+let breaks = setting === 'breaks'
+
+/** The real layer, until the test has it throw. */
+const breaking = ({ LiveTip }: LiveTipModule): LiveTipModule => ({
+  LiveTip: function BreakingTip(props: LiveTipProps) {
+    const [broken, setBroken] = useState(false)
+    useEffect(() => {
+      window.breakReadFixtureTip = () => setBroken(true)
+    }, [])
+    if (broken) throw new Error('The tip bar broke (fixture)')
+    return createElement(LiveTip, props)
+  },
+})
 
 export const loadLiveTip = async (): Promise<LiveTipModule> => {
   await released
@@ -32,5 +51,8 @@ export const loadLiveTip = async (): Promise<LiveTipModule> => {
     failures -= 1
     throw new Error('The tip bar did not load (fixture)')
   }
-  return import('../../../components/read/LiveTip')
+  const real = await import('../../../components/read/LiveTip')
+  if (!breaks) return real
+  breaks = false
+  return breaking(real)
 }

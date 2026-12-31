@@ -226,6 +226,17 @@ export function clearBandScroll(root: Element, box: Band): number | null {
   )
 }
 
+/** The foot of the line drawn for a caret between blocks. It is drawn as
+ * generated content, which has no box to ask for. */
+function markFoot(mark: Element): number {
+  const { top, borderTopWidth } = getComputedStyle(mark, '::after')
+  return (
+    mark.getBoundingClientRect().top +
+    (parseFloat(top) || 0) +
+    (parseFloat(borderTopWidth) || 0)
+  )
+}
+
 /**
  * Where the writer is typing, in client coordinates: the caret's line in
  * editable text, else the focused field. Null with nothing focused.
@@ -238,8 +249,23 @@ export function focusBox(): Band | null {
     if (selection && selection.rangeCount > 0) {
       const line = selection.getRangeAt(0).getClientRects()[0]
       if (line && line.height > 0) return { top: line.top, bottom: line.bottom }
-      // A caret in an empty line has no box: its block's.
       const node = selection.focusNode
+      // A caret between blocks, as under a picture, in the text or in a quote:
+      // from the foot of the block before it to the mark drawn for it, not the
+      // box of all the text or the quote around it.
+      const mark =
+        node instanceof Element
+          ? node.querySelector(':scope > .ProseMirror-gapcursor')
+          : null
+      if (node instanceof Element && (mark || node === active)) {
+        const before = node.childNodes[selection.focusOffset - 1]
+        const at =
+          before instanceof Element
+            ? before.getBoundingClientRect().bottom
+            : node.getBoundingClientRect().top
+        return { top: at, bottom: Math.max(at, mark ? markFoot(mark) : at) }
+      }
+      // A caret in an empty line has no box: its block's.
       const block = node instanceof Element ? node : node?.parentElement
       if (block) {
         const { top, bottom } = block.getBoundingClientRect()

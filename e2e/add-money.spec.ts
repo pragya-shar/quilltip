@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { horizontalOverflow } from './helpers/systemAudit'
 import { everySentence } from './helpers/everySentence'
+import { drawnFrame } from './helpers/drawnFrame'
 import { pressAsItChanges } from './helpers/heldPress'
 import {
   focusOnThePage,
@@ -30,7 +31,9 @@ const hasTouch = () => Boolean(test.info().project.use.hasTouch)
 
 async function press(target: Locator) {
   await expect(target).toBeVisible()
-  // The sheet holds presses for a moment after its content changes.
+  // The sheet holds presses for a moment after its content changes, and a
+  // money button for 400 ms after the frame that draws it.
+  await drawnFrame(target.page())
   await target.page().waitForTimeout(450)
   if (hasTouch()) await target.tap()
   else await target.click()
@@ -1834,6 +1837,26 @@ test.describe('quick tips on this device', () => {
       )
     ).toBeVisible()
     await expect(tipButton(page)).toHaveText('Set up to tip $1')
+  })
+
+  test('stopped after a check: the sheet says why, offers a new set-up and promises nothing about the balance', async ({
+    page,
+  }) => {
+    await open(page, 'balance=40&device=stopped&connected')
+    await expect(tipButton(page)).toHaveText('Set up to tip $1')
+    await press(tipButton(page))
+    const s = sheet(page)
+    await expect(
+      s.getByText(
+        'Quick tips stopped on this device after a check did not match.',
+        { exact: true }
+      )
+    ).toBeVisible()
+    await expect(
+      s.getByRole('button', { name: 'Set up quick tips' })
+    ).toBeVisible()
+    // The sheet shows no figure of the balance, so it says nothing of it.
+    await expect(s).not.toContainText(/\bsafe\b|\blost\b/)
   })
 
   test('a set-up already sent: no button, a confirming line, never a second approval', async ({

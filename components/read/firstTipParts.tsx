@@ -766,6 +766,9 @@ export function pressHere(
   return true
 }
 
+/** A press was dropped beside an earlier tip (`FirstTipBar.look`). */
+export const look = () => firstTip.look()
+
 /** What the bar draws and hands over, for the store's state now. */
 export function barParts(
   newcomer: FirstTipState,

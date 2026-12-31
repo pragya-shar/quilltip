@@ -111,10 +111,24 @@ beforeAll(async () => {
   FirstTip = (await import('@/components/newcomer/sheets/FirstTipBody')).default
 })
 
+/** The machine's clock, and how far the page's is ahead of it: the time a
+ * reader took, with no wait here. The test DOM stamps each event from the
+ * same clock, so a press is judged by it as in a browser. */
+const machine = performance.now.bind(performance)
+let ahead = 0
+/** The reader saw the button for a second before the press. The gift's
+ * button, and one that sends the tip again, come by themselves, and take no
+ * press in their first second (components/newcomer/sheets/StartPress.tsx). */
+const seenForASecond = () => {
+  ahead += SELF_CLOSE_HOLD_MS
+}
+
 let root: Root | null = null
 let readied = 0
 let stopCount = () => {}
 beforeEach(() => {
+  ahead = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => machine() + ahead)
   mode = 'grant'
   gifts = [async () => GIVEN]
   signIn = async () => ({ account: 'cred-a', user: READER })
@@ -172,6 +186,8 @@ async function opens(props: Record<string, unknown> = { signedIn: true }) {
     )
   )
   await settle()
+  // A signed-in start: the gift's button took its placeholder's place.
+  if (props.signedIn) seenForASecond()
 }
 const button = (label: string) => {
   const found = [...document.querySelectorAll('button')].find(
@@ -508,6 +524,15 @@ describe('refused as signed in: the first tip came from the other tab', () => {
     })
     expect(labels()).toContain(START)
     const closes = closing()
+    // It came by itself where the passkey's button stood: a tap at once is
+    // not its press. Nothing is asked for, and the sheet stays.
+    await presses(START)
+    expect({
+      asked: grantGift.mock.calls.length,
+      closed: closes.mock.calls.some(([id]) => id === FIRST_TIP_SHEET),
+      there: labels().includes(START),
+    }).toEqual({ asked: 0, closed: false, there: true })
+    seenForASecond()
     await presses(START)
     dropped(closes)
   })
@@ -553,6 +578,8 @@ describe('Try again, and a tip made in another tab', () => {
     expect(firstTip.get().phase).toBe('refused')
     elsewhere.gift()
     const closes = closing()
+    // "Try again" came by itself in the sheet the reader was looking at.
+    seenForASecond()
     await presses(AGAIN)
     dropped(closes, 1)
   })

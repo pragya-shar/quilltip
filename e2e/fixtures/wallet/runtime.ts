@@ -1,6 +1,6 @@
 // Browser-only collaborators for the wallet fixture. They stand in for Convex,
-// auth and Stellar RPC so the real wallet runtime, Wallets Kit and v2 article
-// tip dialog can run against an emulated wallet. Nothing is sent to a network.
+// auth and Stellar RPC so the real wallet runtime, Wallets Kit and signing calls
+// can run against an emulated wallet. Nothing is sent to a network.
 import {
   lazy,
   Suspense,
@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
   type ComponentType,
 } from 'react'
+import type { ConvexReactClient } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import {
   Account,
@@ -25,22 +26,30 @@ import {
   checkWalletProof,
   type WalletChallengeFields,
 } from '../../../convex/lib/walletChallenge'
+import { bytesToHex } from '../../../lib/stellar/bytes'
 
 /**
  * Records what reached the backend stand-ins, for assertions. `signedXdr` is
- * the tip envelope the wallet signed, as it reached the RPC send.
+ * the tip envelope the wallet signed, as it reached the RPC send. `ended`:
+ * what the page told the server of a prepared tip from a wallet.
  */
 type FixtureLog = {
   prepared: number
   signedXdr: string | null
   proofs: string[]
+  ended: string[]
 }
 declare global {
   interface Window {
     __walletFixture: FixtureLog
   }
 }
-window.__walletFixture = { prepared: 0, signedXdr: null, proofs: [] }
+window.__walletFixture = {
+  prepared: 0,
+  signedXdr: null,
+  proofs: [],
+  ended: [],
+}
 
 const params = new URLSearchParams(location.search)
 
@@ -133,54 +142,50 @@ const hold = () => new Promise<never>(() => {})
 
 // One client for the page, as the provider gives it: a read is never held
 // failed here, and its answers come through `useQuery`, so following a
-// query adds nothing.
+// query adds nothing. Its mutations are those of the two live services that
+// `?view=signing` calls (SigningButtons.tsx).
 const client = {
   query: async () => null,
-  mutation: async () => null,
+  mutation: async (ref: unknown, args: never): Promise<unknown> => {
+    const name = String(ref)
+    if (name === 'walletTips.prepare') return prepareWalletTip(args)
+    if (name === 'walletTips.recordSendFailed') {
+      const { reason } = args as { reason: string }
+      window.__walletFixture.ended.push(reason)
+      return { status: 'FAILED' }
+    }
+    if (name === 'walletLink.createWalletChallenge')
+      return createChallenge(args)
+    if (name === 'walletLink.verifyWalletChallenge')
+      return verifyChallenge(args)
+    return null
+  },
   watchQuery: () => ({
     onUpdate: () => () => {},
     localQueryResult: () => undefined,
   }),
 }
 export function useConvex() {
-  return client
+  return client as unknown as ConvexReactClient
 }
 
-// --- v2 tip stand-ins ---------------------------------------------------------
+// --- wallet tip stand-ins -----------------------------------------------------
 
-/** One prepared v2 tip at a time; the RPC send holds, so none is submitted. */
-let submission: { id: string; status: string; maxTime: number } | null = null
 const fee = (gross: string) =>
   ((BigInt(gross) * BigInt(250)) / BigInt(10_000)).toString()
 const grossFor = (cents: number) =>
   BigInt(Math.floor((cents * 10_000_000) / (PRICE * 100))).toString()
 
-function tipEligibility() {
-  return {
-    eligible: true,
-    reason: null,
-    message: null,
-    articleKey: ARTICLE.key,
-    authorAddress: AUTHOR,
-    recipientCount: 1,
-    transferCount: 2,
-    maxBatchItems: 10,
-    maxBatchTransfers: 24,
-    minTipBaseUnits: '1000000',
-    minTipCents: 3,
-    price: { priceUsd: PRICE, source: 'Fixture', fetchedAt: Date.now() },
-    tipperAddress: fixtureKey.publicKey(),
-  }
-}
-
-function prepareDirectTip(args: { articleId: string; amountCents: number }) {
+/** `walletTips.prepare`: a tip bound to the wallet that will pay. */
+function prepareWalletTip(args: {
+  articleId: string
+  amountCents: number
+  payerAddress: string
+}) {
   window.__walletFixture.prepared += 1
   const gross = grossFor(args.amountCents)
   const net = (BigInt(gross) - BigInt(fee(gross))).toString()
   const id = `sub-${window.__walletFixture.prepared}`
-  const maxTime = Math.floor(Date.now() / 1000) + 300
-  submission = { id, status: 'PREPARED', maxTime }
-  linkListeners.forEach((listener) => listener())
   return {
     submissionId: id,
     method: 'tip',
@@ -191,8 +196,8 @@ function prepareDirectTip(args: { articleId: string; amountCents: number }) {
     chainEpoch: 'fixture',
     contractId: CORE,
     tokenContractId: TOKEN,
-    tipperAddress: fixtureKey.publicKey(),
-    maxTime,
+    tipperAddress: args.payerAddress,
+    maxTime: Math.floor(Date.now() / 1000) + 300,
     items: [
       {
         table: 'tips',
@@ -226,97 +231,66 @@ function prepareDirectTip(args: { articleId: string; amountCents: number }) {
       feeBaseUnits: fee(gross),
       netBaseUnits: net,
     },
+    boundContentVersion: null,
+    serverNow: Date.now(),
   }
 }
 
-function tipStatus(id: string) {
-  if (!submission || submission.id !== id) return null
-  const failed = submission.status === 'FAILED'
-  return {
-    submissionId: id,
-    method: 'tip',
-    status: submission.status,
-    uiState: failed ? 'failed' : 'checking',
-    canRetry: failed,
-    needsReview: false,
-    mismatchReason: null,
-    txHash: null,
-    ledger: null,
-    maxTime: submission.maxTime,
-    contractId: CORE,
-    items: [],
-    chainTotals: null,
+async function createChallenge(args: { address: string; origin: string }) {
+  if (params.get('server') === 'rate-limited') {
+    throw new ConvexError('RATE_LIMITED')
   }
+  const now = Date.now()
+  const fields: WalletChallengeFields = {
+    address: args.address,
+    userId: 'qa-writer',
+    networkPassphrase: Networks.TESTNET,
+    origin: args.origin,
+    nonce: crypto.randomUUID().replaceAll('-', ''),
+    issuedAt: now,
+    expiresAt: now + WALLET_CHALLENGE_TTL_MS,
+  }
+  const challengeId = `challenge-${challenges.size + 1}`
+  challenges.set(challengeId, fields)
+  return {
+    challengeId,
+    message: challengeMessage(fields),
+    transactionXdr: challengeTransaction(fields).toXDR(),
+    networkPassphrase: fields.networkPassphrase,
+    expiresAt: fields.expiresAt,
+  }
+}
+
+async function verifyChallenge(args: {
+  challengeId: string
+  origin: string
+  proof:
+    | { kind: 'message'; signature: string }
+    | { kind: 'transaction'; signedXdr: string }
+}) {
+  const fields = challenges.get(args.challengeId)
+  challenges.delete(args.challengeId)
+  if (!fields) return { ok: false, reason: 'CHALLENGE_USED' }
+  window.__walletFixture.proofs.push(args.proof.kind)
+  if (params.get('server') === 'address-in-use') {
+    return { ok: false, reason: 'ADDRESS_IN_USE' }
+  }
+  const check = checkWalletProof(fields, args.proof)
+  if (!check.ok) return { ok: false, reason: check.reason }
+  link = {
+    address: fields.address,
+    state: 'verified',
+    verifiedAt: Date.now(),
+    networkPassphrase: Networks.TESTNET,
+  }
+  linkListeners.forEach((listener) => listener())
+  return { ok: true, address: fields.address, verifiedAt: link.verifiedAt }
 }
 
 export function useMutation(ref: unknown) {
   const name = String(ref)
-  if (name === 'tipsV2.prepareDirectTip') {
-    return async (args: { articleId: string; amountCents: number }) =>
-      prepareDirectTip(args)
-  }
-  if (name === 'tipsV2.recordSendFailed') {
-    return async (args: { submissionId: string }) => {
-      if (submission?.id === args.submissionId) {
-        submission = { ...submission, status: 'FAILED' }
-        linkListeners.forEach((listener) => listener())
-      }
-      return { submissionId: args.submissionId, status: 'FAILED' }
-    }
-  }
-  if (name === 'walletLink.createWalletChallenge') {
-    return async (args: { address: string; origin: string }) => {
-      if (params.get('server') === 'rate-limited') {
-        throw new ConvexError('RATE_LIMITED')
-      }
-      const now = Date.now()
-      const fields: WalletChallengeFields = {
-        address: args.address,
-        userId: 'qa-writer',
-        networkPassphrase: Networks.TESTNET,
-        origin: args.origin,
-        nonce: crypto.randomUUID().replaceAll('-', ''),
-        issuedAt: now,
-        expiresAt: now + WALLET_CHALLENGE_TTL_MS,
-      }
-      const challengeId = `challenge-${challenges.size + 1}`
-      challenges.set(challengeId, fields)
-      return {
-        challengeId,
-        message: challengeMessage(fields),
-        transactionXdr: challengeTransaction(fields).toXDR(),
-        networkPassphrase: fields.networkPassphrase,
-        expiresAt: fields.expiresAt,
-      }
-    }
-  }
-  if (name === 'walletLink.verifyWalletChallenge') {
-    return async (args: {
-      challengeId: string
-      origin: string
-      proof:
-        | { kind: 'message'; signature: string }
-        | { kind: 'transaction'; signedXdr: string }
-    }) => {
-      const fields = challenges.get(args.challengeId)
-      challenges.delete(args.challengeId)
-      if (!fields) return { ok: false, reason: 'CHALLENGE_USED' }
-      window.__walletFixture.proofs.push(args.proof.kind)
-      if (params.get('server') === 'address-in-use') {
-        return { ok: false, reason: 'ADDRESS_IN_USE' }
-      }
-      const check = checkWalletProof(fields, args.proof)
-      if (!check.ok) return { ok: false, reason: check.reason }
-      link = {
-        address: fields.address,
-        state: 'verified',
-        verifiedAt: Date.now(),
-        networkPassphrase: Networks.TESTNET,
-      }
-      linkListeners.forEach((listener) => listener())
-      return { ok: true, address: fields.address, verifiedAt: link.verifiedAt }
-    }
-  }
+  if (name === 'walletLink.createWalletChallenge') return createChallenge
+  if (name === 'walletLink.verifyWalletChallenge') return verifyChallenge
   return async () => {
     // `?server=remove-fails`: saving the profile fails, for the error state
     // of the address removal dialog.
@@ -417,8 +391,6 @@ const TIPS: Record<string, unknown[]> = {
 export function useQuery(ref: unknown, args?: unknown) {
   const name = String(ref)
   const current = useSyncExternalStore(subscribeLink, () => link)
-  // Re-read the tip record when it changes.
-  useSyncExternalStore(subscribeLink, () => submission)
   if (args === 'skip') return undefined
   if (name === 'walletLink.getMyWalletLink') return current
   if (name === 'chain.config.getChainConfig') {
@@ -435,10 +407,6 @@ export function useQuery(ref: unknown, args?: unknown) {
   // The wallet page reads the reader's tab for its tip history (#643); these
   // readers have none.
   if (name === 'tabs.getMyTab') return null
-  if (name === 'tipsV2.getTipEligibility') return tipEligibility()
-  if (name === 'tipsV2.getTipStatus') {
-    return tipStatus((args as { submissionId: string }).submissionId)
-  }
   return params.get('tips') === '1' ? TIPS[name] : undefined
 }
 
@@ -492,14 +460,16 @@ export function useConvexAuth() {
 
 /**
  * lib/stellar/v2/chain-runtime stand-in: simulation succeeds, and the send
- * records the signed envelope, then holds. Nothing is submitted.
+ * records the signed envelope and says that it was accepted. Nothing is
+ * submitted.
  */
 export function v2Runtime() {
   return {
     config: {
       network: 'TESTNET',
       passphrase: Networks.TESTNET,
-      rpcUrl: 'http://127.0.0.1:4177/rpc',
+      // No node answers here, so what the wallet holds is not known.
+      rpcUrl: `${location.origin}/rpc`,
       allowHttp: true,
       coreContractId: CORE,
       tabContractId: null,
@@ -525,7 +495,7 @@ export function v2Runtime() {
       }),
       sendTransaction: async (tx: Transaction) => {
         window.__walletFixture.signedXdr = tx.toXDR()
-        return hold()
+        return { status: 'PENDING', hash: bytesToHex(tx.hash()) }
       },
       getTransaction: async () => ({ status: 'NOT_FOUND' }),
     },

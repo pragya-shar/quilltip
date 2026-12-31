@@ -56,8 +56,9 @@ export type WalletTipPhase =
   /** Verified on chain by the server. */
   | { phase: 'sent'; receipt: WalletTipReceiptView }
   | { phase: 'cancelled' }
-  /** Stopped before anything was signed or sent. `way`: the one way on,
-   * when the words alone do not say it. */
+  /** Paid nobody, and never will: stopped before it was sent, or failed on
+   * the network. `way`: the one way on, when the words alone do not say
+   * it. */
   | { phase: 'not-sent'; message: string; way?: WalletTipWay }
   /** Money may have moved but did not match: never offered again. */
   | { phase: 'review'; message: string }
@@ -89,11 +90,22 @@ export function receiptPhase(
         ? { phase: 'sending' }
         : { phase: 'waiting' }
     case 'failed':
-      return receipt.failureReason?.startsWith('wallet_rejected')
-        ? { phase: 'cancelled' }
-        : { phase: 'not-sent', message: WORDS.failed }
+      if (receipt.failureReason?.startsWith('wallet_rejected'))
+        return { phase: 'cancelled' }
+      // The server keeps the hash of a failed tip only when the network ran
+      // it. One that stopped, or that the network refused, has none.
+      return {
+        phase: 'not-sent',
+        message: receipt.txHash ? WORDS.failedAfterSend : WORDS.failed,
+      }
     case 'expired':
-      return { phase: 'not-sent', message: WORDS.notSent }
+      // Its payment is in no ledger that could take it. A tip that was sent
+      // can still have run there, and failed.
+      return {
+        phase: 'not-sent',
+        message:
+          receipt.txHash || sentSeen ? WORDS.failedAfterSend : WORDS.notSent,
+      }
     case 'mismatch_author':
       return { phase: 'review', message: WORDS.paidElsewhere }
     case 'mismatch_review':
@@ -160,8 +172,17 @@ export function walletTipRun(
     unwatch = services.watch(submissionId, pending.observerKey, (receipt) => {
       if (stopped) return
       if (!receipt) {
-        // The server deletes a tip only once no ledger can take it.
-        if (seen) end(pending, { phase: 'not-sent', message: WORDS.notSent })
+        // The server deletes a tip only once no ledger can take it. One the
+        // network took can also be missing from an older copy of its
+        // database: that proves nothing.
+        const kept = readPending(store())
+        const sent =
+          sentSeen || (kept?.requestId === pending.requestId && kept.txHash)
+        if (seen)
+          end(pending, {
+            phase: 'not-sent',
+            message: sent ? WORDS.unconfirmed : WORDS.notSent,
+          })
         return
       }
       seen = true

@@ -314,7 +314,7 @@ export const RESULT_COPY: Record<
   accepted: {
     title: 'Tip sent from your tab',
     detail:
-      'Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.',
+      'Quilltip recorded it, and your tab balance already counts it. It is paid out only after it settles on Stellar testnet.',
   },
   shortfall: {
     title: 'Waiting for the tab balance',
@@ -683,12 +683,11 @@ export const NOTICE_COPY = {
   sessionKeyMissing: {
     title: 'This device’s quick-tip key is gone',
     detail:
-      'Your browser cleared it. Your balance is safe, and tips you already sent still settle. Set up quick tips again to keep tipping from your tab.',
+      'Your browser cleared it. Your balance is safe. Set up quick tips again to keep tipping from your tab.',
   },
   sessionKeyExpired: {
     title: 'Quick tips on this device have expired',
-    detail:
-      'Your balance is safe, and tips you already sent still settle. Renewing takes one wallet approval.',
+    detail: 'Your balance is safe. Renewing takes one wallet approval.',
   },
   keyLimit: {
     title: 'This device reached its quick-tip limit',

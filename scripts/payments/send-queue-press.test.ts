@@ -63,6 +63,10 @@ let reports: [string, JobStatus][]
 let signed: string[]
 /** The server's number, and what each kind of call answers. */
 let now: number
+/** The saved tips for which a press was stopped, and whether this page has said
+ * how they ended. */
+let untold: string[]
+let hasSaid: boolean
 let server: {
   prepare(args: Prepare, count: number): PrepareAnswer | Promise<PrepareAnswer>
   submit(args: Submit, count: number): ReturnType<Convex['submitTip']>
@@ -146,6 +150,8 @@ beforeEach(async () => {
   signed = []
   now = 1
   calls = { prepare: [], submit: [], release: [] }
+  untold = []
+  hasSaid = false
   server = {
     prepare: (args) => prepared(args),
     submit: async (args) => accepted(args),
@@ -194,6 +200,7 @@ beforeEach(async () => {
         server.release(args, ask('release', args)),
     },
     newRequestId: rule.newId,
+    onUntoldSavedTip: (id) => untold.push(id) > 0 && hasSaid,
     report: (id, job) => reports.push([id, job]),
     lock: async (_name, fn) => ({ ran: true, value: await fn() }),
   })
@@ -248,6 +255,76 @@ describe('a press that is a tip', () => {
     const three = press()
     expect(three.requestId).not.toBe(one.requestId)
     expect(three.press).not.toHaveProperty('first')
+  })
+})
+
+describe('a ready press on a second browser before the saved tip result', () => {
+  it.each([
+    [true, false, 'TAB_TIP_PENDING'],
+    [false, false, 'TAB_TIP_PENDING'],
+    // The words then say how it ended, and not that it is checked.
+    [true, true, 'EARLIER_TIP_SENT'],
+    [false, true, 'EARLIER_TIP_SENT'],
+  ])(
+    'signs nothing and closes only the new prepare, release answered %s, this page has said how that tip ended: %s',
+    async (released, said, code) => {
+      hasSaid = said
+      server.release = () => released
+      server.prepare = (args) =>
+        prepared(args, {
+          sameSavedTip: 'already-sent',
+          otherOpen: ['already-sent'],
+        })
+      const tip = press({ waited: false })
+      expect(await done(tip)).toEqual({ status: 'failed', code })
+      expect(calls.prepare[0]?.seenRevision).toBe(at(1))
+      expect(signed).toEqual([])
+      expect(calls.submit).toEqual([])
+      expect(calls.release.map((x) => x.requestId)).toEqual([tip.requestId])
+      expect(inOutbox()).toEqual([])
+      expect(untold).toEqual(['already-sent'])
+      server.prepare = (args) => prepared(args)
+      expect(await done(press({ waited: false }))).toEqual({ status: 'sent' })
+      expect(signed).toHaveLength(1)
+      expect(calls.submit).toHaveLength(1)
+      expect(untold).toHaveLength(1)
+    }
+  )
+})
+
+describe('the same answer, for a tip whose prepare is asked again', () => {
+  const saved = { sameSavedTip: 'already-sent', otherOpen: ['already-sent'] }
+  it('after a lost answer: the press is stopped, with nothing signed', async () => {
+    server.prepare = (args, count) => {
+      if (count === 1) throw new Error('lost')
+      return prepared(args, saved)
+    }
+    const tip = press({ waited: false })
+    await run(60_000)
+    expect(await done(tip)).toEqual({
+      status: 'failed',
+      code: 'TAB_TIP_PENDING',
+    })
+    expect(calls.prepare.map((x) => [x.requestId, x.pressId])).toEqual(
+      Array(2).fill([tip.requestId, tip.press.id])
+    )
+    expect(signed).toEqual([])
+  })
+
+  it('never after a voucher that may have left: that one is only sent again', async () => {
+    server.submit = () => Promise.reject(new Error('lost'))
+    const tip = press({ waited: false })
+    await run(60_000)
+    expect(await done(tip)).toEqual({ status: 'checking' })
+    const sends = calls.submit.length
+    server.prepare = (args) => prepared(args, saved)
+    queue.enqueue(outbox.list('user-a')[0]!)
+    await run(60_000)
+    expect(await done(tip)).toEqual({ status: 'checking' })
+    expect(calls.submit.length).toBeGreaterThan(sends)
+    expect(calls.prepare).toHaveLength(1)
+    expect(inOutbox()).toEqual([tip.requestId])
+    expect(untold).toEqual([])
   })
 })
 

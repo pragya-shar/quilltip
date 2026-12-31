@@ -1,5 +1,4 @@
-/* Fixture-only layout: the tip dialog surface shown in place, and a plain
-   dashboard-like page panel. */
+/* Fixture-only layout: a plain page panel. */
 body {
   margin: 0;
   background: var(--ui-surface);
@@ -10,14 +9,6 @@ body {
   display: grid;
   justify-items: center;
   padding: 24px 16px 48px;
-}
-.pay-fixture-dialog {
-  position: relative;
-  display: grid;
-  margin: 0 auto;
-}
-.pay-fixture-dialog h2 {
-  margin: 0;
 }
 .pay-fixture-page {
   display: grid;

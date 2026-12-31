@@ -123,9 +123,9 @@ const position = (lastLedger: number) => ({
  * USDC contract since `followedAt` (30 days ago, before every receipt).
  */
 export async function deployment(
-  o: { usdcLedger?: number | null; followedAt?: number } = {}
+  o: { t?: T; usdcLedger?: number | null; followedAt?: number } = {}
 ) {
-  const t: T = convexTest(schema, modules)
+  const t: T = o.t ?? convexTest(schema, modules)
   const now = Date.now()
   vi.setSystemTime(o.followedAt ?? now - 30 * 86_400_000)
   await run(t, async ({ db }) => {

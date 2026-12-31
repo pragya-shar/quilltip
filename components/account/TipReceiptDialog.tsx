@@ -130,7 +130,7 @@ export function receiptStatusNote(
       return null
     // Tab tip receipts: accepted without a wallet prompt, settled later.
     case 'ACCEPTED':
-      return `Sent from a tab and not settled yet. ${TAB_HISTORY.accepted}.`
+      return TAB_HISTORY.acceptedReceipt[audience]
     case 'SHORTFALL':
       return RESULT_COPY.shortfall.detail
     case 'UNPAID':
