@@ -602,8 +602,9 @@ release runs again, and only then let new tips go on:
 
 Without `apply` it gives the same answer and never writes. A run after it is
 complete changes nothing as a rule. It renews once more after a withdrawal
-ended, because nothing says which release read that, and where more tips were
-made since than it reads. Without the pause it is refused with `TIPS_ARE_ON`.
+ended, because nothing says which release read that, where an older release
+prepared or accepted a tip since, and where more tips were made since than it
+reads. Without the pause it is refused with `TIPS_ARE_ON`.
 Afterwards a page that stood open takes its new number by itself; a press from
 before is refused once and not charged. A page of an earlier release sends no
 new tip until it is loaded again. Its reader hears what stands in the next

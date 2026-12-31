@@ -510,10 +510,10 @@ export const checkTipRequests = mutation({
  *
  * `complete` is the answer to wait for. It writes nothing while a tip can
  * still be accepted: a page of an earlier release would call that one not
- * charged. A run after it is complete changes nothing, until a withdrawal
- * ends. Without `apply` nothing is written at all. After the database was put
- * back to a copy it is not this one: `renewRevisions` with `restored` then
- * belongs to that step.
+ * charged. A run after it is complete changes nothing while the numbers stand
+ * (`renewalStands`); else it renews once more. Without `apply` nothing is
+ * written at all. After the database was put back to a copy it is not this
+ * one: `renewRevisions` with `restored` then belongs to that step.
  */
 export const renewNumbers = internalMutation({
   args: { apply: v.optional(v.boolean()) },
