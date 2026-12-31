@@ -80,25 +80,6 @@ const EXPECT: Record<string, string | RegExp> = {
   'key-revoked': 'Quick tips are off for this device',
   'key-stopped': 'Quick tips are stopped on this device',
   'key-storage': 'This browser can’t keep a quick-tip key',
-  'tip-ready': 'Tip from your tab',
-  'tip-splits': /Quick tips don’t work for this article/,
-  'tip-no-tab': 'You don’t have an open tab',
-  'tip-closing': 'Your tab is closing',
-  'tip-short': 'Your tab is short',
-  'tip-key-none': 'Quick tips aren’t set up on this device',
-  'tip-key-gone': 'This device’s quick-tip key is gone',
-  'tip-key-expired': 'Quick tips on this device have expired',
-  'tip-key-other-device': 'Quick tips are set up on another device',
-  'tip-key-storage': 'This browser can’t keep a quick-tip key',
-  'tip-key-stopped': 'Quick tips are stopped on this device',
-  'tip-key-pending': 'Setting up quick tips',
-  'tip-key-revoked': 'Quick tips are off for this device',
-  'tip-key-unchecked': 'Quick tips can’t be checked right now',
-  'tip-settlement-off': 'Quick tips are unavailable right now',
-  'tip-not-ready': 'Quick tips are unavailable right now',
-  'tip-settlement-off-no-tab': 'Quick tips are unavailable right now',
-  'tip-signed-out': 'Sign in to continue',
-  'tip-v2-disabled': 'Quick tips are unavailable right now',
   'collect-ready': 'Ready to collect',
   'collect-relinked': 'Collected across all your wallets',
   'collect-incomplete': /hidden incomplete totals/,
@@ -279,11 +260,6 @@ test('the spec lists an expectation for every reader and writer state', () => {
       !id.startsWith('op-') &&
       // The protected-key suite checks its own fixture inventory.
       !id.startsWith('protect-') &&
-      // The tip dialog states run in e2e/tab-tip-dialog.spec.ts.
-      !id.startsWith('dialog-') &&
-      !/^tip-(accepted|shortfall|unpaid|rejected|void|lost-response|stale|over-balance|key-limit|daily-limit|receipt-cap|above-max|two-tabs)$/.test(
-        id
-      ) &&
       !/^collect-(declined|checking)$/.test(id)
   )
   expect(driven.filter((id) => !(id in EXPECT))).toEqual([])
@@ -457,31 +433,6 @@ test('key-other-device: a key held elsewhere is labelled as another device', asy
     page.getByRole('button', { name: 'Set up quick tips' })
   ).toBeVisible()
 })
-
-const TIP_KEY_STEPS: Array<[string, RegExp, string]> = [
-  ['tip-key-storage', /Its storage is blocked/, 'Tip from wallet'],
-  ['tip-key-stopped', /did not match Quilltip’s/, 'Set up quick tips'],
-  ['tip-key-pending', /registration is not confirmed/, 'Finish setting up'],
-  ['tip-key-revoked', /You revoked its key/, 'Set up quick tips'],
-  ['tip-key-other-device', /on another device or browser/, 'Set up quick tips'],
-  ['tip-key-unchecked', /could not reach Stellar testnet/, 'Tip from wallet'],
-]
-for (const [id, cause, step] of TIP_KEY_STEPS) {
-  test(`quick tip ${id}: its own cause and next step`, async ({ page }) => {
-    await open(page, id)
-    await expect(visibleText(page, cause)).toBeVisible()
-    await expect(
-      page
-        .locator('.tab-ui')
-        .getByRole(step === 'Tip from wallet' ? 'button' : 'link', {
-          name: step,
-        })
-    ).toBeVisible()
-    await expect(visibleText(page, /It takes one wallet approval/)).toHaveCount(
-      0
-    )
-  })
-}
 
 test('another account in the wallet: switch to the linked address, the balance unchanged, no link step (#582)', async ({
   page,
@@ -1080,12 +1031,29 @@ test('live regions are mounted empty and announce a result that keeps focus', as
   const regions = page.locator('.tab-ui [aria-live]')
   expect(await regions.count()).toBeGreaterThan(0)
   for (const text of await regions.allInnerTexts()) expect(text.trim()).toBe('')
-  // A quick tip result arrives while focus stays on the page (no button removed).
-  await page.goto('/?state=tip-ready')
-  await page.getByRole('button', { name: /from tab$/ }).click()
+  // A top-up is confirmed after a reload, while the reader's focus is outside
+  // the payment: the focus stays there, and the result is said.
+  await page.goto('/?state=op-reload')
+  await startTopUp(page)
+  await expect(visibleText(page, /Waiting for confirmation/)).toBeVisible()
+  await page.reload()
   await expect(
-    page.locator('.tab-ui').getByText('Tip sent from your tab').first()
+    visibleText(
+      page,
+      /Checking whether this payment went through|Waiting for confirmation/
+    )
   ).toBeVisible()
+  const heading = page.getByRole('heading', { level: 1, name: 'Tab' })
+  await heading.evaluate((el: HTMLElement) => {
+    el.tabIndex = -1
+    el.focus()
+  })
+  await expect(
+    page
+      .locator('.tab-ui .pay-progress [role="status"]')
+      .filter({ hasText: /^Top-up confirmed\. / })
+  ).toHaveCount(1, { timeout: 10_000 })
+  await expect(heading).toBeFocused()
 })
 
 test('reload in the middle of a top-up resumes it and then confirms', async ({
@@ -1305,20 +1273,6 @@ test.describe('refusal focus', () => {
       await button.focus()
       await page.keyboard.press('Enter')
     }
-
-    test(`a refused quick tip takes focus on the refusal title (${how})`, async ({
-      page,
-    }) => {
-      await open(page, 'tip-over-balance')
-      await press(page, /from tab$/)
-      // The testnet label and the detail, read with a space between them.
-      await expectNoticeTookFocus(
-        page,
-        page.locator('.tab-ui'),
-        'Not enough in your tab',
-        { level: 4, description: /^Stellar testnet (Your tab|Top up)/ }
-      )
-    })
 
     test(`a refused top-up takes focus on the refusal title (${how})`, async ({
       page,

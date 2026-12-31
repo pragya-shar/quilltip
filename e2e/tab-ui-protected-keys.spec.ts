@@ -6,7 +6,6 @@ import path from 'node:path'
 import { expectFixtureReady } from './fixtures/tab-ui/ready'
 import { SCENARIOS } from './fixtures/tab-ui/scenarios'
 import { contrastScan, surfaceColours } from './helpers/lightSurface'
-import { installVarialEmulator } from './helpers/varialEmulator'
 import { forwardKeygenLines } from './fixtures/keygen-console'
 
 // Counts the fixtures' retried Ed25519 support checks (#658).
@@ -30,7 +29,6 @@ test.beforeEach(({ context }, testInfo) =>
 const SHOTS = process.env.TAB_UI_SCREENSHOTS
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
 const WIDTHS = [320, 375, 768, 1440] as const
-const UNUSED = 'GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI'
 
 // The approved words, exactly.
 const OFF_TITLE = 'Quick tips are off in this browser'
@@ -70,7 +68,7 @@ const overflow = (page: Page) =>
       document.documentElement.clientWidth
   )
 
-async function axe(page: Page, include = '.tab-ui') {
+async function axe(page: Page) {
   await page.waitForFunction(() =>
     document
       .getAnimations()
@@ -81,7 +79,7 @@ async function axe(page: Page, include = '.tab-ui') {
       )
   )
   const results = await new AxeBuilder({ page })
-    .include(include)
+    .include('.tab-ui')
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze()
   return results.violations.map(
@@ -282,14 +280,6 @@ const SCREENS: Screen[] = [
     withholds: ['Try again', /^Open tab with /],
     order: [],
   },
-  {
-    state: 'protect-tip',
-    name: 'quick-tip',
-    shows: [OFF_TITLE, OFF_DETAIL],
-    offers: ['Tip from wallet'],
-    withholds: [/^Send /],
-    order: ['Tip from wallet'],
-  },
 ]
 
 async function checkScreen(page: Page, screen: Screen) {
@@ -451,50 +441,3 @@ test('Replace key registers a new key with one wallet approval and keeps the old
   await expect(button(ui(page), 'Replace key')).toHaveCount(0)
   await expect(button(ui(page), 'Revoke')).toHaveCount(2)
 })
-
-// --- The tip dialog's tab section ----------------------------------------------
-
-for (const width of WIDTHS) {
-  test(`tip dialog: the explanation, and Tip from wallet keeps the amount (#764, ${width} px)`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width, height: 900 })
-    const errors: string[] = []
-    page.on('pageerror', (error) => errors.push(error.message))
-    await page.addInitScript(installVarialEmulator, {
-      mode: 'connected' as const,
-      address: UNUSED,
-    })
-    await page.goto('/dialog?state=protect-tip')
-    await expectFixtureReady(page)
-    await page.getByRole('button', { name: 'Tip article' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Tip this article' })
-    await expect(dialog).toBeVisible()
-    const section = dialog.getByRole('region', { name: 'From your tab' })
-    await expect(section.getByText(OFF_TITLE, { exact: true })).toBeVisible()
-    await expect(section.getByText(OFF_DETAIL, { exact: true })).toBeVisible()
-    await expect(section.getByRole('button', { name: /^Send / })).toHaveCount(0)
-    const field = dialog.getByLabel('Other amount')
-    await field.fill('2.50')
-    await section.getByRole('button', { name: 'Tip from wallet' }).click()
-    // The emulator is available, but the app has not connected to it yet.
-    const connect = dialog.getByRole('button', { name: 'Connect wallet' })
-    await expect(connect).toBeFocused()
-    await expect(field).toHaveValue('2.50')
-    expect((await backend(page)).calls).toEqual([])
-    await connect.click()
-    await page
-      .getByRole('dialog', { name: 'Choose a wallet' })
-      .getByRole('button', { name: /^Varial/ })
-      .click()
-    const send = dialog.getByRole('button', { name: 'Send $2.50 tip' })
-    await expect(send).toBeFocused()
-    await expect(field).toHaveValue('2.50')
-    await expect(dialog).toBeVisible()
-    expect((await backend(page)).calls).toEqual([])
-    expect(await axe(page, '[role="dialog"]')).toEqual([])
-    await logTree(section, `tip dialog, ${width} px`)
-    await shot(page, 'protect-tip-dialog', width)
-    expect(errors).toEqual([])
-  })
-}

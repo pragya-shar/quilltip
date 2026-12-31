@@ -315,7 +315,7 @@ the page and not announced.
 ### Wallet gate
 
 The gate wraps the content that needs a wallet and renders it only when the
-state is `ready`. It belongs inside the tip dialog or the tab page, after the
+state is `ready`. It belongs inside the page that takes the payment, after the
 reader chooses to pay, never around the tip button on the article page. Its
 action button keeps the same DOM node from one blocked state to the next, so
 focus stays on it. When the gate opens after the user acted in it, focus
@@ -730,8 +730,7 @@ Notes:
   A `refused` notice whose copy states an XLM amount (the tab's daily and
   device limits) passes `showsAmount`, so it carries the label too (#676).
   `TestnetLabel detail` adds "Practice funds only" where a reader first meets
-  an amount: the first tip dialog step, and every estimate in
-  `AmountSummary` (the dialog and the basket once an amount is chosen).
+  an amount: every estimate in `AmountSummary`.
 - Step sentences do not repeat the network ("Sending…"); result details name
   it where a payment is recorded.
 - Amounts read "XLM", not "test XLM": the label beside them carries the
@@ -751,7 +750,7 @@ Notes:
 
 There is one authored moment, the confirmation. Nothing animates on page load,
 and nothing animates layout properties. The kit's own reduced-motion rules
-apply on every surface, not only inside the tip dialog.
+apply on every surface.
 
 ## Accessibility
 
@@ -773,9 +772,7 @@ apply on every surface, not only inside the tip dialog.
   tab. The one next step on a notice is a primary button.
 - Icons are decorative (`aria-hidden`); the title always says the state in
   words. Colour never carries meaning alone.
-- Inside the tip dialog, which is always light, the kit pins the light status
-  colours so dark mode does not lower contrast.
-- The dashboard surface and its dialogs are also always light.
+- The dashboard surface and its dialogs are always light.
   `app/shared-ui.css` and `app/globals.css` list `.account-surface` and
   `.account-dialog` with the light `--ui-*` tokens and the aliases built on
   them, so the kit and everything else on the dashboard look the same in
@@ -785,8 +782,8 @@ apply on every surface, not only inside the tip dialog.
 - `e2e/payment-states.spec.ts` checks every state at 375, 768 and 1440 px
   with axe (WCAG 2.2 AA tags), no horizontal overflow, the testnet label on
   every amount and link, keyboard order, focus while running and after a
-  result, empty live regions on load, live-region text, reduced motion on the
-  dialog and on a page surface, long amounts and errors, reflow at 640 px
+  result, empty live regions on load, live-region text, reduced motion,
+  long amounts and errors, reflow at 640 px
   (200 % zoom of 1280) and 320 px, text-spacing overrides, and dark mode.
   On the dashboard surface, every state must render with the same colours in
   dark appearance as in light, and pass the contrast scan in both; a contrast

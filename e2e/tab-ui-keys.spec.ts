@@ -31,9 +31,9 @@ async function shot(page: Page, id: string) {
 }
 
 /**
- * Quick tips from the tab (issue #449) in Chromium, Firefox and WebKit: the
- * session key, the voucher signature and the local ledger differ between
- * engines. Same fixture as e2e/tab-ui.spec.ts (port 4183).
+ * The device key of the tab screens in Chromium, Firefox and WebKit: key
+ * storage and the key check differ between engines. Same fixture as
+ * e2e/tab-ui.spec.ts (port 4183).
  */
 
 async function open(page: Page, id: string, session?: string) {
@@ -44,49 +44,15 @@ async function open(page: Page, id: string, session?: string) {
   return errors
 }
 
-type Backend = {
-  calls: string[]
-  tab: { outstanding: string }
-  activity: { tips: { receiptId: string; seq: number }[] }
-}
-
-const signs = (page: Page) =>
-  page.evaluate(
-    () =>
-      (window as unknown as { tabFixture: Fixture }).tabFixture
-        .keyCalls()
-        .filter((c) => c.step === 'sign voucher').length
-  )
-
 /** The stand-in backend's state for this page's session, read fresh. */
-async function backend(page: Page): Promise<Backend> {
+async function backend(page: Page) {
   const session = new URL(page.url()).searchParams.get('session')
   const res = await page.request.get(`/api/state?session=${session}`)
   return res.json()
 }
 
-const tipButton = (page: Page) =>
-  page.getByRole('button', { name: /from tab$/ })
 const text = (page: Page, t: string | RegExp) =>
   page.locator('.tab-ui').getByText(t).first()
-
-async function tip(page: Page) {
-  await expect(tipButton(page)).toBeEnabled()
-  await tipButton(page).click()
-}
-
-test('tips with no wallet prompt: accepted, then settled', async ({ page }) => {
-  const errors = await open(page, 'tip-ready')
-  await expect(text(page, /No wallet prompt/)).toBeVisible()
-  await tip(page)
-  await expect(text(page, 'Tip sent from your tab')).toBeVisible()
-  await expect(text(page, 'Tip settled')).toBeVisible({ timeout: 10_000 })
-  await shot(page, 'tip-settled')
-  await expect(
-    page.getByRole('link', { name: /View the transaction/ })
-  ).toBeVisible()
-  expect(errors).toEqual([])
-})
 
 test('the fixture start tries the engine’s rejected key support check again and counts it (#658)', async ({
   page,
@@ -96,7 +62,7 @@ test('the fixture start tries the engine’s rejected key support check again an
   page.on('console', (m) => {
     if (m.text().startsWith('FIXTURE-KEYGEN-')) lines.push(m.text())
   })
-  const errors = await open(page, 'tip-ready')
+  const errors = await open(page, 'home-open')
   // The injected rejection first; the engine may add one of its own.
   expect(lines[0]).toBe(
     'FIXTURE-KEYGEN-CHECK-RETRIED attempt=1 error=OperationError'
@@ -104,318 +70,10 @@ test('the fixture start tries the engine’s rejected key support check again an
   expect(
     lines.filter((l) => l.startsWith('FIXTURE-KEYGEN-CHECK-FAILED'))
   ).toEqual([])
-  await tip(page)
-  await expect(text(page, 'Tip sent from your tab')).toBeVisible()
+  // The second check passed: this browser has its key.
+  expect(await localKeys(page)).toHaveLength(1)
+  await expect(text(page, 'This device')).toBeVisible()
   expect(errors).toEqual([])
-})
-
-const RESULTS: Array<[string, string]> = [
-  ['tip-accepted', 'Tip sent from your tab'],
-  ['tip-shortfall', 'Waiting for the tab balance'],
-  ['tip-unpaid', 'Not paid in full'],
-  ['tip-rejected', 'Not settled'],
-  ['tip-void', 'Cleared by a testnet reset'],
-]
-for (const [id, title] of RESULTS) {
-  test(`tab tip result: ${id}`, async ({ page }) => {
-    await open(page, id)
-    await tip(page)
-    await expect(page.getByRole('heading', { name: title })).toBeVisible({
-      timeout: 10_000,
-    })
-    await shot(page, `${id}-result`)
-    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0)
-  })
-}
-
-test('a lost response resubmits the same voucher and is accepted once', async ({
-  page,
-}) => {
-  await open(page, 'tip-lost-response')
-  await tip(page)
-  await expect(text(page, 'Tip sent from your tab')).toBeVisible({
-    timeout: 15_000,
-  })
-  const calls = await backend(page)
-  await shot(page, 'tip-lost-response')
-  expect(calls.calls.filter((c) => c === 'submitTip').length).toBe(2)
-  expect(calls.calls.filter((c) => c === 'prepareTip').length).toBe(1)
-  expect(calls.tab.outstanding).toBe('25000000')
-  expect(calls.activity.tips).toHaveLength(1)
-  expect(await signs(page)).toBe(1)
-})
-
-test('a stale submit closes the press and waits for a fresh one before signing again', async ({
-  page,
-}) => {
-  await open(page, 'tip-stale')
-  await tip(page)
-  await expect(
-    text(page, 'This tip was not accepted. Send it again.')
-  ).toBeVisible()
-  const refused = await backend(page)
-  await shot(page, 'tip-stale')
-  expect(
-    refused.calls.filter((c) =>
-      ['prepareTip', 'submitTip', 'releasePrepare'].includes(c)
-    )
-  ).toEqual(['prepareTip', 'submitTip', 'releasePrepare'])
-  expect(refused.tab.outstanding).toBe('0')
-  expect(refused.activity.tips).toHaveLength(0)
-  await page.getByRole('button', { name: 'Send another' }).click()
-  expect(await signs(page)).toBe(1)
-  await tip(page)
-  await expect(text(page, 'Tip sent from your tab')).toBeVisible()
-  const accepted = await backend(page)
-  expect(accepted.calls.filter((c) => c === 'prepareTip')).toHaveLength(2)
-  expect(accepted.calls.filter((c) => c === 'submitTip')).toHaveLength(2)
-  expect(await signs(page)).toBe(2)
-  expect(accepted.tab.outstanding).toBe('25000000')
-  expect(accepted.activity.tips.map((t) => t.seq)).toEqual([1])
-})
-
-const REFUSALS: Array<[string, string]> = [
-  ['tip-over-balance', 'Not enough in your tab'],
-  ['tip-key-limit', 'This device reached its quick-tip limit'],
-  ['tip-receipt-cap', 'This device reached its quick-tip limit'],
-  ['tip-daily-limit', 'Daily quick-tip limit reached'],
-  ['tip-above-max', 'This tip is above the quick-tip maximum'],
-]
-for (const [id, title] of REFUSALS) {
-  test(`refusal before anything is paid: ${id}`, async ({ page }) => {
-    await open(page, id)
-    await tip(page)
-    await expect(text(page, title)).toBeVisible()
-    await shot(page, `${id}-refused`)
-  })
-}
-
-test('the tip action offers the wallet for an article with co-authors', async ({
-  page,
-}) => {
-  await open(page, 'tip-splits')
-  await expect(tipButton(page)).toHaveCount(0)
-  await page.getByRole('button', { name: 'Tip from wallet' }).click()
-  await expect(page.locator('body')).toHaveAttribute(
-    'data-wallet-tip',
-    'opened'
-  )
-})
-
-async function overlapTips(
-  page: Page,
-  whileSigned: (other: Page) => Promise<void>,
-  refuse = false
-) {
-  const session = `two-tabs-${crypto.randomUUID()}`
-  await open(page, 'tip-two-tabs', session)
-  await expect(tipButton(page)).toBeEnabled()
-  const other = await page.context().newPage()
-  await open(other, 'tip-two-tabs', session)
-  await expect(tipButton(other)).toBeEnabled()
-  // Hold the signed request until the second page has acted on the same pair.
-  let release!: () => void
-  const held = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  await page.route('**/api/submitTip*', async (route) => {
-    await held
-    if (refuse) {
-      await route.fulfill({ status: 409, json: { code: 'TAB_STALE_PREPARE' } })
-      return
-    }
-    await route.continue()
-  })
-  try {
-    await Promise.all([page.waitForRequest('**/api/submitTip*'), tip(page)])
-    await whileSigned(other)
-  } finally {
-    release()
-  }
-  return other
-}
-
-test('two browser tabs tipping the same selection overlap once, then a fresh press advances the pair', async ({
-  page,
-}) => {
-  const other = await overlapTips(page, async (other) => {
-    await tip(other)
-    await expect(text(other, 'Checking your earlier tip')).toBeVisible()
-    await expect(
-      other.getByRole('button', { name: 'Send another' })
-    ).toHaveCount(0)
-    expect(await signs(page)).toBe(1)
-    expect(await signs(other)).toBe(0)
-    const pending = await backend(other)
-    expect(pending.calls.filter((c) => c === 'prepareTip')).toHaveLength(2)
-    expect(pending.calls.filter((c) => c === 'submitTip')).toHaveLength(0)
-    expect(pending.activity.tips).toHaveLength(0)
-  })
-  await expect(text(page, 'Tip sent from your tab')).toBeVisible()
-  await expect(text(other, 'Your earlier tip was sent.')).toBeVisible()
-  await expect(text(other, 'Checking your earlier tip')).toHaveCount(0)
-  const first = await backend(other)
-  expect(first.tab.outstanding).toBe('25000000')
-  expect(first.activity.tips.map((t) => t.seq)).toEqual([1])
-  await other.getByRole('button', { name: 'Send another' }).click()
-  expect(await signs(other)).toBe(0)
-  await tip(other)
-  await expect(text(other, 'Tip sent from your tab')).toBeVisible()
-  const both = await backend(page)
-  await shot(page, 'tip-two-tabs')
-  expect(both.tab.outstanding).toBe('50000000')
-  expect(both.calls.filter((c) => c === 'submitTip')).toHaveLength(2)
-  expect(both.activity.tips.map((t) => t.seq).sort()).toEqual([1, 2])
-  expect(new Set(both.activity.tips.map((t) => t.receiptId)).size).toBe(2)
-  expect(await signs(page)).toBe(1)
-  expect(await signs(other)).toBe(1)
-})
-
-test('another tab follows the same press through a ledger refresh before signing', async ({
-  page,
-}) => {
-  const session = `refresh-${crypto.randomUUID()}`
-  await open(page, 'tip-two-tabs', session)
-  const other = await page.context().newPage()
-  await open(other, 'tip-two-tabs', session)
-  const competing = await page.context().newPage()
-  await open(competing, 'tip-two-tabs', session)
-  const checks: string[] = []
-  other.on('request', (request) => {
-    if (request.url().includes('/api/checkEarlierTip'))
-      checks.push(request.postDataJSON().requestId)
-  })
-
-  let check!: () => void
-  const competed = new Promise<void>((resolve) => {
-    check = resolve
-  })
-  await other.route('**/api/checkEarlierTip*', async (route) => {
-    await competed
-    await route.continue()
-  })
-  let refresh!: () => void
-  const observed = new Promise<void>((resolve) => {
-    refresh = resolve
-  })
-  let release!: () => void
-  const followed = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const ids: string[] = []
-  await page.route('**/api/prepareTip*', async (route) => {
-    const args = route.request().postDataJSON()
-    if (args.replacesRequestId) {
-      expect(args.replacesRequestId).toBe(ids[0])
-      ids.push(args.requestId)
-      return route.continue()
-    }
-    const response = await route.fetch()
-    ids.push(args.requestId)
-    await observed
-    await route.fulfill({ response })
-  })
-  await page.route('**/api/submitTip*', async (route) => {
-    await followed
-    await route.continue()
-  })
-  try {
-    await tip(page)
-    await expect.poll(() => ids.length).toBe(1)
-    await tip(other)
-    await expect(text(other, 'Checking your earlier tip')).toBeVisible()
-    await expect.poll(() => checks[0]).toBe(ids[0])
-    // A different amount takes sequence 1. Keep the first tab paused
-    // until the observer checks its stale prepare, before a link exists.
-    await competing.getByRole('button', { name: '$0.50', exact: true }).click()
-    await tip(competing)
-    await expect(text(competing, 'Tip sent from your tab')).toBeVisible()
-    const answer = other.waitForResponse('**/api/checkEarlierTip*')
-    check()
-    const between = await answer
-    expect(between.request().postDataJSON().requestId).toBe(ids[0])
-    expect(await between.json()).toBe('open')
-    await expect(text(other, 'Checking your earlier tip')).toBeVisible()
-    await expect(
-      other.getByRole('button', { name: 'Send another' })
-    ).toHaveCount(0)
-    expect(await signs(page)).toBe(0)
-    refresh()
-    await expect.poll(() => ids.length).toBe(2)
-    await expect.poll(() => checks.at(-1)).toBe(ids[1])
-    await expect(text(other, 'Checking your earlier tip')).toBeVisible()
-    await expect(
-      other.getByRole('button', { name: 'Send another' })
-    ).toHaveCount(0)
-  } finally {
-    check()
-    refresh()
-    release()
-  }
-  await expect(text(other, 'Your earlier tip was sent.')).toBeVisible()
-  expect(await signs(other)).toBe(0)
-  expect(await signs(page)).toBe(1)
-  expect(await signs(competing)).toBe(1)
-  const both = await backend(other)
-  expect(both.tab.outstanding).toBe('75000000')
-  expect(both.activity.tips.map((t) => t.seq).sort()).toEqual([1, 2])
-})
-
-test('two browser tabs wait for a refused earlier tip before offering a fresh press', async ({
-  page,
-}) => {
-  const other = await overlapTips(
-    page,
-    async (other) => {
-      await tip(other)
-      await expect(text(other, 'Checking your earlier tip')).toBeVisible()
-      await expect(
-        other.getByRole('button', { name: 'Send another' })
-      ).toHaveCount(0)
-    },
-    true
-  )
-  await expect(text(other, 'Your earlier tip did not complete.')).toBeVisible()
-  await expect(text(other, 'Checking your earlier tip')).toHaveCount(0)
-  expect((await backend(page)).activity.tips).toHaveLength(0)
-  expect(await signs(page)).toBe(1)
-  expect(await signs(other)).toBe(0)
-  await other.getByRole('button', { name: 'Send another' }).click()
-  await tip(other)
-  await expect(text(other, 'Tip sent from your tab')).toBeVisible()
-  expect((await backend(page)).activity.tips.map((t) => t.seq)).toEqual([1])
-  expect(await signs(other)).toBe(1)
-})
-
-test('two browser tabs tipping different amounts never sign again on a stale submit', async ({
-  page,
-}) => {
-  const other = await overlapTips(page, async (other) => {
-    await other.getByRole('button', { name: '$0.50', exact: true }).click()
-    await tip(other)
-    await expect(text(other, 'Tip sent from your tab')).toBeVisible()
-  })
-  await expect(
-    text(page, 'This tip was not accepted. Send it again.')
-  ).toBeVisible()
-  const stale = await backend(page)
-  expect(await signs(page)).toBe(1)
-  expect(await signs(other)).toBe(1)
-  expect(stale.calls.filter((c) => c === 'prepareTip')).toHaveLength(2)
-  expect(stale.calls.filter((c) => c === 'submitTip')).toHaveLength(2)
-  expect(stale.calls.filter((c) => c === 'releasePrepare')).toHaveLength(1)
-  expect(stale.tab.outstanding).toBe('50000000')
-  expect(stale.activity.tips.map((t) => t.seq)).toEqual([1])
-
-  await page.getByRole('button', { name: 'Send another' }).click()
-  expect(await signs(page)).toBe(1)
-  await tip(page)
-  await expect(text(page, 'Tip sent from your tab')).toBeVisible()
-  const both = await backend(page)
-  expect(await signs(page)).toBe(2)
-  expect(await signs(other)).toBe(1)
-  expect(both.tab.outstanding).toBe('75000000')
-  expect(both.activity.tips.map((t) => t.seq).sort()).toEqual([1, 2])
 })
 
 // --- The device key step's time limit (#700) ---------------------------------
@@ -457,7 +115,7 @@ const localKeys = (page: Page) =>
   )
 
 type Keys = { calls: string[]; tab: { keys: { publicKey: string | null }[] } }
-const backendKeys = (page: Page) => backend(page) as unknown as Promise<Keys>
+const backendKeys = (page: Page) => backend(page) as Promise<Keys>
 
 /**
  * The key step's state for a failed wait (#700): the payment panel's phase
@@ -492,7 +150,7 @@ async function keyStepReport(page: Page): Promise<string> {
   )
   // The exact transaction hashes the stand-in gave this session, never a
   // value judged by its shape: a raw private key is 64 hex characters too.
-  const { sentHashes } = (await backend(page)) as unknown as {
+  const { sentHashes } = (await backend(page)) as {
     sentHashes: string[]
   }
   const other = strayKeyValues(report, new Set([...publicKeys, ...sentHashes]))
@@ -751,8 +409,8 @@ for (const width of [375, 1440]) {
  *
  * Chromium and Firefox have never stalled this step, so there the limit
  * fails the test: a regression that stops the real key step cannot pass as
- * a stall. In WebKit such a regression also fails the other WebKit tests
- * that make real keys (device setup and the quick tip flows).
+ * a stall. In WebKit such a regression also fails the case of the fixture
+ * start above, which makes a real key too.
  */
 for (const width of [375, 1440]) {
   test(`the real key step: quick tips are on with one key, or the limit is reached with nothing sent and reported (#700, ${width} px)`, async ({

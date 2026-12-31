@@ -1,6 +1,6 @@
 // Browser-only collaborators for the wallet fixture. They stand in for Convex,
-// auth and Stellar RPC so the real wallet runtime, Wallets Kit and v2 article
-// tip dialog can run against an emulated wallet. Nothing is sent to a network.
+// auth and Stellar RPC so the real wallet runtime, Wallets Kit and signing calls
+// can run against an emulated wallet. Nothing is sent to a network.
 import {
   lazy,
   Suspense,
@@ -169,41 +169,23 @@ export function useConvex() {
   return client as unknown as ConvexReactClient
 }
 
-// --- v2 tip stand-ins ---------------------------------------------------------
+// --- wallet tip stand-ins -----------------------------------------------------
 
-/** One prepared v2 tip at a time; the RPC send holds, so none is submitted. */
-let submission: { id: string; status: string; maxTime: number } | null = null
 const fee = (gross: string) =>
   ((BigInt(gross) * BigInt(250)) / BigInt(10_000)).toString()
 const grossFor = (cents: number) =>
   BigInt(Math.floor((cents * 10_000_000) / (PRICE * 100))).toString()
 
-function tipEligibility() {
-  return {
-    eligible: true,
-    reason: null,
-    message: null,
-    articleKey: ARTICLE.key,
-    authorAddress: AUTHOR,
-    recipientCount: 1,
-    transferCount: 2,
-    maxBatchItems: 10,
-    maxBatchTransfers: 24,
-    minTipBaseUnits: '1000000',
-    minTipCents: 3,
-    price: { priceUsd: PRICE, source: 'Fixture', fetchedAt: Date.now() },
-    tipperAddress: fixtureKey.publicKey(),
-  }
-}
-
-function prepareDirectTip(args: { articleId: string; amountCents: number }) {
+/** `walletTips.prepare`: a tip bound to the wallet that will pay. */
+function prepareWalletTip(args: {
+  articleId: string
+  amountCents: number
+  payerAddress: string
+}) {
   window.__walletFixture.prepared += 1
   const gross = grossFor(args.amountCents)
   const net = (BigInt(gross) - BigInt(fee(gross))).toString()
   const id = `sub-${window.__walletFixture.prepared}`
-  const maxTime = Math.floor(Date.now() / 1000) + 300
-  submission = { id, status: 'PREPARED', maxTime }
-  linkListeners.forEach((listener) => listener())
   return {
     submissionId: id,
     method: 'tip',
@@ -214,8 +196,8 @@ function prepareDirectTip(args: { articleId: string; amountCents: number }) {
     chainEpoch: 'fixture',
     contractId: CORE,
     tokenContractId: TOKEN,
-    tipperAddress: fixtureKey.publicKey(),
-    maxTime,
+    tipperAddress: args.payerAddress,
+    maxTime: Math.floor(Date.now() / 1000) + 300,
     items: [
       {
         table: 'tips',
@@ -249,40 +231,8 @@ function prepareDirectTip(args: { articleId: string; amountCents: number }) {
       feeBaseUnits: fee(gross),
       netBaseUnits: net,
     },
-  }
-}
-
-/** `walletTips.prepare`: the same tip, bound to the wallet that will pay. */
-function prepareWalletTip(args: {
-  articleId: string
-  amountCents: number
-  payerAddress: string
-}) {
-  return {
-    ...prepareDirectTip(args),
-    tipperAddress: args.payerAddress,
     boundContentVersion: null,
     serverNow: Date.now(),
-  }
-}
-
-function tipStatus(id: string) {
-  if (!submission || submission.id !== id) return null
-  const failed = submission.status === 'FAILED'
-  return {
-    submissionId: id,
-    method: 'tip',
-    status: submission.status,
-    uiState: failed ? 'failed' : 'checking',
-    canRetry: failed,
-    needsReview: false,
-    mismatchReason: null,
-    txHash: null,
-    ledger: null,
-    maxTime: submission.maxTime,
-    contractId: CORE,
-    items: [],
-    chainTotals: null,
   }
 }
 
@@ -339,19 +289,6 @@ async function verifyChallenge(args: {
 
 export function useMutation(ref: unknown) {
   const name = String(ref)
-  if (name === 'tipsV2.prepareDirectTip') {
-    return async (args: { articleId: string; amountCents: number }) =>
-      prepareDirectTip(args)
-  }
-  if (name === 'tipsV2.recordSendFailed') {
-    return async (args: { submissionId: string }) => {
-      if (submission?.id === args.submissionId) {
-        submission = { ...submission, status: 'FAILED' }
-        linkListeners.forEach((listener) => listener())
-      }
-      return { submissionId: args.submissionId, status: 'FAILED' }
-    }
-  }
   if (name === 'walletLink.createWalletChallenge') return createChallenge
   if (name === 'walletLink.verifyWalletChallenge') return verifyChallenge
   return async () => {
@@ -454,8 +391,6 @@ const TIPS: Record<string, unknown[]> = {
 export function useQuery(ref: unknown, args?: unknown) {
   const name = String(ref)
   const current = useSyncExternalStore(subscribeLink, () => link)
-  // Re-read the tip record when it changes.
-  useSyncExternalStore(subscribeLink, () => submission)
   if (args === 'skip') return undefined
   if (name === 'walletLink.getMyWalletLink') return current
   if (name === 'chain.config.getChainConfig') {
@@ -472,10 +407,6 @@ export function useQuery(ref: unknown, args?: unknown) {
   // The wallet page reads the reader's tab for its tip history (#643); these
   // readers have none.
   if (name === 'tabs.getMyTab') return null
-  if (name === 'tipsV2.getTipEligibility') return tipEligibility()
-  if (name === 'tipsV2.getTipStatus') {
-    return tipStatus((args as { submissionId: string }).submissionId)
-  }
   return params.get('tips') === '1' ? TIPS[name] : undefined
 }
 
@@ -529,8 +460,8 @@ export function useConvexAuth() {
 
 /**
  * lib/stellar/v2/chain-runtime stand-in: simulation succeeds, and the send
- * records the signed envelope, then holds; the signing page is told that it was
- * accepted. Nothing is submitted.
+ * records the signed envelope and says that it was accepted. Nothing is
+ * submitted.
  */
 export function v2Runtime() {
   return {
@@ -564,9 +495,7 @@ export function v2Runtime() {
       }),
       sendTransaction: async (tx: Transaction) => {
         window.__walletFixture.signedXdr = tx.toXDR()
-        return params.get('view') === 'signing'
-          ? { status: 'PENDING', hash: bytesToHex(tx.hash()) }
-          : hold()
+        return { status: 'PENDING', hash: bytesToHex(tx.hash()) }
       },
       getTransaction: async () => ({ status: 'NOT_FOUND' }),
     },

@@ -1245,9 +1245,9 @@ export function maxCentsWithin(maxBaseUnits: bigint, priceUsd: number): number {
 /**
  * The tab tip limits a reader's next quick tip is checked against, as raw
  * values: nothing here depends on the time, because a subscribed query does
- * not re-run as time passes. The client applies the UTC day and the price's
- * age with its own clock (`lib/tab-ui/tip-limits.ts`) and explains an amount
- * above a limit before it prepares anything.
+ * not re-run as time passes. Pages of earlier releases apply the UTC day and
+ * the price's age with their own clock and explain an amount above a limit
+ * before they prepare anything.
  */
 export type TabTipLimitsView = {
   /** Base units: the per-tip dollar cap at `priceUsd`, within `TAB_TIP_MAX`. */
