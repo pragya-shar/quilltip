@@ -345,11 +345,9 @@ describe('add money from a tip, where this browser keeps no key for quick tips',
 
   it('the next request after a slow one starts with its plain words', async () => {
     const { asked } = await slowThenNoKey()
-    await act(async () => asked[1]!.answer())
-    await until(() => expect(button('Add $10')).toBeDefined())
-    window.__wallet.next = 'decline'
-    await press('Add $10')
-    await press('Review $10')
+    const refused: StepFailure = { kind: 'refused', message: 'No.' }
+    await act(async () => asked[1]!.answer(refused))
+    await press('Try again')
     await until(() => expect(asked).toHaveLength(3))
     expect(asked[2]!.withQuickTips).toBe(false)
     expect(status()).toBe(GETTING_REQUEST_READY)
