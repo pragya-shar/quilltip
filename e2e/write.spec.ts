@@ -8233,15 +8233,22 @@ test.describe('a writer who scrolls away from the caret', () => {
       await page.mouse.move(200, 300)
       return page.mouse.wheel(0, -700)
     }
+    // Each step sent by itself: a gesture made by the browser moves nothing in
+    // Chromium on Linux. The finger stays inside the screen, and rests at the
+    // end, so the page does not glide on.
     const cdp = await page.context().newCDPSession(page)
-    await cdp.send('Input.synthesizeScrollGesture', {
-      x: 195,
-      y: 300,
-      yDistance: 700,
-      speed: 3000,
-      gestureSourceType: 'touch',
-      preventFling: true,
-    })
+    const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', y: number) =>
+      cdp.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: type === 'touchEnd' ? [] : [{ x: 195, y }],
+      })
+    const from = 120
+    const to = 700
+    await send('touchStart', from)
+    for (let y = from + 29; y <= to; y += 29) await send('touchMove', y)
+    await page.waitForTimeout(100)
+    await send('touchMove', to)
+    await send('touchEnd', to)
   }
   const byFinger = (info: { project: { name: string } }) =>
     info.project.name === 'chromium-390'
