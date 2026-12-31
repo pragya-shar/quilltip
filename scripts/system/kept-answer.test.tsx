@@ -32,7 +32,6 @@ import {
   button,
   closePage,
   covered,
-  dialog,
   document_,
   frames,
   inOneCommit,
