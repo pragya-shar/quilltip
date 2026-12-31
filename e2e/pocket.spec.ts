@@ -7345,6 +7345,30 @@ test.describe('receipts and money sheets', () => {
     expect(await sends(page)).toEqual([])
   })
 
+  // The list then holds the end as a row of its own, and the receipt goes on
+  // with it.
+  test('the server closes a waiting tip under its open receipt: the sentence says so, and has the focus', async ({
+    page,
+  }) => {
+    const receipt = await openWaiting(page)
+    await page.waitForTimeout(SETTLE_MS + 50)
+    await sendOf(page).focus()
+    await page.evaluate(() => window.moveWaiting('refused'))
+    await expect(sendOf(page)).toHaveCount(0)
+    await expect(
+      receipt.getByText('Your earlier tip was not sent. You were not charged.')
+    ).toBeFocused()
+    await expect(
+      receipt.locator('dt', { hasText: 'Status' }).locator('+ dd')
+    ).toHaveText('Not sent, not charged')
+    // It took nothing from anywhere, and nothing sends it from here.
+    await expect(receipt.locator('dt', { hasText: 'From' })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(receipt).toHaveCount(0)
+    await expect(waitingRow(page)).toContainText('Not sent, not charged')
+    expect(await sends(page)).toEqual([])
+  })
+
   test('Send that comes back by itself takes no press for a second', async ({
     page,
   }) => {
