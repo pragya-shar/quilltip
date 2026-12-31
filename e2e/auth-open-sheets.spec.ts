@@ -570,6 +570,11 @@ for (const change of EACH_CHANGE)
         await expect(openSheets(page)).toHaveCount(1)
         await page.waitForTimeout(1_500)
         expect(watch.moments).toEqual(['sheet', 'nothing'])
+        // The row that opened the receipt is gone too. The focus is in the
+        // sheet that stays, not behind it.
+        const title = openSheets(page).locator('[data-modal-title]')
+        await expect(title).toHaveText('Balance')
+        await expect(title).toBeFocused()
       } else {
         await expectClosed(page, watch, words)
         expectNeverAlone(watch.moments)
