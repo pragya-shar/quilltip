@@ -5,7 +5,7 @@
 // it stands with no figure too. A tip on its way keeps its words to its end,
 // a press the stop met is answered, and the button that comes back by itself
 // takes no press for a moment.
-import { act, createElement } from 'react'
+import { Fragment, act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -70,6 +70,7 @@ import type { ChosenLine } from '@/components/read/LineEngine'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import { refusalWords } from '@/components/read/refusalWords'
 import { sentWords } from '@/components/read/sentWords'
+import { useSlotWatch } from '@/components/read/slotWatch'
 import { tipOutcome } from '@/components/read/tipOutcome'
 import { tipStops } from '@/components/read/tipStops'
 import { TIP_FINAL_REFUSAL_SHORT } from '@/system/money/tipNote'
@@ -186,18 +187,29 @@ type Props = {
   article: typeof ARTICLE
 }
 let props: Props
+/** What `LiveTip` does for the slot, for as long as it is on the page. */
+function MoneyCode() {
+  useSlotWatch()
+  return null
+}
 function render(over: Partial<Props>) {
   props = { ...props, ...over }
   act(() =>
     root.render(
-      createElement(TipBar, {
-        firstPaint: FIRST as never,
-        keep: noKeep,
-        onLockChange: () => {},
-        onSent: () => {},
-        ...props,
-        article: props.article as never,
-      })
+      createElement(
+        Fragment,
+        null,
+        props.live ? createElement(MoneyCode, { key: 'code' }) : null,
+        createElement(TipBar, {
+          key: 'bar',
+          firstPaint: FIRST as never,
+          keep: noKeep,
+          onLockChange: () => {},
+          onSent: () => {},
+          ...props,
+          article: props.article as never,
+        })
+      )
     )
   )
 }
