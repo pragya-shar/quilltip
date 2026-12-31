@@ -74,10 +74,13 @@ const marked = () => document.documentElement.hasAttribute('data-tip-saved')
 const record = () =>
   JSON.parse(localStorage.getItem('qt:first-tip:started') ?? 'null')
 const names = () => calls.made.map(({ name }) => name)
+/** At every change: no tip. */
+const NO = new Set([false])
 /** A press on a tip button of this reader, begun now, as the bar keeps it
  * (hooks/read/useEarlyPress.ts `tipsStood`), and whether it may still be a tip:
  * now, and at each change of the store, which is when the bar gets its button
- * back or loses it. */
+ * back or loses it. `queued`: the same press as a tap that the balance keeps,
+ * which brings no text and is asked about by its time alone. */
 async function pressBegins(open: Awaited<ReturnType<typeof page>>) {
   const { mayBecomeTip } = await import('@/lib/payments/pressAfterResult')
   const { tipsStood } = await import('@/hooks/read/useEarlyPress')
@@ -85,9 +88,13 @@ async function pressBegins(open: Awaited<ReturnType<typeof page>>) {
   const text = tipsStood()
   const may = () => mayBecomeTip('reader-1', at, text)
   const changes = new Set<boolean>()
-  open.store.subscribe(() => changes.add(may()))
+  const queued = new Set<boolean>()
+  open.store.subscribe(() => {
+    changes.add(may())
+    queued.add(mayBecomeTip('reader-1', at))
+  })
   vi.setSystemTime(at + 100)
-  return { may, changes }
+  return { may, changes, queued }
 }
 const sight = (state: 'visible' | 'hidden') => {
   Object.defineProperty(document, 'visibilityState', {
@@ -313,10 +320,29 @@ describe('the server’s word of a saved tip', { timeout: 30_000 }, () => {
         // None at all is what every reader hears who never saved a tip.
         const over = shown || word !== null
         expect(before.may()).toBe(!over)
-        if (shown) expect([...before.changes]).toEqual([false])
+        if (shown) expect([before.changes, before.queued]).toEqual([NO, NO])
         vi.setSystemTime(Date.now() + 100)
         expect((await pressBegins(open)).may()).toBe(true)
       }
+    }
+  )
+
+  it.each<[string, SavedTipAnswer]>([
+    ['sent', answer({ state: 'sent', sentAt: NOW })],
+    ['none any more', null],
+  ])(
+    'saved on another phone, and %s: a press from before this page heard of it is no tip as the bar gets its button back, and the next one is',
+    async (_, word) => {
+      const open = await page()
+      const press = await pressBegins(open)
+      open.hearSavedTip(answer())
+      press.changes.clear()
+      press.queued.clear()
+      open.hearSavedTip(word)
+      expect([press.changes, press.queued]).toEqual([NO, NO])
+      expect(press.may()).toBe(false)
+      vi.setSystemTime(Date.now() + 100)
+      expect((await pressBegins(open)).may()).toBe(true)
     }
   )
 
@@ -909,7 +935,7 @@ describe(
           expect(press.may()).toBe(false)
           give(word)
           await settle()
-          expect([...press.changes]).toEqual([false])
+          expect([press.changes, press.queued]).toEqual([NO, NO])
           expect(after.store.get().phase).toBe(phase)
           expect(press.may()).toBe(false)
           expect(record()?.saving).toBe(stands ? id : undefined)

@@ -2045,16 +2045,17 @@ describe('a press held on it while a tip of its reader gets its result in anothe
           ...more,
         })
       )
-    const wasSent = () =>
+    const word = (state: 'saved' | 'sent') =>
       act(() =>
         hearSavedTip({
-          ...{ requestId: id, state: 'sent', articleId: ARTICLE_ID },
+          ...{ requestId: id, state, articleId: ARTICLE_ID },
           ...{ path: '/tomas/ledger', title: about.title },
           ...{ writer: about.writer, highlight: null, amountCents: 100 },
-          ...{ endsAt: Date.now() + WEEK, sentAt: Date.now(), reader: READER },
-          here: true,
+          ...{ endsAt: Date.now() + WEEK, reader: READER, here: true },
+          sentAt: state === 'sent' ? Date.now() : null,
         })
       )
+    const wasSent = () => word('sent')
     const isShown = () =>
       act(() =>
         firstTipWriter.set({
@@ -2143,6 +2144,41 @@ describe('a press held on it while a tip of its reader gets its result in anothe
         }).toEqual({ asks: 1, tips: 1 })
       })
     }
+
+    it('waiting for the key check, no record is here, and the page learns that one is saved and then that there is none: nothing is begun, then one tip', async () => {
+      const tip = controller()
+      render({ live: asked(tip, RENEWING, 'checking') })
+      await flush()
+      await holds('finger')
+      await passes(300)
+      word('saved')
+      act(() => hearSavedTip(null))
+      render({ live: asked(tip) })
+      await flush()
+      expect(now(tip)).toEqual({
+        ...NOTHING,
+        button: 'No new tip. Tap to tip $1',
+      })
+      await freshPressIsOneTip(tip)
+    })
+
+    // It opens the set-up and sends nothing: no tip stops it.
+    it('a wallet account’s "Renew to tip", waiting for the key check: the sheet to renew opens once, as before', async () => {
+      const tip = controller()
+      const wallet = { ...RENEWING, passkey: false }
+      stored()
+      render({ live: asked(tip, wallet, 'checking') })
+      await flush()
+      await holds('finger')
+      await passes(300)
+      render({ live: asked(tip, wallet) })
+      await flush()
+      expect(now(tip)).toEqual({
+        ...NOTHING,
+        sheets: ['quick-tips'],
+        button: 'Renew to tip $1',
+      })
+    })
 
     it('waiting for the key check, no record is here, and the page learns that one is saved: nothing is begun, now or as that tip goes', async () => {
       const tip = controller()

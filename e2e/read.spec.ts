@@ -8947,8 +8947,13 @@ for (const theirs of [true, false])
       ? 'this reader is saved, sent before the script is here: no tip, and the next press is one'
       : 'another reader is saved: one tip'
   }`, async ({ page }) => {
+    // In the page alone: WebKit gives the frame of a video that was not loaded
+    // the page's own storage, and the record would come back with it.
     await page.addInitScript(
-      ({ key, record }) => localStorage.setItem(key, JSON.stringify(record)),
+      ({ key, record }) => {
+        if (window.top === window)
+          localStorage.setItem(key, JSON.stringify(record))
+      },
       {
         key: FIRST_TIP_RECORD,
         record: {
@@ -8992,6 +8997,23 @@ for (const theirs of [true, false])
       await liveIn(page)
       await page.waitForTimeout(WITH_PAGE_MS + 200)
       expect((await server(page)).requests).toBe(0)
+      // Gone as this press begins, in the page and in every frame that has
+      // its storage: only a press beside a record is no tip.
+      expect(
+        await page.evaluate((key) => {
+          const frames = [...document.querySelectorAll('iframe')]
+          return [window, ...frames.map((frame) => frame.contentWindow)].map(
+            (of) => {
+              try {
+                return of?.localStorage.getItem(key) ?? null
+              } catch {
+                // Another site's frame.
+                return null
+              }
+            }
+          )
+        }, FIRST_TIP_RECORD)
+      ).not.toContainEqual(expect.any(String))
       await press(page, barButton(page))
     }
     await expect.poll(accepted, { timeout: 8000 }).toEqual([100])

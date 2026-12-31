@@ -1057,10 +1057,14 @@ describe('a first tip of this reader is saved, and the tip button still stands',
       })
     })
   /** The server's word of it. */
-  const word = (state: 'saved' | 'sent', articleId: string = ARTICLE.id) =>
+  const word = (
+    state: 'saved' | 'sent' | 'ended',
+    articleId: string = ARTICLE.id
+  ) =>
     act(async () =>
       hearSavedTip({
         ...{ requestId: id(), state, articleId, path: '/tomas/ledger' },
+        ...(state === 'ended' && { reason: 'expired' as const }),
         ...{ title: about.title, writer: about.writer, highlight: null },
         ...{ amountCents: 100, endsAt: endsAt(), reader: server.user },
         sentAt: state === 'sent' ? Date.now() - 1_000 : null,
@@ -1228,6 +1232,39 @@ describe('a first tip of this reader is saved, and the tip button still stands',
     expect(await freshPress()).toBe(1)
   })
 
+  it('the balance does not come in time: the bar says that no new tip was sent, never that nothing was', async () => {
+    stored()
+    await bareBar()
+    await tick(1_500)
+    await pressNow()
+    await tick(3_200)
+    expect(button().textContent).toBe('No new tip. Tap to tip $1')
+    expect(saidNow()).toBe(EARLIER_SAID)
+    await codeComes()
+    await tick(600)
+    expect(tips()).toBe(0)
+  })
+
+  it('its record comes under the finger, from another tab: a press that waits for the balance and a ready one are no tips, though it is gone again', async () => {
+    await bareBar()
+    await tick(1_500)
+    await pressNow('finger', () => stored())
+    await tick(200)
+    localStorage.removeItem(FIRST_TIP_RECORD)
+    await codeComes()
+    await tick(600)
+    expect([tips(), button().textContent]).toEqual([
+      0,
+      'No new tip. Tap to tip $1',
+    ])
+    await tick(1_500)
+    await pressNow('finger', () => stored())
+    localStorage.removeItem(FIRST_TIP_RECORD)
+    await tick(500)
+    expect(tips()).toBe(0)
+    expect(await freshPress()).toBe(1)
+  })
+
   it('no record here, and the word "was sent" comes while a press waits: no tip, then one', async () => {
     await bareBar()
     await tick(1_500)
@@ -1264,6 +1301,24 @@ describe('a first tip of this reader is saved, and the tip button still stands',
     expect(tips()).toBe(0)
     expect(words()).not.toMatch(ANY_WORDS)
     await word('sent')
+    expect(await freshPress()).toBe(1)
+  })
+
+  it('it ends unsent while a press waits: the bar says how that tip ended, not that an earlier tip may have gone through', async () => {
+    stored()
+    await bareBar({ kit: firstTipKit })
+    await tick(1_500)
+    await pressNow()
+    await isShown()
+    await word('saved')
+    await codeComes()
+    await tick(600)
+    await word('ended')
+    await tick(600)
+    expect(tips()).toBe(0)
+    expect(saidNow()).toBe(
+      'Your saved $1 tip to Tomás Reyes was not sent. Its 7 days ended before Quilltip could send it.'
+    )
     expect(await freshPress()).toBe(1)
   })
 
