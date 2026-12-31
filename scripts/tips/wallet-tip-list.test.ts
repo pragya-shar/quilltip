@@ -38,6 +38,7 @@ import {
   type Seeded,
   type T,
 } from './wallet-tip-kit'
+import { sharedWalletTip } from './shares-kit'
 
 withWalletTipEnv()
 
@@ -217,8 +218,7 @@ describe('the writer’s direct tips', () => {
   it('a split article: each writer’s row shows the share credited to them', async () => {
     const t = newWorld()
     const s = await seed(t)
-    const p = await prepare(t, s.splitId, { requestId: 'split-request' })
-    await sendAndVerify(t, p, () => successResponse(HASH, [[eventFor(p)]]))
+    const p = await sharedWalletTip(t, s, { requestId: 'split-request' })
     const earned = (userId: Id<'users'>) =>
       t.run((ctx) =>
         ctx.db
@@ -384,9 +384,7 @@ describe('the backend switch refuses new wallet tips and hides no paid one', () 
   it('a split article’s tip under way: one row for each writer, with their share', async () => {
     const t = newWorld()
     const s = await seed(t)
-    const p = await prepare(t, s.splitId)
-    switchTips('off')
-    await sendAndVerify(t, p, () => successResponse(HASH, [[eventFor(p)]]))
+    await sharedWalletTip(t, s, { beforeSend: () => switchTips('off') })
     for (const userId of [s.authorId, s.coauthorId])
       expect(await shown(t, userId)).toEqual({
         counted: [1, 48.75],
@@ -465,9 +463,19 @@ describe('the operator’s count of tips that the list lacks', () => {
     const s = await seed(t)
     await paidTip(t, s, 1)
     await paidTip(t, s, 2)
-    expect(await count(t)).toEqual({ ...NONE, writers: 1, counted: 2, listed: 2 })
+    expect(await count(t)).toEqual({
+      ...NONE,
+      writers: 1,
+      counted: 2,
+      listed: 2,
+    })
     switchTips('off')
-    expect(await count(t)).toEqual({ ...NONE, writers: 1, counted: 2, listed: 2 })
+    expect(await count(t)).toEqual({
+      ...NONE,
+      writers: 1,
+      counted: 2,
+      listed: 2,
+    })
   })
 
   it('finds a tip with no row, and one writer of two without theirs', async () => {
@@ -494,8 +502,7 @@ describe('the operator’s count of tips that the list lacks', () => {
   it('counts a tip that was split once for each writer who lacks it', async () => {
     const t = newWorld()
     const s = await seed(t)
-    const p = await prepare(t, s.splitId)
-    await sendAndVerify(t, p, () => successResponse(HASH, [[eventFor(p)]]))
+    const p = await sharedWalletTip(t, s)
     const tipId = p.items[0]!.tipId as Id<'tips'>
     await without(t, tipId, s.coauthorId)
     const part = {
