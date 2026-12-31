@@ -7,6 +7,10 @@ import { describe, expect, it } from 'vitest'
  * second, except those marked `data-leaves` (shell/sheets/usePressesOnReturn).
  * So the mark may stand only on a button that leaves its step or its sheet. A
  * button that sends, signs, asks a wallet or prepares a request never has it.
+ *
+ * This file reads the buttons as they are written. `onCancel` (HeldProblem) and
+ * `onNotNow` (ReviewStep) come from what draws them, and nothing here reads
+ * that: whoever passes one passes a handler that only leaves.
  */
 const ROOT = join(import.meta.dirname, '../..')
 const MONEY = 'components/pocket/money'
