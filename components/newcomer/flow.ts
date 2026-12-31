@@ -188,7 +188,12 @@ export type TabLock = {
    * else waits for it while the sheet is open. Resolves once it is known
    * whether this tab has it. */
   prime?(): Promise<void> | void
-  /** Told when a lock this tab waited for is now its own. */
+  /** The wait for the answer to that ask, while it is out: `take` says
+   * false then, and no other tab is known to have the lock. Null once it
+   * is known. It always ends: a request that fails answers too. */
+  asking?(): Promise<void> | null
+  /** Told when the lock is now this tab's own: one it waited for, or the
+   * answer to its first ask. */
   onHeld?(listener: () => void): void
   /** Lets the lock go: no first tip is under way or offered here (the
    * reader closed the sheet before a passkey, the run ended, sign-out). */
@@ -1068,6 +1073,19 @@ export function createFlow(deps: Deps) {
     }
     if (prepared?.mode === 'none') {
       set({ name: 'no-gift', why: 'practice' })
+      return
+    }
+    // A signed-in start's press sends with no prompt, so it is never held:
+    // its button comes once the offer and the answer to the lock's first
+    // ask are both here. Until then nothing is there to press.
+    const placing = signedInStart && prepared ? lock.asking?.() : null
+    if (placing) {
+      set({ name: 'preparing' })
+      void placing.then(() => {
+        // A sheet closed meanwhile shows nothing; its next opening reads
+        // the offer and the lock again.
+        if (!closed && signedInStart && prepared) preparedFor(note)
+      })
       return
     }
     set({ name: 'start', note })
@@ -2516,6 +2534,9 @@ export function createFlow(deps: Deps) {
       }
       if (!armed || !sendsNow(prepared)) return false
       if (aged() || nextChallenge()) return false
+      // Not known yet whether this tab has the lock: the sheet's press
+      // waits for that answer, and no press is held with no sheet.
+      if (lock.asking?.()) return false
       if (
         next.amount.cents > Math.min(prepared.gift.cents, prepared.perTip.cents)
       )
@@ -2626,8 +2647,28 @@ export function createFlow(deps: Deps) {
         showStart('storage')
         return
       }
+      // The ask for the lock that was out before this press, if any: read
+      // before `take`, which asks again by itself. So a press held for an
+      // answer is never held for a second one (a lock manager that fails
+      // each time would hold it for ever).
+      const placing = lock.asking?.()
       if (!lock.take()) {
-        otherTab()
+        // That answer is not here: no tab is known to have the lock. This
+        // press is held for it, as for the challenge above, and goes on,
+        // once, when it comes: the prompt if the lock is this tab's,
+        // "another tab" if it is not.
+        if (!placing) {
+          otherTab()
+          return
+        }
+        // Never held on a signed-in start: no button until the answer.
+        if (signedInStart) {
+          showStart(view.note)
+          return
+        }
+        holdPress(now(), ui.shown?.() ?? null)
+        set({ name: 'preparing', held: true })
+        void placing.then(() => preparedFor(null))
         return
       }
       const { mode, gift, perTip, days } = prepared

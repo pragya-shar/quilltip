@@ -37,6 +37,9 @@ const browserLocks = (): Locks | null => {
  * run ended, sign-out); the press only reads, at once, whether this tab
  * holds it, so the system prompt stays the tap's first await. Two tabs can
  * never both hold it, and a tab that goes away lets it go with the page.
+ * The browser answers the ask a moment later: until then this tab does not
+ * hold the lock and no other tab is known to (`asking`), and a press waits
+ * for the answer. A request that fails answers too, with no lock.
  *
  * Without Web Locks (and in tests that give none): a stamp in storage,
  * renewed while held and read back after its write. Storage that throws
@@ -50,6 +53,7 @@ export function tabLock(
   locks: () => Locks | null = browserLocks
 ): TabLock & {
   prime(): Promise<void>
+  asking(): Promise<void> | null
   drop(): void
   onHeld(listener: () => void): void
 } {
@@ -88,7 +92,13 @@ export function tabLock(
           unwanted = false
           return undefined
         }
-        if (lock) return hold()
+        if (lock) {
+          const held = hold()
+          // A press that read this tab as without it meanwhile, and said
+          // "another tab", hears that it is this tab's.
+          heard?.()
+          return held
+        }
         const wait = new AbortController()
         waiting = wait
         manager
@@ -167,6 +177,7 @@ export function tabLock(
       }
     },
     prime: ask,
+    asking: () => (asking ? answered : null),
     onHeld(listener) {
       heard = listener
     },
