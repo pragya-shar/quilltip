@@ -722,6 +722,67 @@ describe('the sheet of the reader who pressed', () => {
     expect(close).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['another account came', as('reader-2')],
+    ['its reader signed out', NOBODY],
+  ])(
+    'stays in the page as well where its own start came after a first tip that was not sent, and %s',
+    async (_, next) => {
+      await ended('that was not sent')
+      await become(next)
+      await opens('newest', FIRST)
+      itsOwnStart()
+      await become(NOBODY)
+      const drawn = body()
+      expect(drawn?.isConnected).toBe(true)
+      let made!: (account: OpenedAccount) => void
+      answer.openAccount = () => new Promise((done) => (made = done))
+      answer.grantGift = never
+      await act(async () => pageFlow(services).create())
+      await throughItsOwnSignIn(() => expect(body()).toBe(drawn))
+      await act(async () => made({ account: 'a', user: 'reader-1' }))
+      await settle()
+      expect(body()).toBe(drawn)
+      expect(close).not.toHaveBeenCalled()
+    }
+  )
+
+  it('is that of whoever presses in it: an account that was here before the press, and left, had no part in it', async () => {
+    page = as('reader-2')
+    paymentsStore.setSession(page.pair)
+    await opens('first', FIRST)
+    itsOwnStart()
+    await become(NOBODY)
+    let made!: () => void
+    createPasskey.mockImplementationOnce(
+      () => new Promise((done) => (made = () => done({ passkey: 'pk' })))
+    )
+    const drawn = body()
+    await act(async () => pageFlow(services).create())
+    await settle()
+    expect(pageFlow(services).get().name).toBe('prompting')
+    expect(body()).toBe(drawn)
+    expect(drawn?.isConnected).toBe(true)
+    expect(close).not.toHaveBeenCalled()
+    await act(async () => made())
+  })
+
+  it('is not one that still closes as another tip goes on: that one tells nothing of it', async () => {
+    await opens('before', LATER)
+    sheet = { ...sheet!, open: false }
+    await act(async () => draw())
+    answer.openAccount = never
+    // The bar's own press, with no sheet.
+    await act(async () => {
+      pageFlow(services).open(FIRST)
+      pageFlow(services).create()
+    })
+    await settle()
+    expect(pageFlow(services).intent()).toEqual(FIRST)
+    inOneCommit(as('reader-1'))
+    expect(said()).not.toMatch(TELLS)
+  })
+
   it('says at once that the tip was not sent, also before the page has the new sign-in, and takes the next press at once', async () => {
     await ENDS['that was not sent']()
     close.mockClear()
@@ -762,6 +823,24 @@ describe('the sheet of the reader who pressed', () => {
     expect(said()).not.toMatch(TELLS)
     await settle()
     expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('where the passkey named nobody, and the page asks again whether the sign-in stands: nothing of it, then it is as it was', async () => {
+    answer.openAccount = async () => {
+      paymentsStore.setSession('reader-1|s-reader-1')
+      return { account: 'a' }
+    }
+    await firstTip()
+    await opensItself()
+    await become(as('reader-1'))
+    const before = words()
+    inOneCommit(as('reader-1', 'checking'))
+    expect(said()).not.toMatch(TELLS)
+    await settle()
+    expect(close).not.toHaveBeenCalled()
+    await become(as('reader-1'))
+    expect(words()).toBe(before)
+    expect(close).not.toHaveBeenCalled()
   })
 
   it('where the passkey named nobody, and the same tip is pressed anew by the account that is here: its own start', async () => {
@@ -808,6 +887,27 @@ describe('the sheet of the reader who pressed', () => {
     await act(async () => signs({ account: 'a', user: 'reader-1' }))
     await settle()
     expect(close).not.toHaveBeenCalled()
+    expect(grantGift).toHaveBeenCalledTimes(1)
+  })
+
+  it('signs in at its own Try again, and the same tip is pressed anew meanwhile: that press opens nothing, and the sign-in goes on', async () => {
+    // The account opened, and this browser holds no sign-in.
+    await firstTip()
+    let signs!: (account: OpenedAccount) => void
+    answer.signIn = () => new Promise((done) => (signs = done))
+    answer.grantGift = never
+    await opensItself()
+    await act(async () => button('Sign in and tip $1')!.click())
+    await opens('again', FIRST)
+    expect(said()).not.toMatch(TELLS)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(pageFlow(services).get().name).toBe('prompting')
+    expect(pageFlow(services).intent()).toEqual(FIRST)
+    paymentsStore.setSession('reader-1|s-reader-1')
+    await act(async () => signs({ account: 'a', user: 'reader-1' }))
+    await settle()
+    expect(signInWithPasskey).toHaveBeenCalledTimes(1)
+    expect(createPasskey).toHaveBeenCalledTimes(1)
     expect(grantGift).toHaveBeenCalledTimes(1)
   })
 
