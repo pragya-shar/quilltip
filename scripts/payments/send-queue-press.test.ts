@@ -659,10 +659,40 @@ describe('a later press of the same tip has the entry of its id', () => {
     const two = { ...one, press: { ...one.press, id: crypto.randomUUID() } }
     outbox.put(two)
     held.answer(prepared(one))
-    expect(await done(one)).toEqual({ status: 'checking' })
+    // The later one speaks for the tip itself.
+    expect(await done(one)).toBeUndefined()
     expect(calls.submit).toEqual([])
     expect(outbox.list('user-a')).toMatchObject([
       { press: { id: two.press.id } },
     ])
+  })
+
+  it('goes right after the earlier one, whose voucher gets no answer and does not leave again', async () => {
+    server.submit = () => Promise.reject(new Error('no answer'))
+    const one = press()
+    await run()
+    expect(calls.submit).toHaveLength(1)
+    // The page learns that nothing of it is open while its job still runs.
+    outbox.remove(one.requestId)
+    rule.concluded(one, [one.requestId], NOT_SENT_END as JobStatus)
+    await run(1)
+    reports = []
+    server.submit = async (args) => accepted(args)
+    const two = press()
+    expect(two).toMatchObject({
+      requestId: one.requestId,
+      press: { waited: true, names: [one.press.id] },
+    })
+    // It waits here once, whoever asks for it again.
+    expect(queue.enqueue(two)).toBe(false)
+    // The earlier one stops where it would have asked again.
+    await run(1_000)
+    expect(await done(two)).toEqual({ status: 'sent' })
+    expect(reports).toEqual([[two.requestId, { status: 'sent' }]])
+    expect(calls.submit).toMatchObject([
+      { pressId: one.press.id },
+      { pressId: two.press.id },
+    ])
+    expect(queue.busy()).toBe(false)
   })
 })

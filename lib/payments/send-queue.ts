@@ -246,6 +246,8 @@ export function createSendQueue(
   const { rule } = deps
   let tail: Promise<void> = Promise.resolve()
   let disposed = false
+  /** The presses that run or wait here: a later one of the same tip can go
+   * under the same id, and an earlier one keeps its press under a new id. */
   const queued = new Set<string>()
   /** By press: a later one of the same tip can go under the same id. */
   const errors = new Map<string, number>()
@@ -617,14 +619,20 @@ export function createSendQueue(
       report(removed ? { status: 'failed', code } : { status: 'sending' })
     }
     /** The entry is there, and another page load or press has it now. */
-    const givenUp = () => {
+    const givenUp = (): 'load' | 'press' | null => {
       try {
         const still = find(current)
-        return !!still && !isOurs(still)
+        if (!still || isOurs(still)) return null
+        return mine(still) ? 'press' : 'load'
       } catch {
         // Storage cannot be read now: nothing says so.
-        return false
+        return null
       }
+    }
+    /** This press does not know its end. A later press of this load speaks for
+     * the tip itself. */
+    const notKnown = () => {
+      if (givenUp() !== 'press') report({ status: 'checking' })
     }
     const acceptedBefore = ({ requestId, revision }: AcceptedBefore) =>
       rule?.accepted([requestId, ...ids()], { entry: tip, step: revision })
@@ -694,7 +702,7 @@ export function createSendQueue(
           const answer = await timed(
             () => submitTip({ ...args, ...rule?.signs(tip) }),
             () => {
-              if (sameReader()) report({ status: 'checking' })
+              if (sameReader()) notKnown()
             }
           )
           heard.step = answer.revision ?? null
@@ -757,10 +765,7 @@ export function createSendQueue(
       errors.set(errorsOf(tip), n)
       await known()
       if (!hears()) return
-      if (givenUp()) {
-        report({ status: 'checking' })
-        return
-      }
+      if (givenUp()) return notKnown()
       if (saved) {
         // It may have reached the server: leave it for resume, and for the
         // server's answer for its request id (lib/payments/reconcile.ts).
@@ -794,10 +799,7 @@ export function createSendQueue(
       return
     }
     // The page that asks the server about it says how it ended.
-    if (givenUp()) {
-      report({ status: 'checking' })
-      return
-    }
+    if (givenUp()) return notKnown()
     // The signed voucher went and no answer came: not known until the
     // server's answer for this request ends it.
     if (outcome.kind === 'unconfirmed') {
@@ -840,16 +842,16 @@ export function createSendQueue(
       const press = pressOf(entry)
       if (!closingsAt.has(press)) closingsAt.set(press, atPress ?? closings())
       if (atPress !== undefined && entry.submit) unsent.add(press)
-      if (queued.has(entry.requestId)) return false
+      if (queued.has(press)) return false
       if ((errors.get(errorsOf(entry)) ?? 0) >= maxErrors) return false
-      queued.add(entry.requestId)
+      queued.add(press)
       tail = tail
         .then(() => job(entry))
         .catch(() => {
           // A job never rejects the queue; its own catch reported it.
         })
         .finally(() => {
-          queued.delete(entry.requestId)
+          queued.delete(press)
         })
       return true
     },

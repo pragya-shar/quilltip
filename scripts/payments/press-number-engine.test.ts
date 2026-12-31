@@ -27,6 +27,7 @@ import { tipOffers } from '@/lib/payments/tipOffers'
 import type { FirstPrepared, TipTarget } from '@/lib/payments/types'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
+import { browserGives, createLateLocks } from './lateLocks'
 import { A, tokenNames } from './sessionToken'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -47,6 +48,9 @@ const server = vi.hoisted(() => ({
   auth: { isAuthenticated: true, isLoading: false },
   now: 1,
   prepare: null as null | ((args: never) => object | Promise<object>),
+  submit: null as null | (() => Promise<object>),
+  /** Which of the ids that a page asks about it has accepted. */
+  accepted: [] as string[],
   release: true as boolean | 'another-press',
   states: new Map<string, object>(),
   calls: { prepare: [], submit: [], release: [] } as Record<
@@ -106,7 +110,7 @@ vi.mock('convex/react', async () =>
       return name === 'balance:session'
         ? server.session
         : name === 'balance:acceptedRequests'
-          ? NONE
+          ? acceptedOf(args as { requestIds: string[] })
           : name === 'balance:tipContext'
             ? CONTEXT
             : undefined
@@ -121,6 +125,7 @@ vi.mock('convex/react', async () =>
         }
         if (name === 'tabs:submitTip') {
           server.calls.submit.push(args)
+          if (server.submit) return server.submit()
           return {
             ...{ status: 'ACCEPTED', receiptId: `r-${args.prepareId}` },
             ...{ receipt: { amount: '1' }, voucher: { writer: 'GWRITER' } },
@@ -132,7 +137,12 @@ vi.mock('convex/react', async () =>
           return server.release
         }
         if (name === 'tabs:checkTipRequests')
-          return (args.requestIds as string[]).map((requestId) => ({
+          return [
+            ...(args.requestIds as string[]),
+            ...((args.prepareIds ?? []) as string[]).map(
+              (id) => `prepare:${id}`
+            ),
+          ].map((requestId) => ({
             requestId,
             ...(server.states.get(requestId) ?? { state: 'open' }),
           }))
@@ -142,6 +152,13 @@ vi.mock('convex/react', async () =>
   })
 )
 const NONE: string[] = []
+/** The same list for the same answer, as a query gives it. */
+let accepted = NONE
+const acceptedOf = ({ requestIds }: { requestIds: string[] }) => {
+  const now = server.accepted.filter((id) => requestIds.includes(id))
+  if (now.join() !== accepted.join()) accepted = now
+  return accepted
+}
 const CONTEXT = { tippable: true, reason: null, ownArticle: false }
 const PAGE = { results: [], status: 'Exhausted', loadMore: () => {} }
 
@@ -257,6 +274,8 @@ beforeEach(() => {
   server.auth = { isAuthenticated: true, isLoading: false }
   server.now = 1
   server.prepare = null
+  server.submit = null
+  server.accepted = []
   server.release = true
   server.states.clear()
   server.calls = { prepare: [], submit: [], release: [] }
@@ -306,6 +325,14 @@ describe('the number that a press carries', () => {
     expect(server.calls.prepare).toMatchObject([{ seenRevision: null }])
     await says({ session: {}, number: at(4) })
     expect(tipNumber.at(A, Infinity)).toBe(at(4))
+  })
+
+  it('is none while the number itself is one that is kept from before', async () => {
+    await ready()
+    await says({ session: {}, number: undefined })
+    expect(known()).toBeNull()
+    await says({ number: at(2) })
+    expect(tipNumber.at(A, Infinity)).toBe(at(2))
   })
 
   it.each([
@@ -426,6 +453,56 @@ describe('a tip that a button offers again', () => {
     expect(server.signed).toEqual([])
   })
 
+  it('is asked about by its own id: the list of the newest tips may not hold it', async () => {
+    await ready()
+    const one = await notSent()
+    server.accepted = [one.requestId]
+    await says({ number: at(3) })
+    expect(control().state).toMatchObject({
+      ...{ phase: 'sent', requestId: one.requestId },
+    })
+    expect(tipOffers.ids(A)).toEqual([])
+  })
+
+  it.each(['its entry', 'only the record of its ids'])(
+    'is also one whose answer was lost, once the server says that it is closed: %s is still here',
+    async (what) => {
+      await ready()
+      server.submit = () => Promise.reject(new Error('no answer'))
+      await press()
+      await until(() => expect(server.calls.submit).not.toEqual([]))
+      const { requestId, pressId } = server.calls.prepare[0]!
+      for (const id of [requestId, `prepare:p-${requestId}`])
+        server.states.set(id as string, { state: 'closed' })
+      if (what !== 'its entry')
+        await act(async () => createOutbox().remove(requestId as string))
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await vi.waitFor(
+        async () => {
+          await act(async () => {})
+          expect(phase()).toBe('failed')
+        },
+        { timeout: 4_000 }
+      )
+      server.submit = null
+      // Its row has ended, so the server wants another id for it.
+      server.prepare = (args: Args) =>
+        args.requestId === requestId
+          ? Promise.reject(refusal('TAB_PREPARE_EXPIRED'))
+          : prepared(args)
+      await press()
+      // Behind the first one's job, which waits a second before it asks again.
+      await vi.waitFor(() => ends('whole', 'sent'), { timeout: 2_500 })
+      const names = { leftPressId: [pressId], firstPressId: pressId }
+      expect(server.calls.prepare.slice(1)).toMatchObject([
+        { requestId, ...names },
+        { replacesRequestId: requestId, ...names },
+      ])
+    }
+  )
+
   it('outlives a second look at the session, and ends with a sign-out', async () => {
     await ready()
     const one = await notSent()
@@ -509,6 +586,30 @@ describe('a press that waited', () => {
     // The balance lists neither tip yet, so each is asked about again.
     expect(sent()).toHaveLength(2)
     expect(server.signed).toEqual(sent())
+  })
+
+  it('behind a tip that still waits for the lock of this load is none beside another open one', async () => {
+    const { page, late } = createLateLocks()
+    browserGives(page)
+    await ready()
+    late.ms = 200
+    server.prepare = beside
+    await press()
+    expect(server.calls.prepare).toEqual([])
+    await press('line')
+    await ends('line', 'failed')
+    await ends('whole', 'sent')
+    expect(sent()).toHaveLength(1)
+  })
+
+  it('for its own reasons is none beside another open one, also when its page knew the number', async () => {
+    await ready()
+    server.prepare = beside
+    await press('whole', { waited: true })
+    await ends('whole', 'failed')
+    expect(server.calls.submit).toEqual([])
+    await press('line')
+    await ends('line', 'sent')
   })
 
   it('for this code goes under an id of the number, in its own name, and knew none', async () => {
