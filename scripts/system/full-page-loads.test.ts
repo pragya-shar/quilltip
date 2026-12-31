@@ -51,6 +51,8 @@ const ALLOWED: Record<string, string> = {
     'a page a legacy layout serves: crossing root layouts is a full load (the routes are listed below)',
   'components/resources/ResourceAnchor.tsx: <a href=':
     'a mail address or an external site; site paths use AppLink',
+  'components/resources/VolunteerForm.tsx: <a href=':
+    'the support mail address, in a sentence of the form',
   'system/components/TextLink.tsx: <a href=': 'another site, in a new tab',
   'components/pocket/money/WalletChoice.tsx: <a href=':
     "a wallet's install page, another site, in a new tab",
