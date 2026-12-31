@@ -199,6 +199,11 @@ beforeEach(() => {
 afterEach(async () => {
   await act(() => root.unmount())
   host.remove()
+  // This page load's guard goes on listening after the next one begins. A
+  // receipt that closed itself holds presses for a second, and the next case
+  // can stand earlier on the clock.
+  const { resetPresses } = await import('@/system/pressGuard')
+  resetPresses()
   vi.restoreAllMocks()
 })
 
