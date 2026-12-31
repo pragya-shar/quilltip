@@ -32,6 +32,7 @@ import {
   button,
   closePage,
   covered,
+  dialog,
   document_,
   frames,
   inOneCommit,
@@ -243,6 +244,66 @@ describe('the same reader', () => {
     inOneCommit(HERE)
     expect(covered()).toBe(false)
     expect(document_()).toContain('Of reader A, step 2')
+  })
+})
+
+// Whoever clicks twice on the button that opens a sheet meets its scrim with
+// the second press (system/pressGuard.ts). A check can begin between the two.
+describe('a double press on the button that opens it', () => {
+  /** A finger or a mouse at a place: down, then its click. */
+  const pressAt = (on: Element, x: number, y: number) =>
+    act(async () => {
+      const place = { bubbles: true, cancelable: true, clientX: x, clientY: y }
+      on.dispatchEvent(new MouseEvent('pointerdown', place))
+      on.dispatchEvent(new MouseEvent('pointerup', place))
+      on.dispatchEvent(new MouseEvent('click', { ...place, detail: 1 }))
+    })
+  const under = () => document.getElementById('under')!
+  /** The first press, the sheet it opens, and the check that covers it. */
+  const covering = async (then: typeof HERE) => {
+    await pressAt(under(), 100, 100)
+    await toStepTwo()
+    await check()
+    await become(then)
+    expect(covered()).toBe(true)
+  }
+
+  describe.each([
+    ['the sign-in is checked', CHECKED],
+    ['its read is awaited', HERE],
+  ])('while %s', (_, then) => {
+    it.each([0, 120, 300, 500])(
+      'the second, %s ms later, closes nothing, and the sheet comes back as it was',
+      async (gap) => {
+        const pressed = vi.fn()
+        await covering(then)
+        under().addEventListener('click', pressed)
+        frames.length = 0
+        await wait(gap)
+        await pressAt(dialog()!, 108, 95)
+        await wait(2_000)
+        expect(sheetStack.isOpen('own-read')).toBe(true)
+        expect(document.querySelectorAll('dialog')).toHaveLength(1)
+        expect(pressed).not.toHaveBeenCalled()
+        for (const frame of [...frames, document_()]) nothingOfIt(frame)
+
+        await become(HERE)
+        await answer('Of reader A')
+        expect(document_()).toContain('Of reader A, step 2')
+        expect(sent).toEqual([])
+      }
+    )
+
+    it('a press of its own on the scrim closes the sheet, with nothing of it in any frame', async () => {
+      await covering(then)
+      frames.length = 0
+      await wait(1_000)
+      await pressAt(dialog()!, 108, 95)
+      expect(sheetStack.isOpen('own-read')).toBe(false)
+      await wait(1_000)
+      await answer('Of reader A')
+      for (const frame of [...frames, document_()]) nothingOfIt(frame)
+    })
   })
 })
 
