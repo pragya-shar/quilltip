@@ -4916,6 +4916,7 @@ describe('each step asked by itself', () => {
         cents?: number
         replaces?: string
         highlight?: typeof HIGHLIGHT
+        left?: string[]
       } = {}
     ) => {
       const answer = await as(x.w, x.r).mutation(api.tabs.prepareTip, {
@@ -4925,7 +4926,10 @@ describe('each step asked by itself', () => {
         amountCents: o.cents ?? 10,
         ...(o.highlight ? { highlight: o.highlight } : {}),
         ...(o.replaces ? { replacesRequestId: o.replaces } : {}),
-        ...{ pressId: p.press, seenRevision: p.seen, leftPressId: [] },
+        pressId: p.press,
+        seenRevision: p.seen,
+        leftPressId: o.left ?? [],
+        ...(o.left?.length ? { firstPressId: o.left.at(-1)! } : {}),
       })
       const prepared = toSign(answer) as ReturnType<typeof toSign> & OtherTips
       const { seen, waited, at } = p
@@ -5032,6 +5036,71 @@ describe('each step asked by itself', () => {
         expect(
           tips.filter((t) => t.tabReceiptId).map((t) => t.amountCents)
         ).toEqual([first.amountCents, first.amountCents])
+      }
+    )
+
+    it.each(['article', 'passage'] as const)(
+      'lost release of a repeat %s tip allows a new press under its id only after the result',
+      async (kind) => {
+        const line = kind === 'passage' ? { highlight: HIGHLIGHT } : {}
+        const x = await ready({}, line)
+        await pass(x.w)
+        const page = {
+          ...x,
+          r: { ...x.r, sessionId: await otherSession(x.w, x.r) },
+        }
+        vi.advanceTimersByTime(MINUTE)
+        await checks(x.w)
+        const choice = { cents: 100, ...line }
+        const first = await down(page, { ready: true })
+        const blocked = await ask(page, first, choice)
+        expect(blocked.isTip).toBe(false)
+        expect(blocked.prepared.sameSavedTip).toBe(true)
+
+        // Neither release reaches the server. Another tap in the meantime
+        // takes over the prepare, but a refusal is not the saved tip's result.
+        const take = async () => ({
+          ...(await down(page, { ready: true })),
+          id: first.id,
+        })
+        vi.advanceTimersByTime(100)
+        const rapid = await take()
+        const second = await ask(page, rapid, {
+          ...choice,
+          left: [first.press],
+        })
+        expect(second.isTip).toBe(false)
+        expect(second.prepared.sameSavedTip).toBe(true)
+        expect(second.prepared.prepareId).toBe(blocked.prepared.prepareId)
+        expect((await all(x.w)).receipts).toHaveLength(1)
+
+        vi.advanceTimersByTime(100)
+        await told(page)
+        const seenAt = (await row(x)).seenAt
+        expect(seenAt).toBeDefined()
+        vi.advanceTimersByTime(100)
+        const fresh = await take()
+        const { prepared, isTip } = await ask(page, fresh, {
+          ...choice,
+          left: [rapid.press, first.press],
+        })
+        expect(isTip).toBe(true)
+        expect(prepared.sameSavedTip).toBeUndefined()
+        expect(prepared.prepareId).toBe(blocked.prepared.prepareId)
+        const step = await x.w.t.run(async (ctx) =>
+          (await ctx.db.query('tipPresses').collect()).find(
+            (p) => p.pressId === fresh.press
+          )
+        )
+        expect(step?.steppedAt).toBeGreaterThan(seenAt!)
+        const accepted = await as(page.w, page.r).mutation(api.tabs.submitTip, {
+          prepareId: prepared.prepareId,
+          receipt: prepared.receipt,
+          signature: signatureOf(prepared, page.r),
+          pressId: fresh.press,
+        })
+        expect(accepted.status).toBe('ACCEPTED')
+        expect((await all(x.w)).receipts).toHaveLength(2)
       }
     )
 
