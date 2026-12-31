@@ -110,6 +110,7 @@ import type * as lib_chain_tipPlan from "../lib/chain/tipPlan.js";
 import type * as lib_chain_tipPrepare from "../lib/chain/tipPrepare.js";
 import type * as lib_chain_tipRequestState from "../lib/chain/tipRequestState.js";
 import type * as lib_chain_tipRevision from "../lib/chain/tipRevision.js";
+import type * as lib_chain_tipSplit from "../lib/chain/tipSplit.js";
 import type * as lib_chain_tokenShares from "../lib/chain/tokenShares.js";
 import type * as lib_chain_tokenTabState from "../lib/chain/tokenTabState.js";
 import type * as lib_chain_tokens from "../lib/chain/tokens.js";
@@ -392,6 +393,7 @@ declare const fullApi: ApiFromModules<{
   "lib/chain/tipPrepare": typeof lib_chain_tipPrepare;
   "lib/chain/tipRequestState": typeof lib_chain_tipRequestState;
   "lib/chain/tipRevision": typeof lib_chain_tipRevision;
+  "lib/chain/tipSplit": typeof lib_chain_tipSplit;
   "lib/chain/tokenShares": typeof lib_chain_tokenShares;
   "lib/chain/tokenTabState": typeof lib_chain_tokenTabState;
   "lib/chain/tokens": typeof lib_chain_tokens;

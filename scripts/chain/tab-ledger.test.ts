@@ -1078,6 +1078,7 @@ describe('writer earnings summary with tab tips (#552)', () => {
           onChainTokenContractId: TOKEN,
           grossBaseUnits: '1000000',
           netBaseUnits: '975000',
+          onChainSplitCount: 0,
           onChainAuthorAddress: WRITER,
           expectedAuthorAddress: WRITER,
           chainEpoch: EPOCH,
@@ -1610,8 +1611,24 @@ describe('writer earnings summary with tab tips (#552)', () => {
           { recipient: OTHER_WRITER, bps: 5000 },
           { recipient: WRITER, bps: 5000 },
         ],
+        lastEventId: 'event-1',
       })
       const now = Date.now()
+      const [txHash, clientRef] = ['ef'.repeat(32), 'ab'.repeat(16)]
+      await ctx.db.insert('chainEvents', {
+        network: 'TESTNET',
+        chainEpoch: EPOCH,
+        eventId: 'event-2',
+        contractId: 'core',
+        ledger: 1_000,
+        ledgerCloseTime: 0,
+        txHash,
+        type: 'tipped',
+        topics: ['tipped', chain.articleKey, OTHER_WRITER],
+        data: { split_count: 2 },
+        clientRef,
+        handled: 'done',
+      })
       const id = await ctx.db.insert('tips', {
         articleId: s.otherArticleId,
         tipperId: s.readerId,
@@ -1627,6 +1644,10 @@ describe('writer earnings summary with tab tips (#552)', () => {
         onChainTokenContractId: TOKEN,
         grossBaseUnits: '1000000',
         netBaseUnits: '975000',
+        onChainSplitCount: 2,
+        clientRef,
+        stellarTxId: txHash,
+        stellarLedger: 1_000,
         onChainAuthorAddress: OTHER_WRITER,
         expectedAuthorAddress: OTHER_WRITER,
         chainArticleKey: 'cd'.repeat(32),
@@ -2845,6 +2866,7 @@ describe('writer earnings summary with tab tips (#552)', () => {
           onChainTokenContractId: TOKEN,
           grossBaseUnits: '1000000',
           netBaseUnits: '975000',
+          onChainSplitCount: 0,
           onChainAuthorAddress: WRITER,
           expectedAuthorAddress: WRITER,
           chainEpoch: EPOCH,

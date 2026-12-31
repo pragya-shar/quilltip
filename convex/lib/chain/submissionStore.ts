@@ -582,6 +582,7 @@ export function decodedEventFields(event: StoredTippedEvent) {
     onChainArticleKey: event.article_id,
     onChainHighlightKey: event.highlight_id,
     onChainClientRef: event.client_ref,
+    onChainSplitCount: event.split_count,
     feeBaseUnits: event.fee,
     netBaseUnits: event.net,
     chainContentHash: event.content_hash,

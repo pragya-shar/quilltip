@@ -231,7 +231,7 @@ export function storedEvent(
     content_version: 3,
     client_ref: input.client_ref,
     total_after: gross.toString(),
-    split_count: 1,
+    split_count: 0,
     ...overrides,
   } as Parameters<typeof applyStoredTippedEvent>[1]['event']
 }
