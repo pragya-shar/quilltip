@@ -16,6 +16,7 @@ import {
   readPending,
   readUnconfirmed,
   settleReader,
+  settleUnconfirmed,
   writePending,
   type PendingWalletTip,
 } from '@/lib/walletTip/pending'
@@ -828,6 +829,47 @@ describe('the server clock and the server’s end', () => {
       expect(h.store.getItem(PENDING_KEY)).toBeNull()
     }
   )
+
+  /** Pressed by ann and prepared; the wallet is still open. */
+  async function withTheWallet() {
+    let input: PayInput
+    const h = harness({
+      address: 'GREADER',
+      pay: (given) => {
+        input = given
+        given.onPrepared('sub-1', MAX_TIME, 1_000)
+        return new Promise(() => {})
+      },
+    })
+    void run(h, 'ann').start()
+    await vi.advanceTimersByTimeAsync(0)
+    return { h, sends: () => input.onSent('hash-1') }
+  }
+  /** Then no ledger can take a tip that was not sent. */
+  const OVER = (MAX_TIME + 61) * 1000
+
+  it('its reader signed out after its time, and is back as the wallet answers: nobody’s, with no note at its end', async () => {
+    const { h, sends } = await withTheWallet()
+    settleUnconfirmed(LEFT, OVER, h.store)
+    expect(h.store.getItem(PENDING_KEY)).toBeNull()
+    settleUnconfirmed('ann', OVER, h.store)
+    sends()
+    const kept = readPending(h.store)!
+    expect(kept).toMatchObject({ txHash: 'hash-1', reader: LEFT })
+    leaveUnconfirmed(kept, h.store)
+    expect(h.store.getItem(PENDING_KEY)).toBeNull()
+  })
+
+  it('its time ran out with its reader here, and the wallet answers after that: still theirs', async () => {
+    const { h, sends } = await withTheWallet()
+    settleUnconfirmed('ann', OVER, h.store)
+    expect(readUnconfirmed(h.store)?.reader).toBe('ann')
+    sends()
+    expect(readPending(h.store)).toMatchObject({
+      txHash: 'hash-1',
+      reader: 'ann',
+    })
+  })
 
   it('a run that was stopped takes no note away: it can be about a later tip', async () => {
     let answer = (_: PayResult) => {}

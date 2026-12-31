@@ -33,7 +33,9 @@ import {
   clearPending,
   holdsBrowser,
   leaveUnconfirmed,
+  LEFT,
   readPending,
+  readUnconfirmed,
   releaseAt,
   tabObserverKey,
   writePending,
@@ -243,9 +245,10 @@ export function walletTipRun(
     writePending(pending, store())
     say({ phase: 'preparing' })
     const keep = (next: Partial<PendingWalletTip>) => {
-      // Who pressed it can have left since (`settleReader`): that stays so.
-      const kept = readPending(store())
-      const { reader } = kept?.requestId === pending.requestId ? kept : pending
+      // It stays its reader's only while the slot names them. They can have
+      // left since (`settleReader`), and a sign-out can have emptied the slot.
+      const there = readPending(store()) ?? readUnconfirmed(store())
+      const reader = there?.reader === pending.reader ? pending.reader : LEFT
       pending = { ...pending, ...next, reader }
       writePending(pending, store())
     }

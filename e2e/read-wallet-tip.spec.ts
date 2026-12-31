@@ -346,6 +346,52 @@ for (const [width, height] of [
     })
   }
 
+// The quiet line of a visitor's wallet tip under way, where it has the least
+// room: whole, over the button, and in view with it at once.
+for (const [name, width, height, text] of [
+  ['a small phone', 320, 568, 100],
+  ['large text on a small phone', 320, 568, 200],
+  ['a phone at 200% page zoom', 195, 422, 100],
+  ['a phone at 200% page zoom', 201, 357, 100],
+] as const)
+  for (const [font, wide] of FONTS)
+    test(`${name}, ${width} by ${height}, in ${font}: the line that says to look in the wallet is in the bar with the tip under way`, async ({
+      page,
+    }, info) => {
+      test.skip(
+        info.project.name === 'chromium-320',
+        'chromium-390 sets the same sizes'
+      )
+      await page.setViewportSize({ width, height })
+      if (wide) await wideFromTheStart(page)
+      await open(page, '&wallet=connected&pay=signed-out')
+      if (wide) await setInAWideFont(page)
+      await page.evaluate((text) => {
+        document.documentElement.style.fontSize = `${text}%`
+      }, text)
+      await openTheBar(page)
+      // At the foot of a capped bar.
+      await action(page).evaluate((el) =>
+        el.scrollIntoView({ block: 'nearest' })
+      )
+      await chooseAWallet(page)
+      await stands(page, 'sending')
+      const line = dock(page).locator('[data-check-first]')
+      await expect(line).toHaveText('Check your wallet before tipping again.')
+      // A bar too tall to pin is in the page: it is where the reader reads.
+      if ((await dock(page).getAttribute('data-in-flow')) !== null)
+        await line.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+      await expect.poll(() => inTheBar(line)).toBe(true)
+      await expect.poll(() => inTheBar(action(page))).toBe(true)
+      expect(
+        await line.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+      ).toBe(true)
+      const over = (await line.boundingBox())!
+      const button = (await action(page).boundingBox())!
+      expect(over.y + over.height).toBeLessThanOrEqual(button.y + 0.5)
+      await fitsWidth(dock(page))
+    })
+
 // With larger text there the cap is under half the view, and the receipt
 // is taller than the capped bar: it is held to the bar's height, its top in
 // view, and the rest scrolls inside it (its heading alone may be taller
