@@ -57,12 +57,13 @@ export const earlierEnds = {
     for (const id of ids) known.add(id)
   },
   knows: (id: string) => known.has(id),
-  /** `balanceOpen`: the reader is in Balance now, also over an article. */
-  add(end: EarlierEnd, balanceOpen: boolean) {
+  /** `inBalance`: only Balance tells it. The reader is there now, also over an
+   * article, or it is told as Balance opens next. */
+  add(end: EarlierEnd, inBalance: boolean) {
     earlierEnds.note(end.ids)
     // Said already, or about to be: one end for each tip.
     if (ends.some(({ ids }) => ids.some((id) => end.ids.includes(id)))) return
-    if (!balanceOpen) return set([...ends, end])
+    if (!inBalance) return set([...ends, end])
     if (hasOwnRow(end.outcome)) set([...ends, { ...end, place: 'balance' }])
   },
   /** The newest one that `bar`, a bar on this article, has to tell: neither

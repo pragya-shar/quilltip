@@ -13,7 +13,13 @@
  */
 import { pressAge } from './crossedPress'
 import { clocksNow } from './firstTipRequest'
-import { idsOf, pageOutbox, pressedOn, waitsForReader } from './outbox'
+import {
+  idsOf,
+  pageOutbox,
+  pressedOn,
+  waitsForReader,
+  type OutboxEntry,
+} from './outbox'
 import { pageLoad } from './pageLoad'
 import { mayBecomeTip } from './pressAfterResult'
 import { reservedTips } from './reservedTips'
@@ -157,6 +163,18 @@ function followMissed() {
   }
   if (!moved) return
   missedTips = next
+  if (readerHere(paymentsStore.get()) === missedOf)
+    paymentsStore.set({ missedSends: missedTips })
+}
+
+/** A press on Send was written: what was said of an earlier one goes, under
+ * each id that the tip has had. */
+function wroteWaiting(entry: OutboxEntry) {
+  const ids = idsOf(entry)
+  if (missedOf !== entry.userId || !ids.some((id) => id in missedTips)) return
+  missedTips = Object.fromEntries(
+    Object.entries(missedTips).filter(([id]) => !ids.includes(id))
+  )
   if (readerHere(paymentsStore.get()) === missedOf)
     paymentsStore.set({ missedSends: missedTips })
 }
@@ -365,6 +383,7 @@ export const paymentsActions = {
   },
   /** A press on Send was taken, and nothing of it was written. */
   missWaiting: missSending,
+  wroteWaiting,
   /** The outbox changed (`missedSends` names each tip by the id it has now). */
   followMissed,
   /** The control was pressed again: it no longer says nothing was sent. */

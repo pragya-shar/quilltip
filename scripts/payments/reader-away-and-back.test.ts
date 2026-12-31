@@ -90,6 +90,8 @@ const server = vi.hoisted(() => ({
   takesToken: true,
   /** The code that it refuses each prepare with; null: none. */
   refuses: null as string | null,
+  /** Its answer to each submit: none ('lost'), or this code. */
+  submits: null as string | null,
   answers: new Map<string, unknown>(),
 }))
 const ARTICLE = 'jh7777s11fpgcd26ntb8fzy45s8k1jkb'
@@ -242,6 +244,8 @@ vi.mock('convex/react', async () => {
           }
         }
         if (name === 'tabs:submitTip') {
+          if (server.submits === 'lost') return new Promise(() => {})
+          if (server.submits) throw refusal(server.submits)
           const row = byId(args.prepareId)
           if (row?.state !== 'accepted') {
             if (row?.state !== 'open' || row.pair !== server.pair)
@@ -556,6 +560,7 @@ beforeEach(() => {
   server.read = true
   server.takesToken = true
   server.refuses = null
+  server.submits = null
   server.lateEnds = 0
   server.rows.clear()
   server.calls = []
@@ -1422,6 +1427,36 @@ describe.each([
       expect(entry.meta).toMatchObject({ articleTitle: 'An article' })
       return outcome
     })
+  const balanceIsLeft = async () => {
+    await act(async () => {
+      closesBalance()
+      earlierEnds.leftBalance()
+    })
+    await draw()
+  }
+  const balanceOpens = async () => {
+    await act(async () => {
+      watch = paymentsActions.watch('reader')
+    })
+    await draw()
+  }
+  /** What the bar of the article has to say of an earlier tip. */
+  const inBar = () =>
+    earlierEnds.forBar(server.pair, ARTICLE, {})?.outcome ?? null
+  /** The tip gets a new id, as the answer to a prepare from before it waited
+   * gives it one. */
+  const getsNewId = (id: string) => {
+    const next = crypto.randomUUID()
+    const [tip] = stored()
+    pageOutbox().update(id, {
+      requestId: next,
+      originId: tip!.originId ?? id,
+      pastIds: idsOf(tip!).slice(1),
+      replacesRequestId: id,
+      submit: undefined,
+    })
+    return next
+  }
   const isKept = (id: string) => {
     expect(stored()).toMatchObject([{ requestId: id, waiting: true }])
     expect(books()).toMatchObject({ signed: 0, accepted: 0 })
@@ -1548,16 +1583,7 @@ describe.each([
     await passes(200)
     await send(id)
     await passes(1_000)
-    // As the answer to a prepare from before it waited gives it one.
-    const next = crypto.randomUUID()
-    const [tip] = stored()
-    pageOutbox().update(id, {
-      requestId: next,
-      originId: tip!.originId ?? id,
-      pastIds: idsOf(tip!).slice(1),
-      replacesRequestId: id,
-      submit: undefined,
-    })
+    const next = getsNewId(id)
     await passes(TAP_WAIT_MS)
     expect(missed()).toEqual({ [next]: true })
     await runs(11_000)
@@ -1566,6 +1592,23 @@ describe.each([
     await send(next)
     expect(missed()).toEqual({})
     await runs(3_000)
+    isSentOnce()
+  })
+
+  it('and is pressed again under a new id before an engine takes both: one tip, and nothing is said of the first press', async () => {
+    const id = await keeps()
+    server.late.prepare = 1_000
+    await act(async () => root.render(null))
+    const passes = (ms: number) =>
+      act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+    await passes(200)
+    await send(id)
+    await send(getsNewId(id))
+    await runs(500)
+    expect(stored()).toHaveLength(1)
+    expect(stored()[0]!.waiting).toBeUndefined()
+    expect(missed()).toEqual({})
+    await runs(5_000)
     isSentOnce()
   })
 
@@ -1676,6 +1719,25 @@ describe.each([
     }
   )
 
+  // The prepare of a session that ended is no use: its press goes on under a
+  // new id, and a later try knows only that one.
+  it('was taken, its signed tip got no answer, and a later try is refused: Balance says so once', async () => {
+    const id = await keeps()
+    server.submits = 'lost'
+    await send(id)
+    await runs(16_000)
+    expect(stored()).toMatchObject([{ submit: { signature: 'signed' } }])
+    expect(stored()[0]!.requestId === id).toBe(stands === 'failed')
+    expect(told()).toEqual([])
+    server.submits = 'TAB_DAILY_LIMIT'
+    await runs(12_000)
+    expect(books()).toMatchObject({ accepted: 0, stored: [] })
+    expect(missed()).toEqual({})
+    expect(told()).toEqual(['not-sent'])
+    await runs(60_000, 500)
+    expect(told()).toEqual(['not-sent'])
+  })
+
   it.each([false, true])(
     'is closed by the server first: it goes, and Balance says so once (its Send pressed in that moment: %s)',
     async (pressed) => {
@@ -1695,14 +1757,37 @@ describe.each([
     }
   )
 
-  it('is closed by the server, and Balance is not open: nothing more is said, as its button said it', async () => {
+  /** Balance is closed, and the server closes the tip that waited there. */
+  const goesUnseen = async () => {
     await keeps()
-    await act(async () => closesBalance())
+    await balanceIsLeft()
     for (let s = 0; stored().length > 0 && s < 900; s++) await runs(1_000)
     expect(stored()).toEqual([])
     await runs(5_000)
-    expect(earlierEnds.forBar(server.pair, ARTICLE, {})).toBeNull()
-    act(() => earlierEnds.takeForBalance())
+    // No bar says it: that could stand under a tip that was sent since.
+    expect(inBar()).toBeNull()
+  }
+
+  it('is closed by the server, and Balance is not open: Balance says so once as it opens, unless its button said it', async () => {
+    await goesUnseen()
+    await balanceOpens()
+    expect(told()).toEqual(stands === 'failed' ? [] : ['not-sent'])
+    expect(inBar()).toBeNull()
+    await balanceIsLeft()
+    await balanceOpens()
+    expect(told()).toEqual([])
+  })
+
+  it('is closed by the server, Balance is not open, and somebody else opens it: nothing is said to them, nor to its reader after them', async () => {
+    await goesUnseen()
+    await shows('current', B)
+    await runs(1_000)
+    await balanceOpens()
+    expect(told()).toEqual([])
+    await balanceIsLeft()
+    await shows('current', stands === 'failed' ? A : A_AGAIN)
+    await runs(1_000)
+    await balanceOpens()
     expect(told()).toEqual([])
   })
 
@@ -1729,14 +1814,6 @@ describe.each([
   })
 
   describe('and the article stands behind Balance with its button', () => {
-    const balanceIsLeft = async () => {
-      await act(async () => {
-        closesBalance()
-        earlierEnds.leftBalance()
-      })
-      await draw()
-    }
-
     it('is one tip: the button says so, and never that the tip was not sent. A press meanwhile sends nothing, and the next one is one tip', async () => {
       const id = await keeps(false)
       server.late.prepare = 1_000
@@ -1836,19 +1913,18 @@ describe.each([
     })
   })
 
-  it('was refused, and Balance is not open: the bar of the article says it, or Balance once it opens', async () => {
+  it('was refused, and Balance is not open: Balance says it once it opens, or before that the bar of the article where no button does', async () => {
     const id = await keeps()
     server.late.prepare = 1_000
     server.refuses = 'TAB_DAILY_LIMIT'
     await send(id)
-    await act(async () => closesBalance())
+    await balanceIsLeft()
     await runs(3_000)
-    expect(told()).toEqual([])
-    expect(earlierEnds.forBar(server.pair, ARTICLE, {})).toMatchObject({
-      outcome: 'not-sent',
-    })
-    act(() => earlierEnds.takeForBalance())
+    expect(stored()).toEqual([])
+    expect(inBar()).toBe(stands === 'failed' ? null : 'not-sent')
+    await balanceOpens()
     expect(told()).toEqual(['not-sent'])
+    expect(inBar()).toBeNull()
   })
 
   it('was refused as the page had no engine for a moment: said once by the next one', async () => {
@@ -1928,6 +2004,31 @@ describe.each([
       server.refuses = null
       await nextIsOneTip()
       expect(books().accepted).toBe(1)
+    })
+
+    it('once the server has refused the tip, with Balance closed by then: it says why, and nothing says so again after its next press', async () => {
+      const id = await keeps(false)
+      server.late.prepare = 1_000
+      server.refuses = 'TAB_DAILY_LIMIT'
+      await leaves()
+      await send(id)
+      await balanceIsLeft()
+      await runs(3_000)
+      expect(books()).toMatchObject({ signed: 0, accepted: 0, stored: [] })
+      // A button of the last session says nothing: there it is the bar.
+      const bar = stands === 'failed' ? null : 'not-sent'
+      expect(inBar()).toBe(bar)
+      await comesBack()
+      expect(control()!.state).toMatchObject(
+        bar ? { phase: 'idle' } : { phase: 'failed', code: 'TAB_DAILY_LIMIT' }
+      )
+      expect(inBar()).toBe(bar)
+      server.refuses = null
+      await nextIsOneTip()
+      expect(books().accepted).toBe(1)
+      expect(inBar()).toBe(bar)
+      await balanceOpens()
+      expect(told()).toEqual(bar ? [bar] : [])
     })
 
     it('and was pressed once more before it left: it says that the tip was sent', async () => {
