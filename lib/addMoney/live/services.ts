@@ -59,6 +59,7 @@ import {
   readWalletFunds,
   tabContractCall,
 } from '@/lib/tab-ui/tab-calls'
+import { FUNDS_READ_MS } from '@/lib/tab-ui/walletFunds'
 import type { TabCall } from '@/lib/tab-ui/types'
 import { OPERATION_TTL_SECONDS } from '@/lib/tab-ui/operation-flow'
 import {
@@ -463,10 +464,6 @@ const FEE_LIMIT: Record<Operation['kind'], FeeLimit> = {
 }
 
 export type FeeLimit = 'ceiling' | 'any'
-
-/** How long the read of what the wallet holds may take: past it, a
- * withdrawal goes on without it. */
-export const FUNDS_READ_MS = 5_000
 
 /**
  * Builds the envelope and checks its fee, before any review. A fee that is

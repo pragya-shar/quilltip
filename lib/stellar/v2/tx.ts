@@ -49,6 +49,13 @@ export type TxDeps = {
   sleep?: (ms: number) => Promise<void>
   /** Called as each step starts, for progress copy. */
   onStep?: (step: TxStep) => void
+  /**
+   * Whether the source can pay this fee beside what the call itself takes.
+   * A no stops the assembled call before the wallet is asked: the
+   * simulation leaves the fee out, so the network would take the fee and
+   * then fail the call.
+   */
+  affords?: (feeStroops: bigint) => Promise<boolean>
   /** A refusal here stops the assembled call before the wallet is asked. */
   beforeSign?: (simulationLedger: number) => Promise<void>
   /**
@@ -125,7 +132,8 @@ export async function buildCall(
 /**
  * Build, simulate, sign and send. Stops at the first failure; a simulation
  * failure is decoded to a contract error and nothing is submitted. A fee
- * above the ceiling stops before `beforeSign` and the wallet.
+ * above the ceiling, or one the source cannot pay (`affords`), stops before
+ * `beforeSign` and the wallet.
  */
 export async function sendContractCall(
   deps: TxDeps,
@@ -179,6 +187,14 @@ export async function sendContractCall(
   }
   if (deps.feeLimit !== 'any' && fee > FEE_CEILING_STROOPS) {
     return { status: 'fee_too_high', feeStroops: fee.toString() }
+  }
+  if (deps.affords && !(await deps.affords(fee))) {
+    const detail = 'Insufficient balance for the call and its fee'
+    return {
+      status: 'simulation_failed',
+      error: describeContractFailure(detail),
+      detail,
+    }
   }
 
   if (deps.beforeSign) await deps.beforeSign(simulationLedger)

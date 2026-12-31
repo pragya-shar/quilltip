@@ -398,6 +398,16 @@ describe('a tip this tab had open before the page loaded', () => {
     expect(readPending()).toBeNull()
   })
 
+  it('does not say it of a tip that this browser sent', () => {
+    kept({ txHash: 'hash-1' })
+    h.receipt = view('checking', null)
+    draw(null)
+    h.receipt = null
+    draw(null)
+    expect(note()).toBe(WORDS.unconfirmed)
+    expect(readPending()).toBeNull()
+  })
+
   it('names it as the last tip on another article', () => {
     kept({ articleId: 'article-2' })
     h.receipt = view('checking')

@@ -39,6 +39,9 @@ export type TipRunDeps = {
    */
   connect: (address: string) => Promise<string | null>
   sign: (xdr: string, address: string) => Promise<string>
+  /** Whether the payer can spend this much: the tips and the network fee
+   * together. A no stops before the wallet is asked. */
+  canSpend?: (baseUnits: bigint) => Promise<boolean>
   recordSubmitted: (submissionId: string, txHash: string) => Promise<void>
   recordSendFailed: (
     submissionId: string,
@@ -173,10 +176,16 @@ export async function runTip(deps: TipRunDeps): Promise<TipRunResult> {
   }
 
   const call = tipContractCall(prepared)
+  const { canSpend } = deps
+  const tips = prepared.items.reduce(
+    (sum, { quote }) => sum + BigInt(quote.grossBaseUnits),
+    BigInt(0)
+  )
   const outcome = await sendContractCall(
     {
       server: deps.server,
       sign: (xdr) => deps.sign(xdr, prepared.tipperAddress),
+      affords: canSpend && ((fee) => canSpend(tips + fee)),
       onStep: deps.onStep,
       now: deps.now,
       sleep: deps.sleep,

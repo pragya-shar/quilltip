@@ -66,6 +66,10 @@ export const WORDS = {
   busy: 'Too many tips just now. Wait a moment. Nothing was sent.',
   offline: 'You are offline. Nothing was sent.',
   failed: 'The tip did not go through. Nothing was sent.',
+  /** Sent, and it paid nobody. The network keeps the fee of a transaction
+   * that it ran and that failed. */
+  failedAfterSend:
+    'The tip did not go through. Your wallet may have paid a network fee.',
   unconfirmed:
     'We could not confirm this tip in time. If your wallet sent it, it still arrives. You can tip again now.',
 } as const
