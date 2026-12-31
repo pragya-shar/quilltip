@@ -378,6 +378,8 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
     kind: 'refused',
     copy: TAB_REFUSAL_COPY.unavailable,
   },
+  // Its own words are the tip bar's (components/read/refusalWords.ts).
+  TAB_PAGE_OLD: { kind: 'refused', copy: TAB_REFUSAL_COPY.generic },
   TAB_EPOCH_CURRENT: { kind: 'refused', copy: TAB_REFUSAL_COPY.unavailable },
   TAB_CONFIG_INVALID: { kind: 'refused', copy: TAB_REFUSAL_COPY.unavailable },
   TAB_ACCOUNT_OTHER_USER: {

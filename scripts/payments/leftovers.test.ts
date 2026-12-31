@@ -504,7 +504,8 @@ describe('a page that finds a tip of a load that is gone', () => {
     ['after the data was put back: it never arrived', 6_000, NOT_SENT],
     ['before that: nobody can tell', 5_000, LOST.job],
   ])('pressed 5 s ago with no number yet, %s', async (_, ago, ended) => {
-    const down = { steady: null, wall: T0 }
+    // That load of the page had been open for longer than this one.
+    const down = { steady: performance.now() + 3_600_000, wall: T0 }
     const press = { id: 'p', seen: null, waited: false, names: [] }
     const w = world([
       entryOf({

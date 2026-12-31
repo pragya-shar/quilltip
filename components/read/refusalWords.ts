@@ -7,8 +7,9 @@ import {
 } from '@/system/money/tipNote'
 
 /** What the bar does when the reader leaves a refusal: nothing more (the
- * usual bar returns), the add-money sheet, or this device's set-up. */
-export type RefusalWay = 'add-money' | 'set-up'
+ * usual bar returns), the add-money sheet, this device's set-up, or this page
+ * loaded again. */
+export type RefusalWay = 'add-money' | 'set-up' | 'reload'
 
 export type ReadRefusal = TipRefusal & { way?: RefusalWay }
 
@@ -118,6 +119,12 @@ function reasonFor(
         ...(canSetUp
           ? { leave: 'Set it up', way: 'set-up' as const }
           : { leave: KEEP_READING }),
+      }
+    // The server takes no tip from a page of this release any more.
+    case 'TAB_PAGE_OLD':
+      return {
+        words: 'This page is out of date. Load it again to tip.',
+        ...{ leave: 'Reload', way: 'reload' },
       }
     case 'TAB_NO_ACCOUNT':
     case 'TAB_CLOSED':

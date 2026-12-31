@@ -3416,6 +3416,50 @@ describe('a refusal with a button that only leaves it, and the tip button that c
       }
   })
 
+  // The server takes no tip from this page any more: only a load helps.
+  describe('a page that is out of date', () => {
+    const CODE = 'TAB_PAGE_OLD'
+    let loads: ReturnType<typeof vi.spyOn>
+    beforeEach(() => {
+      loads = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+    })
+    afterEach(() => loads.mockRestore())
+
+    it('says so, asks the server once, and offers no second try', async () => {
+      await refusedWith(CODE, 'Reload')
+      const said = document.body.textContent
+      expect(said).toContain(
+        'This page is out of date. Load it again to tip. You were not charged.'
+      )
+      expect(said).not.toMatch(/Try again|did not reach/)
+      expect(await sendsInAll()).toBe(1)
+      expect(loads).not.toHaveBeenCalled()
+    })
+
+    for (const how of ['finger', 'Space'] as const) {
+      it(`${how} down 505 ms after the result: nothing is loaded`, async () => {
+        await refusedWith(CODE, 'Reload')
+        await tick(505)
+        await presses(how, 70)
+        expect(says()).toBe('Reload')
+        expect(loads).not.toHaveBeenCalled()
+      })
+
+      for (const after of [120, 300])
+        it(`${how} 1,105 ms after the result, and again ${after} ms later: one load, no tip`, async () => {
+          await refusedWith(CODE, 'Reload')
+          await tick(1_105)
+          await presses(how)
+          expect(loads).toHaveBeenCalledTimes(1)
+          await tick(after)
+          await presses(how)
+          expect(await sendsInAll()).toBe(1)
+          expect(server.accepted).toEqual([])
+          expect(loads).toHaveBeenCalledTimes(1)
+        })
+    }
+  })
+
   // A button that sends again keeps the full second after the result.
   describe('a button that sends again keeps the full second', () => {
     for (const how of ['finger', 'Space'] as const) {

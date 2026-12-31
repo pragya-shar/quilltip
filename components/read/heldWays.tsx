@@ -45,7 +45,8 @@ function openQuickTips(amount: Money | null, verb: string | undefined) {
 
 /** After a refusal's one way on was pressed. */
 function followWay(way: ReadRefusal['way'] | undefined, need: Money | null) {
-  if (way === 'add-money') openAddMoney(need)
+  if (way === 'reload') window.location.reload()
+  else if (way === 'add-money') openAddMoney(need)
   else if (way) sheetStack.open(QUICK_TIPS_SHEET, {})
 }
 

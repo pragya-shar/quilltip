@@ -68,6 +68,7 @@ const outcomes = {
   TAB_NOT_READY: 'refused',
   TAB_ACCEPTOR_MISMATCH: 'refused',
   TAB_CONTRACT_MISMATCH: 'refused',
+  TAB_PAGE_OLD: 'refused',
   TAB_EPOCH_CURRENT: 'refused',
   TAB_CONFIG_INVALID: 'refused',
   TAB_ACCOUNT_OTHER_USER: 'refused',
