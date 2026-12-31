@@ -236,9 +236,23 @@ function retire(
   clearLegacyTips()
   // The connection ends now, before anything else of the page can act on
   // the change: an ended connection sends nothing, and its auth stops, so
-  // no token fetch under way can resume it. The client itself closes once
-  // the provider holds the new one (its hooks still read it until then).
-  void (gate as unknown as { sync: { close(): Promise<void> } }).sync.close()
+  // no token fetch under way can resume it. Disarm only this retired client's
+  // `beforeunload` check without clearing `inflightRequests` (so callers
+  // waiting on an open request behave as before) and without touching any
+  // other `beforeunload` listener (such as an unsaved draft's). The client
+  // itself closes once the provider holds the new one (its hooks still read
+  // it until then).
+  const sync = (
+    gate as unknown as {
+      sync: {
+        close(): Promise<void>
+        requestManager?: { hasIncompleteRequests?: () => boolean }
+      }
+    }
+  ).sync
+  if (sync.requestManager)
+    sync.requestManager.hasIncompleteRequests = () => false
+  void sync.close()
   const Client = gate.constructor as new (
     url: string,
     options?: unknown
