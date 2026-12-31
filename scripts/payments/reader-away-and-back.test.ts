@@ -75,9 +75,10 @@ const server = vi.hoisted(() => ({
   status: 'open',
   rows: new Map<string, Row>(),
   calls: [] as string[],
-  /** The prepares that the browser's key signed. */
+  /** The prepares whose voucher this browser has. */
   signed: new Set<string>(),
-  /** How long an answer is on its way, and how long this browser signs. */
+  /** How long an answer is on its way, and how long this browser signs, or
+   * looks for the voucher that it has. */
   late: { prepare: 0, sign: 0, submit: 0 } as {
     prepare: number
     sign: number
@@ -228,7 +229,7 @@ vi.mock('convex/react', async () => {
             earlier.state = 'closed'
           }
           const row = server.rows.get(args.requestId) ?? {
-            prepareId: `prepare-${server.rows.size + 1}`,
+            prepareId: `prepare-${args.requestId}`,
             pair: server.pair,
             tip,
             at: Date.now(),
@@ -360,16 +361,27 @@ vi.mock('@/lib/payments/live/signer', () => ({
     send: ((entry, keyId, deps) =>
       sendBalanceTip(entry, keyId, {
         ...deps,
-        // As the browser's key signs: never for a press too old by then,
-        // and only once what bounds it is saved.
+        // As `signTabTip` (lib/stellar/v2/tab/sign-tip.ts) answers. A prepare
+        // whose voucher this browser has gets the same one again. Any other is
+        // signed never for a press too old by then, only once what bounds it
+        // is saved, and never for a tip that has such a bound already.
         sign: async ({ prepareId, expiresAt }) => {
-          if (pressTooOld(entry.pressedAt ?? entry.createdAt, Date.now()))
-            return { kind: 'press_old' as const }
-          const base = { keyId, writer: 'GWRITER', cumulative: '0', expiresAt }
-          if (!deps.noteSignBase?.(base)) throw refusal('NOT_SENT')
+          if (!server.signed.has(prepareId)) {
+            const isBound = !!entry.signBase
+            if (
+              !isBound &&
+              pressTooOld(entry.pressedAt ?? entry.createdAt, Date.now())
+            )
+              return { kind: 'press_old' as const }
+            const reason = 'concurrent_update' as const
+            if (isBound) return { kind: 'retry_prepare' as const, reason }
+            const base = { keyId, writer: 'GWRITER', cumulative: '0' }
+            if (!deps.noteSignBase?.({ ...base, expiresAt }))
+              throw refusal('NOT_SENT')
+          }
           server.calls.push('sign')
-          server.signed.add(prepareId)
           await after(server.late.sign, null)
+          server.signed.add(prepareId)
           const submit = { prepareId, receipt: {}, signature: 'signed' }
           return { kind: 'signed', submit } as never
         },
@@ -500,7 +512,8 @@ async function nobodyIsHere() {
   view = 'signed-out'
   await draw()
 }
-/** What the server and this browser hold of the tips made so far. */
+/** What the server and this browser hold of the tips made so far. `signed`: how
+ * often this browser had a voucher to send, also where it was the same one. */
 const books = () => ({
   signed: count('sign'),
   accepted: accepted().length,
@@ -679,7 +692,7 @@ describe.each(Object.entries(pages))('%s', (_name, page) => {
         await act(async () => paymentsActions.sendWaiting(waits!.requestId))
         await runs(3_000)
         // "Send" is a press of its own: the server is asked again first, and
-        // the key signs the same prepare once more.
+        // the voucher of the same prepare is used again.
         expect(books()).toMatchObject({ signed: 2, accepted: 1, stored: [] })
       }
       const { accepted, signed } = books()
@@ -1422,7 +1435,7 @@ describe('a reader who asks to withdraw, and cancels it', () => {
     })
     await send()
     await runs(3_000)
-    // The same prepare, signed by the press that sent it.
+    // The same prepare and its voucher, in the name of the press that sent it.
     expect(books()).toMatchObject({ signed: 2, accepted: 1, stored: [] })
     expect(server.signed.size).toBe(1)
   })
@@ -1502,7 +1515,7 @@ describe('a tip on its way as its reader signs in again, and then the first sess
       await act(async () => paymentsActions.sendWaiting(stored()[0]!.requestId))
       await runs(3_000)
       // "Send" is a press of its own: what an earlier one signed never left,
-      // and the key signs the same prepare once more. One submit, one tip.
+      // and is used again for the same prepare. One submit, one tip.
       expect(books()).toEqual({
         signed,
         accepted: 1,
@@ -1617,6 +1630,41 @@ describe.each([
     expect(missed()).toEqual({})
     expect(told()).toEqual([])
   }
+  /** What comes of a "Send" whose tip needs a new prepare: the old one is
+   * closed, or of a session that ended. A tip that was not signed yet goes out
+   * once. For one that was, nothing new is signed: it is asked about until the
+   * server has closed the new prepare too, and ends as not sent. */
+  const goesOrEnds = async () => {
+    await runs(3_000)
+    if (stands === 'idle') return isSentOnce()
+    const isAskedAbout = () => {
+      expect(books()).toEqual({
+        signed: 0,
+        accepted: 0,
+        rows: ['closed', 'open'],
+        stored: [[false, false]],
+      })
+      expect(missed()).toEqual({})
+      expect(told()).toEqual([])
+    }
+    isAskedAbout()
+    await runs(300_000, 1_000)
+    isAskedAbout()
+    for (let s = 0; stored().length > 0 && s < 900; s++)
+      await runs(1_000, 1_000)
+    await runs(60_000, 1_000)
+    expect(count('tabs:submitTip')).toBe(0)
+    expect(books()).toEqual({
+      signed: 0,
+      accepted: 0,
+      rows: ['closed', 'closed'],
+      stored: [],
+    })
+    expect(missed()).toEqual({})
+    expect(told()).toEqual(['not-sent'])
+    await act(async () => registers())
+    await nextIsOneTip()
+  }
 
   it('is one tip, and nothing more is said', async () => {
     const id = await keeps()
@@ -1659,7 +1707,7 @@ describe.each([
     expect(says).toEqual(stored().length === 1 ? [1, 0] : [0, 1])
   })
 
-  it('and its reader signs in again before the engine takes the press: nothing is sent, and it is said', async () => {
+  it('and its reader signs in again before the engine takes the press: nothing is sent, and it is said. The next "Send" is one tip, or none where it was signed before', async () => {
     const id = await keeps()
     const next = `${A.split('|')[0]}|session-9`
     await act(async () => {
@@ -1672,8 +1720,7 @@ describe.each([
     isKept(id)
     expect(missed()).toEqual({ [id]: true })
     await send(id)
-    await runs(3_000)
-    isSentOnce()
+    await goesOrEnds()
   })
 
   it('and the page looks at its session again before the engine takes the press: nothing is sent, and it is said', async () => {
@@ -1725,7 +1772,7 @@ describe.each([
     isSentOnce()
   })
 
-  it('and the tip gets a new id before an engine takes the press: that press sends nothing, and it is said under the new id', async () => {
+  it('and the tip gets a new id before an engine takes the press: that press sends nothing, and it is said under the new id. The next one is one tip, or none where it was signed before', async () => {
     const id = await keeps()
     await act(async () => root.render(null))
     const passes = (ms: number) =>
@@ -1741,11 +1788,10 @@ describe.each([
     expect(missed()).toEqual({ [next]: true })
     await send(next)
     expect(missed()).toEqual({})
-    await runs(3_000)
-    isSentOnce()
+    await goesOrEnds()
   })
 
-  it('and is pressed again under a new id before an engine takes both: one tip, and nothing is said of the first press', async () => {
+  it('and is pressed again under a new id before an engine takes both: one tip, or none where it was signed before, and nothing is said of the first press', async () => {
     const id = await keeps()
     server.late.prepare = 1_000
     await act(async () => root.render(null))
@@ -1758,8 +1804,7 @@ describe.each([
     expect(stored()).toHaveLength(1)
     expect(stored()[0]!.waiting).toBeUndefined()
     expect(missed()).toEqual({})
-    await runs(5_000)
-    isSentOnce()
+    await goesOrEnds()
   })
 
   it.each([
@@ -1832,6 +1877,7 @@ describe.each([
         await runs(1_000)
         await shows('current')
       },
+      true,
     ],
     [
       'its reader signs in again',
@@ -1840,10 +1886,12 @@ describe.each([
         await shows('current', `${A.split('|')[0]}|session-9`)
         await runs(4_000)
       },
+      // A prepare of the session that ended is no use to the next "Send".
+      false,
     ],
   ])(
     'was taken, and %s before it leaves: it waits again, and its press is said to have sent nothing',
-    async (_what, late, happens) => {
+    async (_what, late, happens, isOfUse) => {
       const id = await keeps()
       Object.assign(server.late, late)
       await send(id)
@@ -1862,6 +1910,7 @@ describe.each([
       server.late = { prepare: 50, sign: 0, submit: 100 }
       await send(tip!.requestId)
       expect(missed()).toEqual({})
+      if (!isOfUse) return goesOrEnds()
       await runs(3_000)
       expect(books()).toMatchObject({ accepted: 1, stored: [] })
       expect(missed()).toEqual({})
@@ -1870,8 +1919,9 @@ describe.each([
   )
 
   // A prepare that the server has closed is no use, nor one of a session that
-  // ended: its press goes on under a new id, and a later try knows only that.
-  it.each([false, true])(
+  // ended: its press goes on under a new id, and a later try knows only that. A
+  // tip that was signed before has no voucher then: the next case has it.
+  it.each(stands === 'idle' ? [false, true] : [false])(
     'was taken, its signed tip got no answer, and a later try is refused: Balance says so once (its prepare was closed before: %s)',
     async (closed) => {
       const id = await keeps()
@@ -1900,6 +1950,14 @@ describe.each([
       expect(told()).toEqual(['not-sent'])
     }
   )
+
+  it('is closed by the server a moment before its "Send", and the new prepare is there before the page hears so: one tip, or none where it was signed before', async () => {
+    const id = await keeps()
+    for (const row of server.rows.values()) row.state = 'closed'
+    server.lateEnds = 1_000
+    await send(id)
+    await goesOrEnds()
+  })
 
   // The other order. "Send" puts the voucher of a signed tip aside, and the page
   // asks at once how that one ended. Of a tip not signed yet it asks nothing.
