@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { ARTICLE_PATH, TITLE } from './fixtures/read/article'
 import { networkQuiet } from './helpers/networkQuiet'
 import { setInAWideFont } from './helpers/wideFont'
@@ -385,6 +386,8 @@ for (const { width, height, text, wide } of [
     )
     const amounts = dock(page).locator('.qt-tip__picks label')
     await expect(amounts).toHaveText(['$0.25', '$0.50', '$1'])
+    // Amounts that came by themselves take no press for a second.
+    await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 100)
     for (const chosen of ['$0.25', '$0.50', '$1']) {
       await amounts.filter({ hasText: chosen }).tap()
       await expect(tipButton(page)).toHaveAccessibleName(

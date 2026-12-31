@@ -3758,6 +3758,196 @@ for (const after of [0, 300, 700])
     expect((await since()).taps[1]).toBeGreaterThanOrEqual(1_000)
   })
 
+// The amounts come with that button, to stand where the left part of the
+// first one stood. A tap meant for the first button that lands on an amount
+// chooses nothing in the amounts' first second.
+for (const taps of [[0], [300], [700], [120, 300]])
+  test(`the usual button comes by itself where the first tip offered again stood: ${taps.length > 1 ? 'two taps' : 'a tap'} on an amount that came to stand there, ${taps.join(' and ')} ms after it, ${taps.length > 1 ? 'choose' : 'chooses'} nothing, and one 1,500 ms after it chooses that amount`, async ({
+    page,
+  }, info) => {
+    const run = runOf(info)
+    await openSaved(page, run, { more: '&firstTip=fixture' })
+    await page.evaluate(() =>
+      (
+        window as unknown as { __firstTipAgain: (now: boolean) => void }
+      ).__firstTipAgain(true)
+    )
+    const offer = bar(page).locator('button[data-tips]')
+    const usual = bar(page).locator(
+      'button.qt-tip__button:not([data-wallet-tip-action])'
+    )
+    await expect(offer).toHaveText('Tip $1')
+    await page.waitForTimeout(1_100)
+    const stood = (await offer.boundingBox())!
+    // Every tip the server was asked for.
+    const asked = async () => (await sent(page, run)).requests
+    // The change and each tap are timed in the page, on its own clock: a
+    // tap by its own event's time, with whether an amount was its target.
+    await page.evaluate(() => {
+      const taps: { at: number; amount: boolean }[] = []
+      Object.assign(window, { __taps: taps })
+      addEventListener(
+        'pointerdown',
+        (event) =>
+          taps.push({
+            at: event.timeStamp,
+            amount: !!(event.target as Element).closest('.qt-tip__picks'),
+          }),
+        { capture: true }
+      )
+      ;(window as unknown as { __moneyArrives: () => void }).__moneyArrives()
+      Object.assign(window, { __changed: performance.now() })
+    })
+    await expect(usual).toContainText('Tip')
+    const since = () =>
+      page.evaluate(() => {
+        const { __changed, __taps } = window as unknown as {
+          __changed: number
+          __taps: { at: number; amount: boolean }[]
+        }
+        return {
+          now: performance.now() - __changed,
+          taps: __taps.map(({ at }) => at - __changed),
+          amounts: __taps.map(({ amount }) => amount),
+        }
+      })
+    /** The amount that is chosen, as it reads. */
+    const chosen = () =>
+      bar(page).locator('.qt-tip__picks label:has(input:checked)').innerText()
+    // An amount that is not the chosen one, where the first button stood.
+    const amount = bar(page).locator('.qt-tip__picks label', {
+      hasText: '$5',
+    })
+    const box = (await amount.boundingBox())!
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    expect(at.x).toBeGreaterThan(stood.x)
+    expect(at.x).toBeLessThan(stood.x + stood.width)
+    expect(at.y).toBeGreaterThan(stood.y)
+    expect(at.y).toBeLessThan(stood.y + stood.height)
+    const words = await usual.innerText()
+    expect(await chosen()).toBe('$1')
+    for (const after of taps) {
+      await page.waitForTimeout(Math.max(0, after - (await since()).now))
+      await page.touchscreen.tap(at.x, at.y)
+    }
+    const first = await since()
+    info.annotations.push({
+      type: 'the taps came after the change by',
+      description: first.taps.map((ms) => `${Math.round(ms)} ms`).join(', '),
+    })
+    // Only taps inside the second, each given to an amount, are a proof.
+    expect(first.taps).toHaveLength(taps.length)
+    for (const ms of first.taps) expect(ms).toBeLessThan(1_000)
+    expect(first.amounts).toEqual(taps.map(() => true))
+    await page.waitForTimeout(700)
+    expect(await chosen()).toBe('$1')
+    expect(await usual.innerText()).toBe(words)
+    expect(await asked()).toBe(0)
+    await expect(start(page)).toHaveCount(0)
+    await page.waitForTimeout(Math.max(0, 1_500 - (await since()).now))
+    await page.touchscreen.tap(at.x, at.y)
+    await expect.poll(chosen).toBe('$5')
+    await expect(usual).toContainText('$5')
+    expect((await since()).taps[taps.length]).toBeGreaterThanOrEqual(1_000)
+    // Choosing never sends.
+    await page.waitForTimeout(700)
+    expect(await asked()).toBe(0)
+  })
+
+// The tap that chose "$5" in CI: at half the first button's width. At 360 px
+// that is the gap between the amounts and the button that came, and WebKit
+// on Linux gives a tap there to the amount beside it. What the tap met is
+// in the report; whatever it met, it chooses nothing and is no tip.
+for (const after of [0, 300])
+  test(`the usual button comes by itself where the first tip offered again stood: a tap at half the first button's width, ${after} ms after it, chooses no amount and is no tip`, async ({
+    page,
+  }, info) => {
+    const run = runOf(info)
+    await openSaved(page, run, { more: '&firstTip=fixture' })
+    await page.evaluate(() =>
+      (
+        window as unknown as { __firstTipAgain: (now: boolean) => void }
+      ).__firstTipAgain(true)
+    )
+    const offer = bar(page).locator('button[data-tips]')
+    const usual = bar(page).locator(
+      'button.qt-tip__button:not([data-wallet-tip-action])'
+    )
+    await expect(offer).toHaveText('Tip $1')
+    await page.waitForTimeout(1_100)
+    const box = (await offer.boundingBox())!
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    // Every tip the server was asked for.
+    const asked = async () => (await sent(page, run)).requests
+    // The change is timed in the page, on its own clock, and so is the tap,
+    // by its own event's time. What the finger and its click were given.
+    await page.evaluate(() => {
+      const met: { type: string; at: number; on: string }[] = []
+      Object.assign(window, { __met: met })
+      for (const type of ['pointerdown', 'click'])
+        addEventListener(
+          type,
+          (event) => {
+            const on = event.target as Element
+            met.push({
+              type,
+              at: event.timeStamp,
+              on: on.closest('.qt-tip__picks')
+                ? `the amount "${on.closest('label')?.innerText.trim() ?? ''}"`
+                : on.closest('button')
+                  ? 'the button'
+                  : on.tagName.toLowerCase(),
+            })
+          },
+          { capture: true }
+        )
+      ;(window as unknown as { __moneyArrives: () => void }).__moneyArrives()
+      Object.assign(window, { __changed: performance.now() })
+    })
+    await expect(usual).toContainText('Tip')
+    const since = () =>
+      page.evaluate(() => {
+        const { __changed, __met } = window as unknown as {
+          __changed: number
+          __met: { type: string; at: number; on: string }[]
+        }
+        return {
+          now: performance.now() - __changed,
+          met: __met.map(({ type, at, on }) => ({
+            type,
+            on,
+            after: at - __changed,
+          })),
+        }
+      })
+    const chosen = () =>
+      bar(page).locator('.qt-tip__picks label:has(input:checked)').innerText()
+    const words = await usual.innerText()
+    expect(await chosen()).toBe('$1')
+    await page.waitForTimeout(Math.max(0, after - (await since()).now))
+    await page.touchscreen.tap(at.x, at.y)
+    await page.waitForTimeout(700)
+    const { met } = await since()
+    info.annotations.push({
+      type: 'the tap met',
+      description:
+        met
+          .map(
+            ({ type, on, after }) => `${type} on ${on}, ${Math.round(after)} ms`
+          )
+          .join('; ') || 'nothing',
+    })
+    // Only a tap inside the second counts as a proof.
+    const downs = met.filter(({ type }) => type === 'pointerdown')
+    expect(downs).toHaveLength(1)
+    expect(downs[0]!.after).toBeLessThan(1_000)
+    expect(await chosen()).toBe('$1')
+    expect(await usual.innerText()).toBe(words)
+    expect(await asked()).toBe(0)
+    await expect(bar(page)).not.toContainText(/Sending|Sent/)
+    await expect(start(page)).toHaveCount(0)
+  })
+
 for (const [reason, said, tries] of [
   ['account-failed', 'could not open your account', ['account', 'gift']],
   ['account-fee', 'fees are higher than Quilltip can pay', ['account', 'gift']],
