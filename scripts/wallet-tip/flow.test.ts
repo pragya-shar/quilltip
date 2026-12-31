@@ -12,6 +12,7 @@ import {
   clearPending,
   holdsBrowser,
   readPending,
+  readUnconfirmed,
   writePending,
   type PendingWalletTip,
 } from '@/lib/walletTip/pending'
@@ -52,6 +53,7 @@ const request: WalletTipRequest = {
   amountCents: 100,
   line: null,
   payee: 'GPAYEE',
+  reader: null,
 }
 
 function receipt(
@@ -145,8 +147,8 @@ function harness(opts: {
   }
 }
 
-function run(h: Harness) {
-  return walletTipRun(h.services, request, (phase) => {
+function run(h: Harness, reader: string | null = null) {
+  return walletTipRun(h.services, { ...request, reader }, (phase) => {
     h.phases.push(phase.phase)
     h.emit(phase)
   })
@@ -717,7 +719,7 @@ describe('the server clock and the server’s end', () => {
     h.push(receipt('checking'))
     h.push(null)
     expect(h.last()).toEqual({ phase: 'not-sent', message: WORDS.notSent })
-    expect(readPending(h.store)).toBeNull()
+    expect(h.store.getItem(PENDING_KEY)).toBeNull()
   })
 
   // An older copy of the server's database can lack the row of a tip that
@@ -729,6 +731,39 @@ describe('the server clock and the server’s end', () => {
     h.push(null)
     expect(h.last()).toEqual({ phase: 'not-sent', message: WORDS.unconfirmed })
     expect(readPending(h.store)).toBeNull()
+  })
+
+  it.each([null, 'ann'])(
+    'the row of a sent tip is gone: the tab keeps a note for its reader (%s), as after its time',
+    async (reader) => {
+      const h = harness({ address: 'GREADER', pay: sendingPay })
+      await run(h, reader).start()
+      h.push(receipt('checking', { txHash: 'hash-1' }))
+      h.push(null)
+      expect(readUnconfirmed(h.store)).toEqual({ unconfirmed: true, reader })
+      // Nothing of the tip itself, and nothing follows it any more.
+      expect(h.store.getItem(PENDING_KEY)).not.toContain('hash-1')
+      expect(h.unwatched()).toBe(1)
+      const said = h.phases.length
+      await vi.advanceTimersByTimeAsync(MAX_TIME * 1000 + 20 * 60_000)
+      expect(h.phases).toHaveLength(said)
+      expect(readUnconfirmed(h.store)).toEqual({ unconfirmed: true, reader })
+    }
+  )
+
+  it('so too for a tip that a reload took up with its hash', async () => {
+    const store = memoryStore()
+    const first = harness({ address: 'GREADER', pay: sendingPay, store })
+    const before = run(first)
+    await before.start()
+    before.stop()
+    const h = harness({ address: 'GREADER', store })
+    await run(h).start()
+    h.push(receipt('checking'))
+    h.push(null)
+    expect(h.last()).toEqual({ phase: 'not-sent', message: WORDS.unconfirmed })
+    expect(readUnconfirmed(store)).toEqual({ unconfirmed: true, reader: null })
+    expect(h.payCalls).toEqual([])
   })
 
   it('waits for a receipt it has not read yet', async () => {

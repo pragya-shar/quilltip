@@ -539,6 +539,10 @@
   .qt-read__dock:has([data-wallet-tip-action='failed']) > .qt-read__top {
     display: none;
   }
+  /* A wallet tip that may have been paid: no other tip beside its warning. */
+  .qt-read__dock:has([data-unconfirmed]) > .qt-read__dock-row {
+    display: none;
+  }
   /* Keep the whole payment outcome visible at narrow widths. */
   .qt-read__off {
     margin: 0;

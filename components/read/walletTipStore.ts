@@ -94,6 +94,7 @@ export const walletTip = {
         amountCents: asked.amountCents,
         line: asked.line,
         payee: asked.payee,
+        reader: asked.reader,
       },
       (phase) => {
         if (mine !== turn) return

@@ -48,6 +48,7 @@ function pay() {
       amountCents: 100,
       line: null,
       payee: null,
+      reader: null,
     },
     requestId: 'wt-1',
     observerKey: 'k'.repeat(64),

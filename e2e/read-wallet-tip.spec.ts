@@ -1371,6 +1371,50 @@ test('a reload before the check ends keeps the tip and never sends another', asy
   await expect(action(page)).toHaveText('Tip Tomás $1 from wallet')
 })
 
+test('a sent tip whose row the server lost: said again after a reload, and "Keep reading" puts it away with no wallet asked', async ({
+  page,
+}) => {
+  await open(page, '&wallet=connected')
+  await tap(page, action(page))
+  await stands(page, 'sending')
+  // An older copy of the server's database: it has no tip at all.
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage))
+      if (key.startsWith('fixture.walletTip.submission.'))
+        localStorage.removeItem(key)
+  })
+  await stands(page, 'failed')
+  await expect(reason(page)).toHaveText(
+    'We couldn’t confirm this tip. Check your wallet before tipping again.'
+  )
+  // The balance offers no second tip beside it either.
+  const only = dock(page).getByRole('button')
+  await expect(only).toHaveText(['Keep reading'])
+
+  await open(page, '&wallet=connected')
+  await stands(page, 'failed')
+  await expect(reason(page)).toHaveText(
+    'We couldn’t confirm your last wallet tip. Check your wallet before tipping again.'
+  )
+  await expect(only).toHaveText(['Keep reading'])
+  await fitsWidth(dock(page))
+  await tap(page, action(page))
+  await stands(page, 'idle')
+  await expect(reason(page)).toHaveCount(0)
+  await expect(action(page)).toHaveText('Tip Tomás $1 from wallet')
+  await expect(page.locator('.qt-read__dock-row')).toBeVisible()
+  await expect(sheet(page)).toHaveCount(0)
+  // Long enough for a wallet to be asked, had the press been a tip.
+  await page.waitForTimeout(500)
+  await stands(page, 'idle')
+  expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+  expect(await prepared(page)).toBe(0)
+
+  await open(page, '&wallet=connected')
+  await stands(page, 'idle')
+  await expect(reason(page)).toHaveCount(0)
+})
+
 test('a second tab is not held by the first tab’s open tip', async ({
   page,
   context,

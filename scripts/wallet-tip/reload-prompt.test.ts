@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { walletTipRun, type WalletTipPhase } from '@/lib/walletTip/flow'
-import { readPending, writePending } from '@/lib/walletTip/pending'
+import {
+  readPending,
+  readUnconfirmed,
+  writePending,
+} from '@/lib/walletTip/pending'
 import type {
   PayInput,
   PayResult,
@@ -94,6 +98,7 @@ describe('a reload during the wallet prompt', () => {
         amountCents: 100,
         line: null,
         payee: null,
+        reader: null,
       },
       (p) => phases.push(p.phase)
     ).start()
@@ -130,12 +135,15 @@ describe('a reload during the wallet prompt', () => {
         amountCents: 100,
         line: null,
         payee: null,
+        reader: null,
       },
       (p) => seen.push(p)
     ).start()
     expect(seen.at(-1)?.phase).toBe('waiting')
     vi.advanceTimersByTime(6 * 60_000)
     expect(seen.at(-1)?.phase).toBe('not-sent')
+    // Of the tip itself nothing is left, and the next load still says it.
     expect(readPending(store)).toBeNull()
+    expect(readUnconfirmed(store)).toEqual({ unconfirmed: true, reader: null })
   })
 })

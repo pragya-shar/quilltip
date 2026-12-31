@@ -27,6 +27,13 @@ export const cleanups: readonly SignOutCleanup[] = [
       }),
   },
   {
+    // This tab's warning that a wallet tip of the last reader was never
+    // confirmed. A wallet tip that can still arrive stays where it is.
+    name: 'wallet tip warning',
+    run: () =>
+      import('@/lib/walletTip/pending').then((m) => m.clearUnconfirmed()),
+  },
+  {
     // Whether the last person writes.
     name: 'balance writer state',
     run: () =>

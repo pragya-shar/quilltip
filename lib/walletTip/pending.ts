@@ -5,7 +5,12 @@
  * its open wallet tip before it starts another. Another tab of the same
  * browser has its own slot and key, so it is never held by this tab's tip.
  * It holds the observer key, the only credential that reads the tip's
- * receipt; nothing else of the reader.
+ * receipt, and whose tip it is; nothing else of the reader.
+ *
+ * A tip that nobody heard the end of leaves a note in the same slot
+ * (`leaveUnconfirmed`) once its time is over, or once the server has no row for
+ * a tip that was sent: that there was one, and whose. A page from before the
+ * note reads it as an empty slot.
  *
  * No dependencies, so the tip bar can read it without loading wallet code.
  */
@@ -50,7 +55,14 @@ export type PendingWalletTip = {
   line: PendingLine | null
   amountCents: number
   startedAt: number
+  /** The account it was pressed under, null for nobody signed in. Absent on
+   * a tip kept before this was kept. */
+  reader?: string | null
 }
+
+/** What is left of a tip that is over with its end not known: nothing of the
+ * tip itself. */
+export type UnconfirmedNote = { unconfirmed: true; reader: string | null }
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
@@ -127,6 +139,83 @@ export function clearPending(
     // Nothing to do.
   }
   listeners.forEach((listener) => listener())
+}
+
+/** The note of a tip that was never confirmed, or null. */
+export function readUnconfirmed(
+  store: Store | null = tabStore()
+): UnconfirmedNote | null {
+  try {
+    const value = JSON.parse(store?.getItem(PENDING_KEY) ?? 'null') as {
+      unconfirmed?: unknown
+      reader?: unknown
+    } | null
+    return value?.unconfirmed === true &&
+      (value.reader === null || typeof value.reader === 'string')
+      ? { unconfirmed: true, reader: value.reader }
+      : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The tip is over and nobody heard how it ended: the note takes its place, for
+ * the same reader (`here`, where the tip does not say). Only this
+ * tip's: never in the place of a newer one, or of an emptied slot. Where the
+ * note cannot be kept, the tip goes all the same.
+ */
+export function leaveUnconfirmed(
+  pending: PendingWalletTip,
+  here: string | null,
+  store: Store | null = tabStore()
+): void {
+  if (readPending(store)?.requestId !== pending.requestId) return
+  const note: UnconfirmedNote = {
+    unconfirmed: true,
+    reader: pending.reader === undefined ? here : pending.reader,
+  }
+  try {
+    store?.removeItem(PENDING_KEY)
+    store?.setItem(PENDING_KEY, JSON.stringify(note))
+  } catch {
+    // Full or blocked storage: the page says it for as long as it is open.
+  }
+  listeners.forEach((listener) => listener())
+}
+
+/** A prepared tip that can be let go: it may have been sent all the same. */
+const isOver = (pending: PendingWalletTip | null, now: number) =>
+  !!pending?.submissionId && !holdsBrowser(pending, now)
+
+/** The reader has read it, or it is not theirs: the note goes, and so does a
+ * tip whose time is over and that no page has made a note of. */
+export function clearUnconfirmed(
+  now: number = Date.now(),
+  store: Store | null = tabStore()
+): void {
+  if (!readUnconfirmed(store) && !isOver(readPending(store), now)) return
+  try {
+    store?.removeItem(PENDING_KEY)
+  } catch {
+    // Nothing to do.
+  }
+  listeners.forEach((listener) => listener())
+}
+
+/**
+ * The slot as it has to stand for who is here now: a tip whose time is over
+ * becomes its note, and a note of anybody else goes for good.
+ */
+export function settleUnconfirmed(
+  here: string | null,
+  now: number = Date.now(),
+  store: Store | null = tabStore()
+): void {
+  const kept = readPending(store)
+  if (kept && isOver(kept, now)) leaveUnconfirmed(kept, here, store)
+  const note = readUnconfirmed(store)
+  if (note && note.reader !== here) clearUnconfirmed(now, store)
 }
 
 /** For `useSyncExternalStore`: this tab's writes. */
