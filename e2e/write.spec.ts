@@ -6505,28 +6505,65 @@ test.describe('turning tips on after publishing', () => {
     context,
     page,
   }) => {
+    await page.clock.install()
     const sheet = await publishAs(context, page, { qt_wallet: 'slow-connect' })
+    // The request does not end here, so nothing else changes in the sheet
+    // under the picker and holds a tap of its own.
+    await control('/__hold?name=chain/submissions:recordSubmitted&on=1')
     await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
-    const row = page
-      .getByRole('dialog', { name: 'Choose your wallet' })
-      .getByRole('button', { name: /Freighter/ })
+    const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
+    const row = picker.getByRole('button', { name: /Freighter/ })
     await expect(row).toBeVisible()
     await settle(page)
-    const go = sheet.getByRole('button', { name: 'Go to your article' })
-    const at = await centre(go)
+    // The page's clock stands still from here. The close is timed in the page,
+    // by that clock: a slow test run sees the picker gone later than that, and
+    // cannot move it.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000)
+    await page.evaluate(() => {
+      const closing = [...document.querySelectorAll('dialog[open]')].find((d) =>
+        d.textContent?.includes('Choose your wallet')
+      )!
+      new MutationObserver((_, observer) => {
+        if (!closing.hasAttribute('data-closing')) return
+        observer.disconnect()
+        document.body.dataset.closedAt = String(performance.now())
+      }).observe(closing, { attributes: true })
+    })
+    const sinceClose = () =>
+      page.evaluate(() => {
+        const at = document.body.dataset.closedAt
+        return at === undefined ? null : performance.now() - Number(at)
+      })
     await row.click()
     await countPresses(page)
-    // The picker has gone, closed by the wallet's late answer.
-    await changed(
-      page,
-      `![...document.querySelectorAll('dialog[open]')].some((d) => d.textContent?.includes('Choose your wallet'))`
-    )
-    await page.mouse.click(at.x, at.y)
-    await page.waitForTimeout(500)
-    expect(await presses(page)).toBe(0)
+    // The wallet takes 700 ms to answer. Small steps, so the close is seen
+    // within a few milliseconds of it.
+    const end = Date.now() + 15_000
+    while ((await sinceClose()) === null && Date.now() < end)
+      await page.clock.runFor(10)
+    expect(await sinceClose(), 'the picker closed').not.toBeNull()
+    const afterClose = async (ms: number) => {
+      await page.clock.runFor(ms - (await sinceClose())!)
+      expect(await sinceClose()).toBe(ms)
+    }
+    const go = sheet.getByRole('button', { name: 'Go to your article' })
+    // The picker is gone 200 ms after it began to close: the first moment a
+    // tap can reach the sheet under it. Then shortly before the hold ends.
+    for (const ms of [200, 340]) {
+      await afterClose(ms)
+      await expect(picker).toHaveCount(0)
+      await go.scrollIntoViewIfNeeded()
+      const at = await centre(go)
+      await page.mouse.click(at.x, at.y)
+      expect(await presses(page), `a tap ${ms} ms after`).toBe(0)
+    }
     await expect(page).toHaveURL(/\/write\//)
+    await afterClose(500)
     await go.click()
+    await page.clock.resume()
     await expect(page).toHaveURL(/\/kim\/the-shelf/)
+    // That tap alone reached the page.
+    expect(await presses(page)).toBe(1)
   })
 
   test('a double tap on Go to your article goes once, and its second tap presses nothing on the article', async ({
