@@ -173,6 +173,13 @@ const NOTES: Note[] = [
     ways: 'an end',
   },
   {
+    when: 'an earlier tip was sent, said again at a press for the same one',
+    query: '&pay=failed&code=EARLIER_TIP_SENT',
+    reach: press,
+    says: 'Your earlier tip was sent.',
+    ways: [KEEP_READING, WALLET],
+  },
+  {
     when: 'nobody can tell whether an earlier tip was sent',
     query: '',
     reach: (page) =>

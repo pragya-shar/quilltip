@@ -120,6 +120,22 @@ describe('the outcome of each failure code', () => {
     )
   })
 
+  it('EARLIER_TIP_SENT ends the press, which signed nothing, and the bar speaks of the earlier tip alone', () => {
+    // With no row it would read as not known, and the bar would check for good.
+    expect(tipOutcome('EARLIER_TIP_SENT')).toBe('refused')
+    expect(refusalIsFinal('EARLIER_TIP_SENT')).toBe(false)
+    const facts = {
+      amount: '$1',
+      writer: 'Tomás',
+      canAdd: true,
+      canSetUp: true,
+    }
+    expect(refusalWords('EARLIER_TIP_SENT', facts)).toEqual({
+      words: 'Your earlier tip was sent.',
+      leave: 'Keep reading',
+    })
+  })
+
   it('a duplicate reference is not known until its receipt is read', () => {
     // The server returns an exact repeat as a success; this code means a
     // receipt exists for the reference and differs from this submit.
