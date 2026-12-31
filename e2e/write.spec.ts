@@ -181,6 +181,89 @@ async function twoTouches(page: Page, asked: number) {
   return { gap, on: second.on, moved: second.top - first.top }
 }
 
+type DoubleTap = { first: number; drawn: number; second: number; on: string }
+/**
+ * From now on, the second tap of a double tap: the page sends it to `at`
+ * itself, so the gap does not depend on the way from the test to the browser.
+ * It comes in the first frame that has one of `selector` under the finger (a
+ * sheet slides up after it is drawn), or, where none comes there, 320 ms after
+ * the first. The first tap is the test's own, and comes after this. Each time
+ * is by the page's own clock.
+ */
+const tapAgainAsDrawn = (
+  page: Page,
+  selector: string,
+  at: { x: number; y: number }
+) =>
+  page.evaluate(
+    ({ selector, at }) => {
+      const w = window as unknown as { __doubleTap?: DoubleTap }
+      let first = NaN
+      window.addEventListener(
+        'pointerdown',
+        (event) => {
+          first = event.timeStamp
+        },
+        { capture: true, once: true }
+      )
+      const tap = (drawn: number) => {
+        const under =
+          document.elementFromPoint(at.x, at.y) ?? document.documentElement
+        const finger = {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          clientX: at.x,
+          clientY: at.y,
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+        }
+        const on =
+          under.closest('button, a')?.textContent?.trim() ?? under.tagName
+        under.dispatchEvent(new PointerEvent('pointerdown', finger))
+        under.dispatchEvent(new PointerEvent('pointerup', finger))
+        under.dispatchEvent(new PointerEvent('click', { ...finger, detail: 1 }))
+        w.__doubleTap = { first, drawn, second: performance.now(), on }
+      }
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector(selector)) return
+        observer.disconnect()
+        const drawn = performance.now()
+        const look = () => {
+          const there = document.elementFromPoint(at.x, at.y)
+          if (there?.closest(selector) || performance.now() - first >= 320)
+            tap(drawn)
+          else requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
+      })
+      observer.observe(document, { childList: true, subtree: true })
+    },
+    { selector, at }
+  )
+
+/**
+ * The second tap of `tapAgainAsDrawn` was one that a sheet of Write holds: it
+ * came within 400 ms of the first, or at once after a change that followed
+ * the first within a second (`holdAfterChange` holds 100 ms from there). A
+ * slow page can bring it later. Then it is no double tap, and the case fails
+ * with the times in place of blaming the page. Returns what it landed on.
+ */
+async function secondTapInTime(page: Page) {
+  await page.waitForFunction(
+    () => !!(window as unknown as { __doubleTap?: DoubleTap }).__doubleTap
+  )
+  const { first, drawn, second, on } = await page.evaluate(
+    () => (window as unknown as { __doubleTap: DoubleTap }).__doubleTap
+  )
+  expect(
+    second - first < 400 || (drawn - first <= 1000 && second - drawn < 50),
+    `This run proves nothing: the second tap came ${Math.round(second - first)} ms after the first and ${Math.round(second - drawn)} ms after what it lands on (${on}). Run it again on a quieter machine.`
+  ).toBe(true)
+  return on
+}
+
 /** Resolves on the frame the page changes, so the next tap follows the
  * change as a finger's second tap would. */
 const changed = (page: Page, test: string) =>
@@ -5557,13 +5640,14 @@ test.describe('publishing', () => {
     await expect(sheet).toBeVisible()
     expect(await lead()).toBe('Literata Fixture')
     expect(await face()).toBe(before)
+    const drawn = (await sheet.elementHandle())!
     await page.keyboard.press('Escape')
-    await expect(sheet).toHaveCount(0)
-    // Faces switch only at a change of page with no sheet on screen, a
-    // closing one included (it stays drawn while it slides away).
-    await expect(
-      page.locator('dialog[open], dialog[data-closing]')
-    ).toHaveCount(0)
+    // Faces switch only at a change of page with no sheet on screen. A sheet
+    // counts until its element has left the page: a moment longer than it is
+    // seen to slide away.
+    await expect
+      .poll(() => drawn.evaluate((dialog) => dialog.isConnected))
+      .toBe(false)
     // A real change of page upgrades the face, as everywhere else.
     await moveTo(page, '/write')
     await expect.poll(lead).toBe('Literata Fixture Next')
@@ -6313,17 +6397,19 @@ test.describe('turning tips on after publishing', () => {
   test('a double tap on Turn on tips asks once, and its second tap never chooses a wallet; a tap once the picker settles works', async ({
     context,
     page,
-  }) => {
+  }, info) => {
     const sheet = await publishAs(context, page)
     await page.waitForTimeout(500)
     await countPresses(page)
     const at = await centre(sheet.getByRole('button', { name: 'Turn on tips' }))
+    await tapAgainAsDrawn(page, '[aria-label="Wallets you can use"] button', at)
     await page.mouse.click(at.x, at.y)
-    await changed(
-      page,
-      `!!document.querySelector('[aria-label="Wallets you can use"] button')`
+    // On a phone the rows come under the finger. On a wide screen the page
+    // around the picker is there, and a tap on it closes the picker.
+    const on = await secondTapInTime(page)
+    expect(on).toMatch(
+      info.project.use.hasTouch ? /Installed$|new window$/ : /^DIALOG$/
     )
-    await page.mouse.click(at.x, at.y)
     await page.waitForTimeout(600)
     expect(await presses(page)).toBe(1)
     const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
