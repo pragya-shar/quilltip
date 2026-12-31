@@ -1,14 +1,16 @@
 /// <reference types="vite/client" />
 // The writer's direct tips (`activity.mineDirect`): one row per credited
 // writer with that writer's share, standard pages that keep every row when
-// a tip arrives with pages loaded, ties paged to the end, and nothing at all
-// while the backend switch is off. The balance list (`activity.mine`) is
+// a tip arrives with pages loaded, ties paged to the end, and the same rows
+// whatever the backend switch says. The balance list (`activity.mine`) is
 // the trunk's; scripts/chain/writer-list-pages.test.ts covers it.
 import { describe, expect, it, vi } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
 import type { Id } from '../../convex/_generated/dataModel'
 import { prepareTips } from '../../convex/lib/chain/tipPrepare'
 import { applyStoredTippedEvent } from '../../convex/lib/chain/submissionStore'
+import { applyV2TipEarnings } from '../../convex/lib/v2Earnings'
+import { UNLISTED_ROW_LIMIT } from '../../convex/tipEarnings'
 import type { PreparedWalletTip } from '../../convex/walletTips'
 import {
   CORE,
@@ -23,6 +25,7 @@ import {
   KEY2,
   VERIFIED,
   as,
+  code,
   eventFor,
   freshPrice,
   keyOf,
@@ -283,60 +286,293 @@ describe('the writer’s direct tips', () => {
   })
 })
 
-describe('with the backend switch off', () => {
-  it('lists no direct tip and writes no list row; the balance list is unchanged', async () => {
+/** What the writer's earnings count, and what their list shows. */
+async function shown(t: T, userId: Id<'users'>) {
+  const { page } = await direct(t, userId, { cursor: null })
+  const earnings = await t.run((ctx) =>
+    ctx.db
+      .query('authorEarnings')
+      .withIndex('by_user', (q) => q.eq('userId', userId))
+      .first()
+  )
+  return {
+    counted: [earnings?.v2TipCount ?? 0, earnings?.v2EarnedCents ?? 0],
+    listed: [page.length, page.reduce((sum, e) => sum + e.netCents, 0)],
+  }
+}
+const switchTips = (to: 'on' | 'off') =>
+  vi.stubEnv('WALLET_TIPS_ENABLED', to === 'on' ? 'true' : '')
+
+/** A signed-in reader's verified direct tip, credited by the periodic sync. */
+async function signedInTip(t: T, s: Seeded) {
+  await t.run((ctx) =>
+    ctx.db.patch(s.readerId, { stellarAddress: GUEST2, ...VERIFIED })
+  )
+  const tip = await t.run((ctx) =>
+    prepareTips(ctx, {
+      userId: s.readerId,
+      requestId: 'signed-in-direct',
+      mode: 'direct',
+      items: [{ articleId: s.articleId, amountCents: 100, highlight: null }],
+      now: Date.now(),
+    })
+  )
+  expect(
+    await t.run((ctx) =>
+      applyStoredTippedEvent(ctx, {
+        contractId: CORE,
+        txHash: HASH2,
+        ledger: 6_000_000,
+        eventId: '0006000000-0000000001',
+        event: storedEvent(tip as unknown as PreparedWalletTip),
+        now: Date.now(),
+      })
+    )
+  ).toBe('linked')
+  return tip
+}
+const sync = (t: T) => t.mutation(internal.tipEarnings.syncV2TipEarnings, {})
+
+describe('the backend switch refuses new wallet tips and hides no paid one', () => {
+  it('a tip under way as the switch goes off is listed as it is counted, then and later', async () => {
     const t = newWorld()
     const s = await seed(t)
-    // A wallet tip paid while the switch was on.
+    const paid = await prepare(t, s.articleId)
+    switchTips('off')
+    expect(await code(prepare(t, s.articleId, { key: KEY2 }))).toBe(
+      'WALLET_TIPS_OFF'
+    )
+    await sendAndVerify(t, paid, () =>
+      successResponse(HASH, [[eventFor(paid)]])
+    )
+    const whole = { counted: [1, 97.5], listed: [1, 97.5] }
+    expect(await shown(t, s.authorId)).toEqual(whole)
+    // The balance list is not where it stands.
+    expect((await balance(t, s.authorId)).page).toEqual([])
+    switchTips('on')
+    expect(await shown(t, s.authorId)).toEqual(whole)
+    const { page } = await direct(t, s.authorId, { cursor: null })
+    expect(page.map((e) => e.id)).toEqual([await creditId(t, paid)])
+  })
+
+  it('a tip from before stays in the list while the switch is off', async () => {
+    const t = newWorld()
+    const s = await seed(t)
     const paid = await prepare(t, s.articleId)
     await sendAndVerify(t, paid, () =>
       successResponse(HASH, [[eventFor(paid)]])
     )
-    vi.stubEnv('WALLET_TIPS_ENABLED', 'false')
-    // A signed-in reader's verified direct tip.
-    await t.run((ctx) =>
-      ctx.db.patch(s.readerId, { stellarAddress: GUEST2, ...VERIFIED })
+    switchTips('off')
+    expect(await shown(t, s.authorId)).toEqual({
+      counted: [1, 97.5],
+      listed: [1, 97.5],
+    })
+  })
+
+  it('a signed-in direct tip credited while it is off is listed too', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    switchTips('off')
+    await signedInTip(t, s)
+    expect(await sync(t)).toMatchObject({ credited: 1 })
+    expect(await shown(t, s.authorId)).toEqual({
+      counted: [1, 97.5],
+      listed: [1, 97.5],
+    })
+  })
+
+  it('a split article’s tip under way: one row for each writer, with their share', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const p = await prepare(t, s.splitId)
+    switchTips('off')
+    await sendAndVerify(t, p, () => successResponse(HASH, [[eventFor(p)]]))
+    for (const userId of [s.authorId, s.coauthorId])
+      expect(await shown(t, userId)).toEqual({
+        counted: [1, 48.75],
+        listed: [1, 48.75],
+      })
+  })
+
+  it('the same tip credited again, with the switch either way, gets no second row', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const paid = await prepare(t, s.articleId)
+    switchTips('off')
+    await sendAndVerify(t, paid, () =>
+      successResponse(HASH, [[eventFor(paid)]])
     )
-    const signedIn = await t.run((ctx) =>
-      prepareTips(ctx, {
-        userId: s.readerId,
-        requestId: 'signed-in-direct',
-        mode: 'direct',
-        items: [{ articleId: s.articleId, amountCents: 100, highlight: null }],
-        now: Date.now(),
+    const { tipId } = paid.items[0]!
+    for (const to of ['off', 'on'] as const) {
+      switchTips(to)
+      expect(
+        await t.run((ctx) => applyV2TipEarnings(ctx, 'tips', tipId, Date.now()))
+      ).toBe('already_applied')
+      expect(await sync(t)).toMatchObject({ credited: 0 })
+      expect(await shown(t, s.authorId)).toEqual({
+        counted: [1, 97.5],
+        listed: [1, 97.5],
+      })
+    }
+  })
+
+  it('nobody signed in reads nothing', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    await pay(t, s, 1)
+    expect(
+      await t.query(api.activity.mineDirect, {
+        paginationOpts: { cursor: null, numItems: 20 },
+      })
+    ).toEqual({ page: [], isDone: true, continueCursor: '' })
+    // Nor does a reader who wrote nothing.
+    expect(await shown(t, s.readerId)).toEqual({
+      counted: [0, 0],
+      listed: [0, 0],
+    })
+  })
+})
+
+describe('the operator’s count of tips that the list lacks', () => {
+  const count = (t: T) => t.query(internal.tipEarnings.unlistedTipsCount, {})
+  const NONE = {
+    writers: 0,
+    counted: 0,
+    listed: 0,
+    writersShort: 0,
+    missing: 0,
+    writersOver: 0,
+    tipsWithoutRow: 0,
+  }
+  /** An earlier release credited `tip` and wrote no row for `userId`. */
+  const without = (t: T, tipId: Id<'tips'>, userId?: Id<'users'>) =>
+    t.run(async (ctx) => {
+      const rows = await ctx.db
+        .query('directTipCredits')
+        .withIndex('by_tip', (q) => q.eq('tipId', tipId))
+        .collect()
+      for (const row of rows)
+        if (!userId || row.userId === userId) await ctx.db.delete(row._id)
+    })
+  const paidTip = async (t: T, s: Seeded, i: number, on = s.articleId) => {
+    const credit = (await pay(t, s, i, on)) as Id<'directTipCredits'>
+    return (await t.run((ctx) => ctx.db.get(credit)))!.tipId as Id<'tips'>
+  }
+
+  it('is zero in an empty world, and where each credit has its row', async () => {
+    const t = newWorld()
+    expect(await count(t)).toEqual(NONE)
+    const s = await seed(t)
+    await paidTip(t, s, 1)
+    await paidTip(t, s, 2)
+    expect(await count(t)).toEqual({ ...NONE, writers: 1, counted: 2, listed: 2 })
+    switchTips('off')
+    expect(await count(t)).toEqual({ ...NONE, writers: 1, counted: 2, listed: 2 })
+  })
+
+  it('finds a tip with no row, and one writer of two without theirs', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const first = await paidTip(t, s, 1)
+    await paidTip(t, s, 2)
+    await without(t, first)
+    const one = {
+      ...NONE,
+      writers: 1,
+      counted: 2,
+      listed: 1,
+      writersShort: 1,
+      missing: 1,
+      tipsWithoutRow: 1,
+    }
+    expect(await count(t)).toEqual(one)
+    // A tip of an earlier epoch: the list would not show it.
+    await t.run((ctx) => ctx.db.patch(first, { chainEpoch: 'testnet-before' }))
+    expect(await count(t)).toEqual({ ...one, tipsWithoutRow: 0 })
+  })
+
+  it('counts a tip that was split once for each writer who lacks it', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const p = await prepare(t, s.splitId)
+    await sendAndVerify(t, p, () => successResponse(HASH, [[eventFor(p)]]))
+    const tipId = p.items[0]!.tipId as Id<'tips'>
+    await without(t, tipId, s.coauthorId)
+    const part = {
+      ...NONE,
+      writers: 2,
+      counted: 2,
+      listed: 1,
+      writersShort: 1,
+      missing: 1,
+    }
+    // One of its rows is there, so the tip itself is not without one.
+    expect(await count(t)).toEqual(part)
+    await without(t, tipId)
+    expect(await count(t)).toEqual({
+      ...part,
+      listed: 0,
+      writersShort: 2,
+      missing: 2,
+      tipsWithoutRow: 1,
+    })
+  })
+
+  it('says when a writer has more rows than counted tips, also with no earnings', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const tipId = await paidTip(t, s, 1)
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('directTipCredits').first())!
+      const { _id, _creationTime, ...credit } = row
+      await ctx.db.insert('directTipCredits', credit)
+      await ctx.db.insert('directTipCredits', { ...credit, userId: s.readerId })
+    })
+    expect(await count(t)).toEqual({
+      ...NONE,
+      writers: 1,
+      counted: 1,
+      listed: 3,
+      writersOver: 2,
+    })
+    expect(tipId).toBeDefined()
+  })
+
+  it('leaves out a tip held for review, and one not credited yet', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const tipId = await paidTip(t, s, 1)
+    await without(t, tipId)
+    await t.run((ctx) =>
+      ctx.db.patch(tipId, { earningsSkipReason: 'needs_review' })
+    )
+    expect((await count(t)).tipsWithoutRow).toBe(0)
+    await t.run((ctx) =>
+      ctx.db.patch(tipId, {
+        earningsSkipReason: undefined,
+        earningsAppliedAt: undefined,
       })
     )
-    expect(
-      await t.run((ctx) =>
-        applyStoredTippedEvent(ctx, {
-          contractId: CORE,
-          txHash: HASH2,
-          ledger: 6_000_000,
-          eventId: '0006000000-0000000001',
-          event: storedEvent(signedIn as unknown as PreparedWalletTip),
-          now: Date.now(),
-        })
-      )
-    ).toBe('linked')
-    // Signed-in direct tips are credited by the periodic earnings sync.
-    expect(
-      await t.mutation(internal.tipEarnings.syncV2TipEarnings, {})
-    ).toMatchObject({ credited: 1 })
-    expect(await direct(t, s.authorId, { cursor: null })).toEqual({
-      page: [],
-      isDone: true,
-      continueCursor: '',
-    })
-    const listed = await balance(t, s.authorId)
-    expect(listed.page).toEqual([])
-    // Credited while off, the signed-in tip wrote no list row.
-    const rows = await t.run(async (ctx) =>
-      (await ctx.db.query('directTipCredits').collect()).map((r) => r.userId)
-    )
-    expect(rows).toEqual([s.authorId])
-    // On again, the tip credited while on is listed.
-    vi.stubEnv('WALLET_TIPS_ENABLED', 'true')
-    const on = await direct(t, s.authorId, { cursor: null })
-    expect(on.page.map((e) => e.id)).toEqual([await creditId(t, paid)])
+    expect((await count(t)).tipsWithoutRow).toBe(0)
+  })
+
+  it('gives no count past its limit', async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const tipId = await paidTip(t, s, 1)
+    const more = (n: number) =>
+      t.run(async (ctx) => {
+        const row = (await ctx.db
+          .query('directTipCredits')
+          .withIndex('by_tip', (q) => q.eq('tipId', tipId))
+          .first())!
+        const { _id, _creationTime, ...credit } = row
+        for (let i = 0; i < n; i++)
+          await ctx.db.insert('directTipCredits', credit)
+      })
+    await more(UNLISTED_ROW_LIMIT - 1)
+    expect((await count(t)).listed).toBe(UNLISTED_ROW_LIMIT)
+    await more(1)
+    await expect(count(t)).rejects.toThrow('Incomplete tip count. No count.')
   })
 })

@@ -264,6 +264,7 @@ the dashboard for the daily reconciliation dry run.
 | `userFieldLimits:countUserCopiesOverLimit`    | none                                                       | Count copied user fields over the limit                                 |
 | `chain/tabPairOwners:count`                   | none                                                       | Verify the writer on each voucher after a wallet moves                  |
 | `earnings:movedWalletsCount`                  | none                                                       | Check "Arrived" after a wallet moves between accounts                   |
+| `tipEarnings:unlistedTipsCount`               | none                                                       | Find wallet tips that earnings count and a writer's list lacks          |
 | `chain/tabReconcile:countAccountContracts`    | none                                                       | Before a change of the balance contracts                                |
 
 `unpublishedRows:countUnpublishedArticleRows` reports `rows` and `notPublished`
@@ -319,6 +320,26 @@ must be there. With `payoutsWithAnotherAccount`, `payoutsOfNoAccount` and
 wallet, as far as the stored events go. A count above zero moves no money and
 proves no loss: the contract pays by wallet, whatever Quilltip has booked.
 Change nothing by hand because of it.
+
+`tipEarnings:unlistedTipsCount` finds direct tips that a writer's earnings
+count and their list of tips does not show. An earlier release wrote no list
+row for a tip credited while `WALLET_TIPS_ENABLED` was unset, and none before
+the list existed. The count reports, in one snapshot:
+
+- `writers` and `counted`: accounts with direct tips in their earnings, and
+  those tips, once for each writer who got a share. `listed`: the rows of the
+  list.
+- `writersShort` and `missing`: accounts with fewer rows than counted tips,
+  and how many fewer in all.
+- `writersOver`: accounts with more rows than counted tips. Unless it is zero,
+  the other numbers prove nothing.
+- `tipsWithoutRow`: credited tips of the current chain epoch with no row at
+  all. The list shows only this epoch. A tip that paid no account counts too.
+
+It fails without a count above 2,000 list rows, 2,000 accounts with earnings,
+2,000 credited tips or 7 MiB read. All seven counts must be there. The money
+of these tips reached the writers' wallets, and their earnings are right. Write
+no row by hand because of the count.
 
 `chain/tabReconcile:countAccountContracts` counts the Tab accounts of the
 current chain epoch: `tabContract` in `TAB_CONTRACT_ID`, `otherContract` in

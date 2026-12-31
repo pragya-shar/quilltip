@@ -373,6 +373,8 @@ describe('read-only path: every runbook command', () => {
     [['chain/tabPairOwners:count', '{}'], '{}'],
     [['earnings:movedWalletsCount'], '{}'],
     [['earnings:movedWalletsCount', '{}'], '{}'],
+    [['tipEarnings:unlistedTipsCount'], '{}'],
+    [['tipEarnings:unlistedTipsCount', '{}'], '{}'],
     [['chain/tabReconcile:countAccountContracts'], '{}'],
     [['chain/tabReconcile:countAccountContracts', '{}'], '{}'],
     // Email lookup keys: the dry run, page by page.
@@ -411,6 +413,7 @@ describe('read-only path: every runbook command', () => {
       'userFieldLimits:countUserCopiesOverLimit',
       'chain/tabPairOwners:count',
       'earnings:movedWalletsCount',
+      'tipEarnings:unlistedTipsCount',
       'chain/tabReconcile:countAccountContracts',
     ])
   })
@@ -474,6 +477,8 @@ describe('read-only path: near misses', () => {
     ['chain/tabPairOwners:count', '{"cursor":null}'],
     ['chain/tabPairOwners:page', '{"cursor":null}'],
     ['earnings:movedWalletsCount', '{"cursor":null}'],
+    ['tipEarnings:unlistedTipsCount', '{"apply":true}'],
+    ['tipEarnings:syncV2TipEarnings'],
     ['earnings:mine'],
     ['earnings:registrationRequestsCount'],
     ['chain/tabPairOwners:walletPage', '{"cursor":null}'],
@@ -1083,20 +1088,35 @@ describe('read-only CLI', () => {
     expect(fs.existsSync(destination)).toBe(false)
   })
 
-  it('shows the counts of moved wallets only when all ten are there, and nothing else', async () => {
-    const fn = 'earnings:movedWalletsCount'
-    const counts = {
-      accounts: 9,
-      accountsCollectedAboveSettled: 1,
-      pairs: 12,
-      wallets: 7,
-      walletsOfTwoAccounts: 1,
-      payouts: 4,
-      payoutsWithAnotherAccount: 1,
-      accountsPaidAboveOwnAtWallet: 1,
-      payoutsOfNoAccount: 0,
-      payoutsWithoutRecord: 0,
-    }
+  it.each<[string, Record<string, number>]>([
+    [
+      'earnings:movedWalletsCount',
+      {
+        accounts: 9,
+        accountsCollectedAboveSettled: 1,
+        pairs: 12,
+        wallets: 7,
+        walletsOfTwoAccounts: 1,
+        payouts: 4,
+        payoutsWithAnotherAccount: 1,
+        accountsPaidAboveOwnAtWallet: 1,
+        payoutsOfNoAccount: 0,
+        payoutsWithoutRecord: 0,
+      },
+    ],
+    [
+      'tipEarnings:unlistedTipsCount',
+      {
+        writers: 3,
+        counted: 9,
+        listed: 7,
+        writersShort: 1,
+        missing: 2,
+        writersOver: 0,
+        tipsWithoutRow: 2,
+      },
+    ],
+  ])('shows the counts of %s only when all are there, and nothing else', async (fn, counts) => {
     const run = (response: unknown) =>
       cli(['run', fn], {
         capture: {

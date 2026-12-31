@@ -19,7 +19,6 @@ import { textVersion, wordsAnchor } from '../lib/passages/textVersion'
 import { wordsBefore } from '../lib/passages/wordsBefore'
 import { wordsNow as placeOf } from '../lib/passages/wordsNow'
 import { roundCents, tabShareCents } from './lib/authorEarnings'
-import { walletTipsEnabled } from './lib/chain/tipPrepare'
 import { unpaidCents } from './lib/chain/balanceFigures'
 import {
   CREDITED_PAYEE,
@@ -870,15 +869,15 @@ function directEntryOf(
  * first: one entry per `directTipCredits` row, with this writer's share, so
  * each writer of a split article sees their own part. A standard paginated
  * source; the writer's screen merges it with `mine` by time
- * (lib/payments/mergeWriterLists.ts). Empty while `WALLET_TIPS_ENABLED` is
- * off, so the screen shows what `mine` alone shows.
+ * (lib/payments/mergeWriterLists.ts). `WALLET_TIPS_ENABLED` refuses new
+ * wallet tips; what a wallet paid stays listed, as the earnings count it.
  */
 export const mineDirect = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
     const empty = { page: [], isDone: true, continueCursor: '' }
     const me = await caller(ctx)
-    if (!me || !walletTipsEnabled()) return empty
+    if (!me) return empty
     const opts = {
       ...args.paginationOpts,
       numItems: Math.min(Math.max(1, args.paginationOpts.numItems), 50),

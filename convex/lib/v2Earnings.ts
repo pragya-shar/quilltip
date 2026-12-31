@@ -22,9 +22,10 @@
  *   ownership.
  * - **Cents.** The display figures use the USD amount stored on the row at
  *   prepare (`amountCents`), in proportion to each recipient's share of gross.
- * - **List.** While the wallet tip switch is on, each credit also writes
- *   one `directTipCredits` row for that user, with their share, which the
- *   writer's list of direct tips reads.
+ * - **List.** Each credit also writes one `directTipCredits` row for that
+ *   user, with their share, which the writer's list of direct tips reads. It
+ *   does not ask the wallet tip switch: a tip under way as the switch goes
+ *   off is still paid and credited, and no later run writes its row.
  */
 import {
   isStellarAddressVerified,
@@ -36,7 +37,6 @@ import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { BPS_DENOMINATOR } from './chain/fees'
 import { creditAuthorEarnings, roundCents } from './authorEarnings'
 import { contractVersionOf } from './tipReads'
-import { walletTipsEnabled } from './chain/tipPrepare'
 
 export type TipTable = 'tips' | 'highlightTips'
 type TipRow = Doc<'tips'> | Doc<'highlightTips'>
@@ -166,8 +166,6 @@ async function creditUser(
     v2EarnedCents: roundCents((earnings.v2EarnedCents ?? 0) + cents),
   })
   // The writer's list of direct tips shows this share, for this writer.
-  // Written only while the wallet tip switch is on: off, nothing reads it.
-  if (!walletTipsEnabled()) return
   await ctx.db.insert('directTipCredits', {
     userId: credit.userId,
     chainEpoch: credit.row.chainEpoch ?? '',
@@ -270,7 +268,7 @@ export async function applyV2TipEarnings(
 /** Rows read per (table, status) in one sync run. */
 export const SYNC_BATCH = 50
 
-const SYNC_SOURCES: Array<{
+export const SYNC_SOURCES: Array<{
   table: TipTable
   paidStatus: 'CONFIRMED' | 'MISMATCH'
 }> = [
