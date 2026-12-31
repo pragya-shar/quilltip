@@ -450,7 +450,13 @@ export function AddMoneyFlow({
         return
       }
       const n = ++attempt.current
-      setStep({ at: 'preparing', request, slow: false })
+      // The second try below is the same wait to the reader: once it said
+      // that it takes long, it goes on saying so, and its Close stays.
+      setStep((s) => ({
+        at: 'preparing',
+        request,
+        slow: s.at === 'preparing' && s.slow,
+      }))
       prepareFor(services, op, {
         userId: reading.userId,
         address: reading.address,

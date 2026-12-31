@@ -13,12 +13,17 @@ import { WAITS_AGAIN_MS } from '@/lib/pocket/askNetwork'
 import type { AddMoneyServices, StepFailure } from '@/lib/addMoney/services'
 import type { WhichDevice } from '@/lib/addMoney/turnOffWords'
 import {
+  GETTING_REQUEST_READY,
+  STILL_GETTING_REQUEST_READY,
+} from '@/lib/addMoney/words'
+import {
   act,
   again,
   button,
   buttons,
   leave,
   log,
+  mount,
   open,
   press,
   read,
@@ -248,6 +253,107 @@ describe('a check before the review that takes long', () => {
     await press('Close')
     expect(log.closed).toBe(1)
     expect(log.stopped).toEqual([])
+  })
+})
+
+// The request is prepared once more, for the money only.
+describe('add money from a tip, where this browser keeps no key for quick tips', () => {
+  const fromTip: Sheet = {
+    ...addMoney,
+    search: 'connected&device=none',
+    async element(services, close) {
+      const { createElement } = await import('react')
+      const { AddMoneyFlow } =
+        await import('@/components/pocket/money/AddMoneyFlow')
+      const need = { cents: 100, display: '$1.00' }
+      return createElement(AddMoneyFlow, { services, need, close })
+    },
+  }
+  const NO_KEY: StepFailure = { kind: 'no-key', cause: 'engine' }
+  /** Holds every request back until the test answers it. */
+  function requests() {
+    const asked: {
+      withQuickTips: boolean
+      answer: (failure?: StepFailure) => void
+    }[] = []
+    const holds = (emulated: AddMoneyServices): Partial<AddMoneyServices> => ({
+      async prepare(op, address) {
+        const withQuickTips = op.kind === 'add' && op.withQuickTips
+        const failure = await new Promise<StepFailure | undefined>((answer) =>
+          asked.push({ withQuickTips, answer })
+        )
+        return failure ? failing(failure) : emulated.prepare(op, address)
+      },
+    })
+    return { asked, holds }
+  }
+  /** Up to the second try, after a first one that took long. */
+  async function slowThenNoKey() {
+    const { asked, holds } = requests()
+    await mount(fromTip, holds)
+    await until(() => expect(button('Review $10')).toBeDefined())
+    // The check before the amounts is a wait of its own.
+    slowAfter = 100
+    await press('Review $10')
+    await until(() => expect(status()).toBe(STILL_GETTING_REQUEST_READY))
+    // From now on no timer of this case brings a Close back.
+    slowAfter = SLOW_MS
+    const close = button('Close')!
+    close.focus()
+    await act(async () => asked[0]!.answer(NO_KEY))
+    await until(() => expect(asked).toHaveLength(2))
+    expect(asked.map((one) => one.withQuickTips)).toEqual([true, false])
+    return { asked, close }
+  }
+
+  it('a wait that took long goes on saying so in the second try, and Close keeps its place and its focus', async () => {
+    const { close } = await slowThenNoKey()
+    expect(status()).toBe(STILL_GETTING_REQUEST_READY)
+    expect(buttons()).toEqual(['Close'])
+    expect(button('Close')).toBe(close)
+    expect(document.activeElement).toBe(close)
+    await tap(close)
+    expect(log.closed).toBe(1)
+    expect(log.asked).toEqual([])
+  })
+
+  it('a press meant for that Close is held as the review arrives', async () => {
+    const { asked } = await slowThenNoKey()
+    // Long after the press that asked for the review.
+    await run(1_100)
+    await act(async () => asked[1]!.answer())
+    await until(() => expect(button('Add $10')).toBeDefined())
+    const was = words()
+    await tap(button('Add $10')!)
+    expect(words()).toBe(was)
+    expect(log.asked).toEqual([])
+    await run(1_100)
+    await tap(button('Add $10')!)
+    await until(() => expect(log.asked).toHaveLength(1))
+  })
+
+  it('a second try after a short wait says nothing of it', async () => {
+    const { asked, holds } = requests()
+    await mount(fromTip, holds)
+    await press('Review $10')
+    await until(() => expect(asked).toHaveLength(1))
+    await act(async () => asked[0]!.answer(NO_KEY))
+    await until(() => expect(asked).toHaveLength(2))
+    expect(status()).toBe(GETTING_REQUEST_READY)
+    expect(buttons()).toEqual([])
+  })
+
+  it('the next request after a slow one starts with its plain words', async () => {
+    const { asked } = await slowThenNoKey()
+    await act(async () => asked[1]!.answer())
+    await until(() => expect(button('Add $10')).toBeDefined())
+    window.__wallet.next = 'decline'
+    await press('Add $10')
+    await press('Review $10')
+    await until(() => expect(asked).toHaveLength(3))
+    expect(asked[2]!.withQuickTips).toBe(false)
+    expect(status()).toBe(GETTING_REQUEST_READY)
+    expect(buttons()).toEqual([])
   })
 })
 
