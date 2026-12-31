@@ -1070,7 +1070,13 @@ async function readHold(
   requestId: string,
   user: string
 ): Promise<
-  { lifeMs: unknown } | 'accepted' | 'failed' | 'closed' | 'stale' | undefined
+  | { lifeMs: unknown }
+  | 'accepted'
+  | 'failed'
+  | 'closed'
+  | 'stale'
+  | 'lost'
+  | undefined
 > {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
   const token = sessionToken()
@@ -1091,6 +1097,9 @@ async function readHold(
     } | null
     // A missing row, session or receipt cannot prove a failed payment.
     if (found === null) return undefined
+    // The server's data was put back to a copy from before this tip's end: no
+    // later answer can tell it either. `not-yet` still can.
+    if (found.status === 'not-here') return 'lost'
     if (found.status === 'held') return { lifeMs: found.lifeMs }
     if (found.status === 'accepted') return 'accepted'
     // Only a confirmed failure can be too old to announce. Allow another
@@ -1109,6 +1118,7 @@ async function readHold(
       holdId: found.holdId,
     })) as { status?: unknown; failure?: unknown } | null
     if (after?.status === 'accepted') return 'accepted'
+    if (after?.status === 'not-here') return 'lost'
     if (after?.status === 'failed')
       return after.failure === 'TAB_NOT_ACCEPTED' ? 'closed' : 'failed'
     return undefined
@@ -1125,6 +1135,7 @@ async function readHold(
  * - accepted: it was sent, and the page says so;
  * - closed: the accepted tip did not complete, with no claim about charges;
  * - failed: "not sent", unless it expired long before this load;
+ * - lost: the server can never tell, and the page says that, however late;
  * - no answer: the bar says it is checking, with no press, until the
  *   server answers or the hold's life has passed on this page's count;
  *   then keep checking at a lower rate without allowing a new send.
@@ -1197,6 +1208,7 @@ async function askHeld(
       return
     }
     if (answer === 'failed') return sayNotSent(started, user)
+    if (answer === 'lost') return sayNotSent(started, user, 'lost')
     // Only a held answer carries remaining life. A repeated answer must
     // never move the deadline again.
     const watching = typeof answer === 'object'
