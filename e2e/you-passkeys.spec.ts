@@ -8,6 +8,10 @@ import {
 } from './helpers/systemAudit'
 import { passkeysOffered } from './helpers/webAuthn'
 import {
+  SHEET_UNDER_POINT_LIMIT_MS,
+  waitUntilUnderPoint,
+} from './helpers/underPointWait'
+import {
   FONTS,
   setInAWideFont,
   sheetHeadFaults,
@@ -501,15 +505,24 @@ for (const [width, height, how] of [
       const press = () =>
         how === 'mouse' ? page.mouse.click(x, y) : page.touchscreen.tap(x, y)
       await press()
-      await page.waitForTimeout(gap)
-      // On a slow machine the sheet comes later than the gap: the second
-      // press is made as soon as the button is under the finger.
-      await page.waitForFunction(
-        ([x, y]) =>
-          document.elementFromPoint(x!, y!)?.closest('button')?.innerText ===
-          'Sign out',
-        [x, y]
-      )
+      const actualGap = await waitUntilUnderPoint({
+        x,
+        y,
+        label: 'Sign out',
+        minGapMs: gap,
+        limitMs: SHEET_UNDER_POINT_LIMIT_MS,
+        read: () =>
+          page.evaluate(
+            ([px, py]) =>
+              document.elementFromPoint(px!, py!)?.closest('button')?.innerText,
+            [x, y]
+          ),
+      })
+      test.info().annotations.push({
+        type: 'double-press-gap',
+        description: `${width}x${height} ${how} min=${gap}ms actual=${actualGap}ms`,
+      })
+      expect(actualGap).toBeGreaterThanOrEqual(gap)
       await press()
       await page.waitForTimeout(300)
       expect(new URL(page.url()).pathname).toBe('/you')
