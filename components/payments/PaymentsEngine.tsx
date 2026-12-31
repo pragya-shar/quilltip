@@ -48,7 +48,11 @@ import {
 import { pageLoad } from '@/lib/payments/pageLoad'
 import { createLeftovers, type Leftovers } from '@/lib/payments/leftovers'
 import { sentOnce } from '@/lib/payments/sentOnce'
-import { earlierEnds, earlierOutcome } from '@/lib/payments/earlierEnds'
+import {
+  earlierEnds,
+  earlierOutcome,
+  type EarlierOutcome,
+} from '@/lib/payments/earlierEnds'
 import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import { clocksAt } from '@/lib/payments/crossedPress'
 import { paymentsStore } from '@/lib/payments/store'
@@ -93,10 +97,12 @@ import {
   PREPARE_KEY,
   SERVER_WINDOW_MS,
   conclude,
+  follow,
   idsOf,
   idsToCheck,
   keysOf,
   nextAskIn,
+  readBy,
   stillAsAsked,
   type RequestAnswer,
 } from '@/lib/payments/reconcile'
@@ -921,11 +927,13 @@ export function PaymentsEngine() {
       const mine = ++questions
       asking = mine
       void askInGroups(ids)
-        .then((byId) => {
-          if (!byId || !alive || asking !== mine) return
+        .then((found) => found && follow(found, askInGroups))
+        .then((found) => {
+          if (!found || !alive || asking !== mine) return
           if (!paymentsActions.bound(pair)) return
           const now = Date.now()
           for (const entry of asked) {
+            const byId = readBy(entry, found, clocksNow(), true)
             let ended = conclude(entry, byId, now)
             if (!ended) continue
             if (ended.job.status === 'failed') {
@@ -1459,9 +1467,14 @@ export function PaymentsEngine() {
         loadingMore: pageState(reader.status).loadingMore,
         loadMore: () => reader.loadMore(READER_PAGE),
       }
-      const notSent = earlierEnds.inBalance(pair).map(({ entry }) => entry)
-      if (notSent.length === 0) return view
-      const items = readerItemsOf({ ...input, notSent })
+      const ends = earlierEnds.inBalance(pair)
+      if (ends.length === 0) return view
+      const of = (outcome: EarlierOutcome) =>
+        ends.flatMap((end) => (end.outcome === outcome ? [end.entry] : []))
+      const items = readerItemsOf({
+        ...input,
+        ...{ notSent: of('not-sent'), lost: of('lost') },
+      })
       return { ...view, withNotSent: { ...view, items } }
     },
     [reader, underWay, session, now, hasBalance, pair, toldEnds] // eslint-disable-line react-hooks/exhaustive-deps
@@ -1701,9 +1714,14 @@ export function PaymentsEngine() {
       const keys = [
         ...new Set(tips.flatMap((t) => [...t.ids, ...keysOf(t.entry)])),
       ]
-      void askInGroups(keys).then((answers) => {
-        if (!alive || !paymentsActions.bound(pair) || !answers) return
+      const heard = askInGroups(keys).then(
+        (found) => found && follow(found, askInGroups)
+      )
+      void heard.then((found) => {
+        if (!alive || !paymentsActions.bound(pair) || !found) return
         for (const t of tips) {
+          const ownLoad = pressedOn(t.entry, pageLoad.mark())
+          const answers = readBy(t.entry, found, clocksNow(), ownLoad)
           // Every id it had must prove a refusal, and only a live record
           // can say which ids those are; an acceptance under any ends it.
           const at = Date.now()

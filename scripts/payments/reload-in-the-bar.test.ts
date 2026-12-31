@@ -23,6 +23,7 @@ import {
   EARLIER_NOT_SENT,
   EARLIER_SENT,
 } from '../../components/read/refusalWords'
+import { TIP_LOST_WORDS } from '../../system/money/tipNote'
 import { earlierEnds } from '../../lib/payments/earlierEnds'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import { loadLockName, pageLoad } from '../../lib/payments/pageLoad'
@@ -478,6 +479,11 @@ describe('the end of a tip of an earlier load, in the bar of its article', () =>
       () => ({ state: 'closed', code: 'TAB_NOT_ACCEPTED' }),
       EARLIER_FAILED,
     ],
+    [
+      'nobody can tell',
+      () => ({ state: 'unknown', why: 'not-here' }),
+      TIP_LOST_WORDS,
+    ],
   ]
   it.each(ENDS)(
     '%s: said once, and the tip can be pressed',
@@ -559,6 +565,19 @@ describe('the end of a tip of an earlier load, in the bar of its article', () =>
 })
 
 describe('the end of a tip of an earlier load, away from its article', () => {
+  it('that nobody can tell has a row in Balance that says so, and no "not sent"', async () => {
+    const entry = left()
+    answer(entry, { state: 'unknown', why: 'not-here' })
+    await draw({ article: null, balance: true })
+    await tick(2_000)
+    expect(balance.rows!.items).toHaveLength(1)
+    expect(balance.rows!.items[0]).toMatchObject({
+      ...{ status: 'not-paid', lost: true, amount: { cents: 100 } },
+    })
+    expect(balance.rows!.items[0]).not.toHaveProperty('notSent')
+    expect(paymentsStore.get().readerActivity!.items).toEqual([])
+  })
+
   it('Balance has a row for it, once, and the list the Shelf reads has none', async () => {
     const entry = left()
     answer(entry, { state: 'none' })

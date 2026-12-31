@@ -821,11 +821,13 @@ describe('"sign in again" of a passkey made on this page', () => {
       r.flow.create()
       for (let i = 0; i < 6; i++) await flush()
       const tapped = Date.now()
+      const steady = performance.now()
       r.flow.retry()
       await flush()
       return {
         ...r,
         tapped,
+        steady,
         /** The next prompt opens, and the reader closes it. */
         closes: () => (closes = true),
         fail: () => fail(new Error('no answer')),
@@ -852,13 +854,15 @@ describe('"sign in again" of a passkey made on this page', () => {
         tip: state.phase,
         // Its age counts from the tap, not from the prompt.
         waited:
-          state.phase === 'ready' ? (state.pressedAt ?? 0) - r.tapped : null,
+          state.phase === 'ready'
+            ? [(state.pressedAt ?? 0) - r.tapped, state.steady! - r.steady]
+            : null,
         gifts: vi.mocked(r.services.grantGift).mock.calls.length,
       }).toEqual({
         waits: asked,
         prompts: 1,
         tip: 'ready',
-        waited: 0,
+        waited: [0, 0],
         gifts: 2,
       })
     })
@@ -3693,40 +3697,46 @@ describe('the gift comes about when the page stops waiting', () => {
     expect(state()).toEqual({ bar: 'ready', first: id, left: id })
   })
 
-  it('the answer says that this very tip was sent before: said as sent, nothing goes to the bar, and no press goes on with it', async () => {
-    const r = await asking()
-    await past(GRANT_LAST_ANSWER_MS + 1_000)
-    r.flow.retry()
-    for (let i = 0; i < 4; i++) await flush()
-    const id = r.ask(0).tip.requestId
-    r.ask(1).sent()
-    // A press in another tab stopped, and leaves the same tip meanwhile.
-    leftTips.leave(session, { ...leftOfFirst(r.ask(1).tip), names: ['other'] })
-    expect(leftTips.has(session, id)).toBe(true)
-    const before = toastStore.get().length
-    r.gg.calls[1]!.resolve({
-      ok: true,
-      accepted: {
-        accepted: true,
-        requestId: id,
-        receipt: { receiptId: 'r1' },
-        revision: null,
-      },
-    })
-    for (let i = 0; i < 4; i++) await flush()
-    const told = toastStore.get().slice(before)
-    expect({ ...state(), told: told.map(({ title }) => title) }).toEqual({
-      bar: 'idle',
-      first: undefined,
-      left: undefined,
-      told: [expect.stringMatching(/^Sent \$1 to /)],
-    })
-    expect(phases).not.toContain('ready')
-    // Each ask of it is over: nothing is asked for again.
-    await vi.advanceTimersByTimeAsync(60_000)
-    expect(r.gg.fn).toHaveBeenCalledTimes(2)
-    expect(leftTips.has(session, id)).toBe(false)
-  })
+  it.each(['under the id that asked', 'under another id of it'])(
+    'the answer says that this very tip was sent before, %s: said as sent, nothing goes to the bar, and no press goes on with it',
+    async (under) => {
+      const r = await asking()
+      await past(GRANT_LAST_ANSWER_MS + 1_000)
+      r.flow.retry()
+      for (let i = 0; i < 4; i++) await flush()
+      const id = r.ask(0).tip.requestId
+      r.ask(1).sent()
+      // A press in another tab stopped, and leaves the same tip meanwhile.
+      leftTips.leave(session, {
+        ...leftOfFirst(r.ask(1).tip),
+        names: ['other'],
+      })
+      expect(leftTips.has(session, id)).toBe(true)
+      const before = toastStore.get().length
+      r.gg.calls[1]!.resolve({
+        ok: true,
+        accepted: {
+          accepted: true,
+          requestId: under === 'under the id that asked' ? id : 'another-id',
+          receipt: { receiptId: 'r1' },
+          revision: null,
+        },
+      })
+      for (let i = 0; i < 4; i++) await flush()
+      const told = toastStore.get().slice(before)
+      expect({ ...state(), told: told.map(({ title }) => title) }).toEqual({
+        bar: 'idle',
+        first: undefined,
+        left: undefined,
+        told: [expect.stringMatching(/^Sent \$1 to /)],
+      })
+      expect(phases).not.toContain('ready')
+      // Each ask of it is over: nothing is asked for again.
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(r.gg.fn).toHaveBeenCalledTimes(2)
+      expect(leftTips.has(session, id)).toBe(false)
+    }
+  )
 
   it('its tip was sent meanwhile: the next first tip of the same line is a new request', async () => {
     const r = await asking()

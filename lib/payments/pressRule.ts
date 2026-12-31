@@ -31,6 +31,7 @@ import {
 import { pressedOn, type OutboxEntry, type TipPress } from './outbox'
 import { pageLoad } from './pageLoad'
 import { goesOnAfter, pressUnder } from './pressUnder'
+import { OUTCOME_LOST } from './reconcile'
 import type { JobStatus } from './tip-machine'
 import { tipNumber } from './tipNumber'
 import { tipOffers, type GoesOn } from './tipOffers'
@@ -366,7 +367,12 @@ export function createPressRule(o: {
         rule.accepted(ids, { entry })
       else if (job.status !== 'failed') return
       else if (job.code === 'TAB_NOT_ACCEPTED') rule.ends(entry)
-      else rule.offers(entry)
+      else {
+        // Like a press that heard no answer: the next one goes on with it.
+        if (job.code === OUTCOME_LOST)
+          leftTips.leave(pair, leftRequestOf(entry), true)
+        rule.offers(entry)
+      }
     },
   }
   return rule

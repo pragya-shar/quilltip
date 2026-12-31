@@ -16,7 +16,9 @@
  *    every id the tip has had: closed, or nothing at all when the tip was
  *    never signed. An open one is closed by its request id, and only the
  *    server's `true` counts as closed. A `false`, a refusal, a lost question
- *    and an id the answer leaves out prove nothing: it is asked again.
+ *    and an id the answer leaves out prove nothing: it is asked again. A tip
+ *    whose end the server cannot know any more is not called "not sent"
+ *    (rule 5 in lib/payments/reconcile.ts).
  * 4. **An acceptance wins.** Under any of its ids it ends the tip as sent.
  *    Its amount stays off the balance until the page has read one that lists
  *    it (`counted`), and at the longest until the next look: the entry is
@@ -28,15 +30,20 @@ import {
   withCrossTabLock,
   type CrossTabLockResult,
 } from '@/lib/browser/crossTabLock'
+import { clocksNow } from './firstTipRequest'
 import { idsOf, type Outbox, type OutboxEntry } from './outbox'
 import { loadLockName } from './pageLoad'
 import {
   EXPIRED_CONFIRMED,
+  MOST_FOLLOWED,
+  OUTCOME_LOST,
   PREPARE_KEY,
   conclude,
   datedAfterSigning,
+  isLost,
   keysOf,
   nextAskIn,
+  readBy,
   stillAsAsked,
   type RequestAnswer,
 } from './reconcile'
@@ -61,13 +68,7 @@ const signed = (entry: OutboxEntry) => !!entry.submit || !!entry.signBase
 export const leftoverKeys = (
   entry: OutboxEntry,
   more: readonly string[] = []
-): string[] => [
-  ...new Set([
-    ...more,
-    ...(entry.replacesRequestId ? [entry.replacesRequestId] : []),
-    ...keysOf(entry),
-  ]),
-]
+): string[] => [...new Set([...more, ...keysOf(entry)])]
 
 /**
  * What the answers for all of a tip's keys (`leftoverKeys`) allow now.
@@ -95,8 +96,14 @@ export function leftoverStep(
       : []
   )
   if (newIds.length > 0) return { do: 'ask', ids: [...new Set(newIds)] }
-  // One question it did not answer, or a row that is not this reader's.
-  if (given.some((answer) => !answer || answer.state === 'unknown'))
+  // One question it did not answer, or a row that is not this reader's. Not
+  // where nobody can tell any more how the tip ended: what is still open is
+  // closed first.
+  const lost = isLost(given.filter((answer) => answer?.state !== 'open'))
+  if (
+    given.some((answer) => !answer) ||
+    (!lost && given.some((answer) => answer!.state === 'unknown'))
+  )
     return { do: 'wait' }
   const rows = new Map<string, OpenRow>()
   for (const answer of given) {
@@ -116,7 +123,18 @@ export function leftoverStep(
         : {}),
     })
   }
-  if (rows.size > 0) return { do: 'close', rows: [...rows.values()] }
+  // The tip's present id first: the server says "closed" of an older one only
+  // when nothing that took its place can be accepted.
+  const own = rows.get(entry.requestId)
+  rows.delete(entry.requestId)
+  const open = [...(own ? [own] : []), ...rows.values()]
+  if (open.length > 0) return { do: 'close', rows: open }
+  if (lost)
+    return {
+      do: 'end',
+      job: { status: 'failed', code: OUTCOME_LOST },
+      sameId: false,
+    }
   // Every id is closed, or the server has nothing under it. For a signed tip
   // "nothing" counts only when the server looked after its prepare had ended.
   const over = given.every(
@@ -231,14 +249,20 @@ export function createLeftovers(deps: LeftoverDeps): Leftovers {
       for (const [key, answer] of got) answers.set(key, answer)
       return true
     }
-    for (let turn = 0; turn < MAX_TURNS; turn++) {
-      const step = leftoverStep(entry, keys, answers, stuck)
+    let turn = 0
+    let followed = 0
+    while (turn < MAX_TURNS) {
+      const read = readBy(entry, answers, clocksNow(), false)
+      const step = leftoverStep(entry, keys, read, stuck)
       if (step.do === 'wait') return
       if (step.do === 'ask') {
+        // One id after the other takes no turn of the rest.
+        if (++followed > MOST_FOLLOWED) return
         keys = [...keys, ...step.ids]
         if (!(await askAlso(step.ids))) return
         continue
       }
+      turn += 1
       if (step.do === 'end') {
         if (step.job.status !== 'failed') {
           // Rule 4: kept until the next look unless its amount counts now.

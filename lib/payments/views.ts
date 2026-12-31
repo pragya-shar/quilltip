@@ -634,8 +634,9 @@ export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
   }
 }
 
-/** A tip of an earlier page load that was not sent. */
-export function notSentItemOf(entry: OutboxEntry): ActivityItem {
+/** A tip of an earlier page load that was not sent; `lost`: that is over, and
+ * nobody can tell whether it was. */
+export function notSentItemOf(entry: OutboxEntry, lost = false): ActivityItem {
   const {
     checking: _checking,
     waiting: _waiting,
@@ -645,7 +646,7 @@ export function notSentItemOf(entry: OutboxEntry): ActivityItem {
     ...item,
     id: `not-sent:${entry.requestId}`,
     status: 'not-paid',
-    notSent: true,
+    ...(lost ? { lost: true } : { notSent: true }),
   }
 }
 
@@ -660,6 +661,8 @@ export function readerItemsOf(input: {
   /** Only for Balance: tips of earlier page loads that were not sent, to
    * tell once there (lib/payments/earlierEnds.ts). */
   notSent?: OutboxEntry[]
+  /** The same for those of which nobody can tell whether they were sent. */
+  lost?: OutboxEntry[]
   now: number
 }): ActivityItem[] {
   const listed = new Set(input.entries.map((e) => e.requestId).filter(Boolean))
@@ -667,7 +670,8 @@ export function readerItemsOf(input: {
     ...unansweredEntries(input.outbox, input.session)
       .filter((e) => !listed.has(e.requestId))
       .map((entry) => sendingItemOf(entry, input.now)),
-    ...(input.notSent ?? []).map(notSentItemOf),
+    ...(input.notSent ?? []).map((entry) => notSentItemOf(entry)),
+    ...(input.lost ?? []).map((entry) => notSentItemOf(entry, true)),
   ].sort((a, b) => b.at - a.at)
   return [...sending, ...input.entries.map((e) => activityItemOf(e, input.now))]
 }

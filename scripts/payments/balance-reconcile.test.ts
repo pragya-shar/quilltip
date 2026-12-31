@@ -9,11 +9,16 @@ import { tipAmount } from '../../lib/payments/money'
 import { OUTBOX_TTL_MS, type OutboxEntry } from '../../lib/payments/outbox'
 import {
   EXPIRED_CONFIRMED,
+  MOST_FOLLOWED,
+  OUTCOME_LOST,
   SERVER_WINDOW_MS,
   conclude,
   entriesToCheck,
+  follow,
   idsToCheck,
+  keysOf,
   nextAskIn,
+  readBy,
   receiptMatches,
   type AcceptedFacts,
   type RequestAnswer,
@@ -539,6 +544,201 @@ describe('a signed tip, and a tip renamed by a fresh prepare', () => {
         facts({ passage: { startOffset: 4, endOffset: 9 } })
       )
     ).toBe(false)
+  })
+})
+
+type Said = Omit<RequestAnswer, 'requestId'>
+const said = (all: Record<string, object>) =>
+  new Map(
+    Object.entries(all).map(([requestId, answer]) => [
+      requestId,
+      { requestId, ...(answer as Said) } as RequestAnswer,
+    ])
+  )
+const CLOSED = { state: 'closed' }
+const HERE = { state: 'accepted', receipt: facts() }
+const NOT_HERE = { state: 'unknown', why: 'not-here' }
+const NOT_YET = { state: 'unknown', why: 'not-yet' }
+const by = (id: string) => ({ ...CLOSED, replacedByRequestId: id })
+const SENT = { status: 'sent', receiptId: 'rc1' }
+const REFUSED = { status: 'failed', code: EXPIRED_CONFIRMED }
+const LOST = { status: 'failed', code: OUTCOME_LOST }
+/** What these answers end for a tip that is asked about late. */
+const job = (
+  all: Record<string, object>,
+  over: Partial<OutboxEntry> = {},
+  canRefuse = true
+) =>
+  conclude(entry(over), said(all), NOW + SERVER_WINDOW_MS, [], canRefuse)
+    ?.job ?? null
+
+describe('a tip that goes on with an earlier one', () => {
+  const over = { replacesRequestId: 'before' }
+
+  it('is asked about under that id too, once', () => {
+    expect(keysOf(entry(over))).toEqual(['r1', 'before'])
+    expect(
+      keysOf(
+        entry({ originId: 'before', pastIds: ['mid'], ...over, submit: SIGNED })
+      )
+    ).toEqual(['before', 'mid', 'r1'])
+  })
+
+  it.each([
+    ['accepted under it, with nothing under its own', HERE, SENT],
+    ['closed under both', CLOSED, REFUSED],
+    ['still open under it', { state: 'open' }, null],
+    ['not known under it', { state: 'unknown' }, null],
+  ])('%s', (_, before, ended) => {
+    expect(job({ r1: { state: 'none' }, before }, over)).toEqual(ended)
+  })
+
+  it('says nothing while the server leaves that id out', () => {
+    expect(job({ r1: CLOSED }, over)).toBeNull()
+  })
+})
+
+describe('an id whose prepare was made again under another one', () => {
+  it.each([
+    ['no answer for the next one: nothing is said', {}, null],
+    ['the next one is open: nothing is said', { b: { state: 'open' } }, null],
+    ['the next one was accepted: this tip was sent', { b: HERE }, SENT],
+    ['the next one is closed: not sent', { b: CLOSED }, REFUSED],
+    ['the last one is open', { b: by('c'), c: { state: 'open' } }, null],
+    ['the last one was accepted', { b: by('c'), c: HERE }, SENT],
+    ['the last one is closed', { b: by('c'), c: CLOSED }, REFUSED],
+    ['two that name each other end the search', { b: by('r1') }, REFUSED],
+  ])('%s', (_, more, ended) => {
+    expect(job({ r1: by('b'), ...more })).toEqual(ended)
+  })
+
+  /** A server that knows a chain of `n` ids after the first one. */
+  const chain = (n: number) => {
+    const asked: string[][] = []
+    const answer = (i: number) =>
+      [`i${i}`, i < n ? by(`i${i + 1}`) : CLOSED] as const
+    const ask = async (ids: string[]) => {
+      asked.push(ids)
+      return said(
+        Object.fromEntries(ids.map((id) => answer(Number(id.slice(1)))))
+      )
+    }
+    const first = said({ r1: by('i1'), other: { state: 'open' } })
+    return { asked, all: () => follow(first, ask) }
+  }
+
+  it.each([
+    [1, REFUSED],
+    [MOST_FOLLOWED, REFUSED],
+    [MOST_FOLLOWED + 1, null],
+  ])('%i in a row, asked one after the other', async (n, ended) => {
+    const { asked, all } = chain(n)
+    const answers = await all()
+    expect(asked).toHaveLength(Math.min(n, MOST_FOLLOWED))
+    expect(asked[0]).toEqual(['i1'])
+    expect(
+      conclude(entry(), answers, NOW + SERVER_WINDOW_MS)?.job ?? null
+    ).toEqual(ended)
+  })
+
+  it('a question that is lost, or left out, proves nothing, and is asked once', async () => {
+    const first = said({ r1: by('b') })
+    for (const heard of [null, said({})]) {
+      let asked = 0
+      const answers = await follow(first, async () => (asked++, heard))
+      expect(asked).toBe(1)
+      expect(conclude(entry(), answers, NOW + SERVER_WINDOW_MS)).toBeNull()
+    }
+  })
+})
+
+describe('data that was put back to a copy', () => {
+  it.each([
+    ['not here', { r1: NOT_HERE }, LOST],
+    ['not here under one of its ids', { r1: CLOSED, x: NOT_HERE }, LOST],
+    ['nothing under its own id', { r1: { state: 'none' }, x: NOT_HERE }, LOST],
+    ['a row of nobody known', { r1: { state: 'unknown' }, x: NOT_HERE }, LOST],
+    ['accepted under the other id', { r1: HERE, x: NOT_HERE }, SENT],
+    [
+      'still open under the other',
+      { r1: { state: 'open' }, x: NOT_HERE },
+      null,
+    ],
+    ['not asked about the other', { x: NOT_HERE }, null],
+    ['tips are held back', { r1: NOT_YET }, null],
+    ['held back at the second question', { r1: NOT_YET, x: NOT_HERE }, null],
+  ])('%s', (_, answers, ended) => {
+    const over = 'x' in answers ? { replacesRequestId: 'x' } : {}
+    expect(job(answers, over)).toEqual(ended)
+    // Also for a signed one, and where not every id is known here.
+    const signed = { submit: SIGNED, ...over }
+    expect(job(answers, signed)).toEqual(ended)
+    expect(job(answers, over, false)).toEqual(ended)
+  })
+
+  /** A press of `age` ago on each clock, made before its page knew a number. */
+  const pressed = (wall: number, steady: number | null) =>
+    entry({
+      requestId: 'none-p',
+      press: {
+        ...{ id: 'p', seen: null, waited: false, names: [] },
+        madeAt: { steady: null, wall: NOW },
+        down: {
+          steady: steady === null ? null : 50_000 - steady,
+          wall: NOW - wall,
+        },
+      },
+    })
+  const clocks = { wall: NOW, steady: 50_000 }
+  const agoIs = (restoredAgoMs: number) => ({ ...NOT_HERE, restoredAgoMs })
+  const read = (e: OutboxEntry, answers: object, ownLoad = true) =>
+    readBy(e, said(answers as never), clocks, ownLoad).get('none-p')?.state
+
+  it.each([
+    ['after it, by both clocks', 999, 999, 'none'],
+    ['in the same moment', 1_000, 1_000, 'unknown'],
+    ['before it by the page’s clock', 999, 1_000, 'unknown'],
+    ['before it by the wall clock', 1_000, 999, 'unknown'],
+    ['ahead of the page’s clock', 1, -1, 'unknown'],
+    ['after it, by the only clock it has', 999, null, 'none'],
+    ['before it, by the only clock it has', 1_000, null, 'unknown'],
+  ])(
+    'a press that went down %s: %s and %s ms ago',
+    (_, wall, steady, state) => {
+      const answers = { 'none-p': agoIs(1_000) }
+      expect(read(pressed(wall, steady), answers)).toBe(state)
+    }
+  )
+
+  it('a press of another load has the wall clock only', () => {
+    const answers = { 'none-p': agoIs(1_000) }
+    expect(read(pressed(999, 5_000), answers, false)).toBe('none')
+    expect(read(pressed(1_000, 1), answers, false)).toBe('unknown')
+  })
+
+  it('ends a press of after it like any id with nothing under it: not sent, and only past the window', () => {
+    const e = pressed(999, 999)
+    const answers = readBy(e, said({ 'none-p': agoIs(1_000) }), clocks, true)
+    expect(conclude(e, answers, e.createdAt + SERVER_WINDOW_MS)).toBeNull()
+    expect(
+      conclude(e, answers, e.createdAt + SERVER_WINDOW_MS + 1)?.job
+    ).toEqual(REFUSED)
+    // A signed one had a row: that this is gone proves nothing.
+    const signed = { ...e, submit: { prepareId: 'row' } as never }
+    expect(
+      conclude(signed, answers, e.createdAt + SERVER_WINDOW_MS + 1)
+    ).toBeNull()
+  })
+
+  it('says nothing for the id of another press, for "not yet", or with no time', () => {
+    const e = pressed(1, 1)
+    const other = said({ 'none-q': agoIs(1_000) })
+    expect(readBy(e, other, clocks, true)).toBe(other)
+    expect(read(e, { 'none-p': { ...agoIs(1_000), why: 'not-yet' } })).toBe(
+      'unknown'
+    )
+    expect(read(e, { 'none-p': NOT_HERE })).toBe('unknown')
+    expect(readBy(entry(), other, clocks, true)).toBe(other)
   })
 })
 

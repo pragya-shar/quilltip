@@ -5,13 +5,17 @@
  * Nobody pressed anything for these, so they are said where the reader is:
  * in the tip bar when it is on the same article, otherwise in Balance, and
  * never in both. Balance lists a tip that was sent, or that did not complete,
- * by itself; so only one that was not sent has a row of its own there.
+ * by itself; so only one that was not sent, or of which nobody can tell
+ * whether it was, has a row of its own there.
  */
 import type { OutboxEntry } from './outbox'
-import { EXPIRED_CONFIRMED } from './reconcile'
+import { EXPIRED_CONFIRMED, OUTCOME_LOST } from './reconcile'
 import type { JobStatus } from './tip-machine'
 
-export type EarlierOutcome = 'sent' | 'not-sent' | 'not-completed'
+export type EarlierOutcome = 'sent' | 'not-sent' | 'not-completed' | 'lost'
+/** Balance lists none of these by itself. */
+const hasOwnRow = (outcome: EarlierOutcome) =>
+  outcome === 'not-sent' || outcome === 'lost'
 
 export type EarlierEnd = {
   /** The signed-in user and session it belongs to. */
@@ -29,6 +33,7 @@ export type EarlierEnd = {
 export function earlierOutcome(job: JobStatus): EarlierOutcome | null {
   if (job.status === 'sent') return 'sent'
   if (job.status !== 'failed') return null
+  if (job.code === OUTCOME_LOST) return 'lost'
   return job.code === EXPIRED_CONFIRMED ? 'not-sent' : 'not-completed'
 }
 
@@ -58,7 +63,7 @@ export const earlierEnds = {
     // Said already, or about to be: one end for each tip.
     if (ends.some(({ ids }) => ids.some((id) => end.ids.includes(id)))) return
     if (!balanceOpen) return set([...ends, end])
-    if (end.outcome === 'not-sent') set([...ends, { ...end, place: 'balance' }])
+    if (hasOwnRow(end.outcome)) set([...ends, { ...end, place: 'balance' }])
   },
   /** The newest one that `bar`, a bar on this article, has to tell: neither
    * Balance nor another bar has told it. */
@@ -87,7 +92,7 @@ export const earlierEnds = {
       ends.flatMap((end) =>
         end.place
           ? [end]
-          : end.outcome === 'not-sent'
+          : hasOwnRow(end.outcome)
             ? [{ ...end, place: 'balance' as const }]
             : []
       )

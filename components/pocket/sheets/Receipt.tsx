@@ -193,8 +193,9 @@ export default function ReceiptBody({
             <Fact label="Tip as sent">{item.amount.display}</Fact>
           ) : null}
           <Fact label="When">{whenLong(item.at)}</Fact>
-          {/* A tip that was not sent took nothing from anywhere. */}
-          {item.notSent ? null : (
+          {/* A tip that was not sent took nothing from anywhere, and of one
+              nobody can tell that it did. */}
+          {item.notSent || item.lost ? null : (
             <Fact label={reader ? 'From' : 'To'}>
               {reader ? 'Your balance' : 'Your earnings'}
             </Fact>

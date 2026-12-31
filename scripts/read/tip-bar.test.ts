@@ -598,6 +598,20 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(failed.tip).toHaveBeenCalledTimes(1)
   })
 
+  it('a tip that nobody can tell the end of: says only that, and the button is a new choice', () => {
+    const failed = failedAfter('OUTCOME_LOST')
+    render({ live: { ...live(failed), refusal: refusal('OUTCOME_LOST') } })
+    expect(text()).toContain('We can’t tell whether this tip was sent.')
+    expect(text()).not.toMatch(/charged|not sent|did not/i)
+    expect(button()!.textContent).toBe('Tip $1')
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+    press()
+    expect(failed.tip).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
+    press()
+    expect(failed.tip).toHaveBeenCalledTimes(1)
+  })
+
   it('a tip that took too long to send: says so of this tip, never of an earlier one, and Try again is one new tip', () => {
     const failed = failedAfter('TAB_PREPARE_EXPIRED')
     render({

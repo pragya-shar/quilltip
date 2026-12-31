@@ -338,6 +338,23 @@ describe('for whoever closes it, and for the page that sent it', () => {
     ])
   })
 
+  it('an entry of a tip whose end nobody can tell goes on, and never proves that it was not sent', async () => {
+    leftTips.leave(MINE, by('p1'), true)
+    await page()
+    // Another tab asks whether the id is one that was never signed.
+    expect([
+      leftTips.has(MINE, 'r1'),
+      leftTips.isOf(MINE, 'r1'),
+      leftTips.isOf(MINE, 'r1', 'p1'),
+    ]).toEqual([true, false, false])
+    expect(leftTips.find(MINE, choice())).toMatchObject({ requestId: 'r1' })
+    // The next press that ends with nothing signed says that of itself.
+    leftTips.leave(MINE, by('p2', { names: ['p2', 'p1'] }))
+    expect(leftTips.isOf(MINE, 'r1', 'p2')).toBe(true)
+    expect(stored()).toHaveLength(1)
+    expect(stored()[0]).not.toHaveProperty('lost')
+  })
+
   it('what a press took off the list comes back with its mark, and stops a late press of another tab', () => {
     const tip = by('p1')
     leftTips.leave(MINE, tip)

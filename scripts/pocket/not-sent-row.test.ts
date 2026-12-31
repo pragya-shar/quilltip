@@ -108,6 +108,24 @@ describe('a tip of an earlier page load that was not sent', () => {
     expect(host.querySelector('button')).toBeNull()
   })
 
+  it('of which nobody can tell whether it was sent: its row and receipt say that, and nothing of a charge', () => {
+    const item = notSentItemOf(entry(), true)
+    const said = 'We can’t tell whether this tip was sent.'
+    expect(item).not.toHaveProperty('notSent')
+    expect(rowWords(item)).toMatchObject({ short: said, long: said })
+    expect(statusCopy(item)).toMatchObject({ label: said, detail: said })
+    const row = draw(h(PocketActivityRow, { item, now: NOW }))
+    expect(row.querySelector('.qt-activity__status')?.textContent).toBe(said)
+    const { host, labels, text } = receipt(item)
+    expect(labels).toEqual(['Status', 'When'])
+    expect(text).toContain(said)
+    expect(`${row.textContent}${text}`).not.toMatch(
+      /not sent|charged|balance|share|XLM|record|supporter/i
+    )
+    expect(supporterAsked).toEqual([null])
+    expect(host.querySelector('button')).toBeNull()
+  })
+
   it('before the server has answered, both say only that it is checked', () => {
     const item = sendingItemOf({ ...entry(), leftover: true }, NOW)
     const { labels, text } = receipt(item)

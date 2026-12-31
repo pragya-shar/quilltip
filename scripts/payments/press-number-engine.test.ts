@@ -15,6 +15,7 @@ import {
   engineMemoryForTest,
   forgetEngineMemory,
 } from '@/components/payments/PaymentsEngine'
+import { earlierEnds } from '@/lib/payments/earlierEnds'
 import { leftChoiceOf, leftTips } from '@/lib/payments/leftTips'
 import { createOutbox, type OutboxEntry } from '@/lib/payments/outbox'
 import { pageLoad } from '@/lib/payments/pageLoad'
@@ -287,6 +288,7 @@ beforeEach(() => {
 afterEach(async () => {
   forgetEngineMemory()
   leftTips.clear()
+  earlierEnds.keepOnly(null)
   freshWebLocks()
   await act(async () => root?.unmount())
   root = null
@@ -506,6 +508,162 @@ describe('a tip that a button offers again', () => {
     }
   )
 
+  /** A press whose submit has no answer. The page asks once `states` are set. */
+  async function unheard(states: (id: string) => Record<string, object>) {
+    await ready()
+    server.submit = () => Promise.reject(new Error('no answer'))
+    await press()
+    await until(() => expect(server.calls.submit).not.toEqual([]))
+    const one = server.calls.prepare[0] as Args & { pressId: string }
+    for (const [id, said] of Object.entries(states(one.requestId)))
+      server.states.set(id, said)
+    return one
+  }
+  const asksNow = () =>
+    act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+  const later = (test: () => void) =>
+    vi.waitFor(
+      async () => {
+        await act(async () => {})
+        test()
+      },
+      { timeout: 4_000 }
+    )
+  const NOT_HERE = { state: 'unknown', why: 'not-here' }
+  const NOT_YET = { state: 'unknown', why: 'not-yet' }
+  const receipt = {
+    ...{ receiptId: 'r-1', articleId: ARTICLE, amountCents: 100 },
+    ...{ passage: null, writerName: 'A writer', amount: '1' },
+  }
+
+  it('may be one that nobody can tell the end of: nothing more goes out for it, and the next press is one tip that names it', async () => {
+    const { requestId, pressId } = await unheard((id) => ({
+      [id]: NOT_YET,
+      [`prepare:p-${id}`]: NOT_YET,
+    }))
+    // Tips are held back: nothing is said yet.
+    await asksNow()
+    expect(['sending', 'checking']).toContain(phase())
+    expect(entries()).toHaveLength(1)
+    for (const id of [requestId, `prepare:p-${requestId}`])
+      server.states.set(id, NOT_HERE)
+    await asksNow()
+    await later(() =>
+      expect(control().state).toMatchObject({
+        ...{ phase: 'failed', code: 'OUTCOME_LOST' },
+      })
+    )
+    expect(entries()).toEqual([])
+    expect(leftTips.has(A, requestId)).toBe(true)
+    const sent = server.calls.submit.length
+    await new Promise((resolve) => setTimeout(resolve, 1_200))
+    expect(server.calls.submit).toHaveLength(sent)
+    expect(server.calls.prepare).toHaveLength(1)
+    server.submit = null
+    // Its number is from before: the server wants another id.
+    server.prepare = (args: Args) =>
+      args.requestId === requestId
+        ? Promise.reject(refusal('TAB_OLD_ID', { tipRevision: at(7) }))
+        : prepared(args)
+    await press()
+    await vi.waitFor(() => ends('whole', 'sent'), { timeout: 2_500 })
+    const names = { leftPressId: [pressId], firstPressId: pressId }
+    expect(server.calls.prepare.slice(1)).toMatchObject([
+      { requestId, ...names },
+      { replacesRequestId: requestId, ...names },
+    ])
+    expect(server.calls.submit).toHaveLength(sent + 1)
+  })
+
+  it.each([
+    ['accepted: this tip was sent', 'sent'],
+    ['closed: it was not', 'failed'],
+    ['open: nothing is said', 'checking'],
+  ])(
+    'may be one whose prepare was made again under other ids, and the last of them is %s',
+    async (_, wanted) => {
+      const by = (replacedByRequestId: string) => ({
+        ...{ state: 'closed', replacedByRequestId },
+      })
+      await unheard((id) => ({
+        [id]: by('next'),
+        [`prepare:p-${id}`]: by('next'),
+        next: by('last'),
+        last:
+          wanted === 'sent'
+            ? { state: 'accepted', receipt }
+            : { state: wanted === 'failed' ? 'closed' : 'open' },
+      }))
+      await asksNow()
+      if (wanted === 'checking') {
+        await act(() => new Promise((resolve) => setTimeout(resolve, 300)))
+        expect(['sending', 'checking']).toContain(phase())
+        expect(entries()).toHaveLength(1)
+        return
+      }
+      await later(() => expect(phase()).toBe(wanted))
+      expect(entries()).toEqual([])
+      if (wanted === 'failed')
+        expect(control().state).toMatchObject({ code: 'EXPIRED_CONFIRMED' })
+    }
+  )
+
+  it('is asked about on a page that has only the record of its ids, also under the id that took its place', async () => {
+    const { requestId } = await unheard((id) => ({
+      [id]: { state: 'closed', replacedByRequestId: 'next' },
+      [`prepare:p-${id}`]: { state: 'closed' },
+      next: NOT_HERE,
+    }))
+    await act(async () => createOutbox().remove(requestId))
+    await asksNow()
+    await later(() =>
+      expect(control().state).toMatchObject({
+        ...{ phase: 'failed', code: 'OUTCOME_LOST' },
+      })
+    )
+  })
+
+  it.each(['its entry', 'only the record of its ids'])(
+    'was made after the data was put back: nothing under its id is no reason to say that nobody can tell (%s is still here)',
+    async (what) => {
+      server.number = null
+      const { requestId, pressId } = await unheard((id) => ({
+        [id]: { ...NOT_HERE, restoredAgoMs: 60_000 },
+        [`prepare:p-${id}`]: { state: 'none', checkedAt: Date.now() },
+      }))
+      expect(requestId).toBe(`none-${pressId}`)
+      if (what !== 'its entry')
+        await act(async () => createOutbox().remove(requestId))
+      await asksNow()
+      await act(() => new Promise((resolve) => setTimeout(resolve, 1_300)))
+      expect(['sending', 'checking']).toContain(phase())
+    }
+  )
+
+  it('was sent when the server accepted it under the id that it went on with', async () => {
+    await ready()
+    const one = await notSent()
+    // The first press's row had ended: the second one goes under a new id.
+    server.prepare = (args: Args) =>
+      args.requestId === one.requestId
+        ? Promise.reject(refusal('TAB_PREPARE_EXPIRED'))
+        : prepared(args)
+    server.submit = () => Promise.reject(new Error('no answer'))
+    await press()
+    await until(() => expect(server.calls.submit).not.toEqual([]))
+    const two = server.calls.prepare.at(-1)!
+    expect(two).toMatchObject({ replacesRequestId: one.requestId })
+    for (const id of [two.requestId, `prepare:p-${two.requestId}`])
+      server.states.set(id as string, { state: 'closed' })
+    server.states.set(one.requestId, { state: 'accepted', receipt })
+    await asksNow()
+    await later(() => expect(phase()).toBe('sent'))
+    expect(entries()).toEqual([])
+    expect(tipOffers.ids(A)).toEqual([])
+  })
+
   it('outlives a second look at the session, and ends with a sign-out', async () => {
     await ready()
     const one = await notSent()
@@ -647,6 +805,22 @@ describe('a press that waited', () => {
     }
   )
 
+  it.each([
+    [5_000, 'failed', 0],
+    [12_000, 'sent', 1],
+  ] as const)(
+    'on its way here, 10 s ago by the page’s clock alone: another tab’s tip %i ms before the answer, %s',
+    async (otherChangeAgoMs, phase, tips) => {
+      await ready()
+      server.prepare = (args: Args) =>
+        prepared(args as never, { otherChangeAgoMs })
+      const steady = performance.now() - 10_000
+      await press('whole', { steady, seenRevision: null })
+      await ends('whole', phase)
+      expect(sent()).toHaveLength(tips)
+    }
+  )
+
   it('for this code is no tip beside another open one', async () => {
     await begin()
     server.prepare = beside
@@ -720,6 +894,37 @@ describe('a first tip', () => {
 })
 
 describe('a tip of another load of the page', () => {
+  it('that nobody can tell the end of is told as that, and the next press goes on with it', async () => {
+    await begin()
+    createOutbox().put(entry({ load: 'gone' }), true)
+    server.states.set('was', { state: 'unknown', why: 'not-here' })
+    await mount()
+    await until(() => expect(entries()).toEqual([]))
+    expect(server.calls.release).toEqual([])
+    expect(earlierEnds.forBar(A, ARTICLE, {})?.outcome).toBe('lost')
+    // No other tab may take the id for one that was never signed.
+    expect(leftTips.has(A, 'was')).toBe(true)
+    expect(leftTips.isOf(A, 'was', 'old')).toBe(false)
+    await until(() => expect(control().ready && phase()).toBe('idle'))
+    await press()
+    await ends('whole', 'sent')
+    expect(server.calls.prepare).toMatchObject([
+      { requestId: 'was', leftPressId: ['old'], firstPressId: 'old' },
+    ])
+  })
+
+  it('stays under way when its row has gone to another press: not "not sent"', async () => {
+    await begin()
+    createOutbox().put(entry({ load: 'gone' }), true)
+    server.release = 'another-press'
+    await mount()
+    await until(() => expect(server.calls.release).toHaveLength(1))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)))
+    expect(entries()).toHaveLength(1)
+    expect(earlierEnds.forBar(A, ARTICLE, {})).toBeNull()
+    expect(leftTips.has(A, 'was')).toBe(false)
+  })
+
   it('is closed in the name of its press under both its ids, and the next press goes on with it', async () => {
     await begin()
     createOutbox().put(
@@ -729,11 +934,12 @@ describe('a tip of another load of the page', () => {
     await mount()
     await until(() => expect(server.calls.release).toHaveLength(2))
     expect(server.calls.release).toEqual(
-      ['before', 'was'].map((requestId) => ({
+      ['was', 'before'].map((requestId) => ({
         ...{ requestId, pressId: 'old', leftPressId: [] },
       }))
     )
     await until(() => expect(entries()).toEqual([]))
+    expect(earlierEnds.forBar(A, ARTICLE, {})?.outcome).toBe('not-sent')
     await until(() => expect(control().ready && phase()).toBe('idle'))
     await press()
     await ends('whole', 'sent')

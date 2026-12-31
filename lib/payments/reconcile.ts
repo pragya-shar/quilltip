@@ -21,16 +21,23 @@
  *    proof once the tip is older than the server's window and its margin, so
  *    a prepare still on its way is never called refused; a signed tip is
  *    also asked about by the prepared row its voucher names, which must
- *    prove it too.
+ *    prove it too. An id whose prepare was made again under another one is
+ *    followed (`follow`): only the end of the last one ends the tip.
  * 4. **Which entries are asked about.** Signed entries (a voucher may have
  *    left the device), entries past this browser's window, and entries the
  *    server lists as accepted. An unsigned entry inside its window belongs
  *    to the send queue.
+ * 5. **Not known is said so.** A database that was put back to a copy can lack
+ *    a receipt. The server then says "not yet" while tips are held back, and
+ *    nothing ends. After that it says "not here": once no id of the tip can
+ *    still be accepted, the tip ends as `OUTCOME_LOST`. No page can tell
+ *    whether it was sent, and the next press of it is not stopped.
  */
+import { clocksAt, pressAge } from './crossedPress'
 import { tipAmount } from './money'
 import { OUTBOX_TTL_MS, idsOf, type OutboxEntry } from './outbox'
 import type { JobStatus } from './tip-machine'
-import type { FoundTip } from './types'
+import type { FoundTip, RequestClocks } from './types'
 
 export { idsOf }
 
@@ -51,7 +58,17 @@ export type AcceptedFacts = {
 
 export type RequestAnswer =
   | { requestId: string; state: 'accepted'; receipt: AcceptedFacts }
-  | { requestId: string; state: 'open' | 'unknown' }
+  | { requestId: string; state: 'open' }
+  | {
+      requestId: string
+      state: 'unknown'
+      /** The database may lack this tip's receipt: `not-yet` while tips are
+       * held back, `not-here` once they go on. */
+      why?: 'not-yet' | 'not-here'
+      /** How long ago the database was put back: only for an id that a press
+       * made before its page knew a number. */
+      restoredAgoMs?: number
+    }
   | {
       requestId: string
       state: 'closed'
@@ -68,6 +85,9 @@ export type Conclusion = { requestId: string; job: JobStatus }
 
 /** The code of a refusal the server confirmed for this request. */
 export const EXPIRED_CONFIRMED = 'EXPIRED_CONFIRMED'
+/** The code of a tip that is over, and nobody can tell whether it was sent
+ * (rule 5). No words for it say "not sent" or "not charged". */
+export const OUTCOME_LOST = 'OUTCOME_LOST'
 
 /** Whether an accepted receipt is the tip this entry asked for. */
 export function receiptMatches(
@@ -116,15 +136,90 @@ export function entriesToCheck(
 export const PREPARE_KEY = 'prepare:'
 
 /**
- * What to ask the server about for a tip: every request id it has had,
- * and, for a signed tip, the prepared row its voucher names. The row covers
- * an entry an earlier version renamed without keeping its first id.
+ * What to ask the server about for a tip: every request id it has had, the id
+ * it goes on with (the server can have accepted the tip under that one), and,
+ * for a signed tip, the prepared row its voucher names. The row covers an
+ * entry an earlier version renamed without keeping its first id.
  */
 export function keysOf(entry: OutboxEntry): string[] {
-  return entry.submit?.prepareId
-    ? [...idsOf(entry), `${PREPARE_KEY}${entry.submit.prepareId}`]
-    : idsOf(entry)
+  const { replacesRequestId, submit } = entry
+  return [
+    ...new Set([
+      ...idsOf(entry),
+      ...(replacesRequestId ? [replacesRequestId] : []),
+      ...(submit?.prepareId ? [`${PREPARE_KEY}${submit.prepareId}`] : []),
+    ]),
+  ]
 }
+
+type Answers = ReadonlyMap<string, RequestAnswer>
+const nextOf = (answer: RequestAnswer | undefined) =>
+  answer?.state === 'closed' ? answer.replacedByRequestId : undefined
+
+/** How many ids in a row a page follows. */
+export const MOST_FOLLOWED = 20
+
+/**
+ * The answers, with those for the ids that took the place of a closed one:
+ * the server names one at a time. Where it cannot follow, the answer for the
+ * next id is missing, and that proves nothing.
+ */
+export async function follow(
+  answers: Answers,
+  ask: (ids: string[]) => Promise<Answers | null>
+): Promise<Map<string, RequestAnswer>> {
+  const all = new Map(answers)
+  const asked = new Set(all.keys())
+  for (let turn = 0; turn < MOST_FOLLOWED; turn++) {
+    const next = [...all.values()].flatMap((answer) => nextOf(answer) ?? [])
+    const ids = [...new Set(next)].filter((id) => !asked.has(id))
+    const more = ids.length > 0 ? await ask(ids) : null
+    if (!more) break
+    for (const id of ids) asked.add(id)
+    for (const [id, answer] of more) all.set(id, answer)
+  }
+  return all
+}
+
+/**
+ * The answers as this tip's press reads them. "Not here" says no more than
+ * "nothing under this id" about an id that the press itself made after the
+ * database was put back: no copy can have lost it. Both clocks must say so.
+ * `ownLoad`: it was pressed on this load of the page, so its steady clock is
+ * this page's.
+ */
+export function readBy(
+  entry: OutboxEntry,
+  answers: Answers,
+  now: RequestClocks & { steady: number },
+  ownLoad: boolean
+): Answers {
+  const { press } = entry
+  const answer = press && answers.get(`none-${press.id}`)
+  if (
+    !answer ||
+    answer.state !== 'unknown' ||
+    answer.why !== 'not-here' ||
+    answer.restoredAgoMs === undefined
+  )
+    return answers
+  const { wall, steady } = press.down
+  const down = clocksAt({ at: wall, steady: ownLoad ? steady : null }, now)
+  if (!(pressAge(down, now) < answer.restoredAgoMs)) return answers
+  const { requestId } = answer
+  return new Map(answers).set(requestId, { requestId, state: 'none' })
+}
+
+/** Nobody can tell how the tip ended, and under no id can it still be
+ * accepted (rule 5). */
+export const isLost = (given: readonly (RequestAnswer | undefined)[]) =>
+  given.some((a) => a?.state === 'unknown' && a.why === 'not-here') &&
+  given.every(
+    (a) =>
+      !!a &&
+      a.state !== 'open' &&
+      !(a.state === 'unknown' && a.why === 'not-yet')
+  )
 
 /** The keys to ask about for these entries (`keysOf`), each once. */
 export function idsToCheck(
@@ -178,13 +273,13 @@ function provesNone(
 }
 
 /**
- * What the answers end, if anything (rules 1 to 3). Null keeps the entry.
+ * What the answers end, if anything (rules 1 to 5). Null keeps the entry.
  * Every id the tip has had is asked about: an acceptance under any of them
  * ends it, and a refusal needs proof for all of them.
  */
 export function conclude(
   entry: OutboxEntry,
-  answers: ReadonlyMap<string, RequestAnswer>,
+  answers: Answers,
   now: number,
   /** More ids the tip has had than the entry carries (other tabs' record). */
   more: string[] = [],
@@ -195,13 +290,18 @@ export function conclude(
   canRefuse = true
 ): Conclusion | null {
   const { requestId } = entry
-  const ids = [...new Set([...more, ...keysOf(entry)])]
-  const accepted = ids
-    .map((id) => answers.get(id))
-    .find(
-      (a): a is Extract<RequestAnswer, { state: 'accepted' }> =>
-        a?.state === 'accepted'
-    )
+  const all = new Set([...more, ...keysOf(entry)])
+  // Those that took the place of one count as its own (`follow`).
+  for (const id of all) {
+    const next = nextOf(answers.get(id))
+    if (next) all.add(next)
+  }
+  const ids = [...all]
+  const given = ids.map((id) => answers.get(id))
+  const accepted = given.find(
+    (a): a is Extract<RequestAnswer, { state: 'accepted' }> =>
+      a?.state === 'accepted'
+  )
   if (accepted) {
     if (receiptMatches(entry, accepted.receipt))
       return {
@@ -214,6 +314,9 @@ export function conclude(
       ? { requestId, job: { status: 'found', receipt: found } }
       : null
   }
+  // No refusal: also where not every id is known.
+  if (isLost(given))
+    return { requestId, job: { status: 'failed', code: OUTCOME_LOST } }
   if (!canRefuse) return null
   // A voucher that names no prepared row cannot be shown to be dead.
   if (entry.submit && !entry.submit.prepareId) return null

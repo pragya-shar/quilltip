@@ -456,6 +456,26 @@ describe('after a press has ended', () => {
     }
   )
 
+  it('one whose end the server cannot tell any more is offered again with its names, also in another tab, and is not called unsent', () => {
+    const { entry } = press()
+    rule.concluded(entry, [entry.requestId], {
+      status: 'failed',
+      code: 'OUTCOME_LOST',
+    })
+    pass(1)
+    expect(leftTips.has(ME, entry.requestId)).toBe(true)
+    expect(leftTips.isOf(ME, entry.requestId, entry.press!.id)).toBe(false)
+    const here = press()
+    // A new page has the list only.
+    tipOffers.clear()
+    for (const next of [here, press()]) {
+      expect(next.entry.requestId).toBe(entry.requestId)
+      expect(next.press.names).toEqual([entry.press!.id])
+      expect(next.press.first).toBe(entry.press!.id)
+    }
+    expect(told).toEqual([])
+  })
+
   it('one that nobody can say the end of is neither offered nor sent', () => {
     const { entry } = press()
     rule.concluded(entry, [entry.requestId], { status: 'unconfirmed' })

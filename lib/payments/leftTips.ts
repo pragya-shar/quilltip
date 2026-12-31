@@ -70,6 +70,9 @@ type Left = Pick<
     last?: number
     /** The wall clock when a page learned that this tip was accepted. */
     acceptedAt?: number
+    /** Its press signed it, and nobody can tell whether it was sent
+     * (`OUTCOME_LOST` in lib/payments/reconcile.ts). */
+    lost?: true
   }
 
 /** What a press leaves here. */
@@ -124,7 +127,7 @@ const isLeft = (value: unknown): value is Left => {
 
 /** A field that no release wrote so is no reason to lose the entry. */
 function clean(left: Left): Left {
-  const { replaces, names, first, last, acceptedAt, ...rest } = left
+  const { replaces, names, first, last, acceptedAt, lost, ...rest } = left
   const isId = (id: unknown): id is string =>
     typeof id === 'string' && ID.test(id)
   const all = Array.isArray(names) ? names.filter(isId) : []
@@ -135,6 +138,7 @@ function clean(left: Left): Left {
     ...(isId(first) ? { first } : {}),
     ...(typeof last === 'number' ? { last } : {}),
     ...(typeof acceptedAt === 'number' ? { acceptedAt } : {}),
+    ...(lost === true ? { lost } : {}),
   }
 }
 
@@ -245,8 +249,9 @@ export const leftOfFirst = ({
 export const leftTips = {
   /** This session asked for the tip and stopped before it signed it. A press
    * writes it as it ends, before its release is answered. An entry that a later
-   * press left under the same id stays as that press wrote it. */
-  leave(session: string | null, request: LeftRequest) {
+   * press left under the same id stays as that press wrote it. `lost`: it may
+   * have been sent, and nobody can tell. */
+  leave(session: string | null, request: LeftRequest, lost?: true) {
     if (!session) return
     const { requestId, madeAt, replaces, names = [], first } = request
     const all = read()
@@ -264,6 +269,7 @@ export const leftTips = {
       first: was?.first ?? first,
       last: press ? Date.now() : undefined,
       acceptedAt: was?.acceptedAt ?? told.find((at) => at !== undefined),
+      lost,
     })
     write(fit([held, ...all.filter((left) => left !== was)]))
   },
@@ -315,16 +321,18 @@ export const leftTips = {
         left.requestId === requestId &&
         left.acceptedAt === undefined
     ),
-  /** The entry under this id is still the one that this press wrote: only then
-   * does it speak for that press. An older press can write its entry while a
-   * newer one has the same id signed and on its way. A press of an earlier
-   * release has no name (undefined), and neither has its entry. */
+  /** The entry under this id is still the one that this press wrote, and it was
+   * never sent: only then does it speak for that press. An older press can
+   * write its entry while a newer one has the same id signed and on its way. A
+   * press of an earlier release has no name (undefined), and neither has its
+   * entry. */
   isOf: (session: string | null, requestId: string, press?: string) =>
     read().some(
       (left) =>
         left.session === session &&
         left.requestId === requestId &&
         left.acceptedAt === undefined &&
+        !left.lost &&
         left.names?.[0] === press
     ),
   /** The tip is sent under this id from now, or made again. What is marked

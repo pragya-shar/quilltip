@@ -420,6 +420,9 @@ export type ActivityItem = {
   /** A tip of an earlier page load that was not sent, told once: no money
    * moved, and no server lists it. */
   notSent?: true
+  /** A tip of an earlier page load that is over, told once: nobody can tell
+   * whether it was sent, and no server lists it. */
+  lost?: true
   /** Kept through a sign-out with no words of its own: no writer, no
    * line, a plain title (`KEPT_TITLE`). */
   kept?: true
@@ -437,7 +440,8 @@ export type ActivityView = {
   /** A further page is loading (the first load is `status: 'loading'`). */
   loadingMore?: boolean
   loadMore(): void
-  /** The same list with the tips of earlier page loads that were not sent:
+  /** The same list with the tips of earlier page loads that were not sent,
+   * or of which nobody can tell whether they were:
    * for Balance alone (`useActivity('reader')`), while it is open and there
    * is one. No list of the tips a reader sent holds them. */
   withNotSent?: ActivityView

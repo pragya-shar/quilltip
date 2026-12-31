@@ -184,6 +184,8 @@ describe('rule 3: what the reader is told after each outcome', () => {
       'STOPPED_key_missing',
       'TAB_RETRY_EXHAUSTED',
       'TAB_NOT_ACCEPTED',
+      // Nobody can tell, and it cannot be accepted any more.
+      'OUTCOME_LOST',
     ])
       expect(tipOutcome(code), code).toBe('refused')
     // A throw or a missing receipt proves nothing: not known.

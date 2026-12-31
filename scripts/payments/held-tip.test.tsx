@@ -14,6 +14,7 @@ import { TAP_WAIT_MS, paymentsStore } from '@/lib/payments/store'
 import { paymentsActions } from '@/lib/payments/storeActions'
 import { tipAmount } from '@/lib/payments/money'
 import type { TipController, TipPhase } from '@/lib/payments/types'
+import { pressNow } from './pressNow'
 
 const A1 = 'reader-a|session-1'
 const A2 = 'reader-a|session-2'
@@ -138,6 +139,15 @@ describe('a tip button held through a new session', () => {
     act(() => paymentsActions.claim(A2))
     expect(paymentsActions.takeTap('dock', A2)).toMatchObject({ cents: 200 })
     expect(paymentsActions.takeTap('dock', A2)).toBeUndefined()
+  })
+
+  it('keeps when the press began, on both clocks', async () => {
+    draw(own())
+    hold()
+    newSession()
+    const began = { at: Date.now() - 900, steady: performance.now() - 800 }
+    await act(() => now.tip(pressNow(began)))
+    expect(queued().dock).toMatchObject(began)
   })
 
   it('says nothing was sent when no engine came in time', async () => {

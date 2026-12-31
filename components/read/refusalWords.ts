@@ -2,6 +2,7 @@ import type { TipRefusal } from '@/system/money/tip'
 import {
   CHARGE_NOT_CLAIMED,
   NOT_COMPLETED,
+  TIP_LOST_WORDS,
   TIP_NOT_THROUGH_WORDS as NOT_THROUGH,
 } from '@/system/money/tipNote'
 
@@ -148,6 +149,9 @@ function reasonFor(
     // A tip that was being checked, proved not sent by the server.
     case 'EXPIRED_CONFIRMED':
       return { words: 'Not sent.', again: 'Tip' }
+    // One that nobody can tell the end of: a new press is a choice of its own.
+    case 'OUTCOME_LOST':
+      return { words: TIP_LOST_WORDS, again: 'Tip' }
     case 'TAB_PREPARE_EXPIRED':
     case 'TAB_PREPARE_NOT_FOUND':
     case 'TAB_STALE_PREPARE':
