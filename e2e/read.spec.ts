@@ -4132,16 +4132,18 @@ for (const code of ['TAB_TIP_PENDING', 'TAB_GIFT_TOPPING_UP'] as const)
 // comes in the same place: onto the sheet's scrim (the bar is outside the
 // panel on a wide screen, and under a panel that still slides in on a
 // phone), into the sheet, or onto the bar before the sheet is drawn. A press
-// on the scrim closes a sheet, as Escape does; any other leaves it open.
-// Whatever the tap meets, no second sheet opens and no tip leaves. An
-// account a wallet funds.
+// on the scrim closes a sheet, as Escape does, but not the second press of
+// the double press that opened it (`secondOfDoublePress`). Whatever the tap
+// meets, the sheet stays, no second sheet opens and no tip leaves. A later
+// press on the scrim is one of its own and closes the sheet. An account a
+// wallet funds.
 for (const [code, words] of [
   ['TAB_OVER_BALANCE', 'Add money'],
   ['TAB_KEY_EXPIRED', 'Set it up'],
   ['TAB_OVER_KEY_LIMIT', 'Set it up'],
 ] as const)
   for (const again of [120, 300])
-    test(`${code}: "${words}" pressed after its full second, and the same place again ${again} ms later: no second sheet opens, and no tip leaves`, async ({
+    test(`${code}: "${words}" pressed after its full second, and the same place again ${again} ms later: the sheet stays open, no second sheet opens, and no tip leaves`, async ({
       page,
     }, info) => {
       const sends = countSends(page)
@@ -4206,11 +4208,8 @@ for (const [code, words] of [
       expect((await server(page)).requests).toBe(0)
       // Never two sheets on the way.
       expect(most).toBeLessThanOrEqual(1)
-      if (met === 'the scrim') {
-        // The reader is back at the bar, with the usual button.
-        await expect(sheets).toHaveCount(0)
-        await expect(tipButton(page)).toHaveAccessibleName(/^Tip Tomás/)
-      } else if (met !== 'a control in the sheet') {
+      if (met !== 'a control in the sheet') {
+        // On the scrim too: the second press of a double press closes nothing.
         await expect(sheets).toHaveCount(1)
         await expect(sheets).toBeVisible()
         if (words === 'Set it up')
@@ -4221,6 +4220,25 @@ for (const [code, words] of [
       }
       // Still so after the sheet's own checks.
       expect(sends()).toBe(1)
+      if (met !== 'the scrim') return
+
+      // The same place again, well past the time of a double press. On a phone
+      // the panel can have come to rest over it: then no scrim is there.
+      const scrim = await page.evaluate(({ x, y }) => {
+        const at = document.elementFromPoint(x, y)
+        return at !== null && at === at.closest('dialog')
+      }, place)
+      console.log(
+        `a later press on the scrim: ${scrim}, ${info.project.name}, ${words}, ${again} ms`
+      )
+      if (!scrim) return
+      await pointAtPlace(page, place)
+      for (let step = 0; step < 15; step++) await page.clock.runFor(100)
+      // The reader is back at the bar, with the usual button.
+      await expect(sheets).toHaveCount(0)
+      await expect(tipButton(page)).toHaveAccessibleName(/^Tip Tomás/)
+      expect(sends()).toBe(1)
+      expect((await server(page)).requests).toBe(0)
     })
 
 // More than this device's approval has left. The wallet's new approval sends
