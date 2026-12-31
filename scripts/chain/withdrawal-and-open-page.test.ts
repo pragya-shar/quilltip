@@ -54,6 +54,7 @@ import {
 } from '../../lib/payments/firstTipRequest'
 import { leftTips } from '../../lib/payments/leftTips'
 import { pageLoad } from '../../lib/payments/pageLoad'
+import { noteResult } from '../../lib/payments/pressAfterResult'
 import type { QueueSigner } from '../../lib/payments/send-queue'
 import { paymentsStore } from '../../lib/payments/store'
 import { paymentsActions } from '../../lib/payments/storeActions'
@@ -1322,5 +1323,74 @@ describe.each(Object.keys(TARGETS) as Target[])(
         expect(await accepted()).toBe(2)
       }
     )
+
+    /** The server hears that the reader has read of it. */
+    const serverHears = async () => {
+      const { api } = await import('../../convex/_generated/api')
+      const { requestId } = await savedRow()
+      await page.send!.mutation(
+        api.savedTips.seen as never,
+        { requestId } as never
+      )
+      expect((await savedRow()).seenAt).toBeTypeOf('number')
+      return requestId
+    }
+    /** The press that is on its way ends with no tip: it was asked for once,
+     * nothing was signed, and the reader is told so. */
+    const isNoTip = async (before: number[], ms: number) => {
+      await runs(ms)
+      expect(asks()).toEqual([before[0]! + 1, before[1], before[2]])
+      expect(words()).toContain(
+        'Your tip did not reach Quilltip. You were not charged.'
+      )
+      expect(await accepted()).toBe(1)
+    }
+
+    it.each(['another page', 'this page'])(
+      '%s says it while a press is on its way: that press is no tip and says so, and the next one is one tip',
+      async (who) => {
+        await opensAfterIt({ said: false })
+        page.late['tabs:prepareTip'] = 2_000
+        const before = asks()
+        await tap()
+        await runs(1_000)
+        const requestId = await serverHears()
+        if (who === 'this page') {
+          noteResult(pair.split('|')[0]!, [requestId])
+          saidSavedTips.add(requestId)
+        }
+        await isNoTip(before, 3_000)
+        page.late['tabs:prepareTip'] = 100
+        await nextIsOneTip()
+        expect(await accepted()).toBe(2)
+      }
+    )
+
+    it('a press after the page has said it, before its new number is here: refused once, and the next one is one tip, also without that number', async () => {
+      await opensAfterIt({ said: true })
+      page.unread.add('balance:tipRevision')
+      await serverHears()
+      const before = asks()
+      await tap()
+      await isNoTip(before, 3_000)
+      // The refusal brought the number.
+      await nextIsOneTip()
+      expect(await accepted()).toBe(2)
+    })
+
+    it('a press that the server has before that word, and a new number that takes longer than the button rests: refused once more, and then one tip', async () => {
+      await opensAfterIt({ said: true })
+      page.unread.add('balance:tipRevision')
+      await refused(SENT)
+      await runs(2_000)
+      expect((await savedRow()).seenAt).toBeTypeOf('number')
+      await press(leave())
+      await runs(2_000)
+      const before = asks()
+      await tap()
+      await isNoTip(before, 3_000)
+      await nextIsOneTip()
+      expect(await accepted()).toBe(2)
+    })
   }
 )

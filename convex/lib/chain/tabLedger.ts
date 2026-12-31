@@ -1807,7 +1807,8 @@ async function otherOpenTips(
  *
  * It is the very one that `savedTips.mine` tells as sent. Another one is never
  * told, so it would stop such presses for good. One told later is still named,
- * so that a repeat after a lost answer hears the same.
+ * so that a repeat after a lost answer hears the same. A press from before that
+ * word whose step comes after it is stopped by the number (`savedTips.seen`).
  */
 async function untoldSavedTip(
   ctx: QueryCtx,
