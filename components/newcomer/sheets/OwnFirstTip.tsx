@@ -20,15 +20,19 @@ import { ShownFirstTip } from './ShownFirstTip'
 type Stand = 'here' | 'checked' | 'gone'
 
 /**
- * The first tip's sheet, private once it tells of a press that is not the one
- * that opened it: the tip under way, by its writer, its article and its
- * amount. That belongs to the account it is for. While the page asks whether
- * that sign-in still stands, nothing of it is in the page; then it is as it
- * was, and takes no press for a second (shell/sheets/KeptBody.tsx). Signed out,
- * or with another account here, the sheet closes, and what it sent goes on.
+ * The first tip's sheet, private once it tells of a first tip: the one under
+ * way, or how it ended, by its writer, its article and its amount. That belongs
+ * to the account it is for, also when the next reader presses the very same
+ * tip. While the page asks whether that sign-in still stands, nothing of it is
+ * in the page; then it is as it was, and takes no press for a second
+ * (shell/sheets/KeptBody.tsx). Signed out, or with another account here, the
+ * sheet closes, and what it sent goes on. A new press gets its own start.
  *
  * The account the tip itself makes is its own. The page can hold that sign-in
- * a moment before the flow has heard whose it is: shown again once it has.
+ * a moment before the flow has heard whose it is. The sheet it was pressed in,
+ * and the one the tip opens by itself to say what became of it, are that
+ * reader's from the start: they stay as they are until an account that stood by
+ * them goes. Any other opening is somebody's new press, and waits for the name.
  */
 export function OwnFirstTip(sheet: ComponentProps<typeof ShownFirstTip>) {
   const { flow, props, open, close } = sheet
@@ -36,24 +40,33 @@ export function OwnFirstTip(sheet: ComponentProps<typeof ShownFirstTip>) {
   const visibility = useContext(PrivateView)
   const account = useContext(VisiblePair)?.split('|')[0]
   const here = visibility === 'current' ? account : undefined
-  const [seen, setSeen] = useState(false)
-  if (!seen && owner !== null && here === owner) setSeen(true)
   const pressed = useMemo(() => pressedTip(props), [props])
+  const byItself = props?.byItself === true
+  const tells = flow.tellsOfAnother(null)
+  const [pressedHere, setPressedHere] = useState(byItself || !tells)
+  if (!pressedHere && !tells) setPressedHere(true)
+  const own = pressedHere && !flow.tellsOfAnother(pressed)
+  /** An account stood by what this sheet tells. */
+  const [seen, setSeen] = useState(false)
   const stands = (): Stand => {
-    if (!flow.tellsOfAnother(pressed)) return 'here'
+    if (!tells) return 'here'
     if (visibility === 'current') {
       if (!here || here === owner) return 'here'
-      return owner === null && flow.opening() ? 'checked' : 'gone'
+      // A sign-in under way ends with a name: this one, or not.
+      if (flow.opening()) return own && owner === null ? 'here' : 'checked'
+      // The account opened, and nobody said whose it is: the one that is here.
+      return own && owner === null && !flow.unconfirmed() ? 'here' : 'gone'
     }
+    if (own && !seen) return 'here'
+    if (visibility === 'checking') return 'checked'
     // No account yet: the page is its reader's, as at the press.
-    if (owner === null) return 'here'
+    if (owner === null) return seen ? 'gone' : 'here'
     // Its own sign-in can be stored here before the page has it: only one
     // that this sheet saw, or that is not stored any more, was signed out.
-    return visibility === 'signed-out' && (seen || !flow.ownerStored())
-      ? 'gone'
-      : 'checked'
+    return seen || !flow.ownerStored() ? 'gone' : 'checked'
   }
   const stand = stands()
+  if (!seen && tells && here && stand === 'here') setSeen(true)
 
   const [closed, setClosed] = useState(false)
   const stood = useRef(false)
@@ -67,11 +80,11 @@ export function OwnFirstTip(sheet: ComponentProps<typeof ShownFirstTip>) {
     }
     // A new press met an earlier one's end: that goes, and this press has its
     // own start.
-    if (!stood.current && flow.forgetEnded()) return
+    if (!stood.current && !byItself && flow.forgetEnded()) return
     setClosed(true)
     if (stood.current) holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
     close()
-  }, [open, closed, stand, flow, close])
+  }, [open, closed, stand, byItself, flow, close])
   if (closed || stand === 'gone') return null
   return (
     <KeptBody away={stand === 'checked'}>

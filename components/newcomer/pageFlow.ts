@@ -69,6 +69,7 @@ export function pageFlow(services: NewcomerServices): Flow {
         sheetStack.open(FIRST_TIP_SHEET, {
           intent,
           title: firstTipTitle(intent),
+          byItself: true,
         })
       },
       close: (byItself) => {

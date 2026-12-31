@@ -2230,7 +2230,7 @@ export function createFlow(deps: Deps) {
      * is, else this press. The same intent is the one sent. */
     shown: (next: TipIntent): TipIntent => ownIntent() ?? next,
     /** Whether the sheet for this press tells of another one: the first tip
-     * under way, or how it ended. */
+     * under way, or how it ended. For no press: whether it tells of any. */
     tellsOfAnother(next: TipIntent | null): boolean {
       const own = ownIntent()
       return (
@@ -2241,14 +2241,15 @@ export function createFlow(deps: Deps) {
     /** Whose first tip this is: null until the server has named the account. */
     owner: () => accountUser,
     /** The account is being made or signed in to: its name may come. */
-    opening: () => accountOpening,
+    opening: () => accountOpening || view.name === 'prompting',
+    /** A passkey was made, and no account is known to have opened with it. */
+    unconfirmed: () => Boolean(passkey) && !account,
     /** Whether this browser holds a sign-in of that account. */
     ownerStored: () => (deps.sessionUser?.() ?? null) === accountUser,
     /** A first tip that ended, and whose account is not here, goes as at a
      * sign-out. One under way stays. True when it went. */
     forgetEnded(): boolean {
-      if (accountOpening || view.name === 'prompting' || firstTipUnderWay())
-        return false
+      if (api.opening() || firstTipUnderWay()) return false
       dropRun(accountUser)
       // Also a press on Try again that waits for its new challenge.
       heldAt = null

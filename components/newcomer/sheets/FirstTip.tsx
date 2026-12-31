@@ -41,6 +41,9 @@ export type FirstTipProps =
       /** A signed-in passkey reader whose practice money never started:
        * the same start, with no passkey. */
       signedIn?: unknown
+      /** Opened by the first tip itself, to say what became of it: no press
+       * stands behind this opening. */
+      byItself?: unknown
     }
   | null
   | undefined
