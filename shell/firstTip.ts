@@ -10,7 +10,7 @@ import { figureHold } from './figureHold'
 import { leftOfFirst, leftTips } from '@/lib/payments/leftTips'
 import { pressTooOld } from '@/lib/payments/firstTipRequest'
 import { pageLoad } from '@/lib/payments/pageLoad'
-import { noteResult } from '@/lib/payments/pressAfterResult'
+import { firstTipStood, noteResult } from '@/lib/payments/pressAfterResult'
 import { paymentsStore } from '@/lib/payments/store'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import { showToast } from '@/system/toast'
@@ -467,8 +467,13 @@ function noteHeld(
       ...kept,
       held: { requestId: held.requestId, until: held.endsAt },
     })
-  // Written without it (JSON drops an undefined field).
-  else if (kept.held) writeStarted({ ...kept, held: undefined })
+  else if (kept.held) {
+    // Its end, for a press that began while it stood. The tip itself may go on
+    // from here as an ordinary one, under the same request.
+    if (kept.user) noteResult(kept.user, [kept.held.requestId])
+    // Written without it (JSON drops an undefined field).
+    writeStarted({ ...kept, held: undefined })
+  }
 }
 
 /** The ask to save this tip leaves now: it may be saved with no answer. */
@@ -1065,7 +1070,13 @@ async function readHold(
   requestId: string,
   user: string
 ): Promise<
-  { lifeMs: unknown } | 'accepted' | 'failed' | 'closed' | 'stale' | undefined
+  | { lifeMs: unknown }
+  | 'accepted'
+  | 'failed'
+  | 'closed'
+  | 'stale'
+  | 'lost'
+  | undefined
 > {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
   const token = sessionToken()
@@ -1086,6 +1097,9 @@ async function readHold(
     } | null
     // A missing row, session or receipt cannot prove a failed payment.
     if (found === null) return undefined
+    // The server's data was put back to a copy from before this tip's end: no
+    // later answer can tell it either. `not-yet` still can.
+    if (found.status === 'not-here') return 'lost'
     if (found.status === 'held') return { lifeMs: found.lifeMs }
     if (found.status === 'accepted') return 'accepted'
     // Only a confirmed failure can be too old to announce. Allow another
@@ -1104,6 +1118,7 @@ async function readHold(
       holdId: found.holdId,
     })) as { status?: unknown; failure?: unknown } | null
     if (after?.status === 'accepted') return 'accepted'
+    if (after?.status === 'not-here') return 'lost'
     if (after?.status === 'failed')
       return after.failure === 'TAB_NOT_ACCEPTED' ? 'closed' : 'failed'
     return undefined
@@ -1120,6 +1135,7 @@ async function readHold(
  * - accepted: it was sent, and the page says so;
  * - closed: the accepted tip did not complete, with no claim about charges;
  * - failed: "not sent", unless it expired long before this load;
+ * - lost: the server can never tell, and the page says that, however late;
  * - no answer: the bar says it is checking, with no press, until the
  *   server answers or the hold's life has passed on this page's count;
  *   then keep checking at a lower rate without allowing a new send.
@@ -1172,6 +1188,9 @@ async function askHeld(
   for (;;) {
     const answer = await readHold(held.requestId, user)
     if (!stillOurs()) return stop()
+    // Its end, before the bar has a button again: no press from before this is
+    // a tip, and the record that stays after "not sent" stops no later one.
+    if (typeof answer === 'string') noteResult(user, [held.requestId])
     if (answer === 'accepted' || answer === 'closed') {
       set(IDLE)
       endGiftWait()
@@ -1189,6 +1208,7 @@ async function askHeld(
       return
     }
     if (answer === 'failed') return sayNotSent(started, user)
+    if (answer === 'lost') return sayNotSent(started, user, 'lost')
     // Only a held answer carries remaining life. A repeated answer must
     // never move the deadline again.
     const watching = typeof answer === 'object'
@@ -1401,6 +1421,20 @@ export const firstTip = {
   endIsForReader(): boolean {
     return endReader === undefined || reader() === endReader
   },
+  /** A press was not sent beside a first tip of this browser's record, and
+   * this page may not know of it: another tab began it after this page was
+   * opened. Read now, as on a reload. Only while that tip stops the presses
+   * of the reader here, and not while this page watches that tab, or shows a
+   * first tip on its way itself. */
+  look(): void {
+    paymentsStore.readSession()
+    const now = reader()
+    const record = `\n${JSON.stringify(readStarted())}`
+    if (elsewhereFor || !now || !firstTipStood(now, Date.now(), record)) return
+    // How an earlier press ended, still on the bar.
+    if (firstTipState.get().phase === 'refused') set(IDLE)
+    void restoreStarted()
+  },
   /** An article bar that can say an end is mounted; the returned function
    * says it is gone. */
   listen(): () => void {
@@ -1448,6 +1482,7 @@ export const firstTipWriter = {
       return
     }
     if (accepted) {
+      noteResult(user, [held.requestId])
       forgetStarted(id)
       set(IDLE)
       showToast({

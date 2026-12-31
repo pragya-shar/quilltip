@@ -1,5 +1,9 @@
 import { holdLazyPart } from './helpers/lazyParts'
-import { PRESS_HOLD_MS, SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
+import {
+  DOUBLE_PRESS_MS,
+  PRESS_HOLD_MS,
+  SELF_CLOSE_HOLD_MS,
+} from '../system/pressGuard'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   auditControlContrast,
@@ -740,6 +744,120 @@ for (const kind of [
     await page.keyboard.press('Escape')
     await expect(modal).toBeHidden()
     await expect(opener).toBeFocused()
+  })
+
+  test(`${kind.opener.slice(9)}: a double press on its button leaves it open, and every way to close it works at once`, async ({
+    page,
+  }) => {
+    await open(page)
+    const opener = page.getByRole('button', { name: kind.opener })
+    const modal = page.getByRole('dialog', { name: kind.name })
+    // High on the screen, where the scrim comes under the pointer.
+    const at = await opener.evaluate((el) => {
+      window.scrollBy(0, el.getBoundingClientRect().top - 130)
+      const box = el.getBoundingClientRect()
+      return { x: box.x + 14, y: box.y + box.height / 2 }
+    })
+    const elsewhere = { x: page.viewportSize()!.width - 40, y: at.y }
+    /** One press after the other with no wait between them, as the system
+     * counts them: the second of two at one place is a click count of 2. */
+    const presses = (...places: { x: number; y: number; count?: number }[]) =>
+      Promise.all(
+        places.flatMap(({ x, y, count: clickCount = 1 }) =>
+          hasTouch()
+            ? [page.touchscreen.tap(x, y)]
+            : [
+                page.mouse.move(x, y),
+                page.mouse.down({ clickCount }),
+                page.mouse.up({ clickCount }),
+              ]
+        )
+      )
+    const twice = () => presses(at, { ...at, count: 2 })
+    /** One press on the button, until the modal is open. With touch, Chromium
+     * clicks after the finger is up: a second press sent along with the first
+     * can go down before the modal is there. */
+    const opened = async () => {
+      await presses(at)
+      await page.waitForFunction(() => document.querySelector('dialog[open]'))
+    }
+    const onTheScrim = (place: { x: number; y: number }) =>
+      modal.evaluate(
+        (el, { x, y }) => document.elementFromPoint(x, y) === el,
+        place
+      )
+    const closed = async () => {
+      await expect(modal).toBeHidden()
+      // The press hold after a modal closes.
+      await page.waitForTimeout(PRESS_HOLD_MS + 50)
+    }
+
+    await twice()
+    await expect(modal).toBeVisible()
+    // Longer than a modal takes to leave the page.
+    await page.waitForTimeout(400)
+    await expect(modal).toBeVisible()
+    expect(await onTheScrim(at)).toBe(true)
+    expect(await onTheScrim(elsewhere)).toBe(true)
+    // A press of its own at the same place closes it.
+    await page.waitForTimeout(DOUBLE_PRESS_MS)
+    await presses(at)
+    await closed()
+
+    // Only the second press is ignored: a third, just as quick, closes it.
+    await page.evaluate(() => {
+      const met = { downs: [] as { at: number; scrim: boolean }[], clicks: 0 }
+      Object.assign(window, { met })
+      const scrim = (event: Event) => event.target instanceof HTMLDialogElement
+      window.addEventListener(
+        'pointerdown',
+        (event) => met.downs.push({ at: event.timeStamp, scrim: scrim(event) }),
+        true
+      )
+      window.addEventListener('click', () => met.clicks++, true)
+    })
+    await opened()
+    await presses({ ...at, count: 2 })
+    // The page has taken the second press whole.
+    await page.waitForFunction(
+      () => (window as unknown as { met: { clicks: number } }).met.clicks === 2
+    )
+    const [first, second] = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            met: { downs: { at: number; scrim: boolean }[] }
+          }
+        ).met.downs
+    )
+    expect(second!.scrim, 'the second press went down on the scrim').toBe(true)
+    expect(
+      second!.at - first!.at,
+      'milliseconds from the first press to the second'
+    ).toBeLessThanOrEqual(DOUBLE_PRESS_MS)
+    // A modal that was told to close is drawn a moment longer, on its way out:
+    // that it can be seen says nothing yet.
+    expect(
+      await modal.evaluate(
+        (el) => el.matches('[open]') && !el.matches('[data-closing]')
+      ),
+      'the second press left the modal open'
+    ).toBe(true)
+    await presses({ ...at, count: 3 })
+    await closed()
+
+    await twice()
+    await page.keyboard.press('Escape')
+    await closed()
+
+    await twice()
+    await press(page, modal.getByRole('button', { name: kind.close }))
+    await closed()
+
+    // As quick, and at another place: a press of its own.
+    await opened()
+    await presses(elsewhere)
+    await closed()
   })
 }
 

@@ -1,8 +1,9 @@
 'use client'
 
-import { useId, useRef, type ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { cx } from '../cx'
 import { useModal } from './useModal'
+import { useScrimPress } from './useScrimPress'
 
 type DialogProps = {
   open: boolean
@@ -31,13 +32,12 @@ export function Dialog({
   className,
 }: DialogProps) {
   const ref = useModal(open, onClose)
-  const scrimPress = useRef(false)
+  const scrimPress = useScrimPress(onClose)
   const titleId = useId()
   const descriptionId = useId()
   return (
     // The scrim press is the pointer twin of Escape, which the dialog
     // already handles from the keyboard (useModal).
-    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
     <dialog
       ref={ref}
       role={role === 'alertdialog' ? 'alertdialog' : undefined}
@@ -45,18 +45,7 @@ export function Dialog({
       data-kind="dialog"
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
-      onPointerDown={(event) => {
-        scrimPress.current = event.target === event.currentTarget
-      }}
-      onClick={(event) => {
-        if (
-          role === 'dialog' &&
-          scrimPress.current &&
-          event.target === event.currentTarget
-        )
-          onClose()
-        scrimPress.current = false
-      }}
+      {...(role === 'dialog' ? scrimPress : undefined)}
     >
       <div className="qt-modal__panel">
         <div className="qt-modal__titles">

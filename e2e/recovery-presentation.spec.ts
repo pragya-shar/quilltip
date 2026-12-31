@@ -1,4 +1,5 @@
 import { test, expect, expectConsoleErrors } from './helpers/consoleGuard'
+import { brokenWords, setTextSize } from './helpers/wholeWords'
 
 /**
  * The console errors each fixture state causes on purpose, by exact text:
@@ -87,6 +88,37 @@ test.describe('Failure recovery and route loading', () => {
         await expect(
           page.getByText(`${state === 'route' ? 'Page' : 'Wallet'} recovered`)
         ).toBeVisible()
+      })
+    })
+  }
+
+  for (const [state, errors] of [
+    ['route', [...caught('Page'), ROUTE_ERROR]],
+    ['wallet', caught('Wallet')],
+    ['sections', [...caught('Article body'), ...caught('Article details')]],
+  ] as const) {
+    test.describe(() => {
+      test.use(expectConsoleErrors(...errors))
+      test(`${state}: at 320px with 200% text every word is whole and the page keeps to the screen`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 320, height: 640 })
+        await page.goto(`/?state=${state}`)
+        const failures = page.locator('.failure-page, .failure-section')
+        await expect(failures).toHaveCount(state === 'sections' ? 2 : 1)
+        await setTextSize(page, 200)
+        for (const failure of await failures.all()) {
+          await expect(failure.locator('.failure-action')).toHaveCSS(
+            'font-size',
+            '28px'
+          )
+          expect(await brokenWords(failure)).toEqual([])
+        }
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth - window.innerWidth
+          )
+        ).toBeLessThanOrEqual(0)
       })
     })
   }

@@ -595,6 +595,11 @@ attributed.
   crash page (about 1 KB on every route). The router holds that page as its last
   fallback, so an `app/global-error.tsx` would add bytes and replace nothing.
   The patch keeps its words and its buttons and changes only their look.
+  The same patch gives three files of the router the one header name that they
+  took from `next/dist/lib/constants.js`. That file holds the words, aliases and
+  error sentences of Next.js's build and server, and every page carried all of it
+  (about 2 KB, estimated from built files). `bun run perf:first-load` names the
+  patch when the file is back.
 - **Splitting the global stylesheet.** `experimental.cssChunking: 'graph'`
   produced the same stylesheets for these routes (one global sheet from
   `app/globals.css`). Rule coverage shows 74 to 83 percent of it used at

@@ -4132,15 +4132,18 @@ for (const code of ['TAB_TIP_PENDING', 'TAB_GIFT_TOPPING_UP'] as const)
 // comes in the same place: onto the sheet's scrim (the bar is outside the
 // panel on a wide screen, and under a panel that still slides in on a
 // phone), into the sheet, or onto the bar before the sheet is drawn. A press
-// on the scrim closes a sheet, as Escape does; any other leaves it open.
-// Whatever the tap meets, no second sheet opens and no tip leaves. An
-// account a wallet funds.
+// on the scrim closes a sheet, as Escape does, but not the second press of
+// the double press that opened it (`secondOfDoublePress`). Whatever the tap
+// meets, the sheet stays, no second sheet opens and no tip leaves. A later
+// press on the scrim is one of its own and closes the sheet. An account a
+// wallet funds.
 for (const [code, words] of [
   ['TAB_OVER_BALANCE', 'Add money'],
   ['TAB_KEY_EXPIRED', 'Set it up'],
+  ['TAB_OVER_KEY_LIMIT', 'Set it up'],
 ] as const)
   for (const again of [120, 300])
-    test(`${code}: "${words}" pressed after its full second, and the same place again ${again} ms later: no second sheet opens, and no tip leaves`, async ({
+    test(`${code}: "${words}" pressed after its full second, and the same place again ${again} ms later: the sheet stays open, no second sheet opens, and no tip leaves`, async ({
       page,
     }, info) => {
       const sends = countSends(page)
@@ -4205,14 +4208,11 @@ for (const [code, words] of [
       expect((await server(page)).requests).toBe(0)
       // Never two sheets on the way.
       expect(most).toBeLessThanOrEqual(1)
-      if (met === 'the scrim') {
-        // The reader is back at the bar, with the usual button.
-        await expect(sheets).toHaveCount(0)
-        await expect(tipButton(page)).toHaveAccessibleName(/^Tip Tomás/)
-      } else if (met !== 'a control in the sheet') {
+      if (met !== 'a control in the sheet') {
+        // On the scrim too: the second press of a double press closes nothing.
         await expect(sheets).toHaveCount(1)
         await expect(sheets).toBeVisible()
-        if (code === 'TAB_KEY_EXPIRED')
+        if (words === 'Set it up')
           // Its one button would set this device up and close the sheet.
           await expect(
             sheets.getByRole('button', { name: 'Back to your tip' })
@@ -4220,7 +4220,116 @@ for (const [code, words] of [
       }
       // Still so after the sheet's own checks.
       expect(sends()).toBe(1)
+      if (met !== 'the scrim') return
+
+      // The same place again, well past the time of a double press. On a phone
+      // the panel can have come to rest over it: then no scrim is there.
+      const scrim = await page.evaluate(({ x, y }) => {
+        const at = document.elementFromPoint(x, y)
+        return at !== null && at === at.closest('dialog')
+      }, place)
+      console.log(
+        `a later press on the scrim: ${scrim}, ${info.project.name}, ${words}, ${again} ms`
+      )
+      if (!scrim) return
+      await pointAtPlace(page, place)
+      for (let step = 0; step < 15; step++) await page.clock.runFor(100)
+      // The reader is back at the bar, with the usual button.
+      await expect(sheets).toHaveCount(0)
+      await expect(tipButton(page)).toHaveAccessibleName(/^Tip Tomás/)
+      expect(sends()).toBe(1)
+      expect((await server(page)).requests).toBe(0)
     })
+
+// More than this device's approval has left. The wallet's new approval sends
+// no tip: the tip is the reader's next press, on the same line, of the same
+// amount. An account a wallet funds.
+for (const how of ['a pointer', 'the keyboard'] as const)
+  test(`a tip above what the approval has left, by ${how}: a new approval, 11 seconds with nothing sent, then one press is one tip`, async ({
+    page,
+  }) => {
+    test.skip(
+      how === 'the keyboard' && touch(page),
+      'a phone has no keyboard for this'
+    )
+    const sends = countSends(page)
+    await page.clock.install()
+    await open(page, '&pay=failed&code=TAB_OVER_KEY_LIMIT')
+    await tapLine(page, 'person next to')
+    const line = page.locator('mark.qt-mark[data-state="chosen"]')
+    await expect(line).toHaveText(LINES.gate)
+    const dock = page.locator('.qt-read__dock')
+    const takes = async (target: Locator) => {
+      if (how === 'a pointer') return press(page, target)
+      await target.focus()
+      await page.keyboard.press('Enter')
+    }
+    await press(page, dock.getByText('$2', { exact: true }))
+    await expect(tipButton(page)).toHaveAccessibleName('Tip this line $2')
+    await tipTakesAPress(page)
+    await takes(tipButton(page))
+    const way = dock.getByRole('button', { name: 'Set it up' })
+    await expect(way).toBeVisible()
+    await expect(dock.locator('.qt-tip__note')).toHaveText(
+      '$2 is above your limit. You were not charged.'
+    )
+    expect(sends()).toBe(1)
+    await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 100)
+    await takes(way)
+    const sheet = page.getByRole('dialog', { name: 'Quick tips' })
+    await expect(sheet).toBeVisible()
+    expect(
+      JSON.parse(
+        (await sheet
+          .locator('[data-fixture="quick-tips"]')
+          .getAttribute('data-props'))!
+      )
+    ).toMatchObject({
+      need: { cents: 200 },
+      verb: 'renew',
+      limitReached: true,
+    })
+    await takes(sheet.getByRole('button', { name: 'Back to your tip' }))
+    await expect(sheet).toBeHidden()
+
+    for (let second = 0; second < 11; second++) await page.clock.runFor(1_000)
+    expect(sends()).toBe(1)
+    expect((await server(page)).requests).toBe(0)
+    await expect(line).toHaveText(LINES.gate)
+    await expect(tipButton(page)).toHaveAccessibleName('Tip this line $2')
+
+    await takes(tipButton(page))
+    await expect(receiptIn(page)).toBeVisible()
+    for (let second = 0; second < 5; second++) await page.clock.runFor(1_000)
+    expect(sends()).toBe(2)
+    expect((await server(page)).accepted).toMatchObject([
+      { cents: 200, target: { passage: { text: LINES.gate } } },
+    ])
+  })
+
+test('a tip above what the approval has left, and the sheet closed with no approval: the amounts take a press again, and nothing is sent', async ({
+  page,
+}) => {
+  const sends = countSends(page)
+  await page.clock.install()
+  await open(page, '&pay=failed&code=TAB_OVER_KEY_LIMIT')
+  const dock = page.locator('.qt-read__dock')
+  await tipTakesAPress(page)
+  await press(page, tipButton(page))
+  const way = dock.getByRole('button', { name: 'Set it up' })
+  await expect(way).toBeVisible()
+  await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 100)
+  await press(page, way)
+  const sheet = page.getByRole('dialog', { name: 'Quick tips' })
+  await expect(sheet).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toBeHidden()
+  for (let second = 0; second < 11; second++) await page.clock.runFor(1_000)
+  expect(sends()).toBe(1)
+  await press(page, dock.getByText('$2', { exact: true }))
+  await expect(tipButton(page)).toHaveAccessibleName(/\$2$/)
+  expect(sends()).toBe(1)
+})
 
 test('a refusal no retry can change stops the article at once: a line chosen before Keep reading sends nothing', async ({
   page,
@@ -7479,6 +7588,95 @@ test('when the money layer fails to load, the bar says so, sends nothing and tri
   await page.waitForTimeout(500)
   expect((await server(page)).requests).toBe(0)
 })
+
+// The money layer comes, fails or breaks while the reader's focus is on the
+// bar: it stays there, on the one control that now stands in the place.
+/** Every button and link that a reader sees in the bar's place. */
+const inPlace = (page: Page) =>
+  page
+    .locator('.qt-read__dock [data-focus-slot]')
+    .locator('a, button')
+    .filter({ visible: true })
+/** One control stands in the place, by this name, and it has the focus. */
+async function onlyControlHasFocus(page: Page, name: RegExp) {
+  await expect(inPlace(page)).toHaveAccessibleName(name)
+  await expect(inPlace(page)).toBeFocused()
+}
+const focusInPlace = (page: Page) =>
+  page.evaluate(
+    () => !!document.activeElement?.closest('.qt-read__dock [data-focus-slot]')
+  )
+
+test('the money layer replaces the button that has the focus: it is on the new one', async ({
+  page,
+}) => {
+  await open(page, '&pay=no-balance&tipbar=hold')
+  await tipButton(page).focus()
+  await onlyControlHasFocus(page, /^Tip Tomás \$1$/)
+  await loadMoneyLayer(page)
+  await onlyControlHasFocus(page, /^Add money to tip/)
+  await expect(tipButton(page)).toHaveCount(0)
+})
+
+test('the money layer does not load, and loads when tried again: the focus stays on the bar', async ({
+  page,
+}) => {
+  await open(page, '&pay=no-balance&tipbar=hold-fail')
+  await tipButton(page).focus()
+  await page.evaluate(() => window.loadReadFixtureTip!())
+  await onlyControlHasFocus(page, /^Try again$/)
+  await page.keyboard.press('Enter')
+  await liveIn(page)
+  await onlyControlHasFocus(page, /^Add money to tip/)
+  expect((await server(page)).requests).toBe(0)
+})
+
+test('the money layer breaks, and comes back when tried again: the focus stays on the bar', async ({
+  page,
+}) => {
+  await open(page, '&pay=no-balance&tipbar=breaks')
+  await liveIn(page)
+  await inPlace(page).focus()
+  await onlyControlHasFocus(page, /^Add money to tip/)
+  await page.evaluate(() => window.breakReadFixtureTip!())
+  await onlyControlHasFocus(page, /^Try again$/)
+  // The article is as it was.
+  await expect(page.locator('#read-body')).toContainText(LINES.opening)
+  await page.keyboard.press('Enter')
+  await liveIn(page)
+  await onlyControlHasFocus(page, /^Add money to tip/)
+})
+
+for (const by of ['a key', 'a press'] as const)
+  for (const [then, query] of [
+    ['comes', 'hold'],
+    ['does not load', 'hold-fail'],
+  ] as const)
+    test(`focus that the reader moved off the bar by ${by} is not taken back when the money layer ${then}`, async ({
+      page,
+    }) => {
+      await open(page, `&pay=no-balance&tipbar=${query}`)
+      await tipButton(page).focus()
+      if (by === 'a key')
+        await expect(async () => {
+          await page.keyboard.press(`Shift+${tabKey(page)}`)
+          expect(await focusInPlace(page)).toBe(false)
+        }).toPass({ timeout: 10_000 })
+      else {
+        await press(page, page.getByRole('heading', { level: 1, name: TITLE }))
+        expect(await focusInPlace(page)).toBe(false)
+      }
+      const there = await page.evaluateHandle(() => document.activeElement)
+      await page.evaluate(() => window.loadReadFixtureTip!())
+      await expect(inPlace(page)).toHaveAccessibleName(
+        query === 'hold' ? /^Add money to tip/ : /^Try again$/
+      )
+      // Past the frame that a late move would need.
+      await page.waitForTimeout(200)
+      expect(
+        await there.evaluate((node) => node === document.activeElement)
+      ).toBe(true)
+    })
 
 test('signed out, a press before the money layer loads opens sign-in with the intent', async ({
   page,

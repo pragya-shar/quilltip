@@ -50,6 +50,7 @@ import {
   EPOCH,
   HIGHLIGHT,
   LEDGER,
+  OTHER_WRITER,
   PASSPHRASE,
   READER,
   TAB,
@@ -1890,6 +1891,38 @@ describe('balance session', () => {
         articleId: s.articleId,
       })
     ).toMatchObject({ tippable: false, ownArticle: true })
+  })
+
+  it('says that an article registered with co-authors takes no balance tip, and prepare refuses it', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const context = () =>
+      as(t, s.readerId).query(api.balance.tipContext, {
+        articleId: s.articleId,
+      })
+    const pays = (splits: { recipient: string; bps: number }[]) =>
+      t.run((ctx) => ctx.db.patch(s.chainArticleId, { splits }))
+    await pays([
+      { recipient: WRITER, bps: 6000 },
+      { recipient: OTHER_WRITER, bps: 4000 },
+    ])
+    expect(await context()).toEqual({
+      tippable: false,
+      reason: 'splits',
+      ownArticle: false,
+    })
+    expect(await errorCode(prepare(t, s))).toBe('TAB_ARTICLE_HAS_SPLITS')
+    // One recipient who is not the writer is no tip to the writer either.
+    await pays([{ recipient: OTHER_WRITER, bps: 10_000 }])
+    expect(await context()).toMatchObject({
+      tippable: false,
+      reason: 'splits',
+    })
+    expect(await errorCode(prepare(t, s))).toBe('TAB_ARTICLE_HAS_SPLITS')
+    // The writer alone, written as a share of everything, is the writer.
+    await pays([{ recipient: WRITER, bps: 10_000 }])
+    expect(await context()).toMatchObject({ tippable: true, reason: null })
+    await tip(t, s)
   })
 
   it('answers a signed-out visitor with public facts only', async () => {

@@ -615,7 +615,7 @@ describe('a press on a ready button, held while a tip of its reader ends', () =>
 // A first tip that Quilltip saved and sends by itself is in no outbox. The
 // text of a press has this browser's record of it, on a line of its own after
 // the outbox (hooks/read/useEarlyPress.ts `tipsStood`).
-describe('a press while a first tip of its reader is saved, or being saved', () => {
+describe('a press while a first tip of its reader is saved, being saved, or held', () => {
   const { stringify } = JSON
   /** The record, as shell/firstTip.ts keeps it, pressed a minute ago. */
   const kept = (more: object = {}) => ({
@@ -627,6 +627,11 @@ describe('a press while a first tip of its reader is saved, or being saved', () 
     kept({ saved: { endsAt: Date.now() + 1, path: '/a/b' }, ...more })
   const savingTip = (more: object = {}) =>
     kept({ saving: 'request-1', savingSince: Date.now() - 50_000, ...more })
+  const heldTip = (more: object = {}) =>
+    kept({
+      held: { requestId: 'request-1', until: Date.now() + 60_000 },
+      ...more,
+    })
   const beside = (record: object, outbox = '') =>
     `${outbox}\n${stringify(record)}`
   const mayWith = (text: string, at = Date.now(), reader = READER) =>
@@ -634,9 +639,10 @@ describe('a press while a first tip of its reader is saved, or being saved', () 
   const ended = (down: string, up: string, at = Date.now()) =>
     m.results.endedUnderPress(READER, at, down, up)
 
-  for (const [kind, make, its, other] of [
-    ['a saved one', savedTip, 'press-1', 'request-1'],
-    ['one being saved', savingTip, 'request-1', 'press-1'],
+  for (const [kind, make, its, other, field] of [
+    ['a saved one', savedTip, 'press-1', 'request-1', { saving: 'request-1' }],
+    ['one being saved', savingTip, 'request-1', 'press-1', {}],
+    ['one that Quilltip holds', heldTip, 'request-1', 'press-1', {}],
   ] as const) {
     it(`${kind}: no tip, for good, when it began before that tip’s end is known here; the next one is, though the record still stands`, () => {
       const during = Date.now()
@@ -653,7 +659,7 @@ describe('a press while a first tip of its reader is saved, or being saved', () 
     })
 
     it(`${kind}: it ends under its own id, not under the record’s other one`, () => {
-      const text = beside(make({ id: 'press-1', saving: 'request-1' }))
+      const text = beside(make({ id: 'press-1', ...field }))
       m.results.noteResult(READER, [other])
       later(100)
       expect(mayWith(text)).toBe(false)
@@ -719,6 +725,34 @@ describe('a press while a first tip of its reader is saved, or being saved', () 
     expect(mayWith(text)).toBe(false)
   })
 
+  it('a held one counts until its end is known, also long past the end of its hold', () => {
+    const text = beside(heldTip())
+    later(30 * 24 * 3_600_000)
+    expect(mayWith(text)).toBe(false)
+    expect(ended(text, text)).toBe(true)
+    m.results.noteResult(READER, ['request-1'])
+    later(1)
+    expect(mayWith(text)).toBe(true)
+  })
+
+  it('a held one is let go unsigned, and its request goes out as an ordinary tip: a press beside that tip waits for its end too', () => {
+    const during = Date.now()
+    const text = beside(heldTip())
+    m.results.noteResult(READER, ['request-1'])
+    later(100)
+    m.results.noteSent(READER, 'request-1')
+    put('request-1')
+    const outbox = localStorage.getItem(m.outboxKey)!
+    expect(mayWith(text, during)).toBe(false)
+    expect(mayWith(outbox)).toBe(false)
+    later(100)
+    m.results.noteResult(READER, ['request-1'], standing())
+    m.outbox.pageOutbox().remove('request-1')
+    expect(mayWith(outbox)).toBe(false)
+    later(100)
+    expect(mayWith('')).toBe(true)
+  })
+
   it('a clock set back since its press makes it no older: it still counts', () => {
     expect(mayWith(beside(savingTip({ at: Date.now() + 3_600_000 })))).toBe(
       false
@@ -742,7 +776,7 @@ describe('a press while a first tip of its reader is saved, or being saved', () 
   it('a record of an account that is opening, or a text that is none, stops nothing', () => {
     for (const record of [
       kept(),
-      kept({ saving: undefined }),
+      kept({ saving: undefined, held: undefined }),
       kept({ askedAt: Date.now() }),
       {},
     ])

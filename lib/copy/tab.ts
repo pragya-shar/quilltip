@@ -152,7 +152,7 @@ export const TAB_KEYS = {
     'Stellar testnet is confirming quick tips for this device. This page updates by itself when it is done.',
   stoppedTitle: 'Quick tips are stopped on this device',
   stoppedDetail:
-    'This device’s tab history did not match Quilltip’s, so it stopped using its key. Your balance is safe and tips you already sent still settle. Set up quick tips again to keep tipping.',
+    'This device’s tab history did not match Quilltip’s, so it stopped using its key. Your balance is safe. Set up quick tips again to keep tipping.',
   storageTitle: 'This browser can’t keep a quick-tip key',
   storageDetail:
     'Its storage is blocked, which some private windows do. Tip from your wallet, or use a normal window.',
@@ -176,8 +176,18 @@ export const TAB_HISTORY = {
   highlight: 'Highlight',
   to: (name: string) => `To ${name}`,
   readMore: 'Read more',
-  /** The settler's rule (convex/lib/chain/settler.ts), not a fixed wait. */
-  accepted: 'Settles on Stellar testnet, usually within a minute',
+  /**
+   * What is known of an accepted tip, and no time: how long the settler
+   * takes is not known, and it can be stopped.
+   */
+  accepted: 'Recorded by Quilltip, not settled on Stellar testnet yet',
+  /** The same on the receipt, with what it takes for the money to move. */
+  acceptedReceipt: {
+    reader:
+      'Sent from a tab and recorded by Quilltip. It is paid out only after it settles on Stellar testnet.',
+    writer:
+      'Sent from a tab and recorded by Quilltip. Your share reaches your earnings only after it settles on Stellar testnet.',
+  },
   /** A tab tip that was prepared but never accepted (#706). */
   notSent: 'Not sent',
   notSentDetail: 'Nothing was taken from your tab.',
@@ -226,7 +236,7 @@ export const TAB_SETTLEMENT = {
 export const TAB_TIP = {
   heading: 'Tip from your tab',
   noPrompt:
-    'No wallet prompt. Quilltip settles it on Stellar testnet, usually within a minute.',
+    'No wallet prompt. Quilltip records your tip first, then settles it on Stellar testnet.',
   /** After the amount: "12.5 XLM free in your tab". */
   freeSuffix: 'free in your tab',
   amountLabel: 'Tip amount',

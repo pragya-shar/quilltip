@@ -5,6 +5,7 @@ import { cx } from '../cx'
 import { CloseIcon } from '../icons'
 import { Icon } from './Icon'
 import { useModal } from './useModal'
+import { useScrimPress } from './useScrimPress'
 
 type SheetProps = {
   open: boolean
@@ -43,7 +44,7 @@ export function Sheet({
   children,
 }: SheetProps) {
   const ref = useModal(open, onClose)
-  const scrimPress = useRef(false)
+  const scrimPress = useScrimPress(onClose)
   const titleId = useId()
   const descriptionId = useId()
   const panel = useRef<HTMLDivElement>(null)
@@ -79,23 +80,13 @@ export function Sheet({
   return (
     // The scrim press is the pointer twin of Escape, which the dialog
     // already handles from the keyboard (useModal).
-    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
     <dialog
       ref={ref}
       className={cx('qt-modal', className)}
       data-kind="sheet"
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
-      onPointerDown={(event) => {
-        scrimPress.current = event.target === event.currentTarget
-      }}
-      onClick={(event) => {
-        // A press that began and ended on the scrim (the dialog itself,
-        // outside the panel); a text selection dragged out of it is not.
-        if (scrimPress.current && event.target === event.currentTarget)
-          onClose()
-        scrimPress.current = false
-      }}
+      {...scrimPress}
     >
       <div className="qt-modal__panel" ref={panel}>
         <div

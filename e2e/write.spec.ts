@@ -74,6 +74,22 @@ async function account(): Promise<{
   return (await fetch(`${BASE}/__state?run=${encodeURIComponent(run)}`)).json()
 }
 
+/**
+ * Waits until a sign-out from the page's own control has ended: this device
+ * is cleaned up, and then the page loads the front page by itself. The
+ * session goes first, so a test that waits only for that and moves on cuts
+ * the clean-up off, and the next page still holds the drafts it takes away.
+ */
+async function signedOut(page: Page) {
+  await page.waitForURL(`${BASE}/`)
+  expect(
+    await page.evaluate(() => ({
+      user: document.cookie.includes('qt_user='),
+      marker: localStorage.getItem('quilltip:shell:signed-in'),
+    }))
+  ).toEqual({ user: false, marker: null })
+}
+
 const body = (page: Page) => page.getByRole('textbox', { name: 'Article' })
 
 /** A client navigation under the open sheets: the shell closes them. */
@@ -179,6 +195,106 @@ async function twoTouches(page: Page, asked: number) {
       `This run proves nothing: the second touch came ${Math.round(gap)} ms after the first, asked for ${asked}. Run it again on a quieter machine.`
     ).toBeLessThan(HELD_MS)
   return { gap, on: second.on, moved: second.top - first.top }
+}
+
+/** What the second tap of a double tap meets: a row of the list that the first
+ * one brought, or the scrim of the sheet around that list. */
+type Meets = 'row' | 'scrim'
+type DoubleTap = {
+  first: number
+  drawn: number
+  second: number
+  meets: Meets
+  on: string
+}
+/**
+ * From now on, the second tap of a double tap: the page sends it to `at`
+ * itself, so the gap does not depend on the way from the test to the browser.
+ * It keeps no set time, which a slow machine would miss: it comes as soon as a
+ * list of `rows` is drawn and what it `meets` is under the finger (a sheet can
+ * need a frame or two to be there). The first tap is the test's own, and comes
+ * after this. Each time is by the page's own clock.
+ */
+const tapAgainAsDrawn = (
+  page: Page,
+  rows: string,
+  meets: Meets,
+  at: { x: number; y: number }
+) =>
+  page.evaluate(
+    ({ rows, meets, at }) => {
+      const w = window as unknown as { __doubleTap?: DoubleTap }
+      let first = NaN
+      window.addEventListener(
+        'pointerdown',
+        (event) => {
+          first = event.timeStamp
+        },
+        { capture: true, once: true }
+      )
+      const tap = (drawn: number) => {
+        const under =
+          document.elementFromPoint(at.x, at.y) ?? document.documentElement
+        const finger = {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          clientX: at.x,
+          clientY: at.y,
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+        }
+        const on =
+          under.closest('button, a')?.textContent?.trim() ?? under.tagName
+        under.dispatchEvent(new PointerEvent('pointerdown', finger))
+        under.dispatchEvent(new PointerEvent('pointerup', finger))
+        under.dispatchEvent(new PointerEvent('click', { ...finger, detail: 1 }))
+        w.__doubleTap = { first, drawn, second: performance.now(), meets, on }
+      }
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector(rows)) return
+        observer.disconnect()
+        const drawn = performance.now()
+        const look = () => {
+          const there = document.elementFromPoint(at.x, at.y)
+          const scrim = document.querySelector(rows)?.closest('dialog')
+          if (meets === 'row' ? there?.closest(rows) : there && there === scrim)
+            tap(drawn)
+          else requestAnimationFrame(look)
+        }
+        look()
+      })
+      observer.observe(document, { childList: true, subtree: true })
+    },
+    { rows, meets, at }
+  )
+
+/**
+ * The second tap of `tapAgainAsDrawn` was one that Write holds. A wallet row
+ * takes no press for 400 ms from its first frame, however late it came
+ * (`useFreshAction`). The sheet around it holds until 400 ms after the first
+ * tap, or for 100 ms after a change that followed the first within a second
+ * (`holdAfterChange`). A slow page can bring the tap later. Then it is no
+ * double tap, and the case fails with the times in place of blaming the page.
+ * Returns what it landed on.
+ */
+async function secondTapInTime(page: Page) {
+  await page.waitForFunction(
+    () => !!(window as unknown as { __doubleTap?: DoubleTap }).__doubleTap,
+    null,
+    { timeout: 15_000 }
+  )
+  const { first, drawn, second, meets, on } = await page.evaluate(
+    () => (window as unknown as { __doubleTap: DoubleTap }).__doubleTap
+  )
+  expect(
+    meets === 'row'
+      ? second - drawn < 400
+      : second - first < 400 || (drawn - first <= 1000 && second - drawn < 50),
+    `This run proves nothing: the second tap came ${Math.round(second - first)} ms after the first and ${Math.round(second - drawn)} ms after what it lands on (${on}). Run it again on a quieter machine.`
+  ).toBe(true)
+  return on
 }
 
 /** Resolves on the frame the page changes, so the next tap follows the
@@ -672,14 +788,8 @@ test.describe('fault journeys', () => {
     await signIn(context, 'u2')
     await page.goto('/you')
     await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect
-      .poll(() =>
-        context
-          .cookies(BASE)
-          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
-      )
-      .toBe(false)
-    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    // Nothing is asked: a question would hold the sign-out.
+    await signedOut(page)
   })
 
   test('9d. an older article of the same draft never takes the place of words whose first save failed', async ({
@@ -695,13 +805,7 @@ test.describe('fault journeys', () => {
     // The sign-out clears this device; the account keeps the article.
     await page.goto('/you')
     await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect
-      .poll(() =>
-        context
-          .cookies(BASE)
-          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
-      )
-      .toBe(false)
+    await signedOut(page)
     await signIn(context, 'u1')
     const saves = async () =>
       (await account()).calls.filter((c) => c.name === 'write:saveDraft').length
@@ -760,14 +864,8 @@ test.describe('fault journeys', () => {
     }
     await page.goto('/you')
     await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect
-      .poll(() =>
-        context
-          .cookies(BASE)
-          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
-      )
-      .toBe(false)
-    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    // Nothing is asked: a question would hold the sign-out.
+    await signedOut(page)
   })
 
   test('10. an old draft with a node outside the schema: notice, nothing changed', async ({
@@ -5557,13 +5655,14 @@ test.describe('publishing', () => {
     await expect(sheet).toBeVisible()
     expect(await lead()).toBe('Literata Fixture')
     expect(await face()).toBe(before)
+    const drawn = (await sheet.elementHandle())!
     await page.keyboard.press('Escape')
-    await expect(sheet).toHaveCount(0)
-    // Faces switch only at a change of page with no sheet on screen, a
-    // closing one included (it stays drawn while it slides away).
-    await expect(
-      page.locator('dialog[open], dialog[data-closing]')
-    ).toHaveCount(0)
+    // Faces switch only at a change of page with no sheet on screen. A sheet
+    // counts until its element has left the page: a moment longer than it is
+    // seen to slide away.
+    await expect
+      .poll(() => drawn.evaluate((dialog) => dialog.isConnected))
+      .toBe(false)
     // A real change of page upgrades the face, as everywhere else.
     await moveTo(page, '/write')
     await expect.poll(lead).toBe('Literata Fixture Next')
@@ -5639,6 +5738,8 @@ test.describe('turning tips on after publishing', () => {
     context,
     page,
   }) => {
+    // Long enough to be read: a look comes up to a second after the last one.
+    await control('/__chain?confirmMs=5000')
     const sheet = await publishAs(context, page)
     await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
     const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
@@ -5662,6 +5763,9 @@ test.describe('turning tips on after publishing', () => {
       ).toHaveCount(0)
     // A wallet that cannot work on this page is not offered.
     await expect(picker.getByText('Hana')).toHaveCount(0)
+    // The wallet's row has the focus before a slow page has drawn it, and
+    // takes no key until then.
+    await drawn(page)
     await page.keyboard.press('Enter')
     await expect(sheet.getByText('Checking that tips are on.')).toBeVisible()
     await expect(
@@ -5707,6 +5811,7 @@ test.describe('turning tips on after publishing', () => {
     const sheet = await publishAs(context, page)
     const turnOn = sheet.getByRole('button', { name: 'Turn on tips' })
     await turnOn.focus()
+    await drawn(page)
     await page.keyboard.press('Enter')
     await expect(
       page.getByRole('dialog', { name: 'Choose your wallet' })
@@ -5809,7 +5914,7 @@ test.describe('turning tips on after publishing', () => {
       context,
       page,
     }) => {
-      await control(`/__chain?outcome=${outcome}&confirmMs=1500`)
+      await control(`/__chain?outcome=${outcome}&confirmMs=5000`)
       const sheet = await publishAs(context, page)
       await press(page, sheet.getByRole('button', { name: 'Turn on tips' }))
       await chooseFreighter(page)
@@ -6313,17 +6418,26 @@ test.describe('turning tips on after publishing', () => {
   test('a double tap on Turn on tips asks once, and its second tap never chooses a wallet; a tap once the picker settles works', async ({
     context,
     page,
-  }) => {
+  }, info) => {
+    const phone = !!info.project.use.hasTouch
     const sheet = await publishAs(context, page)
+    // On a phone the rows come under the finger. There the picker comes with
+    // no slide, so a row is there within a frame or two on any machine.
+    if (phone) await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.waitForTimeout(500)
     await countPresses(page)
     const at = await centre(sheet.getByRole('button', { name: 'Turn on tips' }))
-    await page.mouse.click(at.x, at.y)
-    await changed(
+    await tapAgainAsDrawn(
       page,
-      `!!document.querySelector('[aria-label="Wallets you can use"] button')`
+      '[aria-label="Wallets you can use"] button',
+      phone ? 'row' : 'scrim',
+      at
     )
     await page.mouse.click(at.x, at.y)
+    // On a wide screen the page around the picker is under the finger, and a
+    // tap on it closes the picker.
+    const on = await secondTapInTime(page)
+    expect(on).toMatch(phone ? /Installed$|new window$/ : /^DIALOG$/)
     await page.waitForTimeout(600)
     expect(await presses(page)).toBe(1)
     const picker = page.getByRole('dialog', { name: 'Choose your wallet' })

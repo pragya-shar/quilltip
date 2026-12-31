@@ -27,9 +27,6 @@ const ALLOWED: Record<string, string[]> = {
   'how far an estimate can move': [
     'The time follows Stellar testnet and can move by a few minutes.',
   ],
-  'how long a tip usually takes, not the balance': [
-    'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.',
-  ],
   'a withdrawal’s wait, once its estimated day has passed': ['Unlocks soon'],
   'the name of that state in code, never shown': ['soon'],
 }
@@ -52,11 +49,6 @@ const ALLOWED_IN_SHARED_COPY: Record<string, string[]> = {
   'how long a check on this screen can take': [
     'This takes a moment.',
     'Checking whether this payment went through. This can take several minutes. If it did not go through, you can try again when the check ends.',
-  ],
-  'how long a tip usually takes, not the balance': [
-    'Settles on Stellar testnet, usually within a minute',
-    'No wallet prompt. Quilltip settles it on Stellar testnet, usually within a minute.',
-    'Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.',
   ],
   'a withdrawal’s wait, once its estimated day has passed': ['Unlocks soon'],
   // The upload starts when the picture is chosen, not when the article is
@@ -115,6 +107,7 @@ describe('no sentence names a time that Quilltip cannot keep', () => {
           "const e = 'Your balance will show it soon.'",
           "const f = 'Your balance shows it right away.'",
           "const g = 'Your balance shows it as soon as Quilltip reads it back.'",
+          "const h = 'A tip usually arrives within a minute on Stellar testnet.'",
           '// It follows a minute or more later.',
         ].join('\n')
       )
@@ -124,6 +117,7 @@ describe('no sentence names a time that Quilltip cannot keep', () => {
       'Your balance shows it in 5 minutes.',
       'Your balance will show it soon.',
       'Your balance shows it right away.',
+      'A tip usually arrives within a minute on Stellar testnet.',
     ])
   })
 })

@@ -371,7 +371,9 @@ import {
   savePress,
   underNumber,
 } from '../../components/newcomer/firstPress'
+import { crossed, type OtherTips } from '../../lib/payments/crossedPress'
 import { leftOfFirst, leftTips } from '../../lib/payments/leftTips'
+import { createPressRule } from '../../lib/payments/pressRule'
 import { tipNumber } from '../../lib/payments/tipNumber'
 import { savedWords } from '../../shell/savedTipWords'
 import { addMoneyWay, dockAddMoney } from '../../lib/pocket/addMoneyWay'
@@ -450,7 +452,10 @@ const articleDoc = (text: string) => ({
 })
 
 /** The site as it is: practice money on, a writer with two articles. */
-async function world(over: Record<string, string> = {}): Promise<World> {
+async function world(
+  over: Record<string, string> = {},
+  transactionLimits = false
+): Promise<World> {
   net.reset()
   sentGifts.length = 0
   const [treasury, sponsor] = [71, 72].map((n) =>
@@ -475,7 +480,7 @@ async function world(over: Record<string, string> = {}): Promise<World> {
     ...over,
   }))
     vi.stubEnv(k, v)
-  const t = convexTest(schema, modules)
+  const t = convexTest({ schema, modules, transactionLimits })
   const made = await t.run(async (ctx) => {
     const now = Date.now()
     const db = ctx.db
@@ -668,8 +673,11 @@ async function feesLow(w: World) {
 }
 
 /** A world where a first gift costs too much, with one newcomer in it. */
-async function highWorld(over: Record<string, string> = {}) {
-  const w = await world(over)
+async function highWorld(
+  over: Record<string, string> = {},
+  transactionLimits = false
+) {
+  const w = await world(over, transactionLimits)
   await feesHigh(w)
   return { w, r: await newcomer(w) }
 }
@@ -710,7 +718,18 @@ const save = (w: World, r: Reader, o: SaveOptions = {}): Promise<TipToSave> =>
   })
 
 /** The page's signature over exactly the receipt it was given. */
-function signatureOf(s: TipToSave, key: Pick<Reader, 'seed' | 'device'>) {
+function signatureOf(
+  s: Pick<
+    TipToSave,
+    | 'tabContractId'
+    | 'readerAddress'
+    | 'writer'
+    | 'keyId'
+    | 'receipt'
+    | 'leafHashes'
+  >,
+  key: Pick<Reader, 'seed' | 'device'>
+) {
   return bytesToHex(
     signEd25519(
       key.seed,
@@ -4862,6 +4881,451 @@ describe('each step asked by itself', () => {
       const next = await otherSession(x.w, x.r)
       await x.w.t.run((ctx) => ctx.db.delete(x.r.sessionId))
       expect((await offerFor(x.w, x.r, next)).mode).toBe('save')
+    })
+  })
+
+  describe('an ordinary tip once it was sent', () => {
+    type Press = {
+      id: string
+      press: string
+      seen: string | null
+      waited: boolean
+      at: number
+    }
+    /** A press of the reader now. `ready`: it did not wait. `known`: its page
+     * knows the reader's number. */
+    const down = async (
+      x: Part,
+      { ready = false, known = true } = {}
+    ): Promise<Press> => {
+      const now = await as(x.w, x.r).query(api.balance.tipRevision, {})
+      return {
+        id: `${now!.revision.split(':')[0]}-${nextPress()}`,
+        press: nextPress(),
+        seen: known ? now!.revision : null,
+        waited: !ready,
+        at: Date.now(),
+      }
+    }
+    /** The server's answer to its prepare, and whether it is a tip by the
+     * page's own rule. */
+    const ask = async (
+      x: Part,
+      p: Press,
+      o: {
+        cents?: number
+        replaces?: string
+        highlight?: typeof HIGHLIGHT
+        left?: string[]
+      } = {}
+    ) => {
+      const answer = await as(x.w, x.r).mutation(api.tabs.prepareTip, {
+        requestId: p.id,
+        articleId: x.w.articleId,
+        keyId: 0,
+        amountCents: o.cents ?? 10,
+        ...(o.highlight ? { highlight: o.highlight } : {}),
+        ...(o.replaces ? { replacesRequestId: o.replaces } : {}),
+        pressId: p.press,
+        seenRevision: p.seen,
+        leftPressId: o.left ?? [],
+        ...(o.left?.length ? { firstPressId: o.left.at(-1)! } : {}),
+      })
+      const prepared = toSign(answer) as ReturnType<typeof toSign> & OtherTips
+      const { seen, waited, at } = p
+      const clocks = (wall: number) => ({ steady: null, wall })
+      return {
+        prepared,
+        others: prepared.otherOpen,
+        isTip: !crossed(
+          { seen, waited, down: clocks(at), step: null },
+          prepared,
+          clocks(Date.now())
+        ),
+      }
+    }
+    /** The page lets go of a press that is no tip. */
+    const release = async (x: Part, p: Press) =>
+      expect(
+        await as(x.w, x.r).mutation(api.tabs.releasePrepare, {
+          ...{ requestId: p.id, pressId: p.press, leftPressId: [] },
+        })
+      ).toBe(true)
+    /** A minute passes, and a press goes out. */
+    const next = async (x: Part, o: Parameters<typeof down>[1] = {}) => {
+      vi.advanceTimersByTime(MINUTE)
+      await checks(x.w)
+      const p = await down(x, o)
+      const answer = await ask(x, p)
+      if (!answer.isTip) await release(x, p)
+      return { ...answer, p }
+    }
+    const told = (x: Part) =>
+      as(x.w, x.r).mutation(api.savedTips.seen, { requestId: x.s.requestId })
+    const WAITED = [
+      ['that waited', {}],
+      ['that waited, on a page that knows no number', { known: false }],
+      ['on a page that knows no number', { ready: true, known: false }],
+    ] as const
+
+    it.each(WAITED)(
+      'a press %s is none until the reader was told, and then the next one is',
+      async (_, how) => {
+        const x = await sent()
+        expect(await next(x, how)).toMatchObject({
+          others: [x.s.requestId],
+          isTip: false,
+        })
+        await told(x)
+        expect(await next(x, how)).toMatchObject({ others: [], isTip: true })
+      }
+    )
+
+    it.each(['article', 'passage'] as const)(
+      'a ready press on a second browser for the same saved %s tip cannot sign again before the result',
+      async (kind) => {
+        const highlight = kind === 'passage' ? HIGHLIGHT : undefined
+        const x = await ready({}, highlight ? { highlight } : {})
+        await pass(x.w)
+        const first = await row(x)
+        expect(first.status).toBe('sent')
+        expect(first.seenAt).toBeUndefined()
+        // This session has the latest balance number but no local note.
+        const second = {
+          ...x,
+          r: { ...x.r, sessionId: await otherSession(x.w, x.r) },
+        }
+        vi.advanceTimersByTime(MINUTE)
+        await checks(x.w)
+        const p = await down(second, { ready: true })
+        const choice = {
+          cents: first.amountCents,
+          ...(highlight ? { highlight } : {}),
+        }
+        expect(p.seen).not.toBeNull()
+        const stopped = await ask(second, p, choice)
+        expect(stopped.isTip).toBe(false)
+        expect(stopped.others).toContain(x.s.requestId)
+        expect(stopped.prepared.sameSavedTip).toBe(x.s.requestId)
+        expect((await all(x.w)).receipts).toHaveLength(1)
+
+        // The first prepare answer is lost. A different browser hears
+        // the outcome in between. Retrying the same press is still unsafe.
+        vi.advanceTimersByTime(100)
+        await told(x)
+        vi.advanceTimersByTime(100)
+        const again = await ask(second, p, choice)
+        expect(again.isTip).toBe(false)
+        expect(again.prepared.sameSavedTip).toBe(x.s.requestId)
+        await release(second, p)
+
+        // A fresh, deliberate press for those very words is allowed.
+        const fresh = await down(second, { ready: true })
+        const next = await ask(second, fresh, choice)
+        expect(next.isTip).toBe(true)
+        expect(next.others).not.toContain(x.s.requestId)
+        const accepted = await as(second.w, second.r).mutation(
+          api.tabs.submitTip,
+          {
+            prepareId: next.prepared.prepareId,
+            receipt: next.prepared.receipt,
+            signature: signatureOf(next.prepared, second.r),
+            pressId: fresh.press,
+          }
+        )
+        expect(accepted.status).toBe('ACCEPTED')
+        const { receipts, tips } = await all(x.w)
+        expect(receipts).toHaveLength(2)
+        expect(
+          tips.filter((t) => t.tabReceiptId).map((t) => t.amountCents)
+        ).toEqual([first.amountCents, first.amountCents])
+      }
+    )
+
+    it.each(['article', 'passage'] as const)(
+      'lost release of a repeat %s tip allows a new press under its id only after the result',
+      async (kind) => {
+        const line = kind === 'passage' ? { highlight: HIGHLIGHT } : {}
+        const x = await ready({}, line)
+        await pass(x.w)
+        const page = {
+          ...x,
+          r: { ...x.r, sessionId: await otherSession(x.w, x.r) },
+        }
+        vi.advanceTimersByTime(MINUTE)
+        await checks(x.w)
+        const choice = { cents: 100, ...line }
+        const first = await down(page, { ready: true })
+        const blocked = await ask(page, first, choice)
+        expect(blocked.isTip).toBe(false)
+        expect(blocked.prepared.sameSavedTip).toBe(x.s.requestId)
+
+        // Neither release reaches the server. Another tap in the meantime
+        // takes over the prepare, but a refusal is not the saved tip's result.
+        const take = async () => ({
+          ...(await down(page, { ready: true })),
+          id: first.id,
+        })
+        vi.advanceTimersByTime(100)
+        const rapid = await take()
+        const second = await ask(page, rapid, {
+          ...choice,
+          left: [first.press],
+        })
+        expect(second.isTip).toBe(false)
+        expect(second.prepared.sameSavedTip).toBe(x.s.requestId)
+        expect(second.prepared.prepareId).toBe(blocked.prepared.prepareId)
+        expect((await all(x.w)).receipts).toHaveLength(1)
+
+        vi.advanceTimersByTime(100)
+        await told(page)
+        const seenAt = (await row(x)).seenAt
+        expect(seenAt).toBeDefined()
+        vi.advanceTimersByTime(100)
+        const fresh = await take()
+        const { prepared, isTip } = await ask(page, fresh, {
+          ...choice,
+          left: [rapid.press, first.press],
+        })
+        expect(isTip).toBe(true)
+        expect(prepared.sameSavedTip).toBeUndefined()
+        expect(prepared.prepareId).toBe(blocked.prepared.prepareId)
+        const step = await x.w.t.run(async (ctx) =>
+          (await ctx.db.query('tipPresses').collect()).find(
+            (p) => p.pressId === fresh.press
+          )
+        )
+        expect(step?.steppedAt).toBeGreaterThan(seenAt!)
+        const accepted = await as(page.w, page.r).mutation(api.tabs.submitTip, {
+          prepareId: prepared.prepareId,
+          receipt: prepared.receipt,
+          signature: signatureOf(prepared, page.r),
+          pressId: fresh.press,
+        })
+        expect(accepted.status).toBe('ACCEPTED')
+        expect((await all(x.w)).receipts).toHaveLength(2)
+      }
+    )
+
+    it.each(['article', 'passage'] as const)(
+      'a ready press for the same amount but a different target from a saved %s tip stays available',
+      async (kind) => {
+        const x = await ready(
+          {},
+          kind === 'passage' ? { highlight: HIGHLIGHT } : {}
+        )
+        await pass(x.w)
+        expect((await row(x)).status).toBe('sent')
+        vi.advanceTimersByTime(MINUTE)
+        await checks(x.w)
+        const choice = {
+          cents: 100,
+          ...(kind === 'article' ? { highlight: HIGHLIGHT } : {}),
+        }
+        const p = await down(x, { ready: true })
+        const answer = await ask(x, p, choice)
+        expect(answer.others).toEqual([x.s.requestId])
+        expect(answer.isTip).toBe(true)
+        expect(answer.prepared).not.toHaveProperty('sameSavedTip')
+        await release(x, p)
+      }
+    )
+
+    it('a reader who waits each time and is never told gets through with the first press that is ready', async () => {
+      const x = await sent()
+      for (const [, how] of WAITED)
+        expect((await next(x, how)).isTip).toBe(false)
+      const { isTip, others, prepared, p } = await next(x, { ready: true })
+      expect(isTip).toBe(true)
+      expect(others).toEqual([x.s.requestId])
+      const accepted = await as(x.w, x.r).mutation(api.tabs.submitTip, {
+        prepareId: prepared.prepareId,
+        receipt: prepared.receipt,
+        signature: signatureOf(prepared, x.r),
+        pressId: p.press,
+      })
+      expect(accepted.status).toBe('ACCEPTED')
+      const { receipts, tips } = await all(x.w)
+      expect(receipts).toHaveLength(2)
+      expect(
+        tips.filter((t) => t.tabReceiptId).map((t) => t.amountCents)
+      ).toEqual([100, 10])
+    })
+
+    it('the same press again hears what its first answer said, whatever was told since', async () => {
+      const x = await sent()
+      vi.advanceTimersByTime(MINUTE)
+      await checks(x.w)
+      // Both answers are lost: one from before the reader was told, one after.
+      const before = await down(x)
+      await ask(x, before)
+      vi.advanceTimersByTime(MINUTE)
+      await told(x)
+      vi.advanceTimersByTime(MINUTE)
+      await checks(x.w)
+      const after = await down(x)
+      await ask(x, after, { cents: 11 })
+      const named = { others: [x.s.requestId], isTip: false }
+      expect(await ask(x, before)).toMatchObject(named)
+      // Also under a new id.
+      const renewed = { ...before, id: (await down(x)).id }
+      expect(await ask(x, renewed, { replaces: before.id })).toMatchObject(
+        named
+      )
+      expect((await ask(x, after, { cents: 11 })).others).not.toContain(
+        x.s.requestId
+      )
+    })
+
+    it('one that was prepared before it was sent does not hear of it', async () => {
+      const x = await sent()
+      const p = await down(x)
+      await ask(x, p)
+      await set(x.w, x.row._id, { sentAt: Date.now() + SECOND })
+      expect((await ask(x, p)).others).toEqual([])
+    })
+
+    it('one that was sent, or told, in the very moment of its step is named', async () => {
+      const x = await sent()
+      const p = await down(x)
+      await ask(x, p)
+      const { steppedAt } = await x.w.t.run(
+        async (ctx) =>
+          (await ctx.db.query('tipPresses').collect()).find(
+            (row) => row.pressId === p.press
+          )!
+      )
+      const named = [x.s.requestId]
+      const edges: [Fields, string[]][] = [
+        [{ sentAt: steppedAt }, named],
+        [{ sentAt: steppedAt + 1 }, []],
+        [{ sentAt: steppedAt, seenAt: steppedAt }, named],
+        [{ seenAt: steppedAt + 1 }, named],
+        [{ seenAt: steppedAt - 1 }, []],
+      ]
+      for (const [fields, others] of edges) {
+        await set(x.w, x.row._id, fields)
+        expect([fields, (await ask(x, p)).others]).toEqual([fields, others])
+      }
+    })
+
+    it('a browser that left it closes nothing: the press is none until the reader was told', async () => {
+      const x = await sent()
+      const pair = `${x.r.id}|${x.r.sessionId}`
+      const clocks = () => ({ steady: null, wall: Date.now() })
+      const rule = createPressRule({ pair, comparesTips: () => true })
+      leftTips.leave(pair, {
+        ...{ articleId: x.w.articleId, amountCents: 100, highlight: null },
+        ...{ requestId: x.s.requestId, madeAt: clocks() },
+        ...{ names: [nextPress()], first: nextPress() },
+      })
+      const closed: unknown[] = []
+      const isTip = async () => {
+        const { p, prepared } = await next(x)
+        const { press: id, seen, waited, at } = p
+        const pressed = { steady: null, wall: at }
+        return rule.isTip(
+          { id, seen, waited, down: pressed, names: [], madeAt: pressed },
+          prepared,
+          clocks(),
+          async (args) => {
+            const answer = await as(x.w, x.r).mutation(
+              api.tabs.releasePrepare,
+              args
+            )
+            closed.push([args.requestId, answer])
+            return answer
+          }
+        )
+      }
+      expect(await isTip()).toBe(false)
+      expect(closed).toEqual([[x.s.requestId, false]])
+      await told(x)
+      expect(await isTip()).toBe(true)
+      expect(closed).toHaveLength(1)
+      leftTips.clear()
+    })
+
+    it('goes by the one that the reader is told of', async () => {
+      const x = await sent()
+      const { _id, _creationTime, ...copy } = x.row
+      const add = (fields: Fields) =>
+        x.w.t.run((ctx) =>
+          ctx.db.insert('savedTips', {
+            ...copy,
+            requestId: nextPress(),
+            createdAt: Date.now(),
+            ...fields,
+          })
+        )
+      // Nothing was ever signed of this one, so it is told to nobody.
+      await add({ status: 'ended', reason: 'expired', signedAt: undefined })
+      expect((await mine(x.w, x.r))?.state).toBe('sent')
+      expect((await next(x)).others).toEqual([x.s.requestId])
+      // From here on only the newer one is told: the older one never is.
+      const newer = await add({ status: 'ended', reason: 'dropped' })
+      expect((await mine(x.w, x.r))?.state).toBe('ended')
+      expect(await next(x)).toMatchObject({ others: [], isTip: true })
+      await set(x.w, newer, { seenAt: Date.now() })
+      expect((await mine(x.w, x.r))?.state).not.toBe('sent')
+    })
+
+    it('one that was closed unpaid stops nothing: it is not told as sent', async () => {
+      const x = await sent()
+      const receipt = await one(x.w, 'tabReceipts')
+      const pair = await one(x.w, 'tabVouchers')
+      await set(x.w, receipt._id, { status: 'UNPAID' })
+      await set(x.w, receipt.tipRowId, { status: 'UNPAID' })
+      await set(x.w, pair._id, { state: 'UNPAID' })
+      expect((await mine(x.w, x.r))?.state).toBe('ended')
+      // That writer is not paid by this reader any more: a tip to another one.
+      const articleId = await x.w.t.run(async (ctx) => {
+        const [writer, article, anchor] = [
+          (await ctx.db.get(x.w.writerId))!,
+          (await ctx.db.get(x.w.articleId))!,
+          (await ctx.db.query('chainArticles').first())!,
+        ].map(({ _id, _creationTime, ...row }) => row)
+        const authorId = await ctx.db.insert('users', {
+          ...(writer as Doc<'users'>),
+          ...{ username: 'another', email: 'another@example.test' },
+          stellarAddress: OTHER_WRITER,
+        })
+        const id = await ctx.db.insert('articles', {
+          ...(article as Doc<'articles'>),
+          ...{ authorId, authorUsername: 'another' },
+        })
+        await ctx.db.insert('chainArticles', {
+          ...(anchor as Doc<'chainArticles'>),
+          ...{ articleId: id, articleKey: 'cd'.repeat(32) },
+          authorAddress: OTHER_WRITER,
+        })
+        return id
+      })
+      const other = { ...x, w: { ...x.w, articleId } }
+      expect(await next(other)).toMatchObject({ others: [], isTip: true })
+    })
+
+    it('all that is read for a press stays within one transaction, with the most saved and prepared', async () => {
+      const { w, r } = await highWorld({}, true)
+      const s = await saved(w, r)
+      await feesLow(w)
+      await pass(w)
+      const { _id, _creationTime, ...copy } = await rowOf(w, s.requestId)
+      expect(copy.status).toBe('sent')
+      await w.t.run(async (ctx) => {
+        for (let i = 1; i < 2 * SAVES_PER_DAY; i++)
+          await ctx.db.insert('savedTips', {
+            ...copy,
+            ...{ requestId: nextPress(), createdAt: Date.now() + i },
+            ...{ status: 'ended', reason: 'expired', signedAt: undefined },
+          })
+      })
+      const x = { w, r, s, tipId: _id }
+      for (let cents = 1; cents < 99; cents++)
+        await ask(x, await down(x, { ready: true }), { cents })
+      const { others } = await ask(x, await down(x), { cents: 99 })
+      expect(others).toContain(s.requestId)
+      expect(others!.length).toBeGreaterThan(98)
     })
   })
 

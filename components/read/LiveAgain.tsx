@@ -41,7 +41,6 @@ export function LiveAgain({ of }: { of: LiveBoundary }) {
   /** React hid it with its ask still owed: the rest ended with the hiding. */
   const owed = useRef(false)
   useEffect(() => {
-    let here = true
     let waiting = false
     const wait = (on: boolean) => {
       if (waiting === on) return
@@ -70,12 +69,12 @@ export function LiveAgain({ of }: { of: LiveBoundary }) {
       )
     owed.current = false
     return () => {
-      here = false
       clearTimeout(timer)
       wait(false)
-      // Not at the second run of an effect that Strict Mode makes at once.
+      // A moment later: Strict Mode runs the effect a second time at once,
+      // and that run starts the rest again.
       queueMicrotask(() => {
-        if (!here) owed.current = true
+        owed.current = true
       })
     }
   }, [of])
