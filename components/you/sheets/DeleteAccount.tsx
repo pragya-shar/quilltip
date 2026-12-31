@@ -109,7 +109,7 @@ export default function DeleteAccountSheet({ close }: SheetBodyProps) {
       <ul className="qt-you__list">
         <li>Your name, line and photo.</li>
         <li>Your handle is retired. No one else can ever take it.</li>
-        <li>Your sign-in, and the lines you kept.</li>
+        <li>The lines you kept.</li>
         <li>Your drafts.</li>
       </ul>
 
