@@ -10061,39 +10061,76 @@ test.describe('a picture that lands on the empty line the caret is on', () => {
     await expect.poll(async () => between((await span(line)).bottom)).toBe(true)
   })
 
-  test('scrolled away while it was on its way: the page stays there, and the next letter brings its line between the bars', async ({
-    page,
-  }) => {
-    await signedIn(page)
-    await page.keyboard.type(
-      Array.from({ length: 40 }, (_, i) => `Row ${i + 1} is here.`).join('\n')
-    )
-    await page.keyboard.press('Enter')
-    const file = Buffer.from(await drawnPicture(page), 'base64')
-    await control('/__hold?name=uploadIngress:issueTicket&on=1')
-    await page
-      .locator('input[type=file]')
-      .setInputFiles({ name: 'wall.png', mimeType: 'image/png', buffer: file })
-    await expect(page.getByText(/Adding the picture/)).toHaveCount(1)
-    await drawn(page)
-    await page.evaluate(() => window.scrollBy(0, -900))
-    await page.waitForTimeout(200)
-    await control('/__hold?name=uploadIngress:issueTicket&on=0')
-    await expect(pictures(page)).toHaveCount(1)
-    await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
-    await page.waitForTimeout(400)
-    const top = async () => (await span(page.locator('.qt-write__top'))).bottom
-    const tools = async () =>
-      (await span(page.locator('.qt-write__toolbar'))).top
-    expect((await span(pictures(page))).top).toBeGreaterThan(await tools())
-    await page.keyboard.type('x')
-    const line = body(page).locator('p').last()
-    await expect(line).toHaveText('x')
-    await expect
-      .poll(async () => {
-        const at = (await span(line)).bottom
-        return at >= (await top()) && at <= (await tools())
+  // The first case scrolls with no wheel or finger, as a scrollbar does, and
+  // waits for a page at rest: in the moment of the choice the page follows the
+  // caret once under the new notice, and undoes such a scroll. The second case
+  // covers the moment that wait skips, for a wheel, which is left alone there.
+  for (const when of [
+    'while it was on its way',
+    'by hand in the moment it was chosen',
+  ])
+    test(`scrolled away ${when}: the page stays there, and the next letter brings its line between the bars`, async ({
+      page,
+    }) => {
+      const atOnce = when !== 'while it was on its way'
+      await signedIn(page)
+      await page.keyboard.type(
+        Array.from({ length: 40 }, (_, i) => `Row ${i + 1} is here.`).join('\n')
+      )
+      await page.keyboard.press('Enter')
+      const file = Buffer.from(await drawnPicture(page), 'base64')
+      await control('/__hold?name=uploadIngress:issueTicket&on=1')
+      // Before the page has drawn anything for the choice.
+      if (atOnce)
+        await page.evaluate(() =>
+          document.querySelector('input[type=file]')!.addEventListener(
+            'change',
+            () => {
+              window.dispatchEvent(new WheelEvent('wheel', { deltaY: -900 }))
+              window.scrollBy(0, -900)
+            },
+            { capture: true, once: true }
+          )
+        )
+      await page.locator('input[type=file]').setInputFiles({
+        name: 'wall.png',
+        mimeType: 'image/png',
+        buffer: file,
       })
-      .toBe(true)
-  })
+      await expect(page.getByText(/Adding the picture/)).toHaveCount(1)
+      if (!atOnce) {
+        // The page has followed the caret under the new notice, and rests.
+        let was = NaN
+        await expect
+          .poll(
+            async () => {
+              const before = was
+              was = await page.evaluate(() => window.scrollY)
+              return was === before
+            },
+            { intervals: [150] }
+          )
+          .toBe(true)
+        await page.evaluate(() => window.scrollBy(0, -900))
+      }
+      await page.waitForTimeout(200)
+      await control('/__hold?name=uploadIngress:issueTicket&on=0')
+      await expect(pictures(page)).toHaveCount(1)
+      await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
+      await page.waitForTimeout(400)
+      const top = async () =>
+        (await span(page.locator('.qt-write__top'))).bottom
+      const tools = async () =>
+        (await span(page.locator('.qt-write__toolbar'))).top
+      expect((await span(pictures(page))).top).toBeGreaterThan(await tools())
+      await page.keyboard.type('x')
+      const line = body(page).locator('p').last()
+      await expect(line).toHaveText('x')
+      await expect
+        .poll(async () => {
+          const at = (await span(line)).bottom
+          return at >= (await top()) && at <= (await tools())
+        })
+        .toBe(true)
+    })
 })
