@@ -55,6 +55,11 @@ export type FirstTipState =
       /** When the reader pressed, by the wall clock: no bar takes it from
        * FIRST_TIP_FOR_MS on, however long the phone slept meanwhile. */
       pressedAt: number
+      /** That moment on the page's clock, and the reader's tip number as the
+       * page knew it then (`PressFacts`). Left out: not known. A first tip
+       * from the sheet has no number (components/newcomer/firstPress.ts). */
+      steady?: number | null
+      seenRevision?: string | null
       /** The request the gift ask sent for this tip, with the server's
        * prepare when it made one: the bar sends under it only if its tip
        * is the same. */
@@ -124,6 +129,9 @@ export type FirstTipState =
        * says that it is not saved: said so, never as "not sent", which a
        * saved tip is too. */
       unsaved?: true
+      /** The same, and the server's data may lack the tip: nobody can tell
+       * whether it was sent, and the words say only that. */
+      lost?: true
       /** A saved tip that ended: why, in one sentence. */
       why?: string
       about?: FirstTipAbout

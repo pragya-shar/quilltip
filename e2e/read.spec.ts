@@ -28,6 +28,7 @@ import {
 import { AT_TOP_PX } from '../hooks/read/atTop'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { WITH_PAGE_MS } from '../components/read/pageShown'
+import { FIRST_TIP_RECORD } from '../shell/earlyTipShared'
 
 // The article view on the application shell, on a fake payments runtime
 // (e2e/fixtures/read). Real input only: touch taps on touch contexts, keys
@@ -36,8 +37,9 @@ import { WITH_PAGE_MS } from '../components/read/pageShown'
 // tips and saved lines apart.
 
 let run = ''
-test.beforeEach(({}, info) => {
+test.beforeEach(async ({ context }, info) => {
   run = `${info.project.name}-${info.testId}-${Date.now()}`
+  await context.route(VIDEO_HOST, (route) => route.abort())
 })
 // A test can end while an answer that it changes is still on its way.
 test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }))
@@ -8932,6 +8934,93 @@ for (const when of [
     })
   })
 }
+
+// A first tip of this reader is saved, not sent, and this browser keeps a
+// record of it. The page as the server sends it still has its tip button. Its
+// press was made before the page could say so. The saved tip is sent, and its
+// record goes, before the page's script is here: the press is no other tip.
+// The fixture's clock, as above: else WebKit counts the press as one that came
+// with the page. With another reader's record the same press is one tip.
+for (const theirs of [true, false])
+  test(`a press before hydration while a first tip of ${
+    theirs
+      ? 'this reader is saved, sent before the script is here: no tip, and the next press is one'
+      : 'another reader is saved: one tip'
+  }`, async ({ page }) => {
+    // In the page alone: WebKit gives the frame of a video that was not loaded
+    // the page's own storage, and the record would come back with it.
+    await page.addInitScript(
+      ({ key, record }) => {
+        if (window.top === window)
+          localStorage.setItem(key, JSON.stringify(record))
+      },
+      {
+        key: FIRST_TIP_RECORD,
+        record: {
+          id: 'saved-before',
+          articleId: ARTICLE._id,
+          at: Date.now() - 60_000,
+          user: theirs ? 'u1' : 'u2',
+          amount: { cents: 100, display: '$1.00', short: '$1' },
+          passage: null,
+          about: { amount: '$1', writer: 'Tomás', title: TITLE },
+          saved: { endsAt: Date.now() + 86_400_000, path: ARTICLE_PATH },
+        },
+      }
+    )
+    const { button, release, tap, pastTheLimit } = await openBeforeScripts(
+      page,
+      'fixture'
+    )
+    await pastTheLimit()
+    await tap()
+    await expect(button).toHaveAttribute('data-early-taken', '')
+    await page.evaluate((key) => localStorage.removeItem(key), FIRST_TIP_RECORD)
+    release()
+    const accepted = async () =>
+      (await server(page)).accepted.map((entry) => entry.cents)
+    if (theirs) {
+      // A refusal, or a request that nobody meant.
+      await expect
+        .poll(
+          async () =>
+            (await server(page)).requests > 0 ||
+            (await barButton(page).filter({ hasText: 'No new tip' }).count()) >
+              0
+        )
+        .toBeTruthy()
+      expect((await server(page)).requests).toBe(0)
+      await expect(barButton(page)).toHaveText('No new tip. Tap to tip $1')
+      await expect(page.locator('.qt-read__dock .qt-read__said')).toHaveText(
+        'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
+      )
+      await liveIn(page)
+      await page.waitForTimeout(WITH_PAGE_MS + 200)
+      expect((await server(page)).requests).toBe(0)
+      // Gone as this press begins, in the page and in every frame that has
+      // its storage: only a press beside a record is no tip.
+      expect(
+        await page.evaluate((key) => {
+          const frames = [...document.querySelectorAll('iframe')]
+          return [window, ...frames.map((frame) => frame.contentWindow)].map(
+            (of) => {
+              try {
+                return of?.localStorage.getItem(key) ?? null
+              } catch {
+                // Another site's frame.
+                return null
+              }
+            }
+          )
+        }, FIRST_TIP_RECORD)
+      ).not.toContainEqual(expect.any(String))
+      await press(page, barButton(page))
+    }
+    await expect.poll(accepted, { timeout: 8000 }).toEqual([100])
+    await page.waitForTimeout(500)
+    expect(await accepted()).toEqual([100])
+    expect((await server(page)).requests).toBe(1)
+  })
 
 // A tip of this reader has no answer yet in another tab. The reader holds
 // the ready button here while that tip gets its answer there. They have not

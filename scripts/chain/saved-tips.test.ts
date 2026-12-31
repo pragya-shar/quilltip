@@ -313,6 +313,7 @@ import {
   UNSIGNED_LIFE_MS,
   retryDelayMs,
 } from '../../convex/lib/chain/savedTip'
+import { START_TEXT, renewRevisions } from '../../convex/lib/chain/tipRevision'
 import { readerEnded, savedTipToMove } from '../../convex/lib/chain/savedReader'
 import { SETTLE_REQUEST_LEASE } from '../../convex/lib/chain/settleSchedule'
 import {
@@ -337,6 +338,7 @@ import {
 import { tokensFor } from '../../convex/lib/practiceTokens'
 import { commitStroops } from '../../convex/lib/sponsor/policy'
 import {
+  MOST_OF_ONE_PRESS,
   applyPairSettlement,
   centsToStroops,
   prepareTabTip,
@@ -364,6 +366,13 @@ import {
   saveFirstTip,
   type SavedTipDeps,
 } from '../../components/newcomer/live/savedTip'
+import {
+  firstPress,
+  savePress,
+  underNumber,
+} from '../../components/newcomer/firstPress'
+import { leftOfFirst, leftTips } from '../../lib/payments/leftTips'
+import { tipNumber } from '../../lib/payments/tipNumber'
 import { savedWords } from '../../shell/savedTipWords'
 import { addMoneyWay, dockAddMoney } from '../../lib/pocket/addMoneyWay'
 import { balanceViewOf } from '../../lib/payments/views'
@@ -387,6 +396,7 @@ import {
   ingest,
   modules,
   tabEvent,
+  toSign,
   u32,
   withTabEnv,
   type ScEntry,
@@ -666,7 +676,8 @@ async function highWorld(over: Record<string, string> = {}) {
 
 /** As the page makes it: a press's request id is a random UUID. */
 const nextPress = () => crypto.randomUUID()
-/** What a later release may write before that UUID, with a hyphen. */
+/** A text that a page may have before that UUID, with a hyphen: the one of a
+ * renewal that this database never had. */
 const LATER = 'k3v9q0c7x2m8b1zt'
 
 type SaveOptions = {
@@ -678,6 +689,10 @@ type SaveOptions = {
   highlight?: typeof HIGHLIGHT
   gate?: { caller: string; at: number; mac: string }
   sessionId?: Id<'authSessions'>
+  pressId?: string
+  /** The first press of the tip that the press goes on with. */
+  first?: string
+  replaces?: string
 }
 
 const save = (w: World, r: Reader, o: SaveOptions = {}): Promise<TipToSave> =>
@@ -689,6 +704,9 @@ const save = (w: World, r: Reader, o: SaveOptions = {}): Promise<TipToSave> =>
     articleId: o.articleId ?? w.articleId,
     amountCents: o.cents ?? 100,
     ...(o.highlight ? { highlight: o.highlight } : {}),
+    ...(o.pressId ? { pressId: o.pressId } : {}),
+    ...(o.first ? { firstPressId: o.first } : {}),
+    ...(o.replaces === undefined ? {} : { replacesRequestId: o.replaces }),
   })
 
 /** The page's signature over exactly the receipt it was given. */
@@ -1249,13 +1267,61 @@ describe('saving and signing', () => {
     expect((await save(w, r, { requestId: id })).status).toBe('unsigned')
   })
 
-  it('not under an id of a later release: nothing here reads what it says', async () => {
+  it('under an id of this release: the present text, or this very press', async () => {
+    const press = nextPress()
+    for (const [requestId, pressId] of [
+      [`${START_TEXT}-${nextPress()}`, press],
+      [`none-${press}`, press],
+    ] as const) {
+      const { w, r } = await highWorld()
+      const s = await saved(w, r, { requestId, pressId })
+      expect(s.requestId).toBe(requestId)
+      await feesLow(w)
+      await pass(w)
+      expect((await all(w)).tips).toMatchObject([{ requestId }])
+      expect((await rowOf(w, requestId)).status).toBe('sent')
+    }
+  })
+
+  it('not under an old id: the refusal brings what the next one begins with', async () => {
     const { w, r } = await highWorld()
-    for (const before of ['none-', `${LATER}-`])
+    const press = nextPress()
+    const refused = async (requestId: string, pressId?: string) =>
       expect(
-        await errorCode(save(w, r, { requestId: before + nextPress() }))
-      ).toBe('SAVED_TIP_INVALID')
+        await save(w, r, { requestId, pressId }).then(
+          () => 'saved',
+          (error) => error.data
+        )
+      ).toMatchObject(
+        pressId
+          ? {
+              code: 'TAB_OLD_ID',
+              tipRevision: expect.stringMatching(/^[0-9a-z]{16}:/),
+            }
+          : { code: 'TAB_CONTRACT_MISMATCH', reason: 'page_old' }
+      )
+    await refused(`${LATER}-${nextPress()}`)
+    await refused(`${LATER}-${nextPress()}`, press)
+    // Without a press only the plain id of an earlier release makes a tip.
+    await refused(`${START_TEXT}-${nextPress()}`)
+    // `none` belongs to one press, and says which.
+    await refused(`none-${press}`)
+    await refused(`none-${nextPress()}`, press)
+    // A page that names its press always writes a text before the UUID.
+    await refused(press, press)
+    // The plain UUID of an earlier release goes until the first renewal.
+    await w.t.run((ctx) =>
+      renewRevisions(ctx, { now: Date.now(), restored: false })
+    )
+    await refused(nextPress())
+    await refused(`${START_TEXT}-${nextPress()}`, press)
     expect((await all(w)).saved).toEqual([])
+    const present = await as(w, r).query(api.balance.tipRevision, {})
+    if (!present) throw new Error('nobody is signed in')
+    const requestId = `${present.revision.split(':')[0]}-${nextPress()}`
+    expect((await save(w, r, { requestId, pressId: press })).status).toBe(
+      'unsigned'
+    )
   })
 
   it('only this receipt, by this key, is taken', async () => {
@@ -1504,6 +1570,23 @@ describe('new tips are held back', () => {
     expect((await all(w)).receipts).toHaveLength(1)
   })
 
+  it('one that an older page saved is sent after the numbers were renewed, and those still stand', async () => {
+    over()
+    const { w, r } = await highWorld()
+    await saved(w, r)
+    vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true')
+    const renew = () =>
+      w.t.mutation(internal.tabs.renewNumbers, { apply: true })
+    expect(await renew()).toMatchObject({ complete: true, renewed: true })
+    await feesLow(w)
+    await pass(w)
+    expect((await mine(w, r))?.state).toBe('sent')
+    expect((await all(w)).receipts).toHaveLength(1)
+    const before = await wholeStore(w.t)
+    expect(await renew()).toMatchObject({ complete: true, renewed: false })
+    expect(await wholeStore(w.t)).toEqual(before)
+  })
+
   it('another press beside a tip that is held for its gift hears of that one', async () => {
     over()
     const w = await world({ FIRST_TIP_HOLD_ENABLED: 'true' })
@@ -1580,6 +1663,93 @@ describe('new tips are held back', () => {
     await feesLow(w)
     await pass(w)
     expect((await all(w)).receipts).toEqual([])
+  })
+})
+
+describe('pages of an earlier release make no new tip any more', () => {
+  const ended = (w: World) =>
+    w.t.mutation(internal.tabs.endOldPages, { ended: true })
+
+  it.each(['before', 'after'])(
+    'one that such a page saves is kept and sent once: saved %s that',
+    async (when) => {
+      const { w, r } = await highWorld()
+      if (when === 'after') await ended(w)
+      const s = await save(w, r)
+      if (when === 'before') await ended(w)
+      expect((await sign(w, r, s)).status).toBe('saved')
+      await feesLow(w)
+      await pass(w)
+      await pass(w)
+      expect((await mine(w, r))?.state).toBe('sent')
+      expect((await all(w)).receipts).toHaveLength(1)
+    }
+  )
+
+  const renewed = (w: World) =>
+    w.t.run((ctx) => renewRevisions(ctx, { now: Date.now(), restored: false }))
+  /** What such a page hears, and that nothing is written by it. */
+  const hears = async (w: World, ask: () => Promise<unknown>) => {
+    const before = await wholeStore(w.t)
+    const code = await errorCode(ask())
+    expect(await wholeStore(w.t)).toEqual(before)
+    return code
+  }
+
+  it.each([
+    ['their tips were ended', ended],
+    ['the numbers were renewed', renewed],
+  ])(
+    'a saved tip is named to a press for the same wish, on the article and on a line: %s',
+    async (_, begins) => {
+      for (const line of [null, HIGHLIGHT]) {
+        const { w, r } = await highWorld()
+        const s = await saved(w, r, line ? { highlight: line } : {})
+        await begins(w)
+        const tip = (amountCents: number, highlight: typeof line) =>
+          hears(w, () =>
+            as(w, r).mutation(api.tabs.prepareTip, {
+              ...{ articleId: w.articleId, amountCents, highlight, keyId: 0 },
+              requestId: nextPress(),
+            })
+          )
+        expect(await tip(100, line)).toBe('TAB_FIRST_TIP_HELD')
+        // For another wish nothing was charged, and nothing will be.
+        expect(await tip(50, line)).toBe('TAB_CONTRACT_MISMATCH')
+        expect(await tip(100, line ? null : HIGHLIGHT)).toBe(
+          'TAB_CONTRACT_MISMATCH'
+        )
+        await as(w, r).mutation(api.savedTips.drop, { requestId: s.requestId })
+        expect(await tip(100, line)).toBe('TAB_CONTRACT_MISMATCH')
+      }
+    }
+  )
+
+  it('a save under an old id hears first of the first tip that there is', async () => {
+    const { w, r } = await highWorld()
+    const s = await save(w, r)
+    await renewed(w)
+    const other = (o: SaveOptions = {}) => hears(w, () => save(w, r, o))
+    // One that another page has not signed yet, and one that waits.
+    expect(await other()).toBe('SAVED_TIP_LIVE')
+    // A press that names itself hears that its id is old, as ever.
+    const named = () => ({ requestId: nextPress(), pressId: nextPress() })
+    expect(await other(named())).toBe('TAB_OLD_ID')
+    expect((await sign(w, r, s)).status).toBe('saved')
+    expect(await other()).toBe('SAVED_TIP_LIVE')
+    await feesLow(w)
+    await pass(w)
+    expect((await all(w)).receipts).toHaveLength(1)
+    await feesHigh(w)
+    const sessionId = await signedInAgain(w, r)
+    expect(await other({ sessionId })).toBe('SAVED_TIP_NOT_FIRST')
+    expect(await other({ sessionId, ...named() })).toBe('TAB_OLD_ID')
+    // Without one it hears that its page is old, also during a pause.
+    for (const paused of ['', 'true']) {
+      vi.stubEnv('TAB_NEW_TIPS_PAUSED', paused)
+      const next = await newcomer(w)
+      expect(await hears(w, () => save(w, next))).toBe('TAB_CONTRACT_MISMATCH')
+    }
   })
 })
 
@@ -1945,7 +2115,7 @@ describe('sending', () => {
       keyId: 0,
       amountCents: 50,
     })
-    expect(prepared.receipt.seq).toBe(2)
+    expect(toSign(prepared).receipt.seq).toBe(2)
   })
 })
 
@@ -2461,7 +2631,7 @@ describe('taking it back while it is being sent', () => {
       keyId: 0,
       amountCents: 50,
     })
-    expect(prepared.receipt.seq).toBe(1)
+    expect(toSign(prepared).receipt.seq).toBe(1)
   })
 
   it('once it is sent: the answer says sent, and it stays sent', async () => {
@@ -2635,7 +2805,7 @@ describe('a sign-out that never reached the server', () => {
   })
 
   it.each(['none-', `${LATER}-`])(
-    'a tip that a later release saved under "%s" and its UUID: ended here, and not sent',
+    'a tip saved under "%s" and its UUID: ended, and not sent',
     async (before) => {
       const { w, r } = await highWorld()
       const s = await saved(w, r)
@@ -2840,6 +3010,111 @@ describe('a sign-out that never reached the server', () => {
     await pass(w)
     expect((await rowOf(w, s.requestId)).status).toBe('ended')
     expect(JSON.stringify([refusals, lines])).not.toContain(s.requestId)
+  })
+})
+
+describe('what is told of a saved tip while its receipt may be missing', () => {
+  const renew = (w: World, restored: boolean) =>
+    w.t.run((ctx) => renewRevisions(ctx, { now: Date.now(), restored }))
+  type Kind = 'unsigned' | 'waits' | 'ended' | 'sent' | 'seen'
+  async function told(kind: Kind) {
+    const { w, r } = await highWorld()
+    const { requestId } =
+      kind === 'unsigned' ? await save(w, r) : await saved(w, r)
+    const ask = {
+      mine: async () => {
+        const m = await mine(w, r)
+        return m && m.state
+      },
+      release: () => as(w, r).mutation(api.savedTips.release, { requestId }),
+      drop: () => as(w, r).mutation(api.savedTips.drop, { requestId }),
+      signedOut: () => w.t.mutation(api.savedTips.signedOut, { requestId }),
+    }
+    if (kind === 'sent') {
+      await feesLow(w)
+      await pass(w)
+    }
+    if (kind === 'ended') expect(await ask.signedOut()).toBe('ended')
+    if (kind === 'seen')
+      expect(await ask.drop()).toEqual({ state: 'ended', reason: 'dropped' })
+    vi.advanceTimersByTime(1000)
+    return { w, r, ask, row: () => rowOf(w, requestId) }
+  }
+  type Told = Awaited<ReturnType<typeof told>>
+  type Ask = keyof Told['ask']
+
+  const OFF = 'not-yet'
+  const LOST = 'not-here'
+  /** While tips are off, and after the database was put back to a copy. */
+  const ANSWERS: [Kind, Ask, unknown, unknown][] = [
+    ['unsigned', 'release', OFF, LOST],
+    ['unsigned', 'drop', { state: OFF }, { state: LOST }],
+    ['unsigned', 'signedOut', 'none', 'none'],
+    // One that waits is as it was, also while tips are off.
+    ['waits', 'mine', 'saved', null],
+    ['waits', 'release', 'signed', LOST],
+    ['waits', 'drop', { state: OFF }, { state: LOST }],
+    ['waits', 'signedOut', 'none', 'none'],
+    ['ended', 'mine', null, null],
+    ['ended', 'release', OFF, LOST],
+    ['ended', 'drop', { state: OFF }, { state: LOST }],
+    ['ended', 'signedOut', 'none', 'none'],
+    ['seen', 'release', 'told', 'told'],
+    // An accepted tip is told as it always was.
+    ['sent', 'mine', 'sent', 'sent'],
+    ['sent', 'release', 'signed', 'signed'],
+    ['sent', 'signedOut', 'sent', 'sent'],
+  ]
+  it.each(ANSWERS)('%s, %s', async (kind, ask, off, lost) => {
+    for (const restored of [false, true]) {
+      const { w, ask: asks, row } = await told(kind)
+      if (restored) await renew(w, true)
+      else vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+      expect(await asks[ask]()).toEqual(restored ? lost : off)
+      const { status } = await row()
+      const ends = ask !== 'mine' && !(kind === 'waits' && ask === 'release')
+      expect(status).toBe(
+        kind === 'sent' ? 'sent' : kind === 'waits' && !ends ? 'saved' : 'ended'
+      )
+      // The reader heard no end, so no page may think it was read.
+      if (ask === 'drop') expect((await row()).seenAt).toBeUndefined()
+      vi.stubEnv('SETTLEMENT_ENABLED', 'true')
+    }
+  })
+
+  it('a sent tip taken back too late says when it went, in both cases', async () => {
+    const { w, ask } = await told('sent')
+    await renew(w, true)
+    vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+    expect(await ask.drop()).toMatchObject({ state: 'sent' })
+  })
+
+  it('after a pause alone the end is told as it was', async () => {
+    const { w, ask } = await told('waits')
+    vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+    expect(await ask.drop()).toEqual({ state: OFF })
+    vi.stubEnv('SETTLEMENT_ENABLED', 'true')
+    expect(await ask.mine()).toBe('ended')
+    // An older release for a while loses nothing either.
+    await renew(w, false)
+    expect(await ask.mine()).toBe('ended')
+    expect(await ask.drop()).toEqual({ state: 'ended', reason: 'dropped' })
+  })
+
+  it('an id with no tip: "none" only where none can be missing', async () => {
+    const { w, r } = await told('unsigned')
+    const { text } = await renew(w, true)
+    const release = (requestId: string) =>
+      as(w, r).mutation(api.savedTips.release, { requestId })
+    expect(await release(`${text}-${nextPress()}`)).toBe('none')
+    for (const id of [
+      `${START_TEXT}-${nextPress()}`,
+      `none-${nextPress()}`,
+      nextPress(),
+    ])
+      expect(await release(id)).toBe(LOST)
+    vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+    expect(await release(`${text}-${nextPress()}`)).toBe(OFF)
   })
 })
 
@@ -3494,6 +3769,132 @@ describe('the page’s own part, against these functions', () => {
     expect(await b.press()).toEqual({ ok: 'over' })
   })
 
+  describe('with the press that it names', () => {
+    const choice = (w: World) => ({
+      articleId: w.articleId as string,
+      amountCents: 100,
+      highlight: HIGHLIGHT,
+    })
+    /** The finger goes down now. The page's clock moves in the kit alone. */
+    const down = () => {
+      vi.advanceTimersByTime(5)
+      return { steady: performance.now(), wall: Date.now() }
+    }
+    const pairOf = (r: Reader) => `${r.id}|${r.sessionId}`
+    /** The page reads the reader's number. */
+    const reads = async (w: World, r: Reader) => {
+      const seen = await as(w, r).query(api.balance.tipRevision, {})
+      tipNumber.took(pairOf(r), seen!.revision)
+    }
+    /** An operator renews every number. */
+    const renewed = async (w: World) => {
+      vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true')
+      expect(
+        await w.t.mutation(internal.tabs.renewNumbers, { apply: true })
+      ).toMatchObject({ complete: true, renewed: true })
+      vi.stubEnv('TAB_NEW_TIPS_PAUSED', '')
+    }
+    /** The first press that each saved tip stands for, and the ids that lead
+     * to it. */
+    const known = (w: World) =>
+      w.t.run(async ({ db }) => ({
+        saved: (await db.query('savedTipPresses').collect()).map(
+          (row) => row.firstPressId
+        ),
+        joined: (await db.query('joinedPresses').collect()).map((row) => [
+          row.firstPressId,
+          row.otherPressId,
+        ]),
+      }))
+    /** Everything that was saved goes out, once. */
+    const oneTip = async (w: World, requestId: string) => {
+      await feesLow(w)
+      await pass(w)
+      const { receipts, tips, saved } = await all(w)
+      expect([receipts.length, tips.length]).toEqual([1, 1])
+      expect(saved.filter((row) => row.status === 'sent')).toMatchObject([
+        { requestId },
+      ])
+    }
+    const clear = () => {
+      leftTips.clear()
+      tipNumber.keepOnly(null)
+    }
+    beforeEach(() => {
+      clear()
+      return clear
+    })
+
+    it('on a page that knows no number: saved, and one tip goes out', async () => {
+      const { w, r } = await highWorld()
+      const b = await browser(w, r)
+      const tip = savePress(pairOf(r), choice(w), down())
+      expect(tip.requestId).toBe(`none-${tip.press.id}`)
+      expect(await b.press({ tip })).toMatchObject({ ok: true })
+      expect(await b.press({ tip })).toMatchObject({ ok: true })
+      await oneTip(w, tip.requestId)
+    })
+
+    it('its number was renewed since: the server says the present one, and the same press is saved under it', async () => {
+      const { w, r } = await highWorld()
+      const b = await browser(w, r)
+      await reads(w, r)
+      const old = savePress(pairOf(r), choice(w), down())
+      vi.advanceTimersByTime(1_000)
+      await renewed(w)
+      const answer = await b.press({ tip: old })
+      if (answer.ok !== 'old-id') throw new Error(JSON.stringify(answer))
+      // Nothing is saved, so nothing can go out for it.
+      expect(await mine(w, r)).toBeNull()
+      const tip = underNumber(pairOf(r), old, answer.tipRevision)
+      expect(await b.press({ tip })).toMatchObject({ ok: true })
+      expect(b.calls).toEqual(['save', 'save', 'sign'])
+      await oneTip(w, tip.requestId)
+    })
+
+    it('its minutes went by unsigned: the next one names it, and only that one is saved', async () => {
+      const { w, r } = await highWorld()
+      const b = await browser(w, r)
+      const one = savePress(pairOf(r), choice(w), down())
+      // Fixed by the server, and the page got no further.
+      await as(w, r).mutation(api.savedTips.save, {
+        ...{ devicePublicKey: b.key, extractable: false },
+        ...{ requestId: one.requestId, pressId: one.press.id },
+        ...{ ...choice(w), articleId: w.articleId },
+      })
+      vi.advanceTimersByTime(11 * MINUTE)
+      await checks(w)
+      expect(await b.press({ tip: one })).toEqual({ ok: 'lapsed' })
+      // The reader confirms once more, as the sheet asks for by then.
+      r.sessionId = await signedInAgain(w, r)
+      const two = savePress(pairOf(r), choice(w), down(), one)
+      expect(await b.press({ tip: two })).toMatchObject({ ok: true })
+      const first = one.press.id
+      expect((await known(w)).saved).toEqual([first, first])
+      await oneTip(w, two.requestId)
+    })
+
+    it('beside a gift ask that never landed: saved under an id of its own, and joined to that press', async () => {
+      const { w, r } = await highWorld()
+      const b = await browser(w, r)
+      await reads(w, r)
+      const asked = firstPress(pairOf(r), choice(w), down())
+      leftTips.leave(pairOf(r), leftOfFirst(asked))
+      const tip = savePress(pairOf(r), choice(w), down())
+      expect(tip.requestId).not.toBe(asked.requestId)
+      expect(await b.press({ tip })).toMatchObject({ ok: true })
+      const first = asked.press.id
+      expect(await known(w)).toEqual({
+        saved: [first],
+        joined: [
+          [first, asked.requestId],
+          [first, tip.requestId],
+        ],
+      })
+      await oneTip(w, tip.requestId)
+    })
+  })
+
   it('new tips are held back: one ask, not saved, and the first practice money still comes', async () => {
     const { w, r } = await highWorld()
     const b = await browser(w, r)
@@ -3530,7 +3931,7 @@ describe('the page’s own part, against these functions', () => {
     expect([rows.saved, rows.tips, rows.receipts]).toEqual([[], [], []])
     // Once that is over, the money is there to tip with.
     vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'false')
-    expect((await next()).receipt.seq).toBe(1)
+    expect(await next()).toMatchObject({ receipt: { seq: 1 } })
   })
 
   it('new tips are held back: a second tab hears of the first tip that waits, is held or went out, and only without one that nothing was sent', async () => {
@@ -3607,13 +4008,15 @@ describe('the page’s own part, against these functions', () => {
     await gift(session)
     await settle(w, 2 * MINUTE)
     await w.t.action(internal.chain.indexer.pollEvents, {})
-    const prepared = await as(w, r, session).mutation(api.tabs.prepareTip, {
-      requestId: nextPress(),
-      articleId: w.articleId,
-      keyId: 0,
-      amountCents: 50,
-      highlight: HIGHLIGHT,
-    })
+    const prepared = toSign(
+      await as(w, r, session).mutation(api.tabs.prepareTip, {
+        requestId: nextPress(),
+        articleId: w.articleId,
+        keyId: 0,
+        amountCents: 50,
+        highlight: HIGHLIGHT,
+      })
+    )
     expect(prepared.receipt.seq).toBe(1)
     await during(b.keys.bindKeyIds(b.scope, [{ keyId: 0, publicKey: b.key }]))
     const signed = await during(
@@ -4086,15 +4489,20 @@ describe('each step asked by itself', () => {
   const elsewhere = StrKey.encodeContract(Buffer.alloc(32, 98))
 
   /** A signed tip whose gift could be given now. */
-  async function ready(over: Record<string, string> = {}): Promise<Part> {
+  async function ready(
+    over: Record<string, string> = {},
+    o: SaveOptions = {},
+    before?: (w: World, r: Reader) => Promise<unknown>
+  ): Promise<Part> {
     const { w, r } = await highWorld(over)
-    const s = await saved(w, r)
+    await before?.(w, r)
+    const s = await saved(w, r, o)
     await feesLow(w)
     return { w, r, s, tipId: (await rowOf(w, s.requestId))._id }
   }
   /** The same, its account made and its gift there: only not accepted yet. */
-  async function funded(over: Record<string, string> = {}) {
-    const x = await ready(over)
+  async function funded(...how: Parameters<typeof ready>) {
+    const x = await ready(...how)
     net.indexes = false
     await pass(x.w, 3 * MINUTE)
     net.indexes = true
@@ -4234,6 +4642,62 @@ describe('each step asked by itself', () => {
       expect(await errorCode(save(w, r))).toBe('SAVED_TIP_NOT_FIRST')
       await set(w, tab._id, { userId: tab.userId })
       expect((await save(w, r)).status).toBe('unsigned')
+    })
+
+    it('keeps the first press of a page that names its press, and nothing for another page', async () => {
+      const { w, r } = await highWorld()
+      const other = await newcomer(w)
+      const third = await newcomer(w)
+      const [pressId, first] = [nextPress(), nextPress()]
+      const newId = () => `${START_TEXT}-${nextPress()}`
+      await save(w, r)
+      expect(await one(w, 'savedTipPresses')).toBeNull()
+      const kept = async (by: Reader, o: SaveOptions) => {
+        const { requestId } = await save(w, by, o)
+        const savedTipId = (await rowOf(w, requestId))._id
+        // Asked again: the same tip, and nothing more is kept.
+        await save(w, by, { ...o, requestId })
+        const rows = await w.t.run((ctx) =>
+          ctx.db.query('savedTipPresses').collect()
+        )
+        return rows.filter((x) => x.savedTipId === savedTipId)
+      }
+      expect(await kept(other, { requestId: newId(), pressId })).toMatchObject([
+        { userId: other.id, firstPressId: pressId },
+      ])
+      expect(
+        await kept(third, { requestId: newId(), pressId, first })
+      ).toMatchObject([{ userId: third.id, firstPressId: first }])
+    })
+
+    it('never where a tip of that first press is known already', async () => {
+      const { w } = await sent()
+      await feesHigh(w)
+      const r = await newcomer(w)
+      const [pressId, first] = [nextPress(), nextPress()]
+      const requestId = `${START_TEXT}-${nextPress()}`
+      // Set by hand: who has a tip has an account, and that alone refuses.
+      const { _id, _creationTime, tabReceiptId, ...tip } = await one(w, 'tips')
+      const press = await one(w, 'tipPresses')
+      const prepareId = await w.t.run((ctx) =>
+        ctx.db.insert('tips', {
+          ...tip,
+          tipperId: r.id,
+          requestId: nextPress(),
+          clientRef: 'ab'.repeat(16),
+        })
+      )
+      await w.t.run((ctx) => {
+        const { _id: id, _creationTime: at, ...row } = press
+        return ctx.db.insert('tipPresses', {
+          ...{ ...row, prepareId, userId: r.id, firstPressId: first },
+        })
+      })
+      const o = { requestId, pressId }
+      expect(await errorCode(save(w, r, { ...o, first }))).toBe(
+        'SAVED_TIP_NOT_FIRST'
+      )
+      expect((await save(w, r, o)).status).toBe('unsigned')
     })
   })
 
@@ -4852,6 +5316,264 @@ describe('each step asked by itself', () => {
       expect(await asked()).toBe(false)
       await accept(x)
       expect(await asked()).toBe(true)
+    })
+
+    describe('beside the other tips of its first press', () => {
+      /** A saved tip of the press `first`, its gift there. */
+      const offered = async (
+        o: SaveOptions = {},
+        before?: Parameters<typeof ready>[2]
+      ) => {
+        const first = nextPress()
+        const requestId = `${START_TEXT}-${nextPress()}`
+        const x = await funded({}, { requestId, pressId: first, ...o }, before)
+        return { ...x, first }
+      }
+      type Offered = Awaited<ReturnType<typeof offered>>
+      /** The same tip, asked by a page. */
+      const ask = (
+        x: Offered,
+        o: { press?: string; first?: string; id?: string; replaces?: string }
+      ) =>
+        as(x.w, x.r).mutation(api.tabs.prepareTip, {
+          requestId: o.id ?? `${START_TEXT}-${nextPress()}`,
+          articleId: x.w.articleId,
+          keyId: 0,
+          amountCents: 100,
+          pressId: o.press ?? nextPress(),
+          seenRevision: null,
+          leftPressId: [x.first],
+          firstPressId: o.first ?? x.first,
+          ...(o.replaces ? { replacesRequestId: o.replaces } : {}),
+        }) as Promise<{ prepareId: Id<'tips'> }>
+      /** While saved tips are switched off, one holds no other tip back. */
+      const switchedOff = async <V>(work: () => Promise<V>): Promise<V> => {
+        vi.stubEnv('FIRST_TIP_SAVED_ENABLED', '')
+        try {
+          return await work()
+        } finally {
+          vi.stubEnv('FIRST_TIP_SAVED_ENABLED', 'true')
+        }
+      }
+      /** An open tip of that press, made as the article had other words. */
+      const openTip = async (x: Offered) => {
+        const article = await one(x.w, 'chainArticles')
+        await set(x.w, article._id, { contentHash: 'ab'.repeat(32) })
+        const requestId = `${START_TEXT}-${nextPress()}`
+        const p = await switchedOff(() =>
+          ask(x, { press: x.first, id: requestId })
+        )
+        await set(x.w, article._id, { contentHash: article.contentHash })
+        return { ...p, requestId }
+      }
+      const release = (x: Offered, requestId: string) =>
+        as(x.w, x.r).mutation(api.tabs.releasePrepare, {
+          requestId,
+          pressId: x.first,
+        })
+
+      it('a page that offers the tip again hears that it was sent', async () => {
+        const x = await offered()
+        expect((await accept(x)).status).toBe('sent')
+        for (const id of [`none-${x.first}`, `${START_TEXT}-${nextPress()}`])
+          for (const o of [{ id }, { replaces: id }])
+            expect(await ask(x, o)).toMatchObject({
+              accepted: true,
+              requestId: x.s.requestId,
+            })
+        expect((await all(x.w)).receipts).toHaveLength(1)
+      })
+
+      it('each id that its press brought leads to it', async () => {
+        const [first, press] = [nextPress(), nextPress()]
+        const [none, lost] = [`none-${first}`, `${START_TEXT}-${nextPress()}`]
+        for (const replaces of [none, lost]) {
+          const x = await offered({
+            pressId: press,
+            first: 'offered',
+            replaces,
+          })
+          expect((await accept(x)).status).toBe('sent')
+          // Another tab has that id alone, or the saved tip's own.
+          for (const id of [replaces, x.s.requestId])
+            for (const o of [{ first: id }, { first: id, replaces: id }])
+              expect(await ask(x, o)).toMatchObject({
+                accepted: true,
+                requestId: x.s.requestId,
+              })
+          expect((await all(x.w)).receipts).toHaveLength(1)
+        }
+      })
+
+      /** The names that the server joined, sorted in each group. */
+      const joined = (w: World) =>
+        w.t.run(async ({ db }) => {
+          const groups: Set<string>[] = []
+          for (const join of await db.query('joinedPresses').collect()) {
+            const pair = [join.firstPressId, join.otherPressId]
+            const mine = groups.filter((g) => pair.some((each) => g.has(each)))
+            const all = new Set([...mine.flatMap((g) => [...g]), ...pair])
+            groups.splice(0, 9, ...groups.filter((g) => !mine.includes(g)), all)
+          }
+          return groups.map((g) => [...g].sort())
+        })
+
+      it('an id that it brought has a tip of another first press: each name leads to the saved one', async () => {
+        const [first, pressId, theirs] = [nextPress(), nextPress(), nextPress()]
+        const [requestId, replaces] = [1, 2].map(
+          () => `${START_TEXT}-${nextPress()}`
+        ) as [string, string]
+        const x = await offered(
+          { requestId, replaces, pressId, first },
+          // Set by hand: a page that asked for a gift can leave such a tip.
+          (w, r) =>
+            w.t.run(async ({ db }) => {
+              const { authorId, title, slug } = (await db.get(w.articleId))!
+              const at = Date.now() - 1
+              const prepareId = await db.insert('tips', {
+                ...{ articleId: w.articleId, tipperId: r.id, authorId },
+                ...{ articleTitle: title, articleSlug: slug },
+                ...{ amountUsd: 1, amountCents: 100, channel: 'tab' },
+                ...{ requestId: replaces, clientRef: 'ce'.repeat(16) },
+                ...{ status: 'EXPIRED', createdAt: at, updatedAt: at },
+              })
+              await db.insert('tipPresses', {
+                ...{ prepareId, userId: r.id, pressId: theirs },
+                ...{
+                  firstPressId: theirs,
+                  seen: 'null',
+                  step: { from: '0', to: '1' },
+                },
+                ...{ steppedAt: at, beforeAt: null, firstAt: at },
+              })
+            })
+        )
+        expect(await joined(x.w)).toEqual([
+          [first, requestId, replaces, theirs].sort(),
+        ])
+        expect((await accept(x)).status).toBe('sent')
+        for (const name of [theirs, replaces, requestId, first])
+          expect(await ask(x, { first: name })).toMatchObject({
+            accepted: true,
+            requestId,
+          })
+        expect((await all(x.w)).receipts).toHaveLength(1)
+      })
+
+      it('one that was dropped never gets a tip, and its id still leads to the next', async () => {
+        const [first, dropped] = [nextPress(), `${START_TEXT}-${nextPress()}`]
+        const x = await offered(
+          {
+            pressId: nextPress(),
+            first,
+            replaces: `${START_TEXT}-${nextPress()}`,
+          },
+          async (w, r) => {
+            const o = { requestId: dropped, pressId: nextPress(), first }
+            await saved(w, r, o)
+            await as(w, r).mutation(api.savedTips.drop, { requestId: dropped })
+          }
+        )
+        expect((await accept(x)).status).toBe('sent')
+        // Another tab has that id alone.
+        for (const o of [{}, { id: dropped }, { replaces: dropped }])
+          expect(await ask(x, { first: dropped, ...o })).toMatchObject({
+            accepted: true,
+            requestId: x.s.requestId,
+          })
+        expect((await all(x.w)).receipts).toHaveLength(1)
+      })
+
+      it('its own press is joined with its id, and one that is refused joins nothing', async () => {
+        const x = await offered()
+        const own = [[x.first, x.s.requestId].sort()]
+        expect(await joined(x.w)).toEqual(own)
+        // An id that names the press is that press.
+        const third = await newcomer(x.w)
+        const pressId = nextPress()
+        await save(x.w, third, { requestId: `none-${pressId}`, pressId })
+        expect(await joined(x.w)).toEqual(own)
+        const other = await newcomer(x.w)
+        const requestId = `${START_TEXT}-${nextPress()}`
+        const o = { requestId, pressId: nextPress(), first: nextPress() }
+        const replaces = `none-${o.first}`
+        const refused = (more: SaveOptions) =>
+          errorCode(save(x.w, other, { ...o, replaces, ...more }))
+        expect(await refused({ cents: 101 })).toBe('SAVED_TIP_AMOUNT')
+        for (const bad of ['', 'a b', 'a'.repeat(101)])
+          expect(await refused({ replaces: bad })).toBe('SAVED_TIP_INVALID')
+        expect(await joined(x.w)).toEqual(own)
+      })
+
+      it('waits while one of them can still be sent', async () => {
+        const x = await offered()
+        const p = await openTip(x)
+        expect(await accept(x)).toEqual({ status: 'wait', why: 'other-tip' })
+        expect((await all(x.w)).receipts).toEqual([])
+        expect(await release(x, p.requestId)).toBe(true)
+        expect((await accept(x)).status).toBe('sent')
+        expect((await all(x.w)).receipts).toHaveLength(1)
+      })
+
+      it('goes on with what it found: each of their names leads to it', async () => {
+        const x = await offered()
+        const p = await openTip(x)
+        expect(await release(x, p.requestId)).toBe(true)
+        // A server of an earlier release put another one in its place, and
+        // kept no first press.
+        const next = nextPress()
+        await x.w.t.run(async ({ db }) => {
+          const { _id, _creationTime, ...row } = (await db.get(p.prepareId))!
+          await db.insert('tips', {
+            ...(row as Omit<Doc<'tips'>, '_id' | '_creationTime'>),
+            requestId: next,
+            clientRef: 'cd'.repeat(16),
+          })
+          await db.patch(p.prepareId, { replacedByRequestId: next })
+        })
+        expect((await accept(x)).status).toBe('sent')
+        expect(await ask(x, { first: next, replaces: next })).toMatchObject({
+          accepted: true,
+          requestId: x.s.requestId,
+        })
+        expect((await all(x.w)).receipts).toHaveLength(1)
+      })
+
+      it.each(['more of them than are read', 'one that cannot be found'])(
+        'ends, and holds no other tip back: %s',
+        async (how) => {
+          const x = await offered()
+          const p = await openTip(x)
+          expect(await release(x, p.requestId)).toBe(true)
+          // Set by hand: a page cannot leave either of the two.
+          await x.w.t.run(async ({ db }) => {
+            if (how === 'one that cannot be found')
+              return db.patch(p.prepareId, { replacedByRequestId: nextPress() })
+            const { _id, _creationTime, ...row } = (await db.get(p.prepareId))!
+            const [press] = await db.query('tipPresses').collect()
+            const { _id: id, _creationTime: at, ...kept } = press!
+            for (let i = 0; i < MOST_OF_ONE_PRESS; i++) {
+              const prepareId = await db.insert('tips', {
+                ...(row as Omit<Doc<'tips'>, '_id' | '_creationTime'>),
+                requestId: nextPress(),
+              })
+              await db.insert('tipPresses', { ...kept, prepareId })
+            }
+          })
+          expect(await accept(x)).toEqual({ status: 'ended', reason: 'other' })
+          const { saved: rows, receipts } = await all(x.w)
+          expect(rows).toMatchObject([{ status: 'ended' }])
+          expect(receipts).toEqual([])
+          expect(
+            await as(x.w, x.r).mutation(api.tabs.prepareTip, {
+              requestId: nextPress(),
+              articleId: x.w.otherArticleId,
+              keyId: 0,
+              amountCents: 50,
+            })
+          ).toMatchObject({ existing: false })
+        }
+      )
     })
 
     const prepare = async (

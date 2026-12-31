@@ -41,6 +41,7 @@ import { articleId, articleRef } from '@/lib/stellar/v2/ids'
 import type { SignedTip, TipToSave } from '@/convex/savedTips'
 import type { SavedEndReason } from '@/convex/lib/chain/savedTip'
 import { forgetSavedTip, noteSavedTip } from '@/shell/signOut/savedTipNote'
+import { pressNames } from '../firstPress'
 import type { SaveNo, SaveResult } from '../services'
 
 export type SavedTipDeps = {
@@ -48,7 +49,7 @@ export type SavedTipDeps = {
   save: (args: {
     devicePublicKey: string
     extractable: boolean
-    tip: SaveFields
+    tip: SaveFields & ReturnType<typeof pressNames>
   }) => Promise<unknown>
   /** `savedTips.sign`. */
   sign: (args: { requestId: string; signature: string }) => Promise<unknown>
@@ -70,6 +71,13 @@ const codeOf = (error: unknown): string | null => {
   const data = (error as { data?: unknown } | null)?.data
   const code = (data as { code?: unknown } | null)?.code
   return typeof code === 'string' ? code : null
+}
+
+/** The present number, which a refusal of an old id brings. */
+const revisionOf = (error: unknown): string | null => {
+  const { data } = (error ?? {}) as { data?: { tipRevision?: unknown } }
+  const text = data?.tipRevision
+  return typeof text === 'string' ? text : null
 }
 
 const no = (reason: SaveNo): SaveResult => ({ ok: false, reason })
@@ -121,7 +129,7 @@ async function twice<T>(ask: () => Promise<T>, still: () => boolean) {
 export async function saveFirstTip(
   deps: SavedTipDeps,
   input: {
-    tip: SaveFields
+    tip: Omit<FirstTipRequest, 'madeAt' | 'prepared'>
     devicePublicKey: string
     extractable: boolean
     priceUsd: number | null
@@ -200,13 +208,22 @@ export async function saveFirstTip(
             articleId: tip.articleId,
             amountCents: tip.amountCents,
             highlight: tip.highlight,
+            ...pressNames(tip),
           },
         }),
       still
     )) as TipToSave
   } catch (error) {
     const code = codeOf(error)
+    // Nothing has this id.
+    const present = revisionOf(error)
+    if (code === 'TAB_OLD_ID' && present)
+      return over({ ok: 'old-id', tipRevision: present })
     if (code !== null) return never(refusalOf(code))
+    // The site of an earlier release does not take what this page says of its
+    // press: it asked nothing for it.
+    if ((error as { status?: unknown }).status === 400)
+      return never('save-closed')
     return mine() && old() ? dropped() : { ok: 'unknown' }
   }
   // An earlier ask of this press, whose answer was lost.

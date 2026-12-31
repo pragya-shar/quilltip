@@ -26,6 +26,7 @@ import type { TipController, TipTarget } from '../../lib/payments/types'
 import { tokenNames } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
+import { pressNow } from './pressNow'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -93,6 +94,7 @@ const answers = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: [],
     onChain: true,
   })
@@ -406,7 +408,7 @@ describe('PaymentsEngine tip()', () => {
     })
     await mountEngine()
     const tip = await readyTip('control')
-    await act(async () => tip.tip({ pressPriceUsd: pressed }))
+    await act(async () => tip.tip({ pressPriceUsd: pressed, ...pressNow() }))
     await vi.waitFor(() => expect(fake.sends).toHaveLength(1), {
       timeout: 3000,
     })
@@ -503,8 +505,9 @@ describe('PaymentsEngine tip()', () => {
       timeout: 3000,
     })
     expect(await settle()).toHaveLength(1)
+    // The id of the press, as long as no number is known here.
     expect(fake.sends[0]).toEqual({
-      requestId: pressed.requestId,
+      requestId: `none-${pressed.requestId}`,
       articleId: ARTICLE,
       amountCents: 100,
       passage: lineA.kind === 'passage' ? lineA.passage : null,
@@ -631,7 +634,7 @@ describe('a control id kept across a remount', () => {
       timeout: 3000,
     })
     expect(await settle()).toHaveLength(1)
-    expect(fake.sends[0]!.requestId).toBe(pressed.requestId)
+    expect(fake.sends[0]!.requestId).toBe(`none-${pressed.requestId}`)
     act(() => control.unmount())
   })
 

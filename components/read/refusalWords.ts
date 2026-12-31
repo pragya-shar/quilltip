@@ -2,12 +2,14 @@ import type { TipRefusal } from '@/system/money/tip'
 import {
   CHARGE_NOT_CLAIMED,
   NOT_COMPLETED,
+  TIP_LOST_WORDS,
   TIP_NOT_THROUGH_WORDS as NOT_THROUGH,
 } from '@/system/money/tipNote'
 
 /** What the bar does when the reader leaves a refusal: nothing more (the
- * usual bar returns), the add-money sheet, or this device's set-up. */
-export type RefusalWay = 'add-money' | 'set-up'
+ * usual bar returns), the add-money sheet, this device's set-up, or this page
+ * loaded again. */
+export type RefusalWay = 'add-money' | 'set-up' | 'reload'
 
 export type ReadRefusal = TipRefusal & { way?: RefusalWay }
 
@@ -35,6 +37,10 @@ export const EARLIER_SENT = 'Your earlier tip was sent.'
  * closed it, and can take it no more (lib/payments/leftovers.ts). */
 export const EARLIER_NOT_SENT =
   'Your earlier tip was not sent. You were not charged.'
+/** A tip pressed on an earlier load of the page is over, and nobody can tell
+ * whether it was sent. A "Tip" button stands beside it, so it never reads
+ * "this tip" (`TIP_LOST_WORDS`): that is the one the reader would send now. */
+export const EARLIER_LOST = 'We can’t tell whether your earlier tip was sent.'
 /** An earlier tip for the same choice was closed and not accepted. Nothing
  * is said about a charge: the read gives no code that proves none, and part
  * of it may have been paid before it closed. */
@@ -118,6 +124,12 @@ function reasonFor(
           ? { leave: 'Set it up', way: 'set-up' as const }
           : { leave: KEEP_READING }),
       }
+    // The server takes no tip from a page of this release any more.
+    case 'TAB_PAGE_OLD':
+      return {
+        words: 'This page is out of date. Load it again to tip.',
+        ...{ leave: 'Reload', way: 'reload' },
+      }
     case 'TAB_NO_ACCOUNT':
     case 'TAB_CLOSED':
     case 'TAB_CLOSING':
@@ -148,6 +160,9 @@ function reasonFor(
     // A tip that was being checked, proved not sent by the server.
     case 'EXPIRED_CONFIRMED':
       return { words: 'Not sent.', again: 'Tip' }
+    // One that nobody can tell the end of: a new press is a choice of its own.
+    case 'OUTCOME_LOST':
+      return { words: TIP_LOST_WORDS, again: 'Tip' }
     case 'TAB_PREPARE_EXPIRED':
     case 'TAB_PREPARE_NOT_FOUND':
     case 'TAB_STALE_PREPARE':

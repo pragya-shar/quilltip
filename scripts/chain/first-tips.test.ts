@@ -28,6 +28,7 @@ import {
   failHoldsOfGift,
 } from '../../convex/lib/chain/firstTipHold'
 import { CHECK_STEP_MS, acceptHold } from '../../convex/firstTips'
+import { START_TEXT, renewRevisions } from '../../convex/lib/chain/tipRevision'
 import type { ActionCtx } from '../../convex/_generated/server'
 import { getFunctionName, type FunctionReference } from 'convex/server'
 import { ConvexError } from 'convex/values'
@@ -66,6 +67,7 @@ import {
   ingest,
   modules,
   tabEvent,
+  toSign,
   u32,
   withTabEnv,
   type T,
@@ -249,6 +251,7 @@ async function hold(
     cents?: number
     articleId?: Id<'articles'>
     highlight?: typeof HIGHLIGHT
+    pressId?: string
   } = {}
 ): Promise<HeldTip> {
   return asReader(t, n).mutation(api.firstTips.hold, {
@@ -258,6 +261,7 @@ async function hold(
     articleId: o.articleId ?? n.articleId,
     amountCents: o.cents ?? 100,
     ...(o.highlight ? { highlight: o.highlight } : {}),
+    ...(o.pressId ? { pressId: o.pressId } : {}),
   })
 }
 
@@ -1395,7 +1399,7 @@ describe('9. expiry', () => {
       amountCents: 100,
       keyId: 0,
     })
-    expect(p.seq).toBe(1)
+    expect(toSign(p).seq).toBe(1)
   })
 
   it('accept itself fails a hold past its life, before its check', async () => {
@@ -2538,7 +2542,7 @@ describe('15. the gift’s own answers reach the hold', () => {
       amountCents: 100,
       keyId: 0,
     })
-    expect(p.seq).toBe(1)
+    expect(toSign(p).seq).toBe(1)
     // A signature after the release is refused.
     expect(
       await errorCode(
@@ -2734,7 +2738,7 @@ describe('15. the gift’s own answers reach the hold', () => {
     expect(await read()).toMatchObject([
       { state: 'uncertain', blocksForMs: 0, receipt: null },
     ])
-    expect((await press()).seq).toBe(2)
+    expect(toSign(await press()).seq).toBe(2)
   })
 
   it('a closed receipt resolves the accepted hold without another submission', async () => {
@@ -3052,5 +3056,140 @@ describe('18. after a sign-out', () => {
     expect(
       (await t.run((ctx) => ctx.db.query('practiceGrants').collect())).length
     ).toBe(1)
+  })
+})
+
+describe('19. the id of a hold, and what is told while a receipt may be missing', () => {
+  const renew = (t: T, restored: boolean) =>
+    t.run((ctx) => renewRevisions(ctx as never, { now: Date.now(), restored }))
+  const uuid = () => crypto.randomUUID()
+
+  it('a hold is made only under the present text, or alone with its press', async () => {
+    const press = uuid()
+    const old = async (
+      t: T,
+      n: Newcomer,
+      requestId: string,
+      pressId?: string
+    ) => {
+      expect(
+        await hold(t, n, { requestId, pressId }).then(
+          () => 'held',
+          (error) => error.data
+        )
+      ).toMatchObject(
+        pressId
+          ? {
+              code: 'TAB_OLD_ID',
+              tipRevision: expect.stringMatching(/^[0-9a-z]{16}:0$/),
+            }
+          : { code: 'TAB_CONTRACT_MISMATCH', reason: 'page_old' }
+      )
+      expect(
+        await t.run((ctx) => ctx.db.query('firstTipHolds').collect())
+      ).toEqual([])
+    }
+    for (const renewed of [false, true]) {
+      const t = convexTest(schema, modules)
+      const n = await seedNewcomer(t)
+      const text = renewed ? (await renew(t, false)).text : START_TEXT
+      await old(t, n, `k3v9q0c7x2m8b1zt-${uuid()}`, press)
+      await old(t, n, `none-${uuid()}`, press)
+      await old(t, n, `none-${press}`)
+      // Without a press only the plain id of an earlier release makes one.
+      await old(t, n, `${text}-${uuid()}`)
+      await old(t, n, uuid(), press)
+      if (renewed) {
+        await old(t, n, uuid())
+        await old(t, n, `${START_TEXT}-${uuid()}`, press)
+      }
+      const requestId = renewed ? `${text}-${uuid()}` : `none-${press}`
+      const h = await hold(t, n, { requestId, pressId: press })
+      expect(h.status).toBe('unsigned')
+      // The same press again, after one more renewal: its own hold.
+      await renew(t, false)
+      expect(await hold(t, n, { requestId, pressId: press })).toMatchObject({
+        holdId: h.holdId,
+        existing: true,
+      })
+    }
+  })
+
+  /** What a page asks: how its hold stands, and to close it. */
+  async function told(kind: 'unsigned' | 'held' | 'failed' | 'accepted') {
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const requestId = `${START_TEXT}-${uuid()}`
+    const by = { requestId, pressId: uuid() }
+    const h =
+      kind === 'unsigned' ? await hold(t, n, by) : await signed(t, n, by)
+    if (kind === 'accepted') {
+      await gift.land(t, n)
+      await acceptOne(t, h.holdId)
+    }
+    const state = (id = requestId) =>
+      asReader(t, n).query(api.firstTips.state, { requestId: id })
+    const release = () =>
+      asReader(t, n).mutation(api.firstTips.release, { holdId: h.holdId })
+    if (kind === 'failed') expect(await release()).toEqual({ status: 'failed' })
+    return { t, n, h, state, release }
+  }
+
+  const OPEN = ['unsigned', 'held', 'failed'] as const
+  it.each(OPEN)(
+    'a hold that is %s: never "failed" while tips are off or after a restore, and it is closed',
+    async (kind) => {
+      for (const how of ['not-yet', 'not-here'] as const) {
+        const w = await told(kind)
+        if (how === 'not-yet') vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+        else {
+          await w.t.run(async () => {
+            vi.setSystemTime(Date.now() + 1000)
+          })
+          await renew(w.t, true)
+        }
+        expect(await w.state()).toEqual({ status: how })
+        expect(await w.release()).toEqual({ status: how })
+        expect((await holdRow(w.t, w.h.holdId)).status).toBe('failed')
+        // Asked again, it is the same.
+        expect(await w.release()).toEqual({ status: how })
+        vi.stubEnv('SETTLEMENT_ENABLED', 'true')
+        if (how === 'not-yet')
+          expect(await w.state()).toMatchObject({ status: 'failed' })
+      }
+    }
+  )
+
+  it('an accepted hold is accepted, whatever happened since', async () => {
+    const w = await told('accepted')
+    await renew(w.t, true)
+    vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+    expect(await w.state()).toMatchObject({ status: 'accepted' })
+    expect(await w.release()).toEqual({ status: 'accepted' })
+  })
+
+  it('a hold made after the restore, and one after a renewal alone, has today’s answers', async () => {
+    const alone = await told('held')
+    await renew(alone.t, false)
+    expect(await alone.state()).toMatchObject({ status: 'held' })
+    expect(await alone.release()).toEqual({ status: 'failed' })
+    const t = convexTest(schema, modules)
+    const n = await seedNewcomer(t)
+    const { text } = await renew(t, true)
+    const by = { requestId: `${text}-${uuid()}`, pressId: uuid() }
+    const h = await hold(t, n, by)
+    expect(
+      await asReader(t, n).mutation(api.firstTips.release, { holdId: h.holdId })
+    ).toEqual({ status: 'failed' })
+  })
+
+  it('an id with no hold: null only where none can be missing', async () => {
+    const w = await told('unsigned')
+    const { text } = await renew(w.t, true)
+    expect(await w.state(`${text}-${uuid()}`)).toBeNull()
+    for (const id of [`${START_TEXT}-${uuid()}`, `none-${uuid()}`, uuid()])
+      expect(await w.state(id)).toEqual({ status: 'not-here' })
+    vi.stubEnv('SETTLEMENT_ENABLED', 'false')
+    expect(await w.state(`${text}-${uuid()}`)).toEqual({ status: 'not-yet' })
   })
 })

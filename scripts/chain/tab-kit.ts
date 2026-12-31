@@ -15,7 +15,11 @@ import type { Id } from '../../convex/_generated/dataModel'
 import { readChainEnv } from '../../convex/lib/chain/env'
 import { ingestEvents } from '../../convex/lib/chain/indexerStore'
 import type { RawRpcEvent } from '../../convex/lib/chain/rpc'
-import { DAY_LEDGERS } from '../../convex/lib/chain/tabLedger'
+import {
+  DAY_LEDGERS,
+  type PreparedTabTip,
+} from '../../convex/lib/chain/tabLedger'
+import type { AcceptedAnswer } from '../../convex/lib/chain/tipRequestState'
 import { PRE_GRANT_TAB_WASM } from '../../convex/chain/tabReconcile'
 import {
   networkIdOf,
@@ -482,9 +486,12 @@ export type Seeded = Awaited<ReturnType<typeof seed>>
 
 export const as = (t: T, userId: Id<'users'>) => testReader(t, userId)
 
-/** Makes `newClientRefHex` return the vector client refs in order. */
+/** Makes `newClientRefHex` return the vector client refs in order, and gives
+ * the texts of a reader's number (24 random bytes) in an order of their own:
+ * two runs of one script then write the same rows. */
 export function useVectorClientRefs() {
   const queue = VECTOR_RECEIPTS.map((r) => hexToBytes(r.client_ref))
+  let texts = 0
   const original = crypto.getRandomValues.bind(crypto)
   vi.spyOn(crypto, 'getRandomValues').mockImplementation(((
     array: Uint8Array
@@ -492,6 +499,10 @@ export function useVectorClientRefs() {
     if (array instanceof Uint8Array && array.length === 16 && queue.length) {
       array.set(queue.shift()!)
       return array
+    }
+    if (array instanceof Uint8Array && array.length === 24) {
+      texts++
+      return array.map((_, i, all) => (all[i] = (texts * 7 + i) % 252))
     }
     return original(array as Uint8Array)
   }) as typeof crypto.getRandomValues)
@@ -506,6 +517,16 @@ export type Prepared = {
   writer: string
   keyId: number
   tabContractId: string
+}
+
+/** The answer to a prepare, which has to be a tip that can be signed: one that
+ * says its tip was accepted before fails the test. */
+export function toSign(
+  answer: PreparedTabTip | AcceptedAnswer
+): PreparedTabTip {
+  if ('accepted' in answer)
+    throw new Error(`accepted before: ${answer.requestId}`)
+  return answer
 }
 
 export async function prepare(
@@ -523,17 +544,24 @@ export async function prepare(
     requestId?: string
   } = {}
 ): Promise<Prepared> {
-  return (await as(t, o.userId ?? s.readerId).mutation(api.tabs.prepareTip, {
-    requestId: o.requestId ?? `req-${++requestSeq}`,
-    articleId: o.articleId ?? s.articleId,
-    amountCents: o.cents ?? 10,
-    keyId: o.keyId ?? 0,
-    ...(o.highlight ? { highlight: o.highlight } : {}),
-  })) as Prepared
+  return toSign(
+    await as(t, o.userId ?? s.readerId).mutation(api.tabs.prepareTip, {
+      requestId: o.requestId ?? `req-${++requestSeq}`,
+      articleId: o.articleId ?? s.articleId,
+      amountCents: o.cents ?? 10,
+      keyId: o.keyId ?? 0,
+      ...(o.highlight ? { highlight: o.highlight } : {}),
+    })
+  )
 }
 
 /** The client side of 5.6 step 2: new root, payload, session signature. */
-export function sign(p: Prepared, reader = READER, seed = SESSION_SEED) {
+export function sign(
+  p: Prepared,
+  reader = READER,
+  seed = SESSION_SEED,
+  publicKey = SESSION_PUBLIC
+) {
   const leaves = [...p.leafHashes, receiptLeafHex(p.receipt)]
   const payload = voucherPayloadBytes({
     tab: p.tabContractId,
@@ -541,7 +569,7 @@ export function sign(p: Prepared, reader = READER, seed = SESSION_SEED) {
     reader,
     writer: p.writer,
     keyId: p.keyId,
-    publicKey: hexToBytes(SESSION_PUBLIC),
+    publicKey: hexToBytes(publicKey),
     cumulative: BigInt(p.receipt.cumulativeAfter),
     receiptsRoot: hexToBytes(receiptsRootHex(leaves)),
   })

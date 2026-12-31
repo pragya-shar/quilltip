@@ -31,6 +31,13 @@ const fields = {
   tip,
   forAccount: 'reader-1',
 }
+/** A press that goes on with a tip that is offered again under two ids. */
+const press = {
+  pressId: 'press-2',
+  firstPressId: 'press-1',
+  replacesRequestId: 'request-1',
+  seenRevision: null,
+}
 const post = (body: unknown = fields, override: Record<string, string> = {}) =>
   route.POST(
     new Request(origin + '/api/practice/save', {
@@ -113,6 +120,12 @@ describe('the route that saves a first tip', () => {
     expect(JSON.stringify(args)).not.toContain(ip)
   })
 
+  it('names the press in full to the backend', async () => {
+    const { seenRevision: _, ...named } = press
+    await post({ ...fields, tip: { ...tip, ...named } })
+    expect(mutation.mock.lastCall![2]).toMatchObject({ ...tip, ...named })
+  })
+
   it('a tip that names no account, as from a page opened before the rule, is refused at once: a coded refusal, and nothing saved', async () => {
     const { forAccount: _named, ...old } = fields
     const refused = await post(old)
@@ -141,6 +154,21 @@ describe('the route that saves a first tip', () => {
       status: 'error',
       errorData: { code: 'SAVED_TIP_LIMIT' },
     })
+  })
+
+  it('brings the number that the next id begins with, and only a number', async () => {
+    const code = 'TAB_OLD_ID'
+    for (const [said, told] of [
+      ['k3v9q0c7x2m8b1zt:0', { tipRevision: 'k3v9q0c7x2m8b1zt:0' }],
+      [ip, {}],
+      [7, {}],
+    ]) {
+      mutation.mockRejectedValueOnce({ data: { code, tipRevision: said } })
+      expect(await (await post()).json()).toEqual({
+        status: 'error',
+        errorData: { code, ...(told as object) },
+      })
+    }
   })
 
   it('an error without a code is no answer: whether it is saved is not known', async () => {

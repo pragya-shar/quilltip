@@ -12,16 +12,19 @@ import type { TipOutcome } from './tipOutcome'
  * Refusal codes that make no promise about a charge, so no surface may say
  * "You were not charged." for them. `TAB_NOT_ACCEPTED`: a receipt accepted
  * earlier closed unpaid, rejected or reset, and a partial payment may have
- * come before the closure. The one list: the tip outcome table
+ * come before the closure. `OUTCOME_LOST`: nobody can tell any more whether
+ * the tip was sent. The one list: the tip outcome table
  * (`tipOutcome.ts`) and the reader's words (`refusalWords.ts`) follow it.
  */
 export const CHARGE_NOT_CLAIMED: ReadonlySet<string> = new Set([
   'TAB_NOT_ACCEPTED',
+  'OUTCOME_LOST',
 ])
 
 /** The line that explains a refusal (it takes focus), if any. A phase that has
  * one reads as checking until this file is there (`phaseUntilKnown`, ./tip). */
 export function tipNote(state: TipControlPhase): string | null {
+  if (state.phase === 'failed' && state.lost) return TIP_LOST_WORDS
   if (state.phase === 'failed' && state.noChargeClaim)
     return state.final ? TIP_FINAL_REFUSAL_SHORT : NOT_COMPLETED.press
   if (state.phase === 'failed')
@@ -51,6 +54,10 @@ export const NOT_COMPLETED = {
   earlier: 'Your earlier tip did not complete.',
   own: 'Your tip did not complete.',
 } as const
+
+/** A tip that is over, and nobody can tell whether it was sent: the server's
+ * data was put back to a copy that may lack its receipt. */
+export const TIP_LOST_WORDS = 'We can’t tell whether this tip was sent.'
 
 /** The note for a refused tip the reader can try again. */
 export const TIP_REFUSED_WORDS = `${TIP_NOT_THROUGH_WORDS} You were not charged.`
@@ -88,6 +95,7 @@ export function phaseShown(
         ...(CHARGE_NOT_CLAIMED.has(state.code)
           ? { noChargeClaim: true as const }
           : {}),
+        ...(state.code === 'OUTCOME_LOST' ? { lost: true as const } : {}),
       }
     : outcome === 'sent'
       ? { phase: 'sent', amount: state.amount }

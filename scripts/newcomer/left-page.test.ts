@@ -735,7 +735,7 @@ describe('the tip in the bar when its page comes back', () => {
       const notes = [
         () => firstTipWriter.heldTip(opening.id, late),
         () => firstTipWriter.heldTip(opening.id, null),
-        () => firstTipWriter.saveAsked(opening.id, 'request-late'),
+        () => firstTipWriter.saveAsked(opening.id, 'request-late', Date.now()),
         () => firstTipWriter.accountOpened(opening.id, 'reader-1', 'pass-9'),
         () =>
           firstTipWriter.grantAsked(opening.id, 'reader-1', {

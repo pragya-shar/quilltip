@@ -74,6 +74,28 @@ const marked = () => document.documentElement.hasAttribute('data-tip-saved')
 const record = () =>
   JSON.parse(localStorage.getItem('qt:first-tip:started') ?? 'null')
 const names = () => calls.made.map(({ name }) => name)
+/** At every change: no tip. */
+const NO = new Set([false])
+/** A press on a tip button of this reader, begun now, as the bar keeps it
+ * (hooks/read/useEarlyPress.ts `tipsStood`), and whether it may still be a tip:
+ * now, and at each change of the store, which is when the bar gets its button
+ * back or loses it. `queued`: the same press as a tap that the balance keeps,
+ * which brings no text and is asked about by its time alone. */
+async function pressBegins(open: Awaited<ReturnType<typeof page>>) {
+  const { mayBecomeTip } = await import('@/lib/payments/pressAfterResult')
+  const { tipsStood } = await import('@/hooks/read/useEarlyPress')
+  const at = Date.now()
+  const text = tipsStood()
+  const may = () => mayBecomeTip('reader-1', at, text)
+  const changes = new Set<boolean>()
+  const queued = new Set<boolean>()
+  open.store.subscribe(() => {
+    changes.add(may())
+    queued.add(mayBecomeTip('reader-1', at))
+  })
+  vi.setSystemTime(at + 100)
+  return { may, changes, queued }
+}
 const sight = (state: 'visible' | 'hidden') => {
   Object.defineProperty(document, 'visibilityState', {
     configurable: true,
@@ -278,6 +300,76 @@ describe('the server’s word of a saved tip', { timeout: 30_000 }, () => {
     open.hearSavedTip(null)
     expect(open.store.get().phase).toBe('idle')
     expect(toasts).toEqual([])
+  })
+
+  it.each<[string, SavedTipAnswer]>([
+    ['sent', answer({ state: 'sent', sentAt: NOW })],
+    ['ended', answer({ state: 'ended', reason: 'expired' })],
+    ['dropped', answer({ state: 'ended', reason: 'dropped' })],
+    ['none any more', null],
+  ])(
+    '%s: a press that began before that word is no tip, already as the bar gets its button back, and the next one is a tip',
+    async (_, word) => {
+      for (const shown of [true, false]) {
+        localStorage.clear()
+        const open = await page()
+        if (shown) open.hearSavedTip(answer())
+        const before = await pressBegins(open)
+        expect(before.may()).toBe(!shown)
+        open.hearSavedTip(word)
+        // None at all is what every reader hears who never saved a tip.
+        const over = shown || word !== null
+        expect(before.may()).toBe(!over)
+        if (shown) expect([before.changes, before.queued]).toEqual([NO, NO])
+        vi.setSystemTime(Date.now() + 100)
+        expect((await pressBegins(open)).may()).toBe(true)
+      }
+    }
+  )
+
+  it.each<[string, SavedTipAnswer]>([
+    ['sent', answer({ state: 'sent', sentAt: NOW })],
+    ['none any more', null],
+  ])(
+    'saved on another phone, and %s: a press from before this page heard of it is no tip as the bar gets its button back, and the next one is',
+    async (_, word) => {
+      const open = await page()
+      const press = await pressBegins(open)
+      open.hearSavedTip(answer())
+      press.changes.clear()
+      press.queued.clear()
+      open.hearSavedTip(word)
+      expect([press.changes, press.queued]).toEqual([NO, NO])
+      expect(press.may()).toBe(false)
+      vi.setSystemTime(Date.now() + 100)
+      expect((await pressBegins(open)).may()).toBe(true)
+    }
+  )
+
+  it('none any more, for a tip that this page has just saved: no end, and its press stays no tip', async () => {
+    const open = await page()
+    open.hearSavedTip(answer())
+    const saved = open.store.get() as Parameters<typeof open.writer.set>[0]
+    open.writer.set({ phase: 'idle' })
+    open.hearSavedTip(null)
+    open.writer.set({ ...saved, id: 'press-2' } as typeof saved)
+    const press = await pressBegins(open)
+    open.hearSavedTip(null)
+    expect([press.may(), open.store.get().phase]).toEqual([false, 'saved'])
+    vi.setSystemTime(Date.now() + 100)
+    expect((await pressBegins(open)).may()).toBe(false)
+  })
+
+  it('a word of another reader’s tip ends nothing of this one', async () => {
+    const open = await page()
+    open.hearSavedTip(answer())
+    const press = await pressBegins(open)
+    open.hearSavedTip(
+      answer({ state: 'sent', sentAt: NOW, reader: 'reader-2' })
+    )
+    expect(press.may()).toBe(false)
+    vi.setSystemTime(Date.now() + 100)
+    expect((await pressBegins(open)).may()).toBe(false)
   })
 
   it('ended while an article’s bar is there: the bar says it, and no notice does too', async () => {
@@ -702,13 +794,18 @@ describe(
       const RELEASE = 'savedTips:release'
       const end = () =>
         document.documentElement.hasAttribute('data-first-tip-end')
-      const saving = async (released?: unknown) => {
+      /** `madeAgo`: how long ago the id of this save was made. */
+      const saving = async (
+        released?: unknown,
+        id = 'request-9',
+        madeAgo = 2_000
+      ) => {
         calls.answers[RELEASE] = released
         const before = await page(null)
         before.writer.set(opening())
         writeToken('reader-1|s1')
         before.writer.accountOpened('press-2', 'reader-1', 'pass-2', true)
-        before.writer.saveAsked('press-2', 'request-9')
+        before.writer.saveAsked('press-2', id, Date.now() - madeAgo)
         // Safari fails the open request as the reload begins, and this page
         // still runs.
         before.writer.set({
@@ -825,6 +922,46 @@ describe(
         expect(record()).toBeNull()
       })
 
+      it.each([
+        ['none', 'request-9', 'refused', true],
+        ['not-here', 'request-9', 'refused', true],
+        ['told', 'request-9', 'idle', false],
+      ] as const)(
+        'the answer is "%s": a press that began before it is no tip, already as the bar gets its button back, and the next one is a tip, though the note still stands',
+        async (word, id, phase, stands) => {
+          let give = (_answer: string) => {}
+          const after = await saving(new Promise((r) => (give = r)))
+          const press = await pressBegins(after)
+          expect(press.may()).toBe(false)
+          give(word)
+          await settle()
+          expect([press.changes, press.queued]).toEqual([NO, NO])
+          expect(after.store.get().phase).toBe(phase)
+          expect(press.may()).toBe(false)
+          expect(record()?.saving).toBe(stands ? id : undefined)
+          vi.setSystemTime(Date.now() + 100)
+          expect((await pressBegins(after)).may()).toBe(true)
+        }
+      )
+
+      it('signed, or not known yet, is no end: every press stays no tip until the word of the saved tip’s own end', async () => {
+        for (const word of ['signed', 'not-yet', undefined]) {
+          localStorage.clear()
+          calls.made.length = 0
+          const after = await saving(word)
+          const press = await pressBegins(after)
+          await vi.advanceTimersByTimeAsync(3_000)
+          expect(press.may(), String(word)).toBe(false)
+          after.hearSavedTip(
+            answer({ requestId: 'request-9', state: 'sent', sentAt: NOW })
+          )
+          expect([...press.changes], String(word)).toEqual([false])
+          expect(press.may(), String(word)).toBe(false)
+          vi.setSystemTime(Date.now() + 100)
+          expect((await pressBegins(after)).may(), String(word)).toBe(true)
+        }
+      })
+
       it('another page has told of its end: nothing is said of it here', async () => {
         const after = await saving('told')
         expect(after.store.get()).toEqual({ phase: 'idle' })
@@ -857,6 +994,88 @@ describe(
         } finally {
           vi.unstubAllGlobals()
         }
+      })
+
+      const ASK = 'tabs:checkTipRequests'
+      const lost = {
+        phase: 'refused',
+        id: 'press-2',
+        notSent: true,
+        lost: true,
+      }
+      const agoIs = (restoredAgoMs?: number) => [
+        {
+          ...{ requestId: 'none-p', state: 'unknown', why: 'not-here' },
+          ...(restoredAgoMs === undefined ? {} : { restoredAgoMs }),
+        },
+      ]
+
+      it('the server’s data may lack it: nobody can tell, said once, and one press is free', async () => {
+        const after = await saving('not-here')
+        expect(after.store.get()).toMatchObject(lost)
+        expect(after.store.get()).not.toHaveProperty('unsaved')
+        expect(marks()).toEqual({ marked: false, offered: true, end: true })
+        await vi.advanceTimersByTimeAsync(60_000)
+        // Its id names a number, so the server knew by itself.
+        expect(names()).toEqual([RELEASE])
+      })
+
+      it('while tips are held back it asks on', async () => {
+        const after = await saving('not-yet', 'none-p')
+        await vi.advanceTimersByTimeAsync(6_000)
+        expect(after.store.get()).toMatchObject(asks)
+        expect(names()).toEqual([RELEASE, RELEASE, RELEASE])
+      })
+
+      it.each([
+        [
+          'after the data was put back: it is not saved',
+          2_000,
+          2_001,
+          notSaved,
+        ],
+        ['at the same moment: nobody can tell', 2_000, 2_000, lost],
+        ['ahead of this clock: nobody can tell', -1, 2_000, lost],
+        ['and the server names no time', 2_000, undefined, lost],
+      ])(
+        'an id that a page made with no number yet, %s',
+        async (_, madeAgo, ago, ended) => {
+          calls.answers[ASK] = agoIs(ago)
+          const after = await saving('not-here', 'none-p', madeAgo)
+          expect(calls.made).toEqual([
+            { name: RELEASE, args: { requestId: 'none-p' } },
+            { name: ASK, args: { requestIds: ['none-p'] } },
+          ])
+          expect(after.store.get()).toMatchObject(ended)
+        }
+      )
+
+      it('noted by a page of the release before, with no time of the id: nobody can tell', async () => {
+        calls.answers[ASK] = agoIs(60_000)
+        const before = await page(null)
+        before.writer.set(opening())
+        writeToken('reader-1|s1')
+        before.writer.accountOpened('press-2', 'reader-1', 'pass-2', true)
+        localStorage.setItem(
+          'qt:first-tip:started',
+          JSON.stringify({ ...record(), saving: 'none-p' })
+        )
+        calls.answers[RELEASE] = 'not-here'
+        const after = await page()
+        await settle()
+        expect(after.store.get()).toMatchObject(lost)
+      })
+
+      it('the second question has no answer: both are asked again, and nothing is said before', async () => {
+        calls.answers[ASK] = new Error('network')
+        const after = await saving('not-here', 'none-p')
+        expect(after.store.get()).toMatchObject(asks)
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(names()).toEqual([RELEASE, ASK, RELEASE, ASK])
+        expect(after.store.get()).toMatchObject(asks)
+        calls.answers[ASK] = agoIs(60_000)
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(after.store.get()).toMatchObject(notSaved)
       })
 
       it('no answer: it is asked again under the same request, until there is one', async () => {

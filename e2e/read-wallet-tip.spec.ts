@@ -5,6 +5,7 @@ import {
   tap,
   tapLine,
   tapWallet,
+  VIDEO_HOST,
   wideFromTheStart,
 } from './helpers/articleBar'
 import { passkeysOffered } from './helpers/webAuthn'
@@ -21,8 +22,9 @@ import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 // Real taps only, on what is visible, at phone widths.
 
 let run = ''
-test.beforeEach(({}, info) => {
+test.beforeEach(async ({ context }, info) => {
   run = `${info.project.name}-${info.testId}-${Date.now()}`
+  await context.route(VIDEO_HOST, (route) => route.abort())
 })
 
 async function open(page: Page, query = '') {

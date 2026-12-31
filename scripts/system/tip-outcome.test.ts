@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { TAB_REFUSAL_CODES } from '@/lib/payments/failures'
 import { tipButtonLabel } from '@/system/money/tip'
-import { CHARGE_NOT_CLAIMED, phaseShown, tipNote } from '@/system/money/tipNote'
-import { refusalWords } from '@/components/read/refusalWords'
+import {
+  CHARGE_NOT_CLAIMED,
+  TIP_LOST_WORDS,
+  phaseShown,
+  tipNote,
+} from '@/system/money/tipNote'
+import { LOST_TIP } from '@/components/pocket/copy'
+import { EARLIER_LOST, refusalWords } from '@/components/read/refusalWords'
 import {
   phaseAfterReceipt,
   type AcceptedReceipt,
@@ -87,6 +93,31 @@ describe('the outcome of each failure code', () => {
         )
       )
     ).toBe('That tip did not go through. You were not charged.')
+  })
+
+  it('OUTCOME_LOST ends the tip, and says neither that it was sent nor that it was not', () => {
+    expect(tipOutcome('OUTCOME_LOST')).toBe('refused')
+    expect(refusalIsFinal('OUTCOME_LOST')).toBe(false)
+    const shown = phaseShown(
+      { phase: 'failed', code: 'OUTCOME_LOST', amount: one },
+      tipOutcome
+    )
+    expect(shown).toEqual({
+      ...{ phase: 'failed', amount: one },
+      ...{ noChargeClaim: true, lost: true },
+    })
+    expect(tipNote(shown)).toBe(TIP_LOST_WORDS)
+    const words = refusalWords('OUTCOME_LOST', {
+      ...{ amount: '$1', writer: 'Tomás', canAdd: true, canSetUp: true },
+    })
+    expect(words).toEqual({ words: TIP_LOST_WORDS, again: 'Tip' })
+    // One text at each place that has a copy of it.
+    expect(TIP_LOST_WORDS).toBe('We can’t tell whether this tip was sent.')
+    expect(LOST_TIP).toBe(TIP_LOST_WORDS)
+    // A tip of an earlier page load, beside a button for a new one.
+    expect(EARLIER_LOST).toBe(
+      'We can’t tell whether your earlier tip was sent.'
+    )
   })
 
   it('a duplicate reference is not known until its receipt is read', () => {

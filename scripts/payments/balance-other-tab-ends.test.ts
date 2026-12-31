@@ -79,6 +79,7 @@ const answers = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: recent,
     onChain: true,
   })
@@ -282,7 +283,7 @@ async function pressWhileOtherTabHoldsIt() {
   vi.spyOn(crypto, 'randomUUID').mockReturnValue(
     'pressed-1' as `${string}-${string}-${string}-${string}-${string}`
   )
-  otherTabHolds('pressed-1')
+  otherTabHolds('none-pressed-1')
   paymentsActions.register('control', { target: LINE, meta })
   await mountEngine()
   await vi.waitFor(() => expect(control()?.ready).toBe(true), {
@@ -310,20 +311,23 @@ const accepted = (requestId: string) => ({
 describe('a tip another tab ran, and how soon it ends', () => {
   it('the pressing tab never rendered the rename (frozen or busy): must not say "not charged"', async () => {
     await pressWhileOtherTabHoldsIt()
-    fake.answers.set('pressed-1', { requestId: 'pressed-1', state: 'open' })
+    fake.answers.set('none-pressed-1', {
+      requestId: 'none-pressed-1',
+      state: 'open',
+    })
     // The other tab, while this tab does not run: rename, sign, submit,
     // accepted, its own check removes the entry. One event reaches this tab
     // when it runs again; storage already holds the end state.
     const o = createOutbox()
-    o.update('pressed-1', {
+    o.update('none-pressed-1', {
       requestId: 'renamed-1',
-      originId: 'pressed-1',
+      originId: 'none-pressed-1',
       submit: undefined,
     })
     o.update('renamed-1', { submit: voucherOf('renamed-1') })
     // The other tab's queue wrote the tip's ids before its first prepare
     // and again on the rename, before using the new id.
-    writeTipIds(fake.user, ['pressed-1', 'renamed-1'])
+    writeTipIds(fake.user, ['none-pressed-1', 'renamed-1'])
     fake.answers.set('renamed-1', accepted('renamed-1'))
     fake.answers.set(
       'prepare:prep-renamed-1',
@@ -333,8 +337,11 @@ describe('a tip another tab ran, and how soon it ends', () => {
     await otherTabWrites((x) => x.remove('renamed-1'))
     releaseOther?.()
     await tick(1_500)
-    // Six minutes after its prepare, pressed-1's row is closed.
-    fake.answers.set('pressed-1', { requestId: 'pressed-1', state: 'closed' })
+    // Six minutes after its prepare, none-pressed-1's row is closed.
+    fake.answers.set('none-pressed-1', {
+      requestId: 'none-pressed-1',
+      state: 'closed',
+    })
     for (let i = 0; i < 70; i++) await tick(10_000)
     const state = control().state
     expect(state.phase).toBe('sent')
@@ -343,11 +350,14 @@ describe('a tip another tab ran, and how soon it ends', () => {
   it('orphan accepted late: how long "Checking" stays after the server knows', async () => {
     await pressWhileOtherTabHoldsIt()
     const t0 = Date.now()
-    fake.answers.set('pressed-1', { requestId: 'pressed-1', state: 'open' })
+    fake.answers.set('none-pressed-1', {
+      requestId: 'none-pressed-1',
+      state: 'open',
+    })
     await otherTabWrites((o) => {
-      o.update('pressed-1', {
+      o.update('none-pressed-1', {
         requestId: 'renamed-1',
-        originId: 'pressed-1',
+        originId: 'none-pressed-1',
         submit: undefined,
       })
       o.update('renamed-1', { submit: voucherOf('renamed-1') })

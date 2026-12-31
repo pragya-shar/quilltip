@@ -37,8 +37,26 @@ import {
   type Seeded,
 } from './tab-kit'
 
+/** Leaves out what a tip writes for the reader's number. */
+const number = vi.hoisted(() => ({ off: false }))
+vi.mock('../../convex/lib/chain/tipRevision', async (original) => {
+  const real =
+    await original<typeof import('../../convex/lib/chain/tipRevision')>()
+  return {
+    ...real,
+    keepPress: async (...of: Parameters<typeof real.keepPress>) => {
+      if (!number.off) await real.keepPress(...of)
+    },
+    changeRevision: async (...of: Parameters<typeof real.changeRevision>) =>
+      number.off
+        ? { step: { from: '', to: '' }, at: 0, otherAt: null }
+        : real.changeRevision(...of),
+  }
+})
+
 withTabEnv()
 beforeEach(() => {
+  number.off = false
   vi.stubEnv('CORE_CONTRACT_ID', SNAPSHOT_CORE)
   vi.stubEnv('INDEXER_START_LEDGER', String(LEDGER))
 })
@@ -380,6 +398,18 @@ describe("a first grant's own events stored early: the run alone against the fas
     const mine = acct.find((a) => a.readerAddress === READER)
     expect(mine.gift).toBeDefined()
     expect(mine.orderFence).toBeUndefined()
+  })
+
+  it("the reader's number adds rows to two tables of its own, and every other row is the same", async () => {
+    const { tables } = await base()
+    number.off = true
+    const without = (await world()).tables
+    const own = ['tipPresses', 'tipRevisions']
+    expect(Object.keys(tables).filter((name) => !without[name])).toEqual(
+      expect.arrayContaining(own)
+    )
+    const rest = Object.entries(tables).filter(([name]) => !own.includes(name))
+    expect(Object.fromEntries(rest)).toEqual(without)
   })
 
   const cases: [string, Hooks][] = [

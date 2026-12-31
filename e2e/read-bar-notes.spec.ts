@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { words as newcomerWords } from '../components/newcomer/words'
+import { EARLIER_LOST } from '../components/read/refusalWords'
 import { highFeeWords } from '../lib/payments/highFee'
 import {
   PRICE_PAUSE_AT_PRESS,
@@ -10,6 +11,7 @@ import {
   NOT_COMPLETED,
   TIP_FINAL_REFUSAL_SHORT,
   TIP_FINAL_REFUSAL_WORDS,
+  TIP_LOST_WORDS,
   TIP_UNCONFIRMED_WORDS,
 } from '../system/money/tipNote'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
@@ -95,6 +97,7 @@ const notWholeHere = async (sentence: Locator) =>
 type FixturePage = {
   recent: { end(state: 'accepted' | 'failed'): void }
   endFirstTip(where: 'here' | 'elsewhere', writer?: string): void
+  loseEarlierTip(): void
   __walletTip: { next: string; approvals: number; connects: number }
   __tipsStop(on: boolean): void
 }
@@ -168,6 +171,28 @@ const NOTES: Note[] = [
     reach: (page) => earlierTipEnds(page, 'accepted'),
     says: 'Your earlier tip was sent.',
     ways: 'an end',
+  },
+  {
+    when: 'nobody can tell whether an earlier tip was sent',
+    query: '',
+    reach: (page) =>
+      page.evaluate(() => (window as unknown as FixturePage).loseEarlierTip()),
+    says: EARLIER_LOST,
+    ways: 'an end',
+  },
+  {
+    when: 'nobody can tell whether the tip just pressed was sent',
+    query: '&pay=failed&code=OUTCOME_LOST',
+    reach: press,
+    says: TIP_LOST_WORDS,
+    ways: [/^Tip \$1$/, WALLET],
+  },
+  {
+    when: 'the page is out of date, at a press',
+    query: '&pay=failed&code=TAB_PAGE_OLD',
+    reach: press,
+    says: 'This page is out of date. Load it again to tip. You were not charged.',
+    ways: [/^Reload$/, WALLET],
   },
   {
     when: 'the price pause, found on load',

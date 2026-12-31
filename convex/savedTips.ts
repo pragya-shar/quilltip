@@ -59,6 +59,7 @@ import {
   centsToStroops,
   checkTipArticle,
   newTipsPaused,
+  otherTipsOf,
   prepareTabTip,
   requireTabChain,
   submitTabTip,
@@ -67,6 +68,7 @@ import {
   tabLimits,
   tipPassage,
   tipRowByRequest,
+  validRequestId,
 } from './lib/chain/tabLedger'
 import {
   HELD_KEY_ID,
@@ -84,15 +86,24 @@ import {
   SAVES_PER_DAY,
   UNSIGNED_LIFE_MS,
   endSavedTip,
+  isSavedChoice,
   isSavedTipId,
   isWaiting,
-  mayEndSavedTip,
   retryDelayMs,
   savedTipsEnabled,
   savedTipsOf,
   type SavedEndReason,
   type SavedRow,
 } from './lib/chain/savedTip'
+import {
+  callerOf,
+  isPresentId,
+  oldId,
+  presentRevision,
+  textOfId,
+  whyUnknown,
+  type WhyUnknown,
+} from './lib/chain/tipRevision'
 import { checkSavedTip } from './lib/chain/savedChecks'
 import { readerEnded, settledSavedTip } from './lib/chain/savedReader'
 import { firstGate, localDeployment } from './lib/practiceConnection'
@@ -280,6 +291,12 @@ export const save = mutation({
     articleId: v.id('articles'),
     amountCents: v.number(),
     highlight: v.optional(v.union(highlightValidator, v.null())),
+    /** The press, for an id made before the page knew a number. */
+    pressId: v.optional(v.string()),
+    /** The first press of the tip that this one goes on with. */
+    firstPressId: v.optional(v.string()),
+    /** The other id of that tip, or the one this press asked under before. */
+    replacesRequestId: v.optional(v.string()),
     /** The reader who pressed: another caller is refused with nothing
      * written (`lib/forAccount.ts`). */
     forAccount: forAccountArg,
@@ -295,6 +312,11 @@ export const save = mutation({
       savedError('SAVED_TIP_INVALID', 'Invalid device key.')
     if (!isSavedTipId(args.requestId))
       savedError('SAVED_TIP_INVALID', 'requestId must be a random UUID.')
+    if (
+      args.replacesRequestId !== undefined &&
+      !validRequestId(args.replacesRequestId)
+    )
+      savedError('SAVED_TIP_INVALID', 'Invalid replacesRequestId.')
     const sessionId = await sessionOf(ctx)
     const chain = requireTabChain()
 
@@ -304,11 +326,7 @@ export const save = mutation({
       if (
         same.userId !== userId ||
         same.devicePublicKey !== device ||
-        same.articleId !== args.articleId ||
-        same.amountCents !== args.amountCents ||
-        same.highlight?.text !== args.highlight?.text ||
-        same.highlight?.startOffset !== args.highlight?.startOffset ||
-        same.highlight?.endOffset !== args.highlight?.endOffset
+        !isSavedChoice(same, args)
       )
         savedError('SAVED_TIP_INVALID', 'requestId belongs to another request.')
       if (
@@ -334,6 +352,23 @@ export const save = mutation({
     }
     if (await tipRowByRequest(ctx, args.requestId))
       savedError('SAVED_TIP_INVALID', 'requestId belongs to another request.')
+    const present = await presentRevision(ctx, userId)
+    const caller = callerOf(args)
+    // The press can go on with a tip that was offered again, and that one may
+    // have been sent. Then this is no first tip, whatever stands on the page.
+    // Its ids are not kept with it, so both are joined with that press here,
+    // also one that has a tip, and also where the press goes on with nothing.
+    if (
+      caller &&
+      (await otherTipsOf(ctx, { ...args, userId }, caller, now, args))
+    )
+      savedError('SAVED_TIP_NOT_FIRST', 'This is not a first tip.')
+    const isOld = !isPresentId(
+      args.requestId,
+      present.text,
+      caller && { ...caller, seen: null }
+    )
+    if (isOld && caller) oldId(present, caller)
     if (
       !Number.isInteger(args.amountCents) ||
       args.amountCents < 1 ||
@@ -364,11 +399,12 @@ export const save = mutation({
     if (await liveHoldOf(ctx, userId, now))
       savedError('TAB_FIRST_TIP_HELD', 'Your first tip is still on its way.')
     const recent = await savedTipsOf(ctx, userId)
-    // No new one is begun while an operator holds back new tips. One that can
-    // still be signed on another page is named: this refusal drops none.
+    // No new one is begun while an operator holds back new tips, or under an
+    // old id of a page that names no press. One that can still be signed on
+    // another page is named: this refusal drops none.
     const paused = newTipsPaused()
     if (
-      paused &&
+      (isOld || paused) &&
       recent.some((r) => r.status === 'unsigned' && now < r.expiresAt)
     )
       savedError('SAVED_TIP_LIVE', 'Your first tip is saved already.')
@@ -376,6 +412,7 @@ export const save = mutation({
     // tip that went out.
     if (await hadFirstTip(ctx, { userId, reader, device, chain }))
       savedError('SAVED_TIP_NOT_FIRST', 'This is not a first tip.')
+    if (isOld) oldId(present, caller)
     if (paused)
       savedError('SAVED_TIP_CLOSED', 'A first tip cannot be saved right now.')
     for (const row of recent) {
@@ -477,6 +514,12 @@ export const save = mutation({
       createdAt: now,
       updatedAt: now,
     })
+    if (caller)
+      await ctx.db.insert('savedTipPresses', {
+        userId,
+        savedTipId: id,
+        firstPressId: caller.first,
+      })
     return tipToSave((await ctx.db.get(id))!, false, now)
   },
 })
@@ -617,7 +660,8 @@ async function startsAgain(
  * reader has seen how it ended. After that, or when a save was never signed,
  * `again` while the account can still have its first tip, else null. A tip that waits in
  * the row and that the reader or the time ended is told as ended at once; any
- * other end is told once it is written.
+ * other end is told once it is written. Nothing is told of one that may have
+ * been sent although this database has no receipt (`whyUnknown`).
  */
 export const mine = query({
   args: {},
@@ -643,6 +687,10 @@ export const mine = query({
         state = 'ended'
         reason = ended
       }
+    }
+    if (state !== 'sent') {
+      const why = await whyUnknown(ctx, row.createdAt)
+      if (why === 'not-here' || (why && state === 'ended')) return null
     }
     const article = await ctx.db.get(row.articleId)
     const author = article?.published
@@ -700,6 +748,8 @@ async function toldOutcome(ctx: QueryCtx, row: SavedRow): Promise<Outcome> {
 export type Dropped =
   | { state: 'ended'; reason: SavedEndReason }
   | { state: 'sent'; sentAt: number }
+  /** Ended here, but it may have been sent (`whyUnknown`). */
+  | { state: WhyUnknown }
 
 /**
  * The reader takes the tip back, from any browser they are signed in to. It
@@ -714,9 +764,12 @@ export const drop = mutation({
     const tip = await ownTip(ctx, args.requestId)
     await endSavedTip(ctx, tip, 'dropped', now)
     const row = (await ctx.db.get(tip._id))!
+    const how = await toldOutcome(ctx, row)
+    const why =
+      row.status === 'sent' ? null : await whyUnknown(ctx, row.createdAt)
+    if (why) return { state: why }
     if (row.reason === 'dropped' && row.seenAt === undefined)
       await ctx.db.patch(row._id, { seenAt: now })
-    const how = await toldOutcome(ctx, row)
     return how.status === 'sent'
       ? { state: 'sent', sentAt: how.sentAt }
       : { state: 'ended', reason: how.reason }
@@ -734,23 +787,36 @@ export const drop = mutation({
  *   have signed that.
  * - `signed`: it was signed first. `mine` tells the reader of it.
  * - `told`: the reader has read how it ended.
+ * - `not-yet`, `not-here`: it is not saved from here on, but it may have been
+ *   sent before (`whyUnknown`).
  *
  * It works with the switch off, as `drop` does.
  */
 export const release = mutation({
   args: { requestId: v.string() },
-  handler: async (ctx, args): Promise<'none' | 'signed' | 'told'> => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<'none' | 'signed' | 'told' | WhyUnknown> => {
     const userId = await requireUserId(ctx)
     const row = await tipOf(ctx, args.requestId)
-    if (!row) return 'none'
-    if (row.userId !== userId)
+    if (row && row.userId !== userId)
       savedError('SAVED_TIP_NOT_FOUND', 'Saved tip not found.')
-    if (row.signedAt !== undefined)
-      return row.seenAt === undefined ? 'signed' : 'told'
+    const why = await whyUnknown(
+      ctx,
+      row?.createdAt ?? textOfId(args.requestId)
+    )
+    if (!row) return why ?? 'none'
+    if (row.signedAt !== undefined) {
+      if (row.seenAt !== undefined) return 'told'
+      // One that waits is as it was, also while tips are off.
+      const open = row.status === 'saved' && why === 'not-yet'
+      return row.status === 'sent' || open ? 'signed' : (why ?? 'signed')
+    }
     const now = Date.now()
     const over = now >= row.expiresAt
     await endSavedTip(ctx, row, over ? 'expired' : 'dropped', now)
-    return 'none'
+    return why ?? 'none'
   },
 })
 
@@ -764,22 +830,26 @@ export const release = mutation({
  *   change the same row, so it is ended or sent, never in between.
  * - `sent`: it was accepted before this.
  * - `none`: no tip has this id, or the time of one that is over has passed.
+ *   Also after ending one here that may have been sent (`whyUnknown`): the
+ *   page then says nothing and forgets its note.
  *
  * It works with the switch off, as `drop` does: a tip may still wait then.
  */
 export const signedOut = mutation({
   args: { requestId: v.string() },
   handler: async (ctx, args): Promise<'ended' | 'sent' | 'none'> => {
-    if (!mayEndSavedTip(args.requestId)) return 'none'
+    if (!isSavedTipId(args.requestId)) return 'none'
     const row = await tipOf(ctx, args.requestId)
     if (!row) return 'none'
     const now = Date.now()
     if (row.status === 'unsigned' || row.status === 'saved') {
       const over = now >= row.expiresAt
       await endSavedTip(ctx, row, over ? 'expired' : 'signed-out', now)
-      return 'ended'
+      return (await whyUnknown(ctx, row.createdAt)) ? 'none' : 'ended'
     }
     if (now >= row.expiresAt) return 'none'
+    if (row.status !== 'sent' && (await whyUnknown(ctx, row.createdAt)))
+      return 'none'
     return (await toldOutcome(ctx, row)).status
   },
 })
@@ -1010,7 +1080,8 @@ export type Accepted =
  * Accepts a saved tip whose gift is there (internal): the prepare every quick
  * tip has, at the price and with the reference the reader signed, then the
  * same submit with the stored signature, in one mutation with the tip's own
- * end. A refusal of either throws and writes nothing.
+ * end. A refusal of either throws and writes nothing. It waits while another
+ * tip of the same first press can still be accepted: one press, one tip.
  */
 export const accept = internalMutation({
   args: { tipId: v.id('savedTips') },
@@ -1037,6 +1108,25 @@ export const accept = internalMutation({
     const user = await ctx.db.get(row.userId)
     if (verifiedStellarAddress(user, check.chain.passphrase) !== row.reader)
       return { status: 'wait', why: 'account' }
+    const { userId, articleId, amountCents, highlight } = row
+    const pressed = await ctx.db
+      .query('savedTipPresses')
+      .withIndex('by_saved_tip', (q) => q.eq('savedTipId', row._id))
+      .unique()
+    if (pressed) {
+      const others = await otherTipsOf(
+        ctx,
+        { userId, articleId, amountCents, highlight },
+        { id: row.requestId, first: pressed.firstPressId },
+        now
+      )
+      if (others === 'open') return { status: 'wait', why: 'other-tip' }
+      if (others === 'over') {
+        // No wait: while its gift is there it holds back every other tip.
+        await endSavedTip(ctx, row, 'other', now)
+        return { status: 'ended', reason: 'other' }
+      }
+    }
     const prepared = await prepareTabTip(ctx, {
       userId: row.userId,
       sessionId: row.sessionId,
@@ -1051,6 +1141,7 @@ export const accept = internalMutation({
         priceUsd: row.priceUsd,
         source: row.priceSource,
         fetchedAt: row.priceFetchedAt,
+        firstPressId: pressed?.firstPressId,
       },
       now,
     })

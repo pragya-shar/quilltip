@@ -223,6 +223,100 @@ export const tabTables = {
      * however late the event was read. */
     ledgerCloseTime: v.number(),
   }).index('by_account', ['tabAccountId']),
+  /**
+   * A reader's number (`tipRevision.ts`): a new random text with each
+   * prepared tip, each accepted one and each end of a withdrawal. One row for
+   * each reader, not for each balance: a reader can have one in each asset.
+   */
+  tipRevisions: defineTable({
+    userId: v.id('users'),
+    text: v.string(),
+    changedAt: v.number(),
+    /** The press whose prepare changed it last, if one did. */
+    changedBy: v.optional(v.string()),
+    /** The last change that `changedBy` did not make. */
+    otherChangedAt: v.optional(v.number()),
+  }).index('by_user', ['userId']),
+  /**
+   * One row for everybody, none before the first renewal or the end of old
+   * pages: the text that every number and every request id begins with
+   * (`renewRevisions`).
+   */
+  tipRenewals: defineTable({
+    /** Sixteen lowercase letters and digits. */
+    text: v.string(),
+    /** Missing: never renewed. */
+    renewedAt: v.optional(v.number()),
+    /** When the database was last put back to a copy. */
+    restoredAt: v.optional(v.number()),
+    /** The texts written since then, the present one included. */
+    texts: v.array(v.string()),
+    /** Since when pages of an earlier release make no new tip
+     * (`tabs.endOldPages`). Missing: they do. */
+    oldPagesEndedAt: v.optional(v.number()),
+  }),
+  /**
+   * What a prepared tip keeps of the press that has it. Apart from the tip
+   * rows, so an older release still accepts the rows it finds. A release, a
+   * replacement and an acceptance leave it in place.
+   */
+  tipPresses: defineTable({
+    prepareId: v.union(v.id('tips'), v.id('highlightTips')),
+    /** The tip's reader. */
+    userId: v.id('users'),
+    /** Missing: a page of an earlier release, or the server itself. */
+    pressId: v.optional(v.string()),
+    /** The press that this tip was first offered for. A later press that goes
+     * on with the tip, under whatever id, names it. Without a press: the id
+     * that the tip was first asked under (`pressOfId`). */
+    firstPressId: v.string(),
+    /** What the call that made the prepare sent as `seenRevision`: a number,
+     * null, or nothing. `server`: the server sent a held or saved tip. */
+    seen: v.union(
+      v.literal('number'),
+      v.literal('null'),
+      v.literal('none'),
+      v.literal('server')
+    ),
+    /** The change of the number that this press's prepare made. */
+    step: v.object({ from: v.string(), to: v.string() }),
+    steppedAt: v.number(),
+    /** The last change by another press before that step. */
+    beforeAt: v.union(v.number(), v.null()),
+    /** The press's own first step: the end of a withdrawal is asked for it. */
+    firstAt: v.number(),
+    /** The change of the number that the acceptance made. */
+    acceptance: v.optional(
+      v.object({ from: v.string(), to: v.string(), at: v.number() })
+    ),
+    /** The end of the reader's withdrawal closed the tip, unsent. */
+    endedBy: v.optional(v.literal('withdrawal')),
+  })
+    .index('by_prepare', ['prepareId'])
+    .index('by_first_press', ['userId', 'firstPressId']),
+  /**
+   * Two first presses of one tip. A page of an earlier release did not name
+   * the first press, or its server did not keep it, and a later call knew
+   * both. Whoever names one of them asks for the tips of both.
+   */
+  joinedPresses: defineTable({
+    userId: v.id('users'),
+    firstPressId: v.string(),
+    otherPressId: v.string(),
+  })
+    .index('by_first', ['userId', 'firstPressId'])
+    .index('by_other', ['userId', 'otherPressId']),
+  /**
+   * The first press of a saved first tip (`savedTips.save`), for the press row
+   * that its acceptance makes. None: a page of an earlier release saved it.
+   */
+  savedTipPresses: defineTable({
+    userId: v.id('users'),
+    savedTipId: v.id('savedTips'),
+    firstPressId: v.string(),
+  })
+    .index('by_saved_tip', ['savedTipId'])
+    .index('by_user', ['userId']),
   tabAccounts: defineTable({
     network: chainNetworkValidator,
     chainEpoch: v.string(),

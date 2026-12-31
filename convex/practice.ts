@@ -61,7 +61,12 @@ import {
 import { Buffer } from 'buffer'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
-import { validRequestId, type PreparedTabTip } from './lib/chain/tabLedger'
+import {
+  validRequestId,
+  type PreparedTabTip,
+  type PressAnswer,
+} from './lib/chain/tabLedger'
+import type { AcceptedAnswer } from './lib/chain/tipRequestState'
 import { parseTipFields } from './lib/chain/tipArgs'
 import { forAccountArg, requireForAccount } from './lib/forAccount'
 import { api, internal } from './_generated/api'
@@ -818,11 +823,18 @@ export type GrantResult = {
    * when it was not asked, the grant is not ready, or the prepare was
    * refused: the page then prepares as before.
    */
-  prepared?: PreparedTabTip
+  prepared?: PreparedTabTip & Partial<PressAnswer>
+  /** This press's tip was accepted already, and its answer was lost. */
+  accepted?: AcceptedAnswer
+  /** Why the prepare was refused, for a page that named its press: the next
+   * prepare has to know the number the server has now. */
+  tipRefused?: { code: string; tipRevision?: string }
   /**
    * The press's held first tip (`firstTips`), as the hold's row stands
    * after this answer's acceptance: `accepted`, still `waiting`, or
-   * `failed` (never accepted). Absent with no hold for the press.
+   * `failed` (never accepted). Absent with no hold for the press. `waiting`
+   * too where the end of the tip cannot be told now: `firstTips.state` says
+   * so, and a page reads any other word here as no answer at all.
    */
   hold?: 'accepted' | 'waiting' | 'failed'
 }
@@ -2764,10 +2776,12 @@ export const grantFirst = action({
                 (): AcceptAnswer => ({ status: 'waiting', why: 'error' })
               )
         // Follow the original receipt through firstTips.state. A receipt
-        // that closed after acceptance cannot promise a reader no charge.
+        // that closed after acceptance cannot promise a reader no charge,
+        // nor can a receipt that this database may only lack.
         if (
           answer.status === 'none' ||
-          (answer.status === 'failed' && answer.failure === 'TAB_NOT_ACCEPTED')
+          (answer.status === 'failed' &&
+            (held.endIsUntold || answer.failure === 'TAB_NOT_ACCEPTED'))
         )
           return { ...granted, hold: 'waiting' }
         return { ...granted, hold: answer.status }
@@ -2778,10 +2792,21 @@ export const grantFirst = action({
           internal.practiceStore.prepareFirstTip,
           { ...tip, userId, keyId: granted.keyId }
         )
+        if ('accepted' in prepared) return { ...granted, accepted: prepared }
         noteStage('grant_tip_prepared')
         return { ...granted, prepared }
-      } catch {
-        return granted
+      } catch (error) {
+        const code = tip.pressId === undefined ? null : codeOf(error)
+        if (code === null) return granted
+        const tipRevision =
+          error instanceof ConvexError ? error.data?.tipRevision : undefined
+        return {
+          ...granted,
+          tipRefused: {
+            code,
+            ...(typeof tipRevision === 'string' ? { tipRevision } : {}),
+          },
+        }
       }
     } finally {
       await endStopped(stopped)

@@ -92,6 +92,14 @@ const notSent = (sameId: boolean) => ({
   sameId,
 })
 
+/** The server's data was put back to a copy that may lack this tip. */
+const NOT_HERE = { state: 'unknown', why: 'not-here' } as Said
+const LOST = {
+  do: 'end',
+  job: { status: 'failed', code: 'OUTCOME_LOST' },
+  sameId: false,
+}
+
 describe('what the answers allow', () => {
   it('asks for every id the tip ever had, and for the row its voucher names', () => {
     expect(
@@ -104,7 +112,7 @@ describe('what the answers allow', () => {
         }),
         ['other tab', 'a']
       )
-    ).toEqual(['other tab', 'a', 'z', 'b', 'c', 'prepare:row'])
+    ).toEqual(['other tab', 'a', 'b', 'c', 'z', 'prepare:row'])
   })
 
   it.each<[string, OutboxEntry, Record<string, Said | RequestAnswer>, unknown]>(
@@ -229,6 +237,46 @@ describe('what the answers allow', () => {
         entryOf(),
         { tip: { state: 'closed', replacedByRequestId: 'next' } as Said },
         { do: 'ask', ids: ['next'] },
+      ],
+      [
+        'the data lacks what it had: nobody can tell',
+        signedEntry(),
+        { tip: NOT_HERE, 'prepare:row': NOT_HERE },
+        LOST,
+      ],
+      [
+        'one id may be missing, the other is over: nobody can tell',
+        entryOf({ originId: 'a' }),
+        { tip: { state: 'closed' }, a: NOT_HERE },
+        LOST,
+      ],
+      [
+        'one id may be missing, the other is open: that one is closed first',
+        entryOf({ originId: 'a' }),
+        { tip: { state: 'open' }, a: NOT_HERE },
+        { do: 'close', rows: [{ requestId: 'tip' }] },
+      ],
+      [
+        'one id may be missing, the other was accepted: sent',
+        entryOf({ originId: 'a' }),
+        { tip: accepted('tip'), a: NOT_HERE },
+        {
+          do: 'end',
+          job: { status: 'sent', receiptId: 'receipt-tip' },
+          sameId: false,
+        },
+      ],
+      [
+        'one id may be missing, the other has no answer',
+        entryOf({ originId: 'a' }),
+        { a: NOT_HERE },
+        { do: 'wait' },
+      ],
+      [
+        'tips are held back: nothing is said yet',
+        entryOf(),
+        { tip: { state: 'unknown', why: 'not-yet' } as Said },
+        { do: 'wait' },
       ],
     ]
   )('%s', (_name, entry, said, expected) => {
@@ -418,6 +466,78 @@ describe('a page that finds a tip of a load that is gone', () => {
       expect(w.stored()).toEqual([])
     }
   )
+
+  it('whose receipt may be missing: its row is ended, and nobody says "not sent"', async () => {
+    const w = world([entryOf()])
+    w.rows.set('tip', { state: 'open' })
+    const p = w.page()
+    // The server ends the row, and answers with no "closed".
+    w.server.during = () => {
+      w.server.during = () => void w.rows.set('tip', NOT_HERE)
+    }
+    p.leftovers.check()
+    await pass(60_000)
+    expect(w.server.closes).toHaveLength(1)
+    expect(p.said).toEqual([
+      [['tip'], CHECKING],
+      [['tip'], LOST.job],
+    ])
+    expect(w.stored()).toEqual([])
+    expect(p.kept).toEqual([])
+  })
+
+  it('while tips are held back: checking, and its end once they go on', async () => {
+    const w = world([entryOf()])
+    w.rows.set('tip', { state: 'unknown', why: 'not-yet' } as Said)
+    const p = w.page()
+    p.leftovers.check()
+    await pass(600_000)
+    expect(p.said).toEqual([[['tip'], CHECKING]])
+    expect(w.stored()).toHaveLength(1)
+    w.rows.set('tip', NOT_HERE)
+    await pass(300_000)
+    expect(p.last()).toEqual(LOST.job)
+    expect(w.stored()).toEqual([])
+  })
+
+  it.each([
+    ['after the data was put back: it never arrived', 6_000, NOT_SENT],
+    ['before that: nobody can tell', 5_000, LOST.job],
+  ])('pressed 5 s ago with no number yet, %s', async (_, ago, ended) => {
+    // That load of the page had been open for longer than this one.
+    const down = { steady: performance.now() + 3_600_000, wall: T0 }
+    const press = { id: 'p', seen: null, waited: false, names: [] }
+    const w = world([
+      entryOf({
+        requestId: 'none-p',
+        press: { ...press, down, madeAt: down },
+      }),
+    ])
+    w.rows.set('none-p', { ...NOT_HERE, restoredAgoMs: ago } as Said)
+    const p = w.page()
+    p.leftovers.check()
+    await pass()
+    expect(p.last()).toEqual(ended)
+    expect(p.kept).toEqual(ended === NOT_SENT ? ['none-p'] : [])
+  })
+
+  it.each([
+    [20, NOT_SENT],
+    [21, CHECKING],
+  ])('whose prepare was made again under %i ids in a row', async (n, ended) => {
+    const w = world([entryOf()])
+    const by = (id: string) =>
+      ({ state: 'closed', replacedByRequestId: id }) as Said
+    w.rows.set('tip', by('i1'))
+    for (let i = 1; i < n; i++) w.rows.set(`i${i}`, by(`i${i + 1}`))
+    w.rows.set(`i${n}`, { state: 'closed' })
+    const p = w.page()
+    p.leftovers.check()
+    await pass()
+    expect(p.last()).toEqual(ended)
+    expect(w.server.asked).toHaveLength(21)
+    expect(w.stored()).toHaveLength(ended === CHECKING ? 1 : 0)
+  })
 
   it('prepared in another session: the server will not close it, so it stays "checking" until its window ended', async () => {
     const w = world([entryOf()])

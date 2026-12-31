@@ -15,6 +15,10 @@ import { NOTHING_LEFT, ONLY_PRACTICE_LEFT } from '@/lib/pocket/withdrawAmount'
  * writer and no line. */
 export const KEPT_TITLE = 'A tip from before you signed out'
 
+/** A tip that is over, and nobody can tell whether it was sent: the same words
+ * as the tip bar's (`TIP_LOST_WORDS` in system/money/tipNote.ts). */
+export const LOST_TIP = 'We can’t tell whether this tip was sent.'
+
 /** A money sheet with nobody signed in. It never says whether something was
  * sent: an earlier request of the same reader is not known to it. */
 export const SIGNED_OUT_BALANCE =
@@ -122,6 +126,12 @@ export function rowWords(item: ActivityItem): RowWords {
           : 'Arrived in your earnings.',
       }
     case 'not-paid': {
+      if (item.lost)
+        return {
+          status: 'failed',
+          short: LOST_TIP,
+          long: LOST_TIP,
+        }
       // It never left: the server closed its request, or never had it.
       if (item.notSent)
         return {

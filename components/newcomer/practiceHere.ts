@@ -13,6 +13,7 @@ import type {
 import { words } from './words'
 import { MAX_KEY_DAYS } from '@/convex/lib/practiceKeyDays'
 import { pressTooOld } from '@/lib/payments/firstTipRequest'
+import type { PressFacts } from '@/lib/payments/types'
 import { RENEW_AHEAD_MS } from './renewAhead'
 
 /**
@@ -236,8 +237,8 @@ export async function tipFromPracticeHere(
     id: string
     /** The signed-in reader who pressed: the bar sends only from them. */
     user?: string | null
-    /** When they pressed, by the wall clock; else now. */
-    at?: number
+    /** What the press was when it began; else one of now, with no number. */
+    press?: PressFacts
     clock?: Clock
   }
 ): Promise<void> {
@@ -247,7 +248,7 @@ export async function tipFromPracticeHere(
     options.user === undefined ? services.account() : options.user
   )
   const start = clock.now()
-  const pressedAt = options.at ?? start
+  const pressedAt = options.press?.at ?? start
   // A phone that slept in one of the waits hears its answer as it wakes, and
   // the reader has moved on: an old press sends nothing.
   const old = () => pressTooOld(pressedAt, clock.now())
@@ -291,6 +292,12 @@ export async function tipFromPracticeHere(
       account: options.user ?? null,
       ...(priceUsd ? { priceUsd } : {}),
       pressedAt,
+      ...(options.press
+        ? {
+            steady: options.press.steady,
+            seenRevision: options.press.seenRevision,
+          }
+        : {}),
       // This phone's first key came with this press: said once, with Sent.
       ...(first ? { note: words.practiceReady } : {}),
     })

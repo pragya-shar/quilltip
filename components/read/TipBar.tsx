@@ -17,7 +17,6 @@ import {
 import { LineActsPart } from './lineActsPart'
 import { TipButtonFace } from '@/system/components/TipButtonFace'
 import { TipControl } from '@/system/components/TipControl'
-import { watchFocusSlot } from '@/system/focusSlot'
 import { SELF_CLOSE_HOLD_MS, pressedAt } from '@/system/pressGuard'
 import { Dock } from '@/shell/Dock'
 import { sheetStack } from '@/shell/sheetStack'
@@ -29,6 +28,7 @@ import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
 import {
   EARLY_PRESS_LIMIT_MS,
   tipsStood,
+  type EarlyPress,
   useEarlyPress,
 } from '@/hooks/read/useEarlyPress'
 import { takeEarlyDown, takeEarlyTip } from '@/shell/earlyTip'
@@ -41,7 +41,7 @@ import { VisiblePair } from '@/lib/auth/privateView'
 import { targetsShown } from './targetsShown'
 // Types only: the money layer's code is in `LiveTip`, loaded after the page.
 import type { Money, TipController, TipPhase } from '@/hooks/read/payments'
-import type { FirstTipRequest } from '@/lib/payments/types'
+import type { PressFacts } from '@/lib/payments/types'
 import type { LineKeep } from './LineActs'
 import type { SentReceipt } from './receipt'
 import { loadReceipt } from './receiptLoader'
@@ -303,17 +303,15 @@ const noStore = () => () => {}
 type Place = { startOffset: number; endOffset: number } | null
 
 /** A press on the device's button as it was at the tap: the amount and the
- * line its button stated, and when and where it was made. */
+ * line its button stated, with what stood at both of its ends, and when and
+ * where it was made. */
 type Stated = {
-  cents?: number | null
-  line: Place
+  kept: EarlyPress<Place>
   /** When it was made, on the page's clock; null: not known. */
   made: number | null
   /** The load of the page it was made on (`LiveTipValue.load`). */
   load: string | undefined
-  /** When it was made, by the clock that runs on while the phone sleeps. */
-  at: number
-}
+} & PressFacts
 
 /** Whether a press came with the page (pageShown.ts), by the time it was
  * made; one with no time counts as such. */
@@ -706,9 +704,12 @@ export function TipBar({
       ? firstCents
       : undefined
 
-  const pressed = useRef<{ passage: ChosenLine | null; at: number } | null>(
-    null
-  )
+  /** `told`: the bar has shown a state of its tip since. */
+  const pressed = useRef<{
+    passage: ChosenLine | null
+    at: number
+    told?: true
+  } | null>(null)
   // The line its tip is in flight for, through Sent and through a check;
   // an end that is not known here ('unconfirmed') releases it, with its
   // words.
@@ -735,13 +736,10 @@ export function TipBar({
   // may carry none; the last id the bar saw then stands for it. A new
   // press starts a new tip: until it has an id, no earlier one stands in.
   const lastRequest = useRef<string | null>(null)
-  /** Sends through the controller, for the line captured at the press.
-   * `at`: when that press began (`TipController.tip`). */
+  /** Sends through the controller, for the line captured at the press. */
   const send = (
     line: ChosenLine | null,
-    pressPriceUsd?: number,
-    first?: FirstTipRequest,
-    at?: number
+    options: Parameters<TipController['tip']>[0]
   ) => {
     if (newTipsOff) return
     pressed.current = { passage: line, at: Date.now() }
@@ -751,39 +749,63 @@ export function TipBar({
     setReceipt(null)
     setAccepted(null)
     Receipt.preload()
-    void tip.tip(
-      pressPriceUsd === undefined && first === undefined && at === undefined
-        ? undefined
-        : {
-            ...(pressPriceUsd !== undefined ? { pressPriceUsd } : {}),
-            ...(first ? { first } : {}),
-            ...(at !== undefined ? { at } : {}),
-          }
-    )
+    void tip.tip(options)
   }
   // When the click now being handled was made, on the page's clock (the
   // bar's capture, below): a busy page can get to a click late.
   const madeAt = useRef<number | null>(null)
   // When a kept press was made, on the page's clock.
   const keptMadeAt = useRef<number | null>(null)
+  // When a kept press began, on the page's clock, and the reader's tip
+  // number as the page knew it then.
+  const keptDown = useRef<{ steady: number | null; seen: string | null }>({
+    steady: null,
+    seen: null,
+  })
+  /** The kept press, which began at `at` on the wall clock, as it is sent. */
+  const keptFacts = (at: number): PressFacts => ({
+    at,
+    steady: keptDown.current.steady,
+    seenRevision: keptDown.current.seen,
+    waited: true,
+  })
   // When the finger or the key of the click now being handled went down, on
   // the page's clock: a press is as old as its beginning.
   const downAt = useRef<number | null>(null)
-  // A finger's or a key's beginning: when, on what, and what the reader
-  // could not know of yet as it went down: the tips with no answer
-  // (`tipsStood`) and the session.
+  // The reader's tip number as this page knew it at a moment on its clock;
+  // null when it was not read then (`LiveTipValue.revision`). Asked by the
+  // time a press was made (`pressedAt`), never by now: a busy page can get
+  // to a finger after a new number came, and that number was not under
+  // the finger.
+  const seenAt = (at: number) => live?.revision?.(at) ?? null
+  // The number for the click now being handled: of its beginning, or of
+  // the click itself where the bar saw none.
+  const clickSeen = useRef<string | null>(null)
+  // A finger's or a key's beginning: when, on both clocks (the page's can
+  // stand still while the computer sleeps, the wall clock can be set
+  // back), on what, and what the reader could not know of yet as it went
+  // down: the tips with no answer (`tipsStood`), the session, and the
+  // reader's tip number (`seen`). A press is sent with the number of its
+  // beginning, never with a later one.
   type Began = {
     at: number
+    wall: number
     on: EventTarget
     stood: string | null
     pair: string | null
+    seen: string | null
   }
-  const begins = (event: React.SyntheticEvent): Began => ({
-    at: pressedAt(event),
-    on: event.target,
-    stood: tipsStood(),
-    pair: pairNow(),
-  })
+  const begins = (event: React.SyntheticEvent): Began => {
+    const at = pressedAt(event)
+    return {
+      at,
+      wall: Date.now() - (performance.now() - at),
+      on: event.target,
+      stood: tipsStood(),
+      pair: pairNow(),
+      seen: seenAt(at),
+    }
+  }
   const pointerDown = useRef<Began | null>(null)
   const keyDown = useRef<Began | null>(null)
   // The beginning of the click now being handled, where the bar saw one.
@@ -799,18 +821,25 @@ export function TipBar({
   // Which words a dropped press gets: whether a tip of its reader had no
   // result at either of its ends. The payments code's answer; before that
   // code is here, whether either text names the reader of either end (each
-  // entry is stored with its `"userId"`), or names anybody while a reader
-  // is not known. That match can be too careful, never too bold, and it
+  // entry is stored with its `"userId"`, a first tip with its `"user"`), or
+  // names anybody while a reader is not known. And a first tip that stands in
+  // the button's place. That match can be too careful, never too bold, and it
   // decides words only: whether a press may tip is the payments code's
   // alone. Not where the browser refused a read: then nobody knows of an
   // earlier tip, and none leaves a browser that cannot keep it.
-  early.earlier.current = ({ at, pair, was = pair, stood, down }) => {
+  early.earlier.current = (kept) => {
+    const { pair, was = pair, stood, down } = kept
     if (stood === null || down === null) return false
-    if (live?.mayTip) return !(live.mayTip(at, stood) && live.mayTip(at, down))
+    if (newcomerOpening) return true
+    if (live?.mayTip) return !mayStill(kept)
     const names = (who: string | null) =>
-      !who || (stood + down).includes(`"userId":"${who.split('|')[0]}"`)
+      !who || (stood + down).includes(`:"${who.split('|')[0]}"`)
     return !!(stood || down) && (names(pair) || names(was))
   }
+  /** Whether a kept press may still become a tip, by what stood at both of
+   * its ends (`LiveTipValue.mayTip`). */
+  const mayStill = ({ at, stood, down }: EarlyPress<unknown>) =>
+    live?.mayTip?.(at, down) !== false && live?.mayTip?.(at, stood) !== false
   // The article's edition, and the one a kept press was made on.
   const edition = article.version.contentVersion
   const keptEdition = useRef(edition)
@@ -820,15 +849,25 @@ export function TipBar({
     const now = Date.now()
     const made = madeAt.current ?? performance.now()
     madeAt.current = null
-    // When the finger or the key went down for it, on the wall clock.
-    const down = now - Math.max(0, performance.now() - (downAt.current ?? made))
+    const start = began.current
+    began.current = null
+    // How long ago the finger or the key went down for it: the larger of
+    // what the two clocks say (`Began`), and that one moment on each.
+    const page = performance.now()
+    const age = Math.max(
+      0,
+      page - (downAt.current ?? made),
+      now - (start?.wall ?? now)
+    )
+    const down = now - age
+    const steady = page - age
     downAt.current = null
     // The tips with no answer at both ends of the press, each as it was
     // read: as the finger or the key went down, and now. One read for both
     // where the bar saw no beginning (an assistive press).
-    const start = began.current
-    began.current = null
     const stood = tipsStood()
+    const seen = clickSeen.current
+    clickSeen.current = null
     const kept = {
       at: down,
       line: passage,
@@ -841,11 +880,13 @@ export function TipBar({
     // Another reader, or another session, since it went down: the press
     // was made for the first one.
     const moved = !!start && start.pair !== kept.pair
-    return { now, made, down, stood, kept, moved }
+    return { now, made, down, steady, seen, stood, kept, moved }
   }
   /** A press on the tip button, with the amount the button stated. */
   const press = (stated: { cents: number }) => {
-    const { now, made, down, stood, kept, moved } = ends(stated.cents)
+    const { now, made, down, steady, seen, stood, kept, moved } = ends(
+      stated.cents
+    )
     lastPress.current = null
     // A press already taken waits; a second one does nothing.
     if (early.pending) return
@@ -861,11 +902,7 @@ export function TipBar({
       // An earlier tip of this reader has no result yet, or got it after
       // this press began: the press is not kept (`LiveTipValue.mayTip`).
       lastPress.current = down
-      if (
-        moved ||
-        live?.mayTip?.(down, kept.down) === false ||
-        live?.mayTip?.(down, stood) === false
-      ) {
+      if (moved || !mayStill(kept)) {
         // Said only where the bar has shown no tip since the press.
         if (!seenSince(down)) early.miss(kept)
         return
@@ -880,6 +917,7 @@ export function TipBar({
         pressed.current = { passage, at: now }
         keptMadeAt.current = made
         keptEdition.current = edition
+        keptDown.current = { steady, seen }
       }
       return
     }
@@ -900,16 +938,25 @@ export function TipBar({
       return
     }
     early.clearMissed()
-    send(passage, undefined, undefined, down)
+    send(passage, { at: down, steady, seenRevision: seen, waited: false })
   }
 
-  // The line each request was sent for, kept from its first "sending": a
-  // tip being checked can still be accepted later, after the reader has
-  // chosen and pressed on another line.
+  // The line each request was sent for, kept from its first "sending", or
+  // from the first state that this press has: a tip being checked can still
+  // be accepted later, after the reader has chosen and pressed on another
+  // line.
   const lineOf = useRef(new Map<string, ChosenLine | null>())
   useEffect(() => {
-    if (state.phase === 'sending' && !lineOf.current.has(state.requestId))
-      lineOf.current.set(state.requestId, pressed.current?.passage ?? null)
+    if (state.phase === 'idle') return
+    const press = pressed.current
+    const id = 'requestId' in state ? state.requestId : undefined
+    if (
+      id &&
+      !lineOf.current.has(id) &&
+      (state.phase === 'sending' || (press && !press.told))
+    )
+      lineOf.current.set(id, press?.passage ?? null)
+    if (press) press.told = true
   }, [state])
   // The ink on the line while its tip is pressed, taken or sending: one
   // hold for the whole wait, flooded when the tip is accepted, released
@@ -1019,9 +1066,14 @@ export function TipBar({
   useEffect(() => {
     if (state.phase !== 'sent' || reported.current === state.requestId) return
     reported.current = state.requestId
+    // One that this bar offered again and that went out in another tab
+    // belongs to no press of this bar: it is the tip of the line that
+    // stands here.
     const line = lineOf.current.has(state.requestId)
       ? (lineOf.current.get(state.requestId) ?? null)
-      : (pressed.current?.passage ?? null)
+      : aligned
+        ? passage
+        : (pressed.current?.passage ?? null)
     onReceived(
       { requestId: state.requestId, amount: state.amount, passage: line },
       'balance'
@@ -1126,7 +1178,7 @@ export function TipBar({
      * key for it (`LiveTip`'s `devicePress`): this amount, exactly,
      * through the key step, on the load of the page it was pressed on;
      * `unasked` answers if its code does not load. */
-    here?: { amount: Money; load: string | undefined; at: number },
+    here?: { amount: Money; load: Stated['load']; press: PressFacts },
     /** For a reader who has an account: sign-in, with this tip kept. */
     hasAccount = false,
     /** When the button was pressed (`pressedAt`). */
@@ -1174,7 +1226,7 @@ export function TipBar({
           firstTip || null,
           passage,
           release,
-          here ? { pair, load: here.load, at: here.at } : !!unasked
+          here ? { pair, load: here.load, press: here.press } : !!unasked
         ),
       () => {
         // The sign-in code did not load: the press is not left pressed, and
@@ -1203,7 +1255,15 @@ export function TipBar({
     amount: Money | null,
     /** The press as it was at the tap, also one that waited since (for the
      * money layer or the key check). */
-    stated: Stated,
+    {
+      kept: { cents, line },
+      made,
+      load,
+      at,
+      steady,
+      seenRevision,
+      waited,
+    }: Stated,
     opener: Element | null = null
   ) => {
     // A passkey account (`devicePress`), which no wallet sets up: practice
@@ -1218,9 +1278,9 @@ export function TipBar({
     if (
       way === '' ||
       (way === true &&
-        (amount?.cents !== stated.cents ||
-          !sameLine(stated.line, linePassage) ||
-          withPage(stated.made)))
+        (amount?.cents !== cents ||
+          !sameLine(line, linePassage) ||
+          withPage(made)))
     )
       early.miss()
     else if (way === true) {
@@ -1228,8 +1288,8 @@ export function TipBar({
       early.clearMissed()
       signInWith('tip', article.href, opener, () => early.miss(), {
         amount: amount!,
-        load: stated.load,
-        at: stated.at,
+        load,
+        press: { at, steady, seenRevision, waited },
       })
     } else if (typeof way != 'string')
       ways?.openQuickTips(amount, live?.setUp?.verb)
@@ -1509,21 +1569,16 @@ export function TipBar({
       live?.keyCause ?? null
     )
   const keyHold = live?.keyHold
-  /** The device button's one end for a press (`stated`, with `made`, if it
-   * waited): a wait for the key check, the choices, or the set-up. One that
-   * is refused for coming with the page waits for nothing. */
+  /** The device button's one end for a press (`kept`, as it was made): a
+   * wait for the key check, the choices, or the set-up. One that is refused
+   * for coming with the page waits for nothing. */
   const deviceEnd = (
     made: number | null,
-    opener: Element | null = null,
-    stated: Pick<Stated, 'cents' | 'line'> = {
-      cents: deviceAmount?.cents,
-      line: linePassage,
-    },
-    /** When it was made, on the wall clock: for a press of now, when its
-     * finger or its key went down. */
-    at = Date.now()
+    opener: Element | null,
+    kept: Stated['kept'],
+    pressFacts: PressFacts
   ) => {
-    const tap = { ...stated, made, load: live?.load?.(), at }
+    const tap = { kept, made, load: live?.load?.(), ...pressFacts }
     if (keyHold === 'checking' && !(deviceWay === true && withPage(made)))
       waitForKey(tap)
     else if (keyHold === 'no') openNoKeyChoices()
@@ -1539,11 +1594,19 @@ export function TipBar({
     // key made in another tab, say). And only on the load of the page it was
     // made on: one put away since does nothing by itself. Nothing is sent
     // for that press, and the bar says so.
+    // A tip of this reader that ended while it waited, or a first tip that
+    // is saved, or was as it began: where the key step sends, it is no tip
+    // either.
     const tap = waitPress.current!
-    if (tip.unavailable !== 'device' || tap.load !== live?.load?.())
-      return early.miss()
+    if (
+      tip.unavailable !== 'device' ||
+      tap.load !== live?.load?.() ||
+      (deviceWay === true && (newcomerOpening || !mayStill(tap.kept)))
+    )
+      return early.miss(tap.kept)
     if (keyHold === 'no') openNoKeyChoices()
-    else setUpToTip(deviceAmount, tap)
+    // It waited for the check: sent, if at all, as a press that waited.
+    else setUpToTip(deviceAmount, { ...tap, waited: true })
     // Once, when the answer comes (or the wait ends).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waitingKey, keyHold, keyWaitOver])
@@ -1614,7 +1677,7 @@ export function TipBar({
       </p>
     )
   } else if (stopLine) {
-    // It takes the focus the button had (`watchFocusSlot`), and gives it to
+    // It takes the focus the button had (`useSlotWatch`), and gives it to
     // the button that comes back.
     held = (
       <p className="qt-read__dock-line" tabIndex={-1} data-focus-main="">
@@ -1634,7 +1697,9 @@ export function TipBar({
       setUp: live?.setUp?.words,
       onPress: (opener) => {
         const made = madeAt.current
-        const { down, stood, kept, moved } = ends(deviceAmount?.cents ?? 0)
+        const { down, steady, seen, stood, kept, moved } = ends(
+          deviceAmount?.cents ?? 0
+        )
         // Where its press sends, it is a ready tip button: a tip of its
         // reader that ended while it was held is no tip here either, and no
         // key is asked for (`press`).
@@ -1646,7 +1711,12 @@ export function TipBar({
           if (!seenSince(down)) early.miss(kept)
           return
         }
-        deviceEnd(made, opener, undefined, down)
+        deviceEnd(made, opener, kept, {
+          at: down,
+          steady,
+          seenRevision: seen,
+          waited: false,
+        })
       },
     })
     shortDrawn = !!deviceWay && deviceWay !== true
@@ -1951,13 +2021,29 @@ export function TipBar({
             : null
         if (!start) {
           // It went down before the bar's code was here: the shell's script
-          // kept what stood then (shell/earlyTip.ts). Its time is not known.
-          const stood = takeEarlyDown(
+          // kept what stood then, and when, on both clocks
+          // (shell/earlyTip.ts). The earlier of the two counts: the wall
+          // clock's time is put on the page's clock, as far back from now.
+          // The reader's tip number was not read then.
+          const early = takeEarlyDown(
             (event.target as Element).closest('button'),
             !!event.detail
           )
-          if (stood !== undefined)
-            start = { at: made, on: event.target, stood, pair: pairNow() }
+          if (early)
+            start = {
+              at: Math.min(
+                made,
+                early.steady ?? made,
+                early.at === null
+                  ? made
+                  : performance.now() - (Date.now() - early.at)
+              ),
+              wall: early.at ?? Infinity,
+              on: event.target,
+              stood: early.stood,
+              pair: pairNow(),
+              seen: null,
+            }
         }
         const down = Math.min(made, start?.at ?? made)
         // One pointer press is one click: a later click with no pointer of
@@ -1965,6 +2051,7 @@ export function TipBar({
         pointerDown.current = null
         downAt.current = down
         began.current = start
+        clickSeen.current = start ? start.seen : seenAt(made)
         const held = waits(event, down)
         const onTip =
           from === tipFrom &&
@@ -2013,6 +2100,16 @@ export function TipBar({
     !live?.heldChoice &&
     state.phase === 'idle' &&
     tip.state.phase === 'idle'
+  // A first tip stands in the button's place now: saved, not sent, or asked
+  // about after a reload. A press that waits was made before the page said so:
+  // it ends here, before the hand-over below, and is not sent when that tip
+  // has its end.
+  const firstTipHere = !!newcomerOpening
+  useEffect(() => {
+    if (firstTipHere) early.drop(true)
+    // `drop` is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firstTipHere, early.pending])
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
     // Whether a kept press is still for what the bar shows: the same line
@@ -2022,8 +2119,7 @@ export function TipBar({
       sameLine(kept.line, passage) &&
       kept.line?.text === passage?.text &&
       keptEdition.current === edition &&
-      live.mayTip?.(kept.at, kept.down) !== false &&
-      live.mayTip?.(kept.at, kept.stood) !== false
+      mayStill(kept)
     // A kept press that is not sent: said only where the bar has shown no
     // tip of its own since the press.
     const notSent = (kept: Parameters<typeof holds>[0]) => {
@@ -2044,8 +2140,9 @@ export function TipBar({
         return
       }
       // Sent, if at all, only for the amount and the line it stated, and
-      // judged by the time it was made.
-      deviceEnd(keptMadeAt.current, null, recorded)
+      // judged by the time it was made: with the time and the number of its
+      // beginning, as a press that waited.
+      deviceEnd(keptMadeAt.current, null, recorded, keptFacts(recorded.at))
       return
     }
     // Not sendable yet (an answer still settling, or no balance, signed
@@ -2076,7 +2173,9 @@ export function TipBar({
       return
     }
     setHandedOver(true)
-    send(recorded.line)
+    // With the time and the number of its beginning, and as a press that
+    // waited: a tip of this reader since then is the server's to find.
+    send(recorded.line, keptFacts(recorded.at))
     waited.current = true
     // Once per readiness; `send` reads the current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2144,6 +2243,7 @@ export function TipBar({
       lastPress.current = held.at
       keptMadeAt.current = held.made
       keptEdition.current = edition
+      keptDown.current = { steady: held.steady, seen: null }
     }
     // Once, on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2169,27 +2269,50 @@ export function TipBar({
   }, [liveFailed])
 
   const controlBox = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const box = controlBox.current
-    return box ? watchFocusSlot(box) : undefined
-  }, [])
+  // Focus on a control in the slot that this draw replaces goes to the one
+  // now there, never to the page. Here only while the money layer is not: it
+  // brings the slot's watch with it (`useSlotWatch`), which this page's first
+  // load has no room for. A control that is not shown takes no focus, so the
+  // first shown one gets it.
+  const hadFocus = !live && controlBox.current?.contains(document.activeElement)
+  useLayoutEffect(() => {
+    if (!hadFocus) return
+    for (const el of controlBox.current!.querySelectorAll<HTMLElement>(
+      'a, button'
+    ))
+      if (document.activeElement === document.body)
+        el.focus({ preventScroll: true })
+  })
   // A press that was not sent is said once, in a region mounted empty,
   // when a button can take the next tap: while a line stands in its place
-  // (`deviceWay`, `stopLine`), it waits for the button.
-  const lineHere = FIRST_TIP && (typeof deviceWay == 'string' || stopLine)
+  // (`deviceWay`, `stopLine`), or a first tip, it waits for the button.
+  const lineHere =
+    FIRST_TIP &&
+    (typeof deviceWay == 'string' ||
+      stopLine ||
+      (firstTipHere && early.missed === 'earlier'))
   useEffect(
     () => {
       // A miss while a line stands is said once the button shows, and only
       // if the pair signed in when the line came is still: another
       // reader's "not sent" is not theirs.
       let other = false
+      let stoodHere = false
       if (FIRST_TIP) {
         if (lineHere) return void (lineFor.current ??= pairNow())
-        other = lineFor.current !== undefined && lineFor.current !== pairNow()
+        stoodHere = lineFor.current !== undefined
+        other = stoodHere && lineFor.current !== pairNow()
         lineFor.current = undefined
         if (other) early.clearMissed()
       }
-      setSaid(other ? '' : saidFor(early.missed))
+      // A first tip that ended unsent has said so in the same draw: its own
+      // words stay.
+      setSaid((now) =>
+        other
+          ? ''
+          : (stoodHere && early.missed === 'earlier' && now) ||
+            saidFor(early.missed)
+      )
     },
     // A build without the first-tip path has no such line.
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -4,12 +4,15 @@
  * answers the functions the payments runtime reads and calls, with the same
  * shapes and the same exactly-once rules as Convex (`convex/balance.ts`,
  * `convex/activity.ts`, `convex/earnings.ts`, `tabs.prepareTip` idempotent on
- * `requestId`, `tabs.submitTip` idempotent on the prepared tip). Tests drive
- * it through `window.__fixture`. Signed in, it keeps a session token for the
+ * `requestId`, `tabs.submitTip` idempotent on the prepared tip). It keeps a
+ * number for each reader and compares every press with it, as
+ * `convex/lib/chain/tipRevision.ts` does. Tests drive it through
+ * `window.__fixture`. Signed in, it keeps a session token for the
  * user under the deployment's key, as Convex Auth does, whose pair matches
  * `balance.session`'s `userId` and `sessionId`.
  */
 import { tokenKey } from '../../../lib/payments/store'
+import type { RevisionStep } from '../../../lib/payments/crossedPress'
 
 type User = 'a' | 'b' | 'w'
 type Status = 'ACCEPTED' | 'SETTLED' | 'SHORTFALL' | 'UNPAID' | 'REJECTED'
@@ -30,7 +33,27 @@ type Receipt = {
   paidCents?: number
 }
 
+/** A reader's number, and when another press last changed it. */
+type TipNumber = {
+  count: number
+  changedAt: number
+  /** The press whose prepare changed it; null: an acceptance. */
+  changedBy: string | null
+  otherChangedAt: number | null
+}
+
+/** What is kept of the press that has a prepared tip (`tipPresses`). */
+type PressRow = {
+  id: string
+  step: RevisionStep
+  steppedAt: number
+  beforeAt: number | null
+  /** The step of its acceptance. */
+  accepted?: RevisionStep & { at: number }
+}
+
 type Prepared = {
+  press: PressRow
   closed?: boolean
   prepareId: string
   requestId: string
@@ -52,6 +75,7 @@ export type FixtureState = {
   accounts: Partial<Record<User, { confirmed: string }>>
   receipts: Receipt[]
   prepared: Prepared[]
+  numbers: Partial<Record<User, TipNumber>>
   latencyMs: number
   /** A voucher is accepted as it arrives and only the answer is late;
    * otherwise it is on its way for as long, and dies with its page. */
@@ -89,6 +113,7 @@ function fresh(seed: string): FixtureState {
     accounts: {},
     receipts: [],
     prepared: [],
+    numbers: {},
     latencyMs: 120,
     failSubmit: null,
     collectedCents: 0,
@@ -188,6 +213,7 @@ function session(user: User) {
     prices: [{ token: 'xlm', usd: state.price, at: Date.now() }],
     ledger: { sequence: 2_000_000, closedAt: Date.now() },
     settlement: { enabled: true, expectedWithinMs: 75_000 },
+    comparesTips: true as const,
   }
   const account = state.accounts[user]
   if (!account)
@@ -249,6 +275,46 @@ function session(user: User) {
     onChain: true,
   }
 }
+
+/** The first part of every number, and of the request ids made with one. */
+const RENEWAL_TEXT = '0'.repeat(16)
+
+/** What `balance.tipRevision` says, and what a refusal brings. */
+const numberOf = (user: User) =>
+  `${RENEWAL_TEXT}:${state.numbers[user]?.count ?? 0}`
+
+/** Gives the reader a new number, as `changeRevision` on the server. `by`: the
+ * press whose prepare does so; null: an acceptance, which counts as another
+ * press's change for every press. */
+function changeNumber(user: User, by: string | null) {
+  const was = state.numbers[user]
+  const from = numberOf(user)
+  const at = Math.max(Date.now(), was?.changedAt ?? 0)
+  const own = !!was && by !== null && was.changedBy === by
+  const otherAt = (own ? was.otherChangedAt : was?.changedAt) ?? null
+  state.numbers[user] = {
+    count: (was?.count ?? 0) + 1,
+    changedAt: at,
+    changedBy: by,
+    otherChangedAt: otherAt,
+  }
+  return { step: { from, to: numberOf(user) }, at, otherAt }
+}
+
+/** The reader's other tips that stood at this one's step (`otherOpenTips`):
+ * made before it, and open still or accepted since. Here a prepared tip can be
+ * sent until it is closed. */
+const otherOpen = (own: Prepared) =>
+  state.prepared
+    .filter(
+      (p) =>
+        p !== own &&
+        p.reader === own.reader &&
+        !p.closed &&
+        p.press.steppedAt <= own.press.steppedAt &&
+        (!p.press.accepted || p.press.accepted.at >= own.press.steppedAt)
+    )
+    .map((p) => p.requestId)
 
 function entry(r: Receipt, role: 'reader' | 'writer') {
   const state_ =
@@ -385,6 +451,15 @@ export function query(name: string, args: Record<string, unknown>): unknown {
     case 'balance:session':
       value = user ? session(user) : null
       break
+    case 'balance:tipRevision':
+      value = user
+        ? {
+            userId: `user-${user}`,
+            sessionId: `session-${user}`,
+            revision: numberOf(user),
+          }
+        : null
+      break
     case 'balance:tipContext':
       value = {
         tippable: user !== 'w',
@@ -424,10 +499,23 @@ export function query(name: string, args: Record<string, unknown>): unknown {
   return value
 }
 
-function refuse(code: string, message: string): never {
+function refuse(
+  code: string,
+  message: string,
+  more: { tipRevision?: string } = {}
+): never {
   state.calls.refused++
   save()
-  throw Object.assign(new Error(message), { data: { code, message } })
+  throw Object.assign(new Error(message), { data: { code, message, ...more } })
+}
+
+/** The press that a call names. Pages of an earlier release name none; the
+ * page here always does, so a call without one is its fault. */
+function pressOf(args: Record<string, unknown>) {
+  const { pressId, leftPressId } = args
+  if (typeof pressId !== 'string')
+    refuse('INVALID_PREPARE', 'This page names no press.')
+  return { id: pressId, left: (leftPressId as string[] | undefined) ?? [] }
 }
 
 const offsetsOf = (highlight: unknown) => {
@@ -449,17 +537,70 @@ export async function mutate(
   if (!user) refuse('UNAUTHENTICATED', 'Sign in first.')
   if (name === 'tabs:prepareTip') {
     state.calls.prepare++
+    const press = pressOf(args)
+    const seen = args.seenRevision as string | null | undefined
+    if (seen === undefined || args.leftPressId === undefined)
+      refuse('INVALID_PREPARE', 'Invalid press.')
     const requestId = args.requestId as string
+    const present = { tipRevision: numberOf(user) }
     const existing = state.prepared.find((p) => p.requestId === requestId)
     if (existing && existing.reader !== user)
       refuse('INVALID_PREPARE', 'requestId belongs to another request.')
-    if (existing?.closed) refuse('TAB_PREPARE_EXPIRED', 'Prepare closed.')
+    const replaced = state.prepared.find(
+      (p) => p.requestId === args.replacesRequestId && p.reader === user
+    )
+    // The tip it goes on with was accepted: it is that tip.
+    for (const row of [existing, replaced]) {
+      const receipt = state.receipts.find((r) => r.prepareId === row?.prepareId)
+      if (!row || !receipt) continue
+      const { from, to } = row.press.accepted!
+      return {
+        accepted: true,
+        requestId: row.requestId,
+        receipt: { receiptId: receipt.id },
+        revision: { from, to },
+      }
+    }
+    if (replaced && !replaced.closed)
+      throw new Error('This stand-in takes no open tip over under a new id.')
+    const own = existing ?? replaced
+    const again = own?.press.id === press.id
+    if (own && !own.closed && !again && !press.left.includes(own.press.id))
+      refuse('TAB_ANOTHER_PRESS', 'Another press has this tip.')
+    /** The only change since that tip was prepared is its own prepare. */
+    const only = !again && own?.press.step.to === present.tipRevision
+    if (
+      again
+        ? own.closed && own.press.step.to !== present.tipRevision
+        : seen !== null &&
+          seen !== present.tipRevision &&
+          !(only && seen === own?.press.step.from)
+    )
+      refuse(
+        'TAB_TIP_CROSSED',
+        'Another tip was made after this press. Press again.',
+        present
+      )
+    if (existing?.closed)
+      refuse('TAB_PREPARE_EXPIRED', 'Prepare closed.', present)
     const amountCents = args.amountCents as number
     const base = existing?.base ?? toBase(amountCents).toString()
     const s = session(user)
     if (!existing && BigInt(s.tokens[0]?.available ?? '0') < BigInt(base))
       refuse('TAB_OVER_BALANCE', 'The balance is too low.')
+    // The same press goes on: its step and its moments stay.
+    const change = again ? null : changeNumber(user, press.id)
+    const pressed: PressRow = change
+      ? {
+          id: press.id,
+          step: change.step,
+          steppedAt: change.at,
+          beforeAt: only ? own!.press.beforeAt : change.otherAt,
+        }
+      : own!.press
+    if (existing) existing.press = pressed
     const prepared: Prepared = existing ?? {
+      press: pressed,
       prepareId: `prep-${requestId}`,
       requestId,
       reader: user,
@@ -493,9 +634,16 @@ export async function mutate(
       leafHashes: [],
       expiresAt: prepared.createdAt + 300_000,
       existing: !!existing,
+      revision: pressed.step,
+      otherChangeAgoMs:
+        pressed.beforeAt === null
+          ? null
+          : Math.max(0, Date.now() - pressed.beforeAt),
+      otherOpen: otherOpen(prepared),
     }
   }
   if (name === 'tabs:releasePrepare') {
+    const press = pressOf(args)
     // As the server: by its request alone, or with the prepared row's id too.
     const row = state.prepared.find(
       (p) =>
@@ -508,6 +656,8 @@ export async function mutate(
       state.receipts.some((r) => r.prepareId === row.prepareId)
     )
       return false
+    if (![press.id, ...press.left].includes(row.press.id))
+      return 'another-press'
     row.closed = true
     save()
     return true
@@ -557,6 +707,8 @@ export async function mutate(
     const prepared = state.prepared.find((p) => p.prepareId === prepareId)
     if (!prepared || prepared.reader !== now)
       refuse('TAB_PREPARE_NOT_FOUND', 'Prepared tip not found.')
+    if (prepared.press.id !== pressOf(args).id)
+      refuse('TAB_ANOTHER_PRESS', 'Another press has this tip.')
     if (prepared.closed) refuse('TAB_PREPARE_EXPIRED', 'Prepare closed.')
     const signature = args.signature as string
     const existing = state.receipts.find((r) => r.prepareId === prepareId)
@@ -575,7 +727,11 @@ export async function mutate(
       signature,
       txHash: null,
     }
-    if (!existing) state.receipts.push(receipt)
+    if (!existing) {
+      state.receipts.push(receipt)
+      const { step, at } = changeNumber(now, null)
+      prepared.press.accepted = { ...step, at }
+    }
     save()
     if (late) await wait(state.latencyMs)
     return {
@@ -596,6 +752,10 @@ export async function mutate(
         acceptanceSignature: 'accsig',
       },
       alreadyAccepted: !!existing,
+      revision: {
+        from: prepared.press.accepted!.from,
+        to: prepared.press.accepted!.to,
+      },
     }
   }
   return null

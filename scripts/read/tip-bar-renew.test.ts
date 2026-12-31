@@ -23,6 +23,20 @@ vi.mock('@/components/read/pageShown', async (importOriginal) => {
       pageClock.real && own.cameWithPage(madeAt),
   }
 })
+/** What the key step is handed for a signed-in press, as the bar gives it.
+ * The step itself runs as it is. */
+const keyStepPress = vi.hoisted(() => ({ given: [] as unknown[] }))
+vi.mock('@/components/read/signInPress', async (importOriginal) => {
+  const own =
+    await importOriginal<typeof import('@/components/read/signInPress')>()
+  return {
+    ...own,
+    answerPress: (...given: Parameters<typeof own.answerPress>) => {
+      keyStepPress.given.push(given[4])
+      return own.answerPress(...given)
+    },
+  }
+})
 vi.mock('next/navigation', () => ({
   usePathname: () => '/tomas/ledger',
   useRouter: () => ({
@@ -84,8 +98,10 @@ import { paymentsStore, readerOf } from '@/lib/payments/store'
 import { OUTBOX_KEY } from '@/lib/payments/storedTips'
 import type { BalanceView, Money } from '@/lib/payments/types'
 import { ADD_MONEY_LATER } from '@/lib/pocket/addMoneyWay'
+import { FIRST_TIP_RECORD } from '@/shell/earlyTipShared'
 import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
 import { RENEW_EVERY_MS, renewPracticeKeyQuietly } from '@/shell/firstTipBar'
+import { hearSavedTip } from '@/shell/savedTip'
 import { giftMark } from '@/components/newcomer/giftMark'
 import { sheetStack } from '@/shell/sheetStack'
 import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
@@ -125,6 +141,13 @@ const LINE: ChosenLine = {
 } as ChosenLine
 const READER = 'reader-1'
 const PRESS_USD = 0.1234
+/** What the bar's send gets after the key step: the price of the press, and
+ * the press as one that waited, with no number of the reader's tips where
+ * the page knew none. Its time is asked in each case. */
+const KEY_STEP = {
+  ...{ pressPriceUsd: PRESS_USD, steady: expect.any(Number) },
+  ...{ seenRevision: null, waited: true },
+}
 
 function controller(over: Partial<TipController> = {}): TipController {
   return {
@@ -398,7 +421,7 @@ describe('the set-up button of a passkey account whose practice money covers the
       asks: 1,
       // With the time of the press, not of the key's answer: the signature
       // asks how old it is.
-      tips: [[{ pressPriceUsd: PRESS_USD, at: pressedAt }]],
+      tips: [[{ ...KEY_STEP, at: pressedAt }]],
     })
   })
 
@@ -425,7 +448,7 @@ describe('the set-up button of a passkey account whose practice money covers the
       await flush()
       expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
         asks: 1,
-        tips: [[{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }]],
+        tips: [[{ ...KEY_STEP, at: expect.any(Number) }]],
       })
     }
   )
@@ -442,7 +465,7 @@ describe('the set-up button of a passkey account whose practice money covers the
     await answerKey({ ok: true })
     await deviceReady(tip)
     expect(vi.mocked(tip.tip).mock.calls).toEqual([
-      [{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }],
+      [{ ...KEY_STEP, at: expect.any(Number) }],
     ])
   })
 
@@ -803,7 +826,7 @@ describe('a press that waited sends only what its button stated', () => {
   const ONE_TIP_OF_ONE = {
     words: 'Nothing sent. Tap to tip $1',
     asks: 1,
-    tips: [{ pressPriceUsd: PRESS_USD, at: true }],
+    tips: [{ ...KEY_STEP, at: true }],
     amount: 100,
   }
 
@@ -1854,7 +1877,7 @@ describe('a press held on it while a tip of its reader gets its result in anothe
     await deviceReady(tip)
     expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
       asks: 1,
-      tips: [[{ pressPriceUsd: PRESS_USD, at: expect.any(Number) }]],
+      tips: [[{ ...KEY_STEP, at: expect.any(Number) }]],
     })
   }
   beforeEach(() => {
@@ -1887,7 +1910,7 @@ describe('a press held on it while a tip of its reader gets its result in anothe
       expect(Date.now()).toBe(wentDown + 300)
       expect({ asks: keys.asks, tips: vi.mocked(tip.tip).mock.calls }).toEqual({
         asks: 1,
-        tips: [[{ pressPriceUsd: PRESS_USD, at: wentDown }]],
+        tips: [[{ ...KEY_STEP, at: wentDown }]],
       })
     })
 
@@ -2004,6 +2027,180 @@ describe('a press held on it while a tip of its reader gets its result in anothe
     await freshPressIsOneTip(tip)
   })
 
+  // A first tip of this reader is saved, or being saved: Quilltip sends it
+  // by itself. This button can still stand while no code here has read this
+  // browser's record of it, and a press on it is no other tip.
+  describe('while a first tip of its reader is saved', () => {
+    const about = { amount: '$1', writer: 'Tomás Reyes', title: 'The Ledger' }
+    const WEEK = 7 * 24 * 3_600_000
+    let cases = 0
+    let id: string
+    const stored = (more: object = {}) =>
+      localStorage.setItem(
+        FIRST_TIP_RECORD,
+        JSON.stringify({
+          ...{ id, articleId: ARTICLE_ID, at: Date.now() - 60_000 },
+          ...{ user: READER, amount: money(100), passage: null, about },
+          saved: { endsAt: Date.now() + WEEK, path: '/tomas/ledger' },
+          ...more,
+        })
+      )
+    const word = (state: 'saved' | 'sent') =>
+      act(() =>
+        hearSavedTip({
+          ...{ requestId: id, state, articleId: ARTICLE_ID },
+          ...{ path: '/tomas/ledger', title: about.title },
+          ...{ writer: about.writer, highlight: null, amountCents: 100 },
+          ...{ endsAt: Date.now() + WEEK, reader: READER, here: true },
+          sentAt: state === 'sent' ? Date.now() : null,
+        })
+      )
+    const wasSent = () => word('sent')
+    const isShown = () =>
+      act(() =>
+        firstTipWriter.set({
+          phase: 'saved',
+          ...{ id, reader: READER, articleId: ARTICLE_ID, passage: null },
+          ...{ path: '/tomas/ledger', amount: money(100), about },
+          endsAt: Date.now() + WEEK,
+        })
+      )
+    beforeEach(() => {
+      id = `saved-${++cases}`
+    })
+    afterEach(() => act(() => firstTipWriter.set({ phase: 'idle' })))
+
+    /** Where a press waits, or does not; `meanwhile`: before what it waits
+     * for is there, or before the finger is up. */
+    const WAYS: [
+      string,
+      (tip: TipController, meanwhile: () => void) => Promise<void>,
+    ][] = [
+      [
+        'held while the money layer loads',
+        async (tip, meanwhile) => {
+          render({ live: null })
+          await flush()
+          await holds('finger')
+          await passes(300)
+          meanwhile()
+          render({ live: asked(tip) })
+          await flush()
+        },
+      ],
+      [
+        'waiting for the key check',
+        async (tip, meanwhile) => {
+          render({ live: asked(tip, RENEWING, 'checking') })
+          await flush()
+          await holds('finger')
+          await passes(300)
+          meanwhile()
+          render({ live: asked(tip) })
+          await flush()
+        },
+      ],
+      [
+        'on the ready button',
+        async (tip, meanwhile) => {
+          render({ live: asked(tip) })
+          await flush()
+          await holds('finger', meanwhile)
+        },
+      ],
+    ]
+    for (const [way, goes] of WAYS) {
+      for (const [what, before, meanwhile] of [
+        ['its record stands', () => stored(), () => {}],
+        [
+          'its record says that it is being saved',
+          () => stored({ saved: undefined, id: 'the-press', saving: id }),
+          () => {},
+        ],
+        ['no record is here, and the word comes that it was sent', () => {}, 1],
+      ] as const)
+        it(`${way}, ${what}: no key request, no price read, no sheet, no tip, and a fresh press after the word is one key request and one tip`, async () => {
+          const tip = controller()
+          before()
+          await goes(tip, meanwhile === 1 ? wasSent : meanwhile)
+          expect(now(tip)).toEqual({
+            ...NOTHING,
+            button: 'No new tip. Tap to tip $1',
+          })
+          if (meanwhile !== 1) wasSent()
+          await freshPressIsOneTip(tip)
+        })
+
+      it(`${way}, another reader’s record stands: one key request and one tip`, async () => {
+        const tip = controller()
+        stored({ user: 'reader-2' })
+        await goes(tip, () => {})
+        expect(keys.asks).toBe(1)
+        await answerKey({ ok: true })
+        await deviceReady(tip)
+        expect({
+          asks: keys.asks,
+          tips: vi.mocked(tip.tip).mock.calls.length,
+        }).toEqual({ asks: 1, tips: 1 })
+      })
+    }
+
+    it('waiting for the key check, no record is here, and the page learns that one is saved and then that there is none: nothing is begun, then one tip', async () => {
+      const tip = controller()
+      render({ live: asked(tip, RENEWING, 'checking') })
+      await flush()
+      await holds('finger')
+      await passes(300)
+      word('saved')
+      act(() => hearSavedTip(null))
+      render({ live: asked(tip) })
+      await flush()
+      expect(now(tip)).toEqual({
+        ...NOTHING,
+        button: 'No new tip. Tap to tip $1',
+      })
+      await freshPressIsOneTip(tip)
+    })
+
+    // It opens the set-up and sends nothing: no tip stops it.
+    it('a wallet account’s "Renew to tip", waiting for the key check: the sheet to renew opens once, as before', async () => {
+      const tip = controller()
+      const wallet = { ...RENEWING, passkey: false }
+      stored()
+      render({ live: asked(tip, wallet, 'checking') })
+      await flush()
+      await holds('finger')
+      await passes(300)
+      render({ live: asked(tip, wallet) })
+      await flush()
+      expect(now(tip)).toEqual({
+        ...NOTHING,
+        sheets: ['quick-tips'],
+        button: 'Renew to tip $1',
+      })
+    })
+
+    it('waiting for the key check, no record is here, and the page learns that one is saved: nothing is begun, now or as that tip goes', async () => {
+      const tip = controller()
+      render({ live: asked(tip, RENEWING, 'checking') })
+      await flush()
+      await holds('finger')
+      await passes(300)
+      isShown()
+      await flush()
+      render({ live: asked(tip) })
+      await flush()
+      expect(now(tip)).toMatchObject({
+        ...{ keyAsks: 0, pricesRead: 0, sheets: [], tips: 0 },
+        firstTip: 'saved',
+      })
+      wasSent()
+      await flush()
+      expect(now(tip)).toMatchObject(NOTHING)
+      await freshPressIsOneTip(tip)
+    })
+  })
+
   // A button that only opens the set-up sends nothing: it asks nothing.
   it('a wallet account’s "Renew to tip", held while that tip gets its result: the sheet to renew opens once, as before', async () => {
     const tip = controller()
@@ -2015,5 +2212,135 @@ describe('a press held on it while a tip of its reader gets its result in anothe
       sheets: ['quick-tips'],
       button: 'Renew to tip $1',
     })
+  })
+})
+
+describe('the key step is handed the press as it began: its two clocks, the reader’s tip number, and whether it waited', () => {
+  /** The reader's tip number as the page knows it, and since when on the
+   * page's clock; the live part answers as the payments code will. */
+  const number = { value: 'a' as string | null, since: -Infinity }
+  const learns = (value: string) => {
+    number.value = value
+    number.since = performance.now()
+  }
+  const knows = (...of: Parameters<typeof live>): LiveTipValue => ({
+    ...live(...of),
+    revision: (at) => (number.since < at ? number.value : null),
+  })
+  const passes = (ms: number) =>
+    act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+  /** Both clocks now, as the record names them. The page's clock runs on
+   * the test's clock here, so each case asks for the exact moment. */
+  const clocks = () => ({ at: Date.now(), steady: performance.now() })
+  /** The button is held for 300 ms, and `between` happens before it is let
+   * go. A finger's click says that it is one (`detail`), as in a browser. */
+  const holds = async (how: 'finger' | 'Space', between: () => void) => {
+    const on = host.querySelector<HTMLButtonElement>(
+      '[data-when="held"] button'
+    )!
+    act(
+      () =>
+        void on.dispatchEvent(
+          how === 'finger'
+            ? new PointerEvent('pointerdown', {
+                bubbles: true,
+                isPrimary: true,
+              })
+            : new KeyboardEvent('keydown', { bubbles: true, key: ' ' })
+        )
+    )
+    await passes(150)
+    between()
+    await passes(150)
+    act(() => {
+      if (how === 'finger') {
+        on.dispatchEvent(
+          new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
+        )
+        on.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            cancelable: true,
+            detail: 1,
+          })
+        )
+      } else {
+        on.dispatchEvent(
+          new KeyboardEvent('keyup', { bubbles: true, key: ' ' })
+        )
+        on.click()
+      }
+    })
+    await flush()
+  }
+  /** The key comes 700 ms later, and another number with it: the bar sends
+   * one tip, with the press as it began. It waited for its key. */
+  const isOneTip = async (tip: TipController, press: object) => {
+    await passes(700)
+    learns('c')
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect(vi.mocked(tip.tip).mock.calls).toEqual([
+      [{ pressPriceUsd: PRESS_USD, ...press, waited: true }],
+    ])
+  }
+  beforeEach(() => {
+    keyStepPress.given.length = 0
+    number.value = 'a'
+    number.since = -Infinity
+  })
+
+  for (const how of ['finger', 'Space'] as const)
+    it(`${how} on the button, and a new number comes before it is let go: both clocks as it went down, not as it was let go 300 ms later, and the number the page knew then`, async () => {
+      const tip = controller()
+      render({ live: knows(tip) })
+      await flush()
+      const wentDown = clocks()
+      await holds(how, () => learns('b'))
+      expect(clocks()).toEqual({
+        at: wentDown.at + 300,
+        steady: wentDown.steady + 300,
+      })
+      const began = { ...wentDown, seenRevision: 'a' }
+      expect(keyStepPress.given).toEqual([
+        expect.objectContaining({ press: { ...began, waited: false } }),
+      ])
+      await isOneTip(tip, began)
+    })
+
+  it('pressed before the money layer loaded: both clocks of that press, not of the hand-over 400 ms later, no number, and marked as one that waited', async () => {
+    render({ live: null })
+    await flush()
+    const pressed = clocks()
+    await firstPaintPress()
+    await passes(400)
+    const tip = controller()
+    render({ live: knows(tip) })
+    await flush()
+    expect(clocks().steady).toBe(pressed.steady + 400)
+    const began = { ...pressed, seenRevision: null }
+    expect(keyStepPress.given).toEqual([
+      expect.objectContaining({ press: { ...began, waited: true } }),
+    ])
+    await isOneTip(tip, began)
+  })
+
+  it('the press waits for the key check, and a new number comes meanwhile: both clocks and the number of the press, not of the check’s answer 300 ms later, marked as one that waited', async () => {
+    const tip = controller()
+    render({ live: knows(tip, RENEWING, 'checking') })
+    await flush()
+    const pressed = clocks()
+    await press(/^Tip this line \$1$/)
+    learns('b')
+    await passes(300)
+    expect(keyStepPress.given).toEqual([])
+    render({ live: knows(tip, RENEWING, 'unknown') })
+    await flush()
+    expect(clocks().steady).toBe(pressed.steady + 300)
+    const began = { ...pressed, seenRevision: 'a' }
+    expect(keyStepPress.given).toEqual([
+      expect.objectContaining({ press: { ...began, waited: true } }),
+    ])
+    await isOneTip(tip, began)
   })
 })

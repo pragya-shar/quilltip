@@ -535,21 +535,30 @@ const markPage = (page: Page) =>
 const sameLoad = (page: Page) =>
   page.evaluate(() => (window as { __sameLoad?: boolean }).__sameLoad === true)
 
-// The page may be loading again when it is read (a retired page reloads), so
-// a read that a navigation interrupts is made again once the new load is in.
+// The page may be loading again when it is asked (a retired page reloads, and
+// so does an article whose session has ended), so a question that a navigation
+// interrupts is asked again. One load can cut off two questions in a row: the
+// wait between them can still answer for the page that is leaving. Three more
+// tries at most.
+const acrossALoad = async <T>(page: Page, ask: () => Promise<T>) => {
+  for (let loads = 1; ; loads += 1)
+    try {
+      return await ask()
+    } catch (error) {
+      if (loads > 3 || !/Execution context was destroyed/.test(String(error)))
+        throw error
+      await page.waitForLoadState()
+    }
+}
+
 const storedAccount = async (
   page: Page
-): Promise<ReturnType<typeof accountOf>> => {
-  const read = () =>
-    page.evaluate((key) => localStorage.getItem(key), tokenKey())
-  try {
-    return accountOf(await read())
-  } catch (error) {
-    if (!/Execution context was destroyed/.test(String(error))) throw error
-    await page.waitForLoadState()
-    return accountOf(await read())
-  }
-}
+): Promise<ReturnType<typeof accountOf>> =>
+  accountOf(
+    await acrossALoad(page, () =>
+      page.evaluate((key) => localStorage.getItem(key), tokenKey())
+    )
+  )
 
 async function signInWithForm(
   page: Page,
@@ -1634,12 +1643,14 @@ async function publishArticle(
 
 /** The articles this browser keeps a reading place in, by address. */
 const placesHere = (page: Page): Promise<string[]> =>
-  page.evaluate(() =>
-    (
-      JSON.parse(
-        localStorage.getItem('quilltip:reading-position:v2') ?? '[]'
-      ) as { href: string }[]
-    ).map((place) => place.href)
+  acrossALoad(page, () =>
+    page.evaluate(() =>
+      (
+        JSON.parse(
+          localStorage.getItem('quilltip:reading-position:v2') ?? '[]'
+        ) as { href: string }[]
+      ).map((place) => place.href)
+    )
   )
 
 /** The articles this browser tells the server it opened, by id. */
@@ -1813,7 +1824,16 @@ test('X signs out while an article is open in another tab: that tab puts no read
   await other.goto('/you')
   const signOut = other.getByRole('button', { name: 'Sign out', exact: true })
   await expect(signOut).toBeVisible({ timeout: 15_000 })
-  const move = () => page.evaluate(() => window.scrollBy(0, 160))
+  // The article asks the server itself: it can hear that the session has
+  // ended, and load again for it, before the held answer. Only the load that
+  // X read moves here: a move in the new one is a new reader's own.
+  const move = () =>
+    acrossALoad(page, () =>
+      page.evaluate(() => {
+        if ((window as { __sameLoad?: boolean }).__sameLoad)
+          window.scrollBy(0, 160)
+      })
+    )
   const nothingKept = async () => {
     // Longer than the article waits before it saves a place.
     await page.waitForTimeout(600)
@@ -1860,11 +1880,13 @@ test('X leaves an article above the end that a link led to and signs out in anot
   )
   /** What this tab keeps of its visits to articles. */
   const visits = () =>
-    page.evaluate(
-      () =>
-        JSON.parse(
-          sessionStorage.getItem('quilltip:reading-visits:v1') ?? '[]'
-        ) as { put?: number; place?: object; alone?: true }[]
+    acrossALoad(page, () =>
+      page.evaluate(
+        () =>
+          JSON.parse(
+            sessionStorage.getItem('quilltip:reading-visits:v1') ?? '[]'
+          ) as { put?: number; place?: object; alone?: true }[]
+      )
     )
 
   // A new visit: the link opens in a page of its own.

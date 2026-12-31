@@ -26,6 +26,18 @@ describe('parseTipFields', () => {
     expect(parseTipFields(decoded(JSON.stringify(TIP)))).toEqual(TIP)
   })
 
+  it('takes the press with the first press of its tip and its other id', () => {
+    const press = {
+      pressId: 'a',
+      firstPressId: 'b',
+      replacesRequestId: 'c',
+      seenRevision: null,
+    }
+    expect(parseTipFields({ ...TIP, ...press })).toEqual({ ...TIP, ...press })
+    for (const name of ['pressId', 'firstPressId', 'replacesRequestId'])
+      expect(parseTipFields({ ...TIP, ...press, [name]: 1 })).toBeNull()
+  })
+
   it('refuses a field the tip does not have', () => {
     expect(parseTipFields({ ...TIP, extra: 1 })).toBeNull()
     expect(

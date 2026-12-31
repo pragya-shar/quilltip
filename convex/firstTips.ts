@@ -105,6 +105,15 @@ import {
   liveHoldOf,
   type HoldRow,
 } from './lib/chain/firstTipHold'
+import {
+  callerOf,
+  isPresentId,
+  oldId,
+  presentRevision,
+  textOfId,
+  whyUnknown,
+  type WhyUnknown,
+} from './lib/chain/tipRevision'
 import { noteStage } from './lib/firstTipStages'
 import { forAccountArg, requireForAccount } from './lib/forAccount'
 import { practiceConfig } from './lib/practiceConfig'
@@ -276,6 +285,8 @@ export const hold = mutation({
     articleId: v.id('articles'),
     amountCents: v.number(),
     highlight: v.optional(v.union(highlightValidator, v.null())),
+    /** The press, for an id made before the page knew a number. */
+    pressId: v.optional(v.string()),
     /** The reader who pressed: another caller is refused with nothing
      * written (`lib/forAccount.ts`). */
     forAccount: forAccountArg,
@@ -322,6 +333,16 @@ export const hold = mutation({
     if (await tipRowByRequest(ctx, args.requestId)) {
       holdError('HOLD_INVALID', 'requestId belongs to another request.')
     }
+    const present = await presentRevision(ctx, userId)
+    const caller = callerOf(args)
+    if (
+      !isPresentId(
+        args.requestId,
+        present.text,
+        caller && { ...caller, seen: null }
+      )
+    )
+      oldId(present, caller)
 
     const chain = requireTabChain()
     const config = await ctx.db
@@ -565,7 +586,8 @@ export const sign = mutation({
  * sign it, or ends its press unsent. The hold fails (`HOLD_RELEASED`) and is
  * never accepted. Answers the row's status after that: `accepted` when
  * Quilltip accepted it first. A closed receipt must not be reported
- * as a hold that was never accepted.
+ * as a hold that was never accepted. Never `failed` while the receipt may only
+ * be missing here (`whyUnknown`).
  */
 export const release = mutation({
   args: { holdId: v.id('firstTipHolds') },
@@ -577,13 +599,18 @@ export const release = mutation({
     }
     if (row.status === 'unsigned' || row.status === 'held') {
       await failRow(ctx, row, 'HOLD_RELEASED', Date.now())
-      return { status: 'failed' }
+      return { status: (await whyUnknown(ctx, row.createdAt)) ?? 'failed' }
     }
-    return holdResult(row, await resolvedHold(ctx, row))
+    const why =
+      row.status === 'failed' && (await whyUnknown(ctx, row.createdAt))
+    return why ? { status: why } : holdResult(row, await resolvedHold(ctx, row))
   },
 })
 
-type HoldResult = { status: HoldRow['status']; failure?: string }
+type HoldResult = {
+  status: HoldRow['status'] | WhyUnknown
+  failure?: string
+}
 
 /** A terminal receipt can include a partial payment. Keep that history
  * distinct from a hold that failed before the writer could be credited. */
@@ -647,6 +674,8 @@ export async function holdReceiptState(
  * Remaining life and time past expiry are measured against
  * the same server clock at read time, even while off. Expiry alone does
  * not change the row's status here; `check` fails it at the end of its life.
+ * Without an accepted receipt only `not-yet` or `not-here` while the receipt
+ * may be missing here (`whyUnknown`).
  */
 export const state = query({
   args: { requestId: v.string() },
@@ -657,7 +686,15 @@ export const state = query({
       .query('firstTipHolds')
       .withIndex('by_request', (q) => q.eq('requestId', args.requestId))
       .first()
-    if (!row || row.userId !== userId) return null
+    if (row && row.userId !== userId) return null
+    if (row?.status !== 'accepted') {
+      const why = await whyUnknown(
+        ctx,
+        row?.createdAt ?? textOfId(args.requestId)
+      )
+      if (why) return { status: why }
+    }
+    if (!row) return null
     const now = Date.now()
     const timing = {
       expiresAt: row.expiresAt,
@@ -931,7 +968,9 @@ export const holdOf = internalQuery({
   handler: async (
     ctx,
     args
-  ): Promise<({ holdId: Id<'firstTipHolds'> } & HoldResult) | null> => {
+  ): Promise<
+    ({ holdId: Id<'firstTipHolds'>; endIsUntold?: true } & HoldResult) | null
+  > => {
     const row = await ctx.db
       .query('firstTipHolds')
       .withIndex('by_request', (q) => q.eq('requestId', args.requestId))
@@ -939,7 +978,13 @@ export const holdOf = internalQuery({
     if (!row || row.userId !== args.userId) return null
     const status =
       row.status === 'accepted' ? await holdReceiptState(ctx, row) : row.status
-    return status ? { holdId: row._id, ...holdResult(row, status) } : null
+    if (!status) return null
+    return {
+      holdId: row._id,
+      ...holdResult(row, status),
+      // Its receipt may only be missing here: no end is told of it.
+      ...((await whyUnknown(ctx, row.createdAt)) ? { endIsUntold: true } : {}),
+    }
   },
 })
 

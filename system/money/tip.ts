@@ -63,6 +63,8 @@ export type TipControlPhase =
        * (`CHARGE_NOT_CLAIMED`): its note says only that it did not go
        * through. Set by `phaseShown` from the code. */
       noChargeClaim?: true
+      /** Over, and nobody can tell whether it was sent. */
+      lost?: true
     }
   /** Sent, and its answer lost: it may have been accepted. The page
    * reconciles it with the same request; nothing new is sent meanwhile. */

@@ -11,6 +11,7 @@
  * keeps the single tap-expiry timer map (`tapTimers`) together with
  * `dropLate`, `queueTap`, `unregister` and `takeTap`.
  */
+import { clocksNow } from './firstTipRequest'
 import { pageLoad } from './pageLoad'
 import { mayBecomeTip } from './pressAfterResult'
 import {
@@ -212,7 +213,7 @@ export const paymentsActions = {
     paymentsStore.set({
       waitingSends: [
         ...current.waitingSends,
-        { requestId, pair: current.session },
+        { requestId, pair: current.session, down: clocksNow() },
       ],
     })
     requestEngine()

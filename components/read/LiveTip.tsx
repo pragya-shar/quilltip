@@ -25,6 +25,7 @@ import { pageLoad } from '@/lib/payments/pageLoad'
 import { leftTips } from '@/lib/payments/leftTips'
 import { earlierEnds } from '@/lib/payments/earlierEnds'
 import { targetKey } from '@/lib/payments/target'
+import { tipNumber } from '@/lib/payments/tipNumber'
 import { endedUnderPress, mayBecomeTip } from '@/lib/payments/pressAfterResult'
 import { paymentsStore, readerOf, requestEngine } from '@/lib/payments/store'
 import { useFirstTip } from '@/shell/firstTipState'
@@ -84,6 +85,7 @@ import type { ChosenLine } from './LineEngine'
 import type { TippedLine } from '@/hooks/read/tippedLines'
 import type { IslandArticle } from './readModel'
 import { PassageHeatSlot } from './PassageHeatSlot'
+import { useSlotWatch } from './slotWatch'
 
 /** What the money layer says for the tip bar, once its code has loaded. */
 export type LiveTipValue = {
@@ -103,9 +105,20 @@ export type LiveTipValue = {
    * nobody can say (lib/payments/pressAfterResult.ts `endedUnderPress`): the
    * press began at `at` with `down` as the tips that had no answer, and is
    * released with `up`. The bar asks for a press on a button that is ready,
-   * which is otherwise a tip of its own beside one that still stands.
+   * which is otherwise a tip of its own beside one that still stands. Beside a
+   * first tip that is saved it is none: the bar had not said so yet.
    */
   endedUnder?: (at: number, down: string | null, up: string | null) => boolean
+  /**
+   * The tip number of the reader here as this page knew it at `at`, a
+   * moment on the page's clock (`performance.now()`): the present number
+   * where the page took it in before `at`; null where it was not read, or
+   * came at `at` or later. The bar asks as a finger or a key goes down,
+   * with the event's own time (a busy page can get to a finger after a new
+   * number came), and sends the press with that answer
+   * (`TipController.tip`).
+   */
+  revision?: (at: number) => string | null
   /** A button's amount in the layer's short form: "$1", "$0.50". */
   short: (amount: Money) => Money
   /**
@@ -246,6 +259,9 @@ const mayTip = (at: number, stood: string | null) => {
   return reader === null || mayBecomeTip(reader, at, stood)
 }
 
+/** `LiveTipValue.revision`, for the reader this browser holds now. */
+const revision = (at: number) => tipNumber.at(paymentsStore.get().session, at)
+
 /** `LiveTipValue.endedUnder`, for the reader this browser holds now. */
 const endedUnder = (at: number, down: string | null, up: string | null) => {
   const reader = readerOf(paymentsStore.get().session)
@@ -266,6 +282,8 @@ export function LiveTip({
   unpriced = false,
   onLive,
 }: LiveTipProps) {
+  // First: before the report below replaces the first paint's button.
+  useSlotWatch()
   const balance = useBalance()
   const profile = useProfile()
   const passkey = profile.status === 'ready' ? profile.passkeyAccount : null
@@ -389,7 +407,9 @@ export function LiveTip({
     shown: (id) =>
       (id === firstRequest && !usedByThisPage(id)) ||
       sentByThisPage(id) ||
-      leftTips.has(session, id) ||
+      // Not while a tip under it is on its way in this browser: the entry
+      // speaks for the older press that stopped, not for that one.
+      (leftTips.has(session, id) && !onWay.some((ids) => ids.includes(id))) ||
       earlierEnds.knows(id),
   })
   const held = heldShown(
@@ -506,6 +526,7 @@ export function LiveTip({
       short,
       mayTip,
       endedUnder,
+      revision,
       outcome,
       refusal:
         tip.state.phase === 'failed' && outcome === 'refused'

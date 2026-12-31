@@ -10,7 +10,8 @@ import {
   type SetStateAction,
 } from 'react'
 import type { SignInIntent } from '@/lib/auth/intent'
-import type { FirstTipRequest, Money } from '@/lib/payments/types'
+import type { Money, PressFacts } from '@/lib/payments/types'
+import { FIRST_TIP_RECORD } from '@/shell/earlyTipShared'
 import { holdPressedLook } from '@/shell/sheets/pressedOpener'
 import type { FirstTipState } from '@/shell/firstTipState'
 import type { TipController } from '@/hooks/read/payments'
@@ -119,11 +120,12 @@ export type FirstTipBar = {
      * reader at the press (the signed-in pair then); `toSignIn` answers when
      * the code does not load, or another reader is signed in by the time
      * the step would start, or the page is not on the `load` of the tap any
-     * more (lib/payments/pageLoad.ts; none: nothing is sent). `at`: when it
-     * was pressed, by the wall clock: an old press sends nothing. */
+     * more (lib/payments/pageLoad.ts; none: nothing is sent). `press`: what
+     * it was when it began, as `TipController.tip` takes it: an old press
+     * sends nothing. */
     signedIn?:
       | boolean
-      | { pair: string | null; load: string | undefined; at: number },
+      | { pair: string | null; load: string | undefined; press: PressFacts },
     asked?: Parameters<typeof prepareReadSignIn>[0]
   ) => boolean
   /** What the bar says of a press that has ended, for its line. */
@@ -144,9 +146,7 @@ export type FirstTipBar = {
     sendable: boolean,
     send: (
       line: ChosenLine | null,
-      pressPriceUsd?: number,
-      first?: FirstTipRequest,
-      pressedAt?: number
+      options: Parameters<TipController['tip']>[0]
     ) => void,
     onHanded: () => void,
     onSaid: Dispatch<SetStateAction<string>>,
@@ -162,9 +162,8 @@ export type FirstTipBar = {
  * (components/read/ArticleIsland.tsx); no other page imports it. Only the
  * state, the press's hold and the loading are here: the rest loads with the
  * press. */
-/** Names shared with shell/firstTip.ts (STARTED_KEY, GIFT_ON_WAY_*), kept
- * here as text so the page's first load carries none of the store. */
-const STARTED = 'qt:first-tip:started'
+/** Names shared with shell/firstTip.ts (GIFT_ON_WAY_*), kept here as text so
+ * the page's first load carries none of the store. */
 const ON_WAY_ATTR = 'data-gift-on-way'
 const UNASKED_ATTR = 'data-gift-unasked'
 const ON_WAY_EVENT = 'qt:gift-on-way'
@@ -177,7 +176,7 @@ const onWayChanges = (listener: () => void) => {
 /** A first tip was opening when this browser last left a page. */
 const startedBefore = () => {
   try {
-    return window.localStorage.getItem(STARTED) !== null
+    return window.localStorage.getItem(FIRST_TIP_RECORD) !== null
   } catch {
     return false
   }

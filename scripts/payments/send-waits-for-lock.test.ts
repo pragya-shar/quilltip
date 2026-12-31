@@ -105,6 +105,7 @@ const reads = vi.hoisted(() => {
           revoked: false,
         },
       ],
+      comparesTips: true,
       recentRequestIds: [],
       onChain: true,
     }
@@ -1050,12 +1051,7 @@ describe("a newcomer's first tip, handed over by its sheet", () => {
             sendable: tip.ready && tip.state.phase === 'idle',
             off: false,
             priceStopped: false,
-            send: (_line, pressPriceUsd, first, at) =>
-              void tip.tip({
-                ...(pressPriceUsd !== undefined ? { pressPriceUsd } : {}),
-                ...(first ? { first } : {}),
-                ...(at !== undefined ? { at } : {}),
-              }),
+            send: (_line, options) => void tip.tip(options),
             onHanded: () => {},
             phase: tip.state.phase,
             checking: false,

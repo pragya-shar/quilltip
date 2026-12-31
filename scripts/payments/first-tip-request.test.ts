@@ -12,8 +12,11 @@ import {
   pressTooOld,
   sameFirstTip,
 } from '../../lib/payments/firstTipRequest'
-import type { FirstTipRequest, TipTarget } from '../../lib/payments/types'
-import type { PreparedTabTip } from '../../lib/stellar/v2/tab/voucher'
+import type {
+  FirstPrepared,
+  FirstTipRequest,
+  TipTarget,
+} from '../../lib/payments/types'
 
 const ARTICLE = 'a1' as TipTarget['articleId']
 const LINE = { text: 'A line', startOffset: 4, endOffset: 10 }
@@ -25,7 +28,9 @@ const request = (over: Partial<FirstTipRequest> = {}): FirstTipRequest => ({
   madeAt: { steady: 1_000, wall: 50_000 },
   ...over,
 })
-const prepared = (keyId = 0) => ({ prepareId: 'p1', keyId }) as PreparedTabTip
+const revision = { from: 'g:1', to: 'g:2' }
+const prepared = (keyId = 0) =>
+  ({ prepareId: 'p1', keyId, revision }) as FirstPrepared
 
 describe('a send is the first tip only when it is the same tip', () => {
   it('the same article and amount, with no line', () => {
@@ -151,6 +156,14 @@ describe('the prepare goes to one prepare of its id, with its key', () => {
     held.offer('r1', prepared())
     expect(held.take({ requestId: 'r2', keyId: 0 })).toBeNull()
     expect(held.take({ requestId: 'r1', keyId: 0 })).toEqual(prepared())
+  })
+
+  it('one that says nothing of the other tips is no answer for this press: the server is asked', () => {
+    const held = firstPrepares()
+    const { revision: _, ...bare } = prepared()
+    held.offer('r1', prepared())
+    held.offer('r1', bare)
+    expect(held.take({ requestId: 'r1', keyId: 0 })).toBeNull()
   })
 
   it('another key gets nothing, and the prepare is dropped', () => {

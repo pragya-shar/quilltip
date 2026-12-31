@@ -23,6 +23,7 @@ import type {
   ActivityView,
   BalanceView,
   EarningsView,
+  RequestClocks,
   TipController,
   TipMeta,
   TipTarget,
@@ -81,6 +82,8 @@ export type QueuedTap = TipRegistration & {
   cents: number
   requestId: string
   at: number
+  /** That moment on the page's clock, where it was noted (`PressFacts`). */
+  steady: number | null
   pair: string
 }
 
@@ -123,9 +126,14 @@ export type PaymentsState = {
   /** Mounted payments shells (the root layout mounts one). */
   shells: number
   /** Waiting tips their reader pressed Send on, for the engine to send,
-   * each with the pair the session token named at the press: sent only
-   * under that pair, and cleared with everything of a reader. */
-  waitingSends: { requestId: string; pair: string | null }[]
+   * each with the pair the session token named at the press, and both clocks
+   * then: sent only under that pair, and cleared with everything of a
+   * reader. */
+  waitingSends: {
+    requestId: string
+    pair: string | null
+    down: RequestClocks
+  }[]
   /** The user and session the server answered for, `<userId>|<sessionId>`,
    * claimed by the engine (`claim`) before it publishes; null when none. */
   owner: string | null

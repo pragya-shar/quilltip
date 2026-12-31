@@ -91,6 +91,15 @@ describe("the money layer's failed phase, passed as is", () => {
     expect(allText()).toContain('Try again $3')
   })
 
+  it('one that nobody can tell the end of: only that, and a new press is free', async () => {
+    await render({ phase: 'failed', code: 'OUTCOME_LOST', amount: three })
+    expect(allText()).toContain('We can’t tell whether this tip was sent.')
+    expect(allText()).not.toMatch(/charged|not sent|did not/)
+    act(() => vi.advanceTimersByTime(2_000))
+    act(() => host.querySelector<HTMLButtonElement>('.qt-tip__button')!.click())
+    expect(pressed).toBe(1)
+  })
+
   it('a failure with no code is the caller’s refusal, as before', async () => {
     await render({ phase: 'failed', amount: three })
     expect(allText()).toContain(NOT_CHARGED)

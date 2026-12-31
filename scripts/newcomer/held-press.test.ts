@@ -22,7 +22,12 @@ import { refreshKey } from '@/lib/auth/rejectedToken'
 import type { OutboxEntry } from '@/lib/payments/outbox'
 import { forgetResults, noteResult } from '@/lib/payments/pressAfterResult'
 import { OUTBOX_KEY } from '@/lib/payments/storedTips'
-import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
+import {
+  FIRST_TIP_SHEET,
+  STARTED_KEY,
+  firstTip,
+  firstTipWriter,
+} from '@/shell/firstTip'
 import { sheetStack } from '@/shell/sheetStack'
 import { giftMark } from '@/components/newcomer/giftMark'
 import {
@@ -847,6 +852,68 @@ describe('a true first tip goes out, once', () => {
     it('after a key that came up with no click', async () => {
       await after(space('keydown'), space('keyup'))
       await goes(START, [click('Space')])
+      sentOne()
+    })
+  })
+
+  // The bar's button takes no press while a first tip of its reader is being
+  // saved (lib/payments/pressAfterResult.ts). The sheet's own press is that
+  // tip going on, not another one: its own record stops nothing.
+  describe('its own tip was being saved, with no answer', () => {
+    const being = (more: object = {}) =>
+      localStorage.setItem(
+        STARTED_KEY,
+        JSON.stringify({
+          ...{ id: 'press-1', articleId: 'a1', at: Date.now(), user: READER },
+          ...{ credentialId: 'cred-a', unopened: true },
+          ...{ saving: 'request-1', savingSince: Date.now() },
+          ...more,
+        })
+      )
+    const record = () => JSON.parse(localStorage.getItem(STARTED_KEY) ?? 'null')
+    const primary = () => labels().find((label) => label !== 'Keep reading')!
+
+    it('"Try again" asks for the same tip, and it is saved', async () => {
+      mode = 'save'
+      saveFirstTip.mockImplementationOnce(
+        async () => ({ ok: 'unknown' }) as never
+      )
+      await opens()
+      await presses(primary())
+      expect(saveFirstTip).toHaveBeenCalledTimes(1)
+      const asked = record()
+      expect(asked).toMatchObject({ user: READER, saving: expect.any(String) })
+      await opens()
+      await presses('Try again')
+      expect(saveFirstTip).toHaveBeenCalledTimes(2)
+      const [first, second] = saveFirstTip.mock.calls as unknown as [
+        [{ tip: { requestId: string } }],
+        [{ tip: { requestId: string } }],
+      ]
+      expect(second[0].tip).toEqual(first[0].tip)
+      expect(first[0].tip.requestId).toBe(asked.saving)
+      expect(firstTip.get()).toMatchObject({
+        phase: 'saved',
+        id: asked.saving,
+      })
+    })
+
+    it.each<How>(['finger', 'Space'])(
+      'the gift is offered now, and pressed by %s while its record stands: one tip',
+      async (how) => {
+        being()
+        await opens()
+        await presses(START, () => {}, how)
+        sentOne()
+      }
+    )
+
+    it('the server said that it is not saved, and its record still stands: the gift, and one tip', async () => {
+      being()
+      noteResult(READER, ['request-1'])
+      await wait(2)
+      await opens()
+      await presses(START)
       sentOne()
     })
   })

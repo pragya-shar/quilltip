@@ -153,6 +153,8 @@ const firstPrepare = vi.hoisted(() => ({
     at: number
   }[],
   answer: null as null | 'refuse' | Record<string, unknown>,
+  /** What `refuse` says; null: an error with no code. */
+  refusal: null as null | { code: string; tipRevision?: string },
 }))
 /** When each ask of the index wait (`practiceStore.indexedThrough`) came. */
 const indexAsks = vi.hoisted(() => [] as number[])
@@ -199,10 +201,11 @@ vi.mock('../../convex/practiceStore', async (importOriginal) => {
           at: Date.now(),
         })
         const a = firstPrepare.answer
-        if (a === 'refuse')
-          throw new (await import('convex/values')).ConvexError({
-            code: 'TAB_PRICE_UNAVAILABLE',
-          })
+        if (a === 'refuse') {
+          if (!firstPrepare.refusal) throw new Error('no code')
+          const { ConvexError } = await import('convex/values')
+          throw new ConvexError(firstPrepare.refusal)
+        }
         if (a) return a as never
         return realPrepare(ctx, args) as never
       },
@@ -604,7 +607,11 @@ import { api, internal } from '../../convex/_generated/api'
 import { readChainEnv } from '../../convex/lib/chain/env'
 import { HOLD_LIFE_MS } from '../../convex/lib/chain/firstTipHold'
 import { renewalMessage } from '../../lib/balance/renewal'
-import { GRANT_FEE_CAP, practiceConfig } from '../../convex/practice'
+import {
+  GRANT_FEE_CAP,
+  practiceConfig,
+  type GrantResult,
+} from '../../convex/practice'
 import { GRANT_FEE_COMMIT } from '../../convex/lib/practiceConfig'
 import { endOtherUses } from '../../convex/lib/passkey/stopOthers'
 import { tokensFor } from '../../convex/lib/practiceTokens'
@@ -5950,6 +5957,7 @@ describe("the first tip's prepare, run by grantFirst once its grant is sent and 
   beforeEach(() => {
     firstPrepare.calls = []
     firstPrepare.answer = null
+    firstPrepare.refusal = { code: 'TAB_PRICE_UNAVAILABLE' }
   })
 
   it('a ready grant with the tip: prepared once, after the grant is sent, with the granted key and the fields as sent', async () => {
@@ -6002,10 +6010,57 @@ describe("the first tip's prepare, run by grantFirst once its grant is sent and 
     )
   })
 
+  const PRESS = {
+    pressId: '0b9e4a52-7c1d-4f3a-9b8e-2d6c5f7a1e03',
+    firstPressId: '7f3c2a10-5b6d-4e8f-a1b2-c3d4e5f60718',
+    seenRevision: null,
+  }
+
+  it('a page that names its press hears why, with the number the next prepare needs', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const articleId = await article(s.t)
+    firstPrepare.answer = 'refuse'
+    const told = async (tip: object) => {
+      const { code, value } = await ask(s, { ...TIP, articleId, ...tip })
+      expect(code).toBe('ALLOWED')
+      expect(value).toMatchObject({ ready: true, keyId: 0 })
+      expect(value).not.toHaveProperty('prepared')
+      return (value as GrantResult).tipRefused
+    }
+    const refusal = { code: 'TAB_OLD_ID', tipRevision: 'k3v9q0c7x2m8b1zt:0' }
+    firstPrepare.refusal = refusal
+    expect(await told(PRESS)).toEqual(refusal)
+    expect(firstPrepare.calls.at(-1)!.args).toMatchObject(PRESS)
+    // A page of an earlier release prepares again by itself, as before.
+    expect(await told({})).toBeUndefined()
+    firstPrepare.refusal = { code: 'TAB_CLOSING' }
+    expect(await told(PRESS)).toEqual({ code: 'TAB_CLOSING' })
+    // No code is no answer about the tip.
+    firstPrepare.refusal = null
+    expect(await told(PRESS)).toBeUndefined()
+  })
+
+  it('a tip that was accepted already is answered as that, and not as prepared', async () => {
+    const s = await setup()
+    await indexed(s.t)
+    const accepted = {
+      accepted: true,
+      requestId: TIP.requestId,
+      revision: null,
+    }
+    firstPrepare.answer = accepted
+    const g = await ask(s, { ...TIP, articleId: await article(s.t), ...PRESS })
+    expect(g.value).toMatchObject({ ready: true, keyId: 0, accepted })
+    expect(g.value).not.toHaveProperty('prepared')
+    expect(g.value).not.toHaveProperty('tipRefused')
+  })
+
   it.each([
     ['an article id of no article', { articleId: 'not-an-article' }],
     ['an amount that is not a number', { amountCents: '100' }],
     ['a field the tip does not have', { extra: 1 }],
+    ['a press that is no text', { ...PRESS, firstPressId: 1 }],
     ['a malformed passage', { highlight: { text: 'x' } }],
   ] as const)(
     'a tip with %s: the gift is given as without one, and nothing is prepared',
@@ -6854,6 +6909,35 @@ describe('a held first tip, from the gift’s own path', () => {
     expect(g.value).toMatchObject({ hold: 'failed' })
     expect(firstPrepare.calls).toHaveLength(0)
   })
+
+  it.each(['failed before', 'failed by this acceptance'] as const)(
+    'grantFirst: in a copy that was put back, a hold that seems %s is followed, not said failed',
+    async (when) => {
+      const s = await setup()
+      await indexed(s.t)
+      const articleId = await article(s.t)
+      const before = when === 'failed before'
+      await holdFor(s, articleId, { status: before ? 'failed' : 'held' })
+      if (!before)
+        heldAccept.answer = { status: 'failed', failure: 'TAB_SELF_TIP' }
+      firstPrepare.answer = made
+      await s.t.run(({ db }) =>
+        db.insert('tipRenewals', {
+          ...{ text: 'a'.repeat(16), texts: ['a'.repeat(16)] },
+          ...{ renewedAt: Date.now() + 1, restoredAt: Date.now() + 1 },
+        })
+      )
+      const g = await ask(s, { ...TIP, articleId })
+      expect(g.code).toBe('ALLOWED')
+      expect(g.value).toMatchObject({ hold: 'waiting' })
+      expect(g.value).not.toHaveProperty('prepared')
+      expect(firstPrepare.calls).toHaveLength(0)
+      // Where the page asks next.
+      expect(
+        await s.as.query(api.firstTips.state, { requestId: TIP.requestId })
+      ).toEqual({ status: 'not-here' })
+    }
+  )
 
   it('grantFirst: an acceptance that throws is waiting, never the grant’s refusal', async () => {
     const s = await setup()

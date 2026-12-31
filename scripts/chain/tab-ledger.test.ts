@@ -19,7 +19,9 @@ import {
   DAY_LEDGERS,
   SETTLE_GRACE_LEDGERS,
   TAB_NOT_ACCEPTED,
+  TAB_PREPARE_TTL_MS,
   TAB_UNACCEPTED_SWEEP,
+  TIP_CLOSED_MARGIN_MS,
   netOf,
   paidPartOf,
 } from '../../convex/lib/chain/tabLedger'
@@ -98,6 +100,7 @@ import {
   submit,
   tabEvent,
   tip,
+  toSign,
   u32,
   withTabEnv,
   useVectorClientRefs,
@@ -377,13 +380,15 @@ describe('the browser tab library', () => {
       { cents: 4 },
     ].entries()) {
       // The real prepareTip result type, not the suite's narrowed `Prepared`.
-      const p = await as(t, s.readerId).mutation(api.tabs.prepareTip, {
-        requestId: `lib-${i}`,
-        articleId: s.articleId,
-        amountCents: o.cents,
-        keyId: 0,
-        ...(o.highlight ? { highlight: o.highlight } : {}),
-      })
+      const p = toSign(
+        await as(t, s.readerId).mutation(api.tabs.prepareTip, {
+          requestId: `lib-${i}`,
+          articleId: s.articleId,
+          amountCents: o.cents,
+          keyId: 0,
+          ...(o.highlight ? { highlight: o.highlight } : {}),
+        })
+      )
       const signed = await signTabTip(p, deps)
       if (signed.kind !== 'signed')
         throw new Error(`not signed: ${signed.kind}`)
@@ -428,13 +433,12 @@ describe("the first tip's prepare from its grant", () => {
       articleId: s.articleId,
       amountCents: 10,
     }
-    const made = await as(t, s.readerId).mutation(
-      internal.practiceStore.prepareFirstTip,
-      {
+    const made = toSign(
+      await as(t, s.readerId).mutation(internal.practiceStore.prepareFirstTip, {
         ...fields,
         userId: s.readerId,
         keyId: 0,
-      }
+      })
     )
     // Prepared, not accepted: nothing counts yet.
     expect(
@@ -444,7 +448,7 @@ describe("the first tip's prepare from its grant", () => {
       ...fields,
       keyId: 0,
     })
-    expect(asked.prepareId).toBe(made.prepareId)
+    expect(toSign(asked).prepareId).toBe(made.prepareId)
     expect(asked).toMatchObject({
       seq: made.seq,
       cumulativeBefore: made.cumulativeBefore,
@@ -467,24 +471,31 @@ describe("the first tip's prepare from its grant", () => {
       vi.useFakeTimers({ now: T0, toFake: ['Date'] })
       const t = convexTest(schema, modules)
       const s = await seed(t)
-      const gift = () =>
-        as(t, s.readerId).mutation(internal.practiceStore.prepareFirstTip, {
-          requestId: REQUEST,
-          articleId: s.articleId,
-          amountCents: 10,
-          userId: s.readerId,
-          keyId: 0,
-        })
+      const gift = async () =>
+        toSign(
+          await as(t, s.readerId).mutation(
+            internal.practiceStore.prepareFirstTip,
+            {
+              requestId: REQUEST,
+              articleId: s.articleId,
+              amountCents: 10,
+              userId: s.readerId,
+              keyId: 0,
+            }
+          )
+        )
       /** The page's press, under the request it left; `replaces` when that
        * prepare may be too old. */
-      const press = (requestId = REQUEST, replaces?: string) =>
-        as(t, s.readerId).mutation(api.tabs.prepareTip, {
-          requestId,
-          ...(replaces ? { replacesRequestId: replaces } : {}),
-          articleId: s.articleId,
-          amountCents: 10,
-          keyId: 0,
-        })
+      const press = async (requestId = REQUEST, replaces?: string) =>
+        toSign(
+          await as(t, s.readerId).mutation(api.tabs.prepareTip, {
+            requestId,
+            ...(replaces ? { replacesRequestId: replaces } : {}),
+            articleId: s.articleId,
+            amountCents: 10,
+            keyId: 0,
+          })
+        )
       const rows = () =>
         t.run(async (ctx) =>
           (await ctx.db.query('tips').collect()).map((row) => row.status)
@@ -525,9 +536,9 @@ describe("the first tip's prepare from its grant", () => {
       const fresh = await press('first-tip-again', REQUEST)
       expect(fresh.existing).toBe(false)
       expect(await errorCode(submit(t, s, old))).toBe('TAB_PREPARE_NOT_FOUND')
-      expect(await errorCode(gift())).toBe('TAB_PREPARE_EXPIRED')
+      expect(await errorCode(gift())).toBe('TAB_TIP_PENDING')
       await submit(t, s, fresh)
-      expect(await errorCode(gift())).toBe('TAB_PREPARE_EXPIRED')
+      expect(await errorCode(gift())).toBe('TAB_TIP_PENDING')
       expect(await errorCode(submit(t, s, old))).toBe('TAB_PREPARE_NOT_FOUND')
       expect(await receiptStatuses(t)).toHaveLength(1)
       expect(await rows()).toHaveLength(2)
@@ -10161,7 +10172,7 @@ describe('tab tips that were never accepted (#706)', () => {
   })
 })
 
-it('a new session can prepare again after six minutes without a sweep', async () => {
+it('a new session can prepare again as soon as the open prepare can no longer be sent, without a sweep', async () => {
   const t = convexTest(schema, modules)
   const s = await seed(t)
   const p = await prepare(t, s)
@@ -10183,14 +10194,18 @@ it('a new session can prepare again after six minutes without a sweep', async ()
     t.run((ctx) =>
       ctx.db.patch(p.prepareId as Id<'tips'>, { createdAt: Date.now() - ms })
     )
-  await age(360000)
+  const read = async () =>
+    (await reader.query(api.tabs.recentTipOutcomes, { articleId: s.articleId }))
+      ?.outcomes[0]
+  // Its last moment: the first session could still send it.
+  await age(TAB_PREPARE_TTL_MS)
   expect(await errorCode(attempt())).toBe('TAB_TIP_PENDING')
-  const read = () =>
-    reader.query(api.tabs.recentTipOutcomes, { articleId: s.articleId })
-  expect((await read())?.outcomes[0]).toMatchObject({
-    priorSession: true,
-    blocksForMs: 1,
-  })
-  await age(360001)
-  expect((await attempt()).prepareId).not.toBe(p.prepareId)
+  // The list of recent tips holds a choice for the margin longer.
+  const lasts = TAB_PREPARE_TTL_MS + TIP_CLOSED_MARGIN_MS
+  await age(lasts)
+  expect(await read()).toMatchObject({ priorSession: true, blocksForMs: 1 })
+  await age(TAB_PREPARE_TTL_MS + 1)
+  expect(toSign(await attempt()).prepareId).not.toBe(p.prepareId)
+  const first = await t.run((ctx) => ctx.db.get(p.prepareId as Id<'tips'>))
+  expect(first!.status).toBe('EXPIRED')
 })

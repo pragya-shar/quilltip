@@ -7,6 +7,7 @@ import {
 } from '@playwright/test'
 import { WITH_PAGE_MS } from '../components/read/pageShown'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import { VIDEO_HOST } from './helpers/articleBar'
 import { networkQuiet } from './helpers/networkQuiet'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 
@@ -14,6 +15,10 @@ import { FONTS, setInAWideFont } from './helpers/wideFont'
 // tip on (e2e/fixtures/read, READ_FIXTURE_FIRST_TIP=1 and
 // READ_FIXTURE_WALLET_TIP=1). A first tip for another article ended unsent
 // while no article bar was shown; this bar says it.
+
+test.beforeEach(({ context }) =>
+  context.route(VIDEO_HOST, (route) => route.abort())
+)
 
 /** The name the fixture's server counts under: each attempt its own, since a
  * retry has the id of the test it repeats. */
@@ -4230,6 +4235,116 @@ for (const how of ['a tap', 'the keyboard'] as const)
     await page.waitForTimeout(1_000)
     await expect(spoken(page)).toHaveText('')
   })
+
+/** Presses the sheet's Save by script in the step that puts its button into
+ * the document: with no pointer and no wait, so before anything a person
+ * can do. `earlyPress.view`: the sheet's view at that press. */
+const pressSaveAsItIsDrawn = (page: Page) =>
+  page.addInitScript(() => {
+    const earlyPress = { view: null as string | null, done: false }
+    Object.assign(window, { earlyPress })
+    new MutationObserver(() => {
+      if (earlyPress.done) return
+      const body = document.querySelector('.qt-newcomer')
+      const button = Array.from(body?.querySelectorAll('button') ?? []).find(
+        (each) => (each.textContent ?? '').trim().startsWith('Save this')
+      )
+      if (!body || !button) return
+      earlyPress.done = true
+      earlyPress.view = body.getAttribute('data-view')
+      button.focus()
+      button.click()
+    }).observe(document, { subtree: true, childList: true })
+  })
+
+/** The page's ask for the first tip's tab lock gets no answer until the
+ * sheet's button shows that a press waits; the answer goes out in that
+ * step. So the press is before the answer with no timing guess, and no
+ * time passes between them. `lockHeld`: how often the page asked, and what
+ * stood when the answer went out. Every other lock request goes on. */
+const answerTheLockOnceAPressWaits = (page: Page) =>
+  page.addInitScript(() => {
+    const lockHeld = {
+      asks: 0,
+      answered: null as { view: string | null; asked: number } | null,
+    }
+    Object.assign(window, { lockHeld })
+    const waiting: (() => void)[] = []
+    const locks = navigator.locks
+    const real = locks.request.bind(locks) as (
+      ...args: unknown[]
+    ) => Promise<unknown>
+    locks.request = ((...args: unknown[]) => {
+      const [name, options] = args
+      const first =
+        name === 'quilltip:first-tip' &&
+        typeof options === 'object' &&
+        options !== null &&
+        (options as { ifAvailable?: boolean }).ifAvailable === true
+      if (!first || lockHeld.answered) return real(...args)
+      lockHeld.asks += 1
+      return new Promise<void>((go) => waiting.push(go)).then(() =>
+        real(...args)
+      )
+    }) as typeof locks.request
+    new MutationObserver(() => {
+      if (lockHeld.answered) return
+      const body = document.querySelector('.qt-newcomer')
+      if (!body?.querySelector('button[aria-busy="true"]')) return
+      lockHeld.answered = {
+        view: body.getAttribute('data-view'),
+        asked: (window as unknown as { passkey: Passkey }).passkey.asked,
+      }
+      waiting.splice(0).forEach((go) => go())
+    }).observe(document, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['aria-busy'],
+    })
+  })
+
+test('Save is pressed in the step that draws the sheet: the passkey is asked for, once', async ({
+  page,
+}, info) => {
+  await pressSaveAsItIsDrawn(page)
+  await cold(page, runOf(info), '&gift=save&saveMs=3500')
+  await tip(page).tap()
+  await expect.poll(() => passkey(page)).toMatchObject({ asked: 1 })
+  // The button is in the sheet's first drawing, busy while the start is
+  // prepared: the press was made there, and waited.
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { earlyPress: { view: string } }).earlyPress
+    )
+  ).toEqual({ view: 'preparing', done: true })
+  await answer(page, 'make')
+  await expect(start(page)).toBeHidden()
+  await expect(taken(page)).toContainText('Saving your tip')
+  expect((await passkey(page)).asked).toBe(1)
+})
+
+test('Save is pressed before the browser has answered the ask for the tab lock: the press waits for the answer, and the passkey is asked for once', async ({
+  page,
+}, info) => {
+  await answerTheLockOnceAPressWaits(page)
+  await cold(page, runOf(info), '&gift=save&saveMs=3500')
+  await tip(page).tap()
+  await start(page).getByRole('button', { name: SAVE }).tap()
+  await expect.poll(() => passkey(page)).toMatchObject({ asked: 1 })
+  // One ask, from the line's choice on; at its answer the press waited,
+  // and nothing was asked for yet.
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { lockHeld: unknown }).lockHeld
+    )
+  ).toEqual({ asks: 1, answered: { view: 'preparing', asked: 0 } })
+  await expect(start(page)).not.toContainText('another Quilltip tab')
+  await answer(page, 'make')
+  await expect(start(page)).toBeHidden()
+  await expect(taken(page)).toContainText('Saving your tip')
+  expect((await passkey(page)).asked).toBe(1)
+})
 
 test('a press by the keyboard in the bar itself, with no sheet: the focus stays on the tip while it is on its way', async ({
   page,

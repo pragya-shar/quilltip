@@ -1,8 +1,8 @@
 import type { SupersededReason } from '@/lib/auth/moved'
 import { hasWebAuthn } from '@/lib/passkey/support'
-import type { FirstTipRequest } from '@/lib/payments/types'
+import type { AcceptedBefore } from '@/lib/payments/pressRule'
+import type { FirstPrepared, FirstTipRequest } from '@/lib/payments/types'
 import type { RefillAnswer } from '@/lib/pocket/practiceRefill'
-import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
 import type { HeldEnd, HeldFirstTip } from './live/heldTip'
 
 /**
@@ -161,6 +161,9 @@ export type SaveResult =
   | { ok: 'over'; ended?: string }
   /** Never signed in its minutes: a new request starts afresh. */
   | { ok: 'lapsed' }
+  /** Never saved: the id is one of an earlier number. The same press asks once
+   * more under the present one. */
+  | { ok: 'old-id'; tipRevision: string }
   /** The press was too old before anything was signed (`pressTooOld`): not
    * saved, and nothing of it waits. */
   | { ok: 'old' }
@@ -169,12 +172,14 @@ export type SaveResult =
 
 export type GiftResult =
   /** `prepared`: the first tip, prepared with the granted key, when the
-   * ask sent its `tip` and the server made it. `hold`: the press's held
-   * tip as the server's answer left it (`accepted`, `waiting`, `failed`),
-   * when there is one. */
+   * ask sent its `tip` and the server made it. `accepted`: that tip was sent
+   * before, by an earlier press. Neither: the bar asks for it itself, and
+   * hears why. `hold`: the press's held tip as the server's answer left it
+   * (`accepted`, `waiting`, `failed`), when there is one. */
   | {
       ok: true
-      prepared?: PreparedTabTip
+      prepared?: FirstPrepared
+      accepted?: AcceptedBefore
       hold?: 'accepted' | 'waiting' | 'failed'
     }
   /** Sent and not yet confirmed: keep waiting, and ask again.
@@ -417,10 +422,7 @@ export interface NewcomerServices extends PracticeKeyServices {
    * answer, never a second one.
    */
   saveFirstTip?(input: {
-    tip: Pick<
-      FirstTipRequest,
-      'requestId' | 'articleId' | 'amountCents' | 'highlight'
-    >
+    tip: Omit<FirstTipRequest, 'madeAt' | 'prepared'>
     devicePublicKey: string
     extractable: boolean
     /** The press's price: the signing bound. */

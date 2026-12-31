@@ -35,6 +35,7 @@ import type {
   ActivityView,
   BalanceView,
   EarningsView,
+  PressFacts,
   Money,
   PaymentsRuntime,
   TipController,
@@ -132,10 +133,17 @@ export const viewsOf = (s: PaymentsState) => {
 /**
  * A press the engine sends once, when it is ready: for what was pressed (the
  * control's target now, and `cents`), under this request id, and only in the
- * session the token names now. No session, and it is refused. `at`: when the
- * press began (`TipController.tip`).
+ * session the token names now. No session, and it is refused. When the press
+ * began goes with it, on both clocks (`PressFacts`).
  */
-function pressEarly(id: string, cents: number, at = Date.now()) {
+function pressEarly(
+  id: string,
+  cents: number,
+  { at, steady }: Pick<PressFacts, 'at' | 'steady'> = {
+    at: Date.now(),
+    steady: performance.now(),
+  }
+) {
   const reg = paymentsStore.get().registrations[id]
   if (!reg) return
   paymentsStore.readSession()
@@ -146,6 +154,7 @@ function pressEarly(id: string, cents: number, at = Date.now()) {
     cents,
     requestId: crypto.randomUUID(),
     at,
+    steady,
     pair,
   })
 }
@@ -173,8 +182,7 @@ export function shellController(
     // Nothing to tip again before the engine runs.
     tipAgain: async () => {},
     tip: async (options) => {
-      if (!absent && !signedOut && !failed)
-        pressEarly(id, ONE.cents, options?.at)
+      if (!absent && !signedOut && !failed) pressEarly(id, ONE.cents, options)
     },
     reset: () => {},
     // Signed out, the engine has said nothing of the price yet, or cannot:
@@ -231,7 +239,7 @@ function heldController(id: string, seen: TipController): TipController {
       // seconds, and the shell would go on saying that it is on its way. The
       // hand-over waits while `held` is set (FirstTipHandoff.tsx).
       if (takes && readerIn(paymentsStore.get()) === reader)
-        pressEarly(id, takes.cents, options?.at)
+        pressEarly(id, takes.cents, options)
     },
     queued,
     missed,

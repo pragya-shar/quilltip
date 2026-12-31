@@ -694,9 +694,10 @@ describe('a row of one token', () => {
       let before = new Map<string, string>()
       const step = async (what: string) => {
         const row = (await w.row()) ?? null
-        // Two fixture inserts before the earnings row (SDK session and
-        // prepare owner) each advance convex-test's frozen clock one tick.
-        if (row) row._creationTime -= 2 / 1024
+        // Four inserts before the earnings row (SDK session, prepare owner,
+        // the reader's number and the tip's press) each advance convex-test's
+        // frozen clock one tick.
+        if (row) row._creationTime -= 4 / 1024
         const now = flat({
           row,
           mine: await w.mine(),

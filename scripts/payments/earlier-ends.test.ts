@@ -46,6 +46,7 @@ describe('what a report means for a tip of an earlier load', () => {
         { status: 'sent' as const },
         { status: 'failed' as const, code: 'EXPIRED_CONFIRMED' },
         { status: 'failed' as const, code: 'TAB_NOT_ACCEPTED' },
+        { status: 'failed' as const, code: 'OUTCOME_LOST' },
         { status: 'failed' as const, code: null },
         { status: 'checking' as const },
         { status: 'sending' as const },
@@ -54,6 +55,7 @@ describe('what a report means for a tip of an earlier load', () => {
       'sent',
       'not-sent',
       'not-completed',
+      'lost',
       'not-completed',
       null,
       null,
@@ -106,6 +108,22 @@ describe('where an end is told', () => {
       expect(inBar({})).toBeNull()
     }
   )
+
+  it('one that nobody can tell the end of has a row in Balance, with its outcome', () => {
+    earlierEnds.add(end('open', { outcome: 'lost' }), true)
+    earlierEnds.add(end('one', { outcome: 'lost' }), false)
+    earlierEnds.takeForBalance()
+    expect(
+      earlierEnds
+        .inBalance(PAIR)
+        .map(({ entry: { requestId }, outcome }) => [requestId, outcome])
+        .sort()
+    ).toEqual([
+      ['one', 'lost'],
+      ['open', 'lost'],
+    ])
+    expect(inBar({})).toBeNull()
+  })
 
   it('once for each tip, under any of its ids', () => {
     earlierEnds.add(end('one'), false)

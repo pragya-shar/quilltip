@@ -45,7 +45,8 @@ function openQuickTips(amount: Money | null, verb: string | undefined) {
 
 /** After a refusal's one way on was pressed. */
 function followWay(way: ReadRefusal['way'] | undefined, need: Money | null) {
-  if (way === 'add-money') openAddMoney(need)
+  if (way === 'reload') window.location.reload()
+  else if (way === 'add-money') openAddMoney(need)
   else if (way) sheetStack.open(QUICK_TIPS_SHEET, {})
 }
 
@@ -100,7 +101,7 @@ const offersRefill = (way: DockAddMoney | undefined): way is DockRefill =>
  * busy while it asks, still in the tab order, and a second press sends
  * nothing. Any answer that is not the money itself is one line in the
  * button's place; the line can take focus, so focus that was on the button
- * goes to it (`watchFocusSlot`), and from it to the button that comes next:
+ * goes to it (`useSlotWatch`), and from it to the button that comes next:
  * this one again where a press may ask again, or the tip button once the
  * balance covers the tip.
  */

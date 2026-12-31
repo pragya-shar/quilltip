@@ -1,5 +1,6 @@
 import type { SignInIntent } from '@/lib/auth/intent'
 import { paymentsStore } from '@/lib/payments/store'
+import type { PressFacts } from '@/lib/payments/types'
 import {
   FIRST_TIP_SHEET,
   firstTip,
@@ -194,8 +195,11 @@ export function tipFromPracticeHere(
   intent: SignInIntent | null | undefined,
   /** The reader who pressed, as the bar read it at the tap; else read now. */
   reader?: string,
-  /** When they pressed, by the wall clock; else now. */
-  at = Date.now()
+  /** What the press was when it began; else one of now, with no number. */
+  press: PressFacts = {
+    ...{ at: Date.now(), steady: performance.now() },
+    ...{ seenRevision: null, waited: true },
+  }
 ): boolean {
   if (!firstTip.enabled() || !intent || intent.kind !== 'tip') return false
   // A first tip under way is never replaced: this press sends nothing.
@@ -225,7 +229,7 @@ export function tipFromPracticeHere(
       services
         .newcomerServices()
         .then((live) =>
-          here.tipFromPracticeHere(intent, live, { id, user, at })
+          here.tipFromPracticeHere(intent, live, { id, user, press })
         )
     )
     .catch(refuse)

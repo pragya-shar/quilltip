@@ -41,6 +41,7 @@ import {
   submit,
   tabEvent,
   i128,
+  toSign,
   withTabEnv,
   type Prepared,
 } from './tab-kit'
@@ -77,14 +78,16 @@ async function world(passage: boolean, transactionLimits = false) {
     await setLedger(t, LEDGER + step)
   }
   const make = async (requestId: string, replacesRequestId?: string) =>
-    (await reader.mutation(api.tabs.prepareTip, {
-      articleId: s.articleId,
-      amountCents: 100,
-      keyId: 0,
-      requestId,
-      ...(passage ? { highlight: HIGHLIGHT } : {}),
-      ...(replacesRequestId ? { replacesRequestId } : {}),
-    })) as Prepared
+    toSign(
+      await reader.mutation(api.tabs.prepareTip, {
+        articleId: s.articleId,
+        amountCents: 100,
+        keyId: 0,
+        requestId,
+        ...(passage ? { highlight: HIGHLIGHT } : {}),
+        ...(replacesRequestId ? { replacesRequestId } : {}),
+      })
+    )
   /** By the request id alone, as a page does that never heard its prepare. */
   const release = (requestId: string, prepareId?: Prepared['prepareId']) =>
     reader.mutation(api.tabs.releasePrepare, { requestId, prepareId })
@@ -238,11 +241,15 @@ describe.each(['article', 'passage'] as const)(
         {
           prepareTip: async (args) =>
             (await w.make(args.requestId, args.replacesRequestId)) as never,
-          releasePrepare: (args) =>
-            w.release(
+          releasePrepare: async (args) => {
+            const closed = await w.release(
               args.requestId,
               args.prepareId as Id<'tips'> | Id<'highlightTips'>
-            ),
+            )
+            // Said only to a press that names itself, which this page never does.
+            if (closed === 'another-press') throw new Error(closed)
+            return closed
+          },
           sign: async (prepared) => {
             signed()
             const p = prepared as unknown as Prepared
@@ -579,7 +586,9 @@ describe.each(['article', 'passage'] as const)(
         await w.refused('TAB_PREPARE_NOT_FOUND', w.send(oldest))
         await w.refused('TAB_PREPARE_NOT_FOUND', w.send(oldest))
         await w.none()
-        await w.refused('TAB_STALE_PREPARE', w.make('refresh', 'oldest'))
+        // Beside 100 and more in a few minutes no tip is made at all.
+        const code = many > 100 ? 'TAB_NOT_READY' : 'TAB_STALE_PREPARE'
+        await w.refused(code, w.make('refresh', 'oldest'))
         await w.none()
       }
     )

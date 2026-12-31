@@ -16,8 +16,9 @@ export function watchPresses(
   const begins = (event: Event): Down | null => {
     const on = event.target instanceof Element && event.target.closest('button')
     if (!on) return null
-    const ago = Math.max(0, performance.now() - pressedAt(event))
-    return { on, from: pressMoment(Date.now() - ago) }
+    const steady = performance.now()
+    const ago = Math.max(0, steady - pressedAt(event))
+    return { on, from: pressMoment(Date.now() - ago, steady - ago) }
   }
   const handlers: [string, (event: Event) => void][] = [
     [

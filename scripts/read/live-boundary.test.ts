@@ -1,21 +1,39 @@
 // @vitest-environment happy-dom
 // A throw in the money layer's lazy code stays in the tip bar: the boundary
 // reports it once, draws nothing, and the article around it stays. A live
-// read's boundary (`retry`) draws the read again after a rest (#663).
-import { act, createElement } from 'react'
-import { createRoot } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+// read's boundary (`retry`) draws the read again after a rest (#663). The
+// code that asks again is here before each case: live-again-late.test.ts has
+// the first failure of a page, when it is not.
 import {
-  LiveBoundary,
+  act,
+  Activity,
+  createElement,
+  StrictMode,
+  type ActivityProps,
+} from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import {
   RETRY_MAX_MS,
   RETRY_MS,
   RETRY_UNSEEN,
-} from '@/components/read/LiveBoundary'
+} from '@/components/read/LiveAgain'
+import { LiveBoundary } from '@/components/read/LiveBoundary'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+beforeAll(async () => {
+  const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const { root } = renderRead(true)
+  await act(() => vi.dynamicImportSettled())
+  act(() => root.unmount())
+  quiet.mockRestore()
+})
 
 beforeEach(() => {
-  ;(
-    globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
-  ).IS_REACT_ACT_ENVIRONMENT = true
+  refused.now = true
+  refused.draws = 0
 })
 
 afterEach(() => {
@@ -200,6 +218,25 @@ it('without an answer, a read drawn again keeps the longer rest', () => {
   act(() => root.unmount())
 })
 
+it('an answer from before the failure does not shorten the rests', () => {
+  vi.useFakeTimers()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  refused.now = false
+  const { onError, root, draw } = renderRead(true)
+  draw(true)
+  refused.now = true
+  // Its owner still holds the old answer.
+  draw(true)
+  expect(onError).toHaveBeenCalledTimes(1)
+  act(() => vi.advanceTimersByTime(RETRY_MS))
+  expect(onError).toHaveBeenCalledTimes(2)
+  act(() => vi.advanceTimersByTime(2 * RETRY_MS - 1))
+  expect(onError).toHaveBeenCalledTimes(2)
+  act(() => vi.advanceTimersByTime(1))
+  expect(onError).toHaveBeenCalledTimes(3)
+  act(() => root.unmount())
+})
+
 it('a page out of view asks nothing, and asks once it is seen again', () => {
   vi.useFakeTimers()
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -270,40 +307,70 @@ it('a boundary that leaves the page while it waits for the reader asks nothing m
   expect(refused.draws).toBe(0)
 })
 
-it('a failed boundary that React hides and shows again asks at once', () => {
+it('a failed boundary that React hides and shows again asks at once', async () => {
   vi.useFakeTimers()
   vi.spyOn(console, 'error').mockImplementation(() => {})
-  refused.now = true
   const onError = vi.fn()
   const host = document.createElement('div')
   const root = createRoot(host)
-  let boundary: LiveBoundary | null = null
-  act(() =>
+  const draw = (mode: 'visible' | 'hidden') =>
+    act(async () =>
+      root.render(
+        createElement(
+          Activity,
+          { mode } as ActivityProps,
+          createElement(
+            LiveBoundary,
+            { retry: true, onError },
+            createElement(Read)
+          )
+        )
+      )
+    )
+  await draw('visible')
+  // The first failure rests as usual: being put on the page asks nothing.
+  expect(onError).toHaveBeenCalledTimes(1)
+  expect(vi.getTimerCount()).toBe(1)
+  await draw('hidden')
+  expect(vi.getTimerCount()).toBe(0)
+  await act(async () => vi.advanceTimersByTime(10 * RETRY_MAX_MS))
+  expect(onError).toHaveBeenCalledTimes(1)
+  refused.now = false
+  await draw('visible')
+  expect(host.textContent).toBe('answered')
+  // Shown again with nothing owed: nothing is asked.
+  refused.draws = 0
+  await draw('hidden')
+  await draw('visible')
+  await act(async () => vi.advanceTimersByTime(10 * RETRY_MAX_MS))
+  expect(onError).toHaveBeenCalledTimes(1)
+  act(() => root.unmount())
+})
+
+it('in Strict Mode, which runs each effect twice, the first rest is kept', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const onError = vi.fn()
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  await act(async () =>
     root.render(
       createElement(
-        LiveBoundary,
-        { retry: true, onError, ref: (it) => void (boundary = it) },
-        createElement(Read)
+        StrictMode,
+        null,
+        createElement(
+          LiveBoundary,
+          { retry: true, onError },
+          createElement(Read)
+        )
       )
     )
   )
-  // The first failure rests as usual: being put on the page asks nothing.
-  expect(onError).toHaveBeenCalledTimes(1)
-  // Hidden and shown, as React does with the same instance: the lifecycle
-  // runs again and the state is kept.
-  const hiddenAndShown = boundary as unknown as {
-    componentWillUnmount: () => void
-    componentDidMount: () => void
-  }
-  act(() => hiddenAndShown.componentWillUnmount())
-  expect(vi.getTimerCount()).toBe(0)
+  const calls = onError.mock.calls.length
+  await act(async () => vi.advanceTimersByTime(RETRY_MS - 1))
+  expect(onError).toHaveBeenCalledTimes(calls)
   refused.now = false
-  act(() => hiddenAndShown.componentDidMount())
+  await act(async () => vi.advanceTimersByTime(1))
   expect(host.innerHTML).toBe('<span>answered</span>')
-  // Shown again with nothing owed: nothing is asked.
-  refused.draws = 0
-  act(() => hiddenAndShown.componentWillUnmount())
-  act(() => hiddenAndShown.componentDidMount())
-  expect(refused.draws).toBe(0)
   act(() => root.unmount())
 })

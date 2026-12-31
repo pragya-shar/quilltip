@@ -527,6 +527,121 @@ that runs now: `npx convex run tabs:newTipsPause` prints the time and whether a
 new tip is held back, and writes nothing. A release that does not know this
 command gives an error, which says nothing about the pause.
 
+### Step back to a release without tip numbers
+
+An older release does not know which request ids stand for one tip, and it does
+not read that old pages were ended. On it a page that stood open could make the
+same tip a second time. So new tips are held back for as long as it runs, and
+no waiting time ends that.
+
+Step back to the release directly before this one and no further, and to none
+that does not know the pause: `git grep -c TAB_NEW_TIPS_PAUSED <commit> -- convex`
+must name a file. Otherwise go forward with a repair.
+
+Back:
+
+1. Hold back new tips, as above, and see that `tabs:newTipsPause` answers
+   `"paused": true`. From here on the pause stays on until step 8.
+2. Run `tabs:checkWayBack` without arguments and write its answer down. If
+   `silent` is not 0, or it gives no answer, this release may itself make a
+   joined tip a second time: the pause then stays on, also after the way
+   forward, until the cause is found. The step back is still allowed, for the
+   older release makes no new tip either.
+3. Push the older release, and ask `tabs:newTipsPause` again: that release
+   answers now. If it does not say `"paused": true`, set `SETTLEMENT_ENABLED` to
+   `false` at once. That stops each tip from a balance, signed ones too.
+
+Forward:
+
+4. Push the newer release and leave the pause on.
+5. Before anything else, run `tabs:checkWayBack` with the time that step 2
+   answered: `{"before": "<at>"}`. All of this must hold, or the pause stays on
+   and nothing is renewed:
+   - `paused` is `true`;
+   - `cutoff` is the one from step 2;
+   - `olderTips` has `count` 0, and `more` is `false`. Otherwise the pause did
+     not hold all the time. An open page can then make such a tip a second time,
+     also after the numbers are renewed, and no step here ends that;
+   - in `joins`, `count` is not smaller than in step 2 and `newestAt` not
+     earlier, `answered` is not smaller, `noTip` is not larger, and `silent`
+     is 0.
+6. If step 3 turned `SETTLEMENT_ENABLED` off, set it to `true` again.
+7. Renew the tip numbers, as below, until it answers `"complete": true`.
+8. End the pause and press one tip: it is one tip.
+
+The check writes nothing, and names no reader, tip or amount. A join says that
+two ids stand for one tip. The check counts the newest 1,000 and asks the newest
+20 as a press does. `answered` found the tip, `noTip` has none yet, and a press
+on a `silent` one would make a second tip. With `more` there are other joins,
+and `count` does not show that one is lost. With `answered` 0 nothing but the
+number of the joins was proven. `olderTips` counts what an older release began
+since `before`: tips from a balance, and first tips that were saved. `cutoff`
+says since when old pages are ended, and whether the rule refuses them.
+`openPrepares` and `renewal` say what the renewal waits for, and whether it is
+complete.
+
+### Renew the tip numbers
+
+An open page keeps the number that its next tip is compared with. An older
+release changes no number when it takes a tip, so after one ran for a while, an
+open page can hold a number that hides a tip. Renew the numbers once the newer
+release runs again, and only then let new tips go on:
+
+1. Hold back new tips, as above, from before the older release runs until the
+   last step here.
+2. Run `tabs:renewNumbers` with `{"apply": true}`, and again until it answers
+   `"complete": true`. Wait for that word and for no clock. While a tip can
+   still be accepted it writes nothing: `open` says how many there are, and
+   `lastEndsAt` when the last of them ends. `more` means that a list was too
+   long to read to its end; run it again a few minutes later. If `more` stays,
+   tips from wallets fill the list: they go on during the pause. Unset
+   `WALLET_TIPS_ENABLED`, wait for `complete`, and set it again. Until then a
+   wallet can start no tip, one that was started goes on, and Activity and
+   earnings leave wallet tips out.
+3. End the pause.
+
+Without `apply` it gives the same answer and never writes. A run after it is
+complete changes nothing as a rule. It renews once more after a withdrawal
+ended, because nothing says which release read that, and where more tips were
+made since than it reads. Without the pause it is refused with `TIPS_ARE_ON`.
+Afterwards a page that stood open takes its new number by itself; a press from
+before is refused once and not charged. A page of an earlier release sends no
+new tip until it is loaded again. Its reader hears what stands in the next
+section, also when the pages were not ended.
+
+### End new tips from old pages
+
+A page of a release from before the tip numbers names no number with a press,
+so nothing says whether that press is from before another tab's tip. Once few
+such pages stand open, end their new tips:
+
+1. Run `tabs:endOldPages` without arguments. It writes nothing. `lastDay`
+   counts the tips that pages prepared in the last day: `old` named no number,
+   `new` named one. `more` means that there were more than it counts.
+2. Run it with `{"ended": true}`. `since` says from when it holds. Another run
+   keeps that time.
+
+What goes on: a tip that such a page prepared, signed or saved, and one that it
+saves later. A tip that has to be prepared anew does not: when it is not signed
+in time, the page asks under a new id, and hears one of the first two answers
+below.
+
+What a reader on such a page hears:
+
+- A new tip: "Tips on this article are not working. You were not charged." The
+  page asks no more until it is loaded again, and then it is a newer one.
+- The same passage or article and the same amount as a tip that was accepted
+  or can still be: "Checking your earlier tip for this." There is no time limit
+  on it: a second tip on purpose reads that too.
+- A first tip: the first practice money comes, the tip does not.
+
+`{"ended": false}` lets them tip again, until the numbers are renewed for the
+first time. That is a decision of its own, for it brings back presses that
+nothing compares. After a renewal it changes nothing for them: such a page
+sends no new tip until it is loaded again. Do not clear it for a step back: an
+older release does not read it and leaves it as it is, and so does the renewal
+of the numbers. Hold back new tips for as long as that release runs.
+
 ## Soroban contracts
 
 Contract deployment is a separate operation from deploying the web app/backend.

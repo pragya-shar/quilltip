@@ -13,6 +13,8 @@ import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
 import { ColdFine } from '../../components/read/ColdFine'
+import { FIRST_TIP_EARLIER as EARLIER_SAID } from '../../components/read/FirstTipView'
+import { firstTipKit } from '../../components/read/firstTipKit'
 import { TipBar } from '../../components/read/TipBar'
 import {
   PrivateView,
@@ -28,7 +30,11 @@ import { BalanceSourceContext } from '../../shell/balance'
 import { useLiveBalance } from '../../shell/liveBalance'
 import { EARLY_TIP_ATTRIBUTE } from '../../shell/earlyTip'
 import { EARLY_TIP_SCRIPT } from '../../shell/earlyTipScript'
+import { FIRST_TIP_RECORD } from '../../shell/earlyTipShared'
+import { firstTipWriter } from '../../shell/firstTip'
 import { SESSION_ATTR } from '../../shell/prePaint'
+import { hearSavedTip } from '../../shell/savedTip'
+import { sheetStack } from '../../shell/sheetStack'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from '../payments/freshLocks'
 import { tokenNames } from '../payments/sessionToken'
@@ -102,6 +108,7 @@ const reads = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: [...server.accepted],
     onChain: true,
   })
@@ -233,6 +240,7 @@ vi.mock('@/components/read/DockReceipt', async () => {
 })
 vi.mock('next/dynamic', () => ({ default: () => () => null }))
 vi.mock('@/components/read/balanceCaption.css', () => ({}))
+vi.mock('@/components/read/firstTipNote.css', () => ({}))
 vi.mock('@/shell/Dock', async () => {
   const { createElement } = await import('react')
   return {
@@ -331,8 +339,12 @@ function Page({
   first,
   line,
   bar,
+  kit,
 }: {
   line: unknown
+  /** The first-tip kit, as the article page passes it; none: its code is not
+   * there. */
+  kit: typeof firstTipKit
   /** Which bar of this article it is: another one is drawn anew. */
   bar: number
   visibility: Visibility
@@ -373,6 +385,7 @@ function Page({
             firstPaint: first as never,
             live,
             passage: line as never,
+            newcomerKit: kit,
             keep: noKeep,
             onLockChange: () => {},
             onSent: () => {},
@@ -398,6 +411,7 @@ const page = {
   first: FIRST as unknown,
   line: LINE as unknown,
   bar: 1,
+  kit: undefined as typeof firstTipKit,
 }
 /** The clock, in small steps, each in its own `act`: what one step's draw
  * starts runs before the next step. One long step would run every timer
@@ -454,6 +468,7 @@ async function opens() {
   page.first = FIRST
   page.line = LINE
   page.bar = 1
+  page.kit = undefined
   document.documentElement.setAttribute(SESSION_ATTR, 'held')
   tokenNames(page.pair)
   host = document.createElement('div')
@@ -496,6 +511,38 @@ async function loads(words = 'Tip this line $1') {
   expect(button().textContent).toBe(words)
 }
 const liveCodeComes = () => draw({ liveCode: true })
+/** A press on the drawn button before the page's scripts ran: the shell's
+ * inline script holds it, and the bar takes it as it is drawn. */
+async function pressedBeforeScripts(presses: (on: HTMLElement) => void) {
+  vi.useFakeTimers({ now: Date.now(), shouldAdvanceTime: true })
+  window.history.replaceState(null, '', ARTICLE.href)
+  Object.defineProperty(performance, 'timeOrigin', {
+    configurable: true,
+    value: Date.now() - 60_000,
+  })
+  // The script listens for this press alone: the page's next load has its own.
+  const early = new AbortController()
+  const listens = [window, document].map((on) => {
+    const add = on.addEventListener.bind(on) as typeof window.addEventListener
+    return vi
+      .spyOn(on as Window, 'addEventListener')
+      .mockImplementation((type, listener, options) =>
+        add(type, listener as EventListener, {
+          capture: options === true,
+          signal: early.signal,
+        })
+      )
+  })
+  new Function(EARLY_TIP_SCRIPT)()
+  for (const each of listens) each.mockRestore()
+  await tick(2_000)
+  const painted = document.createElement('button')
+  painted.setAttribute(EARLY_TIP_ATTRIBUTE, '100')
+  document.body.append(painted)
+  presses(painted)
+  painted.remove()
+  early.abort()
+}
 
 /** What happens, and when, in ms from the first press. */
 type Event = [at: number, what: () => Promise<unknown> | unknown]
@@ -754,32 +801,8 @@ describe('the first tip has no result, and the bar offers the tip again', () => 
   ])(
     'a second tab pressed before its scripts ran, %s',
     async (words, other, tips) => {
-      vi.useFakeTimers({ now: Date.now(), shouldAdvanceTime: true })
-      window.history.replaceState(null, '', ARTICLE.href)
-      Object.defineProperty(performance, 'timeOrigin', {
-        configurable: true,
-        value: Date.now() - 60_000,
-      })
-      const early = new AbortController()
-      const add = document.addEventListener.bind(document)
-      const listens = vi
-        .spyOn(document, 'addEventListener')
-        .mockImplementation((type, listener, options) =>
-          add(type, listener as EventListener, {
-            capture: options === true,
-            signal: early.signal,
-          })
-        )
-      new Function(EARLY_TIP_SCRIPT)()
-      listens.mockRestore()
       if (other) inAnotherTab({ passage: null })
-      await tick(2_000)
-      const painted = document.createElement('button')
-      painted.setAttribute(EARLY_TIP_ATTRIBUTE, '100')
-      document.body.append(painted)
-      painted.click()
-      painted.remove()
-      early.abort()
+      await pressedBeforeScripts((on) => on.click())
       await tick(100)
       reads.auth = { isAuthenticated: false, isLoading: true }
       await draw({ visibility: 'checking', liveCode: false, line: null })
@@ -986,4 +1009,360 @@ describe('the first tip has no result, and the bar offers the tip again', () => 
         expect([tipsOn(LINE), tipsOn(OTHER_LINE)]).toEqual([1, tips])
       }
     )
+})
+
+// A first tip that is saved, not sent, is on its way as well: Quilltip sends
+// it by itself, and the reader hears of it when the page can say so. Until
+// then the usual button can stand there: drawn by the server, or by the bar
+// before the first tip's code is here. A press on it was made by a reader who
+// could not know, so it is no tip, whatever comes after. The bar says how the
+// saved tip ended; the first press made after that is one ordinary tip.
+describe('a first tip of this reader is saved, and the tip button still stands', () => {
+  beforeEach(opens)
+  afterEach(async () => {
+    await act(async () => firstTipWriter.set({ phase: 'idle' }))
+    await closes()
+    act(() => sheetStack.closeAll())
+  })
+
+  const OTHER_ARTICLE = 'jh7othertheother6ntb8fzy45s8k1jkb'
+  const amount = { cents: 100, display: '$1.00', short: '$1' }
+  const about = { amount: '$1', writer: 'Tomás Reyes', title: 'The ledger' }
+  const id = () => `saved-${server.user}`
+  const endsAt = () => Date.now() + 7 * 24 * 3_600_000
+  /** This browser's record of it, as shell/firstTip.ts writes it, before
+   * this page has any code that reads it. */
+  const stored = (more: object = {}, articleId: string = ARTICLE.id) =>
+    localStorage.setItem(
+      FIRST_TIP_RECORD,
+      JSON.stringify({
+        ...{ id: id(), articleId, at: Date.now() - 60_000 },
+        ...{ user: server.user, amount, passage: null, about },
+        saved: { endsAt: endsAt(), path: '/tomas/ledger' },
+        ...more,
+      })
+    )
+  const saving = (request: string | true) => ({
+    saved: undefined,
+    ...{ id: 'the-press', saving: request, savingSince: Date.now() - 60_000 },
+  })
+  /** The first tip's code has come and read the record: the bar says it. */
+  const isShown = (articleId: string = ARTICLE.id) =>
+    act(async () => {
+      await vi.dynamicImportSettled()
+      firstTipWriter.set({
+        phase: 'saved',
+        ...{ id: id(), reader: server.user, articleId, amount, about },
+        ...{ path: '/tomas/ledger', passage: null, endsAt: endsAt() },
+      })
+    })
+  /** The server's word of it. */
+  const word = (
+    state: 'saved' | 'sent' | 'ended',
+    articleId: string = ARTICLE.id
+  ) =>
+    act(async () =>
+      hearSavedTip({
+        ...{ requestId: id(), state, articleId, path: '/tomas/ledger' },
+        ...(state === 'ended' && { reason: 'expired' as const }),
+        ...{ title: about.title, writer: about.writer, highlight: null },
+        ...{ amountCents: 100, endsAt: endsAt(), reader: server.user },
+        sentAt: state === 'sent' ? Date.now() - 1_000 : null,
+        here: true,
+      })
+    )
+  /** The server has none any more, and says nothing of how it ended: it was
+   * told on another page of this reader. */
+  const none = () => act(async () => hearSavedTip(null))
+  const ENDS = [
+    ['"was sent" is said', () => word('sent')],
+    ['it is let go with no words', none],
+  ] as const
+  const tips = () => new Set(server.sends.map((s) => s.requestId)).size
+  const saidNow = () => host.querySelector('.qt-read__said')?.textContent ?? ''
+  /** All that the bar says of a press that was not sent. */
+  const words = () => `${bar().textContent} ${saidNow()}`
+  const ANY_WORDS = /No new tip|Nothing (was )?sent/
+  const codeComes = async () => {
+    await answersSame()
+    await liveCodeComes()
+  }
+
+  type Way = 'finger' | 'Enter' | 'Space'
+  /** One press, from its beginning to its click. */
+  function presses(on: HTMLElement, way: Way, under: () => void = () => {}) {
+    const key = { Enter: 'Enter', Space: ' ', finger: '' }[way]
+    on.dispatchEvent(
+      key
+        ? new KeyboardEvent('keydown', { bubbles: true, key })
+        : new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
+    )
+    under()
+    if (!key)
+      on.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
+      )
+    on.dispatchEvent(
+      new MouseEvent('click', {
+        ...{ bubbles: true, cancelable: true, detail: key ? 0 : 1 },
+      })
+    )
+  }
+  const pressNow = (way: Way = 'finger', under?: () => void) =>
+    act(async () => presses(button(), way, under))
+  /** The page is open, with its bar before the money layer. */
+  const bareBar = async (more: object = {}) => {
+    reads.auth = { isAuthenticated: false, isLoading: true }
+    await draw({ visibility: 'checking', liveCode: false, ...more })
+  }
+  /** One press, made once the button has stood for more than a second. */
+  const freshPress = async (way: Way = 'finger') => {
+    const before = tips()
+    await tick(1_500)
+    await pressNow(way)
+    await tick(500)
+    return tips() - before
+  }
+
+  for (const [where, articleId] of [
+    ['on its article', ARTICLE.id],
+    ['on another article', OTHER_ARTICLE],
+  ])
+    for (const [end, ends] of ENDS)
+      for (const order of ['before', 'after'] as const)
+        it(`the drawn button pressed before the page's scripts, ${where}, and ${end} ${order} the balance comes: no tip, and the first press after it is one`, async () => {
+          stored({}, articleId)
+          await pressedBeforeScripts((on) => presses(on, 'finger'))
+          await bareBar({ line: null, kit: firstTipKit })
+          await isShown(articleId)
+          await word('saved', articleId)
+          await tick(100)
+          expect(button().textContent).not.toMatch(/^Tip /)
+          if (order === 'after') {
+            await codeComes()
+            await tick(600)
+            expect(tips()).toBe(0)
+            // No tip button is there to tap again: nothing asks for it.
+            expect(words()).not.toMatch(ANY_WORDS)
+          }
+          await ends()
+          if (order === 'before') await codeComes()
+          await tick(600)
+          expect(tips()).toBe(0)
+          expect(button().textContent).toBe('No new tip. Tap to tip $1')
+          expect(saidNow()).toBe(EARLIER_SAID)
+          expect(await freshPress()).toBe(1)
+        })
+
+  for (const way of ['finger', 'Enter', 'Space'] as const) {
+    it(`by ${way}, before the page's scripts and on a line while the money layer loads: no tip, then one`, async () => {
+      stored()
+      await pressedBeforeScripts((on) => presses(on, way))
+      await bareBar({ line: null })
+      await tick(100)
+      await codeComes()
+      await tick(600)
+      expect(tips()).toBe(0)
+      await word('sent')
+      // The next page has the same saved tip still in its record.
+      await draw({ bar: 2, liveCode: false, line: LINE })
+      expect(await freshPress(way)).toBe(0)
+      await liveCodeComes()
+      await tick(600)
+      expect(tips()).toBe(1)
+    })
+
+    it(`by ${way}, on a line of the ready bar before the first tip's code is here: no tip, and one after the word`, async () => {
+      stored()
+      await settled()
+      await pressNow(way)
+      await tick(500)
+      expect(tips()).toBe(0)
+      expect(button().textContent).toBe('No new tip. Tap to tip $1')
+      expect(saidNow()).toBe(EARLIER_SAID)
+      await word('sent')
+      expect(await freshPress(way)).toBe(1)
+    })
+  }
+
+  // The first tip's code can fail to load: nothing then reads the record.
+  // Every press stays no tip until the page is loaded again.
+  for (const [kind, more] of [
+    ['a saved tip', () => ({})],
+    ['one asked to be saved, with no answer', () => saving(id())],
+    ['one of an earlier build, with no request', () => saving(true)],
+  ] as const) {
+    it(`${kind}, and the first tip's code never comes: a press before the scripts, a kept one and a ready one are no tips`, async () => {
+      stored(more())
+      await pressedBeforeScripts((on) => presses(on, 'finger'))
+      await bareBar({ line: null })
+      await tick(100)
+      await codeComes()
+      await tick(600)
+      expect([tips(), button().textContent]).toEqual([
+        0,
+        'No new tip. Tap to tip $1',
+      ])
+      await draw({ bar: 2, liveCode: false })
+      await tick(1_500)
+      await pressNow()
+      await liveCodeComes()
+      await tick(600)
+      expect([tips(), button().textContent]).toEqual([
+        0,
+        'No new tip. Tap to tip $1',
+      ])
+      expect(await freshPress()).toBe(0)
+    })
+  }
+
+  it('asked to be saved, and the word "was sent" comes with no new load: the record stands on, and only a press from before the word is no tip', async () => {
+    stored(saving(id()))
+    await settled()
+    await pressNow('finger', () => void word('sent'))
+    await tick(500)
+    expect(tips()).toBe(0)
+    expect(localStorage.getItem(FIRST_TIP_RECORD)).toContain('"saving"')
+    expect(await freshPress()).toBe(1)
+  })
+
+  it('ten minutes after its press, one asked to be saved with no answer stops nothing more', async () => {
+    stored({ ...saving(id()), at: Date.now() - 10 * 60_000 + 1_000 })
+    await settled()
+    expect(await freshPress()).toBe(1)
+  })
+
+  it('the balance does not come in time: the bar says that no new tip was sent, never that nothing was', async () => {
+    stored()
+    await bareBar()
+    await tick(1_500)
+    await pressNow()
+    await tick(3_200)
+    expect(button().textContent).toBe('No new tip. Tap to tip $1')
+    expect(saidNow()).toBe(EARLIER_SAID)
+    await codeComes()
+    await tick(600)
+    expect(tips()).toBe(0)
+  })
+
+  it('its record comes under the finger, from another tab: a press that waits for the balance and a ready one are no tips, though it is gone again', async () => {
+    await bareBar()
+    await tick(1_500)
+    await pressNow('finger', () => stored())
+    await tick(200)
+    localStorage.removeItem(FIRST_TIP_RECORD)
+    await codeComes()
+    await tick(600)
+    expect([tips(), button().textContent]).toEqual([
+      0,
+      'No new tip. Tap to tip $1',
+    ])
+    await tick(1_500)
+    await pressNow('finger', () => stored())
+    localStorage.removeItem(FIRST_TIP_RECORD)
+    await tick(500)
+    expect(tips()).toBe(0)
+    expect(await freshPress()).toBe(1)
+  })
+
+  it('no record here, and the word "was sent" comes while a press waits: no tip, then one', async () => {
+    await bareBar()
+    await tick(1_500)
+    await pressNow()
+    await tick(200)
+    await word('sent')
+    await codeComes()
+    await tick(600)
+    expect([tips(), button().textContent]).toEqual([
+      0,
+      'No new tip. Tap to tip $1',
+    ])
+    expect(await freshPress()).toBe(1)
+  })
+
+  it('no record here, and the word "was sent" comes under a finger on the ready button: no tip, then one', async () => {
+    await settled()
+    await pressNow('finger', () => void word('sent'))
+    await tick(500)
+    expect(tips()).toBe(0)
+    expect(await freshPress()).toBe(1)
+  })
+
+  it('no record here, and the page learns of a tip saved on another phone while a press waits: no tip', async () => {
+    await bareBar({ kit: firstTipKit })
+    await tick(1_500)
+    await pressNow()
+    await isShown()
+    await word('saved')
+    await tick(100)
+    expect(button().textContent).toContain('Saved, not sent')
+    await codeComes()
+    await tick(4_000)
+    expect(tips()).toBe(0)
+    expect(words()).not.toMatch(ANY_WORDS)
+    await word('sent')
+    expect(await freshPress()).toBe(1)
+  })
+
+  it('it ends unsent while a press waits: the bar says how that tip ended, not that an earlier tip may have gone through', async () => {
+    stored()
+    await bareBar({ kit: firstTipKit })
+    await tick(1_500)
+    await pressNow()
+    await isShown()
+    await word('saved')
+    await codeComes()
+    await tick(600)
+    await word('ended')
+    await tick(600)
+    expect(tips()).toBe(0)
+    expect(saidNow()).toBe(
+      'Your saved $1 tip to Tomás Reyes was not sent. Its 7 days ended before Quilltip could send it.'
+    )
+    expect(await freshPress()).toBe(1)
+  })
+
+  it('past the end of its seven days, the record goes with no words: a press from before that is no tip, the next one is', async () => {
+    stored({ saved: { endsAt: Date.now() - 1, path: '/tomas/ledger' } })
+    await pressedBeforeScripts((on) => presses(on, 'finger'))
+    localStorage.removeItem(FIRST_TIP_RECORD)
+    await bareBar({ line: null })
+    await tick(100)
+    await codeComes()
+    await tick(600)
+    expect(tips()).toBe(0)
+    expect(await freshPress()).toBe(1)
+  })
+
+  for (const [whose, sets] of [
+    ['another reader’s record', () => stored({ user: 'somebody-else' })],
+    ['no record', () => {}],
+    // "None" is also what every reader hears who never saved one.
+    ['no record, and the server says that there is none', () => {}],
+    [
+      'a record of an account that is opening',
+      () => stored({ saved: undefined }),
+    ],
+  ] as const)
+    it(`${whose}: a press before the scripts, a kept one and a ready one are each one tip`, async () => {
+      sets()
+      await pressedBeforeScripts((on) => presses(on, 'finger'))
+      await bareBar({ line: null })
+      if (whose.includes('there is none')) await none()
+      await codeComes()
+      await tick(600)
+      expect(tips()).toBe(1)
+      await act(async () => server.open[0]!.accept())
+      await tick(3_000)
+      await draw({ bar: 2, liveCode: false, line: LINE })
+      await tick(1_500)
+      await pressNow()
+      await liveCodeComes()
+      await tick(600)
+      expect(tips()).toBe(2)
+      await act(async () => server.open[1]!.accept())
+      await tick(3_000)
+      await draw({ bar: 3, line: OTHER_LINE })
+      expect(await freshPress()).toBe(1)
+    })
 })

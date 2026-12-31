@@ -1,7 +1,7 @@
 'use client'
 
 import '../newcomer.css'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo } from 'react'
 import { parseIntent } from '@/lib/auth/intent'
 import { registerAfterSignIn } from '@/lib/auth/afterSignIn'
 import { supersededMessage } from '@/lib/auth/supersededCopy'
@@ -41,6 +41,9 @@ export type FirstTipProps =
       /** A signed-in passkey reader whose practice money never started:
        * the same start, with no passkey. */
       signedIn?: unknown
+      /** Opened by the first tip itself, to say what became of it: no press
+       * stands behind this opening. */
+      byItself?: unknown
     }
   | null
   | undefined
@@ -62,6 +65,16 @@ const hereRefusal = (value: unknown): HereRefusal | null =>
 const short = (amount: { display: string; short?: string }) =>
   amount.short ?? amount.display
 
+/** The press that opened the sheet. Null: built by hand, or lost. */
+export function pressedTip(props: FirstTipProps): TipIntent | null {
+  try {
+    const parsed = parseIntent(props?.intent)
+    return parsed?.kind === 'tip' ? (parsed as TipIntent) : null
+  } catch {
+    return null
+  }
+}
+
 /** What the first tip's sheet (./FirstTipBody) shows for `view`. */
 export function FirstTip({
   props,
@@ -74,14 +87,7 @@ export function FirstTip({
   flow: ReturnType<typeof pageFlow>
   view: View
 }) {
-  const pressed = useMemo(() => {
-    try {
-      const parsed = parseIntent(props?.intent)
-      return parsed?.kind === 'tip' ? (parsed as TipIntent) : null
-    } catch {
-      return null
-    }
-  }, [props])
+  const pressed = useMemo(() => pressedTip(props), [props])
   // Only a well-formed anchor (lib/tiptap/readAnchors' shape), and only
   // for a line tip.
   const anchor =
@@ -102,7 +108,10 @@ export function FirstTip({
   const articleTitle =
     typeof props?.articleTitle === 'string' ? props.articleTitle : null
   const payTo = typeof props?.payTo === 'string' ? props.payTo : null
-  useEffect(() => {
+  // Before the first paint: the sheet is never seen in a view the flow has
+  // not opened. Drawn first and opened after, its primary stood ready for a
+  // moment, and a press in that moment was dropped with no word.
+  useLayoutEffect(() => {
     if (!pressed) return
     if (refusedHere) flow.refusedHere(pressed, refusedHere, pressedBy)
     else
@@ -129,7 +138,10 @@ export function FirstTip({
   // learns it; closed by the flow itself, this does nothing.
   // Only this sheet's own close: an old sheet unmounting after this one
   // opened closes nothing here.
-  useEffect(() => {
+  // In the same step as the opening above, and after it: a body that goes
+  // as another comes in one commit is dismissed before that one opens.
+  // Later, its dismiss would close the new opening and let its lock go.
+  useLayoutEffect(() => {
     const sheet = {}
     flow.sheetShown(sheet)
     return () => flow.dismiss(sheet)

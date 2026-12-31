@@ -296,6 +296,34 @@ describe('rule 1: one press, one tip, for what the button shows', () => {
     expect(sent[0]?.passage).toEqual(LINE)
   })
 
+  it.each([
+    ['with its id', { requestId: 'r1' }],
+    ['with no id', {}],
+  ])(
+    'a press that ended %s says nothing about a later tip that this bar did not send',
+    (_, id) => {
+      const other = { ...LINE, startOffset: 30, endOffset: 42 }
+      render({ live: live(controller()), passage: LINE })
+      press()
+      const amount = money(100)
+      const failed = { phase: 'failed' as const, code: 'NOT_SENT', amount }
+      render({
+        live: live(controller({ state: { ...failed, ...id } })),
+        passage: LINE,
+      })
+      render({
+        live: live(controller({ target: lineTarget(other) })),
+        passage: other,
+      })
+      const state = { phase: 'sent' as const, requestId: 'r2', amount }
+      render({
+        live: live(controller({ state, target: lineTarget(other) })),
+        passage: other,
+      })
+      expect(sent).toMatchObject([{ requestId: 'r2', passage: other }])
+    }
+  )
+
   it('Sent returns to idle after 3 s', () => {
     const sentTip = controller({
       state: { phase: 'sent', requestId: 'r4', amount: money(100) },
@@ -566,6 +594,20 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     expect(button()!.textContent).toBe('Tip $1')
     // After the second in which a button that came by itself takes no press.
     act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
+    press()
+    expect(failed.tip).toHaveBeenCalledTimes(1)
+  })
+
+  it('a tip that nobody can tell the end of: says only that, and the button is a new choice', () => {
+    const failed = failedAfter('OUTCOME_LOST')
+    render({ live: { ...live(failed), refusal: refusal('OUTCOME_LOST') } })
+    expect(text()).toContain('We can’t tell whether this tip was sent.')
+    expect(text()).not.toMatch(/charged|not sent|did not/i)
+    expect(button()!.textContent).toBe('Tip $1')
+    act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS - 1))
+    press()
+    expect(failed.tip).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
     press()
     expect(failed.tip).toHaveBeenCalledTimes(1)
   })

@@ -10,6 +10,7 @@ import type { RefillAsk } from '@/lib/pocket/practiceRefill'
 import type { Id } from '@/convex/_generated/dataModel'
 import type { BackupClosedState } from '@/lib/passkey/backupAnswers'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
+import type { OtherTips } from './crossedPress'
 import type { AmountAsset } from '@/lib/tokens/exact'
 
 /** Integer US cents (running figures may carry 1/10,000 of a cent). */
@@ -68,8 +69,18 @@ export type FirstTipRequest = {
    * sent.
    */
   madeAt: RequestClocks
-  prepared?: PreparedTabTip
+  /** The press that asked (lib/payments/pressRule.ts): its id, the presses
+   * whose tip it may take over, and the first press of the tip that it goes
+   * on with. As private as the request id. */
+  press?: { id: string; names: readonly string[]; first?: string }
+  /** The other id of the same tip, which went with this one. */
+  replaces?: string
+  prepared?: FirstPrepared
 }
+
+/** A prepare that a gift ask brought. `receivedAt`: both clocks as it came. */
+export type FirstPrepared = PreparedTabTip &
+  OtherTips & { receivedAt?: RequestClocks }
 
 /** From a string id: `tipTargetOf` in `target.ts`, which checks it. */
 export type TipTarget =
@@ -409,6 +420,9 @@ export type ActivityItem = {
   /** A tip of an earlier page load that was not sent, told once: no money
    * moved, and no server lists it. */
   notSent?: true
+  /** A tip of an earlier page load that is over, told once: nobody can tell
+   * whether it was sent, and no server lists it. */
+  lost?: true
   /** Kept through a sign-out with no words of its own: no writer, no
    * line, a plain title (`KEPT_TITLE`). */
   kept?: true
@@ -426,7 +440,8 @@ export type ActivityView = {
   /** A further page is loading (the first load is `status: 'loading'`). */
   loadingMore?: boolean
   loadMore(): void
-  /** The same list with the tips of earlier page loads that were not sent:
+  /** The same list with the tips of earlier page loads that were not sent,
+   * or of which nobody can tell whether they were:
    * for Balance alone (`useActivity('reader')`), while it is open and there
    * is one. No list of the tips a reader sent holds them. */
   withNotSent?: ActivityView
@@ -487,6 +502,25 @@ export type EarningsView = {
   asOf?: number | null
 }
 
+/** What a press was when it began: its surface gives all of it, or nothing. */
+export type PressFacts = {
+  /** When, on the wall clock. A busy page handles a press late, and one made
+   * before an earlier tip had its result is no tip
+   * (lib/payments/pressAfterResult.ts); a first tip's press can be minutes
+   * old, and an old press signs nothing (`pressTooOld`). */
+  at: number
+  /** That same moment on the page's clock (`performance.now()`), null where
+   * the page has none. The wall clock can be set back and the page's can stand
+   * still while the computer sleeps, so a press is as old as the older of the
+   * two says. */
+  steady: number | null
+  /** The reader's tip number as the page knew it then, null when it was not
+   * read (lib/payments/tipNumber.ts). */
+  seenRevision: string | null
+  /** The surface kept the press and sends it later. */
+  waited: boolean
+}
+
 export type TipController = {
   /**
    * The target this controller sends for, when it sends: computed from the
@@ -516,15 +550,11 @@ export type TipController = {
    * against the price at the send.
    * `first`: the first tip's request from its gift ask, used only when this
    * send is that same tip.
-   * `at`: when the press began, on the wall clock. A busy page handles a
-   * press late, and one made before an earlier tip had its result is no tip
-   * (lib/payments/pressAfterResult.ts); a first tip's press can be minutes
-   * old, and an old press signs nothing (`pressTooOld`). Left out: now. */
-  tip(options?: {
-    pressPriceUsd?: number
-    first?: FirstTipRequest
-    at?: number
-  }): Promise<void>
+   * With `PressFacts`: what the press was when it began. Nothing given: a
+   * press of now, with no number. */
+  tip(
+    options?: PressFacts & { pressPriceUsd?: number; first?: FirstTipRequest }
+  ): Promise<void>
   /** After a tip that could not be confirmed here, the reader's separate,
    * deliberate choice to tip again: the control leaves that state, and the
    * surface's ordinary press that follows sends a new tip. Does nothing in

@@ -6,7 +6,7 @@ import type { View } from '../flow'
 import { pageFlow } from '../pageFlow'
 import { newcomerServices } from '../services'
 import type { FirstTipProps } from './FirstTip'
-import { ShownFirstTip } from './ShownFirstTip'
+import { OwnFirstTip } from './OwnFirstTip'
 
 let services: ReturnType<typeof newcomerServices> | null = null
 /** Loaded once per page; the sheet suspends on it the first time. A load
@@ -31,5 +31,5 @@ export default function FirstTipBody(sheet: SheetBodyProps<FirstTipProps>) {
   const live = use(servicesOnce())
   const flow = pageFlow(live)
   const view = useSyncExternalStore(flow.subscribe, flow.get, () => IDLE_VIEW)
-  return <ShownFirstTip {...sheet} live={live} flow={flow} view={view} />
+  return <OwnFirstTip {...sheet} live={live} flow={flow} view={view} />
 }

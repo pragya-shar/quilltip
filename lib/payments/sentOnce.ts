@@ -12,6 +12,9 @@
  * the page asks the server what became of the tip
  * (lib/payments/leftovers.ts). It may have arrived the first time.
  *
+ * A call is known by its tip and its press: the next press of a tip that was
+ * not sent asks under the same id, and does not send the call of the one before.
+ *
  * Every other message leaves as it is: a draft, a kept line and a question
  * are sent again as before.
  */
@@ -33,15 +36,22 @@ export const NOT_THIS_LOAD = {
 }
 
 /** The calls with no answer yet, each with the load it was made on. */
-const calls = new Set<{ path: string; id: unknown; load: string }>()
+const calls = new Set<{
+  path: string
+  id: unknown
+  press: unknown
+  load: string
+}>()
 
 /** Makes a call that can send a tip, for this load of the page only. */
 export async function sentOnce<T>(
   path: TipCall,
   id: string,
+  /** The press in whose name it is made; none where the call names none. */
+  press: string | undefined,
   make: () => Promise<T>
 ): Promise<T> {
-  const call = { path, id, load: pageLoad.mark() }
+  const call = { path, id, press, load: pageLoad.mark() }
   calls.add(call)
   try {
     return await make()
@@ -71,9 +81,10 @@ export function answerOnDevice(message: string): string | null {
   const { type, udfPath, requestId, args } = call ?? {}
   if (type !== 'Mutation') return null
   if (udfPath !== 'tabs:prepareTip' && udfPath !== 'tabs:submitTip') return null
-  const id = args?.[0]?.[KNOWN_BY[udfPath]]
+  const { [KNOWN_BY[udfPath]]: id, pressId: press } = args?.[0] ?? {}
   const same = [...calls].filter(
-    (known) => known.path === udfPath && known.id === id
+    (known) =>
+      known.path === udfPath && known.id === id && known.press === press
   )
   // The same tip pressed again on this load: that press may send it.
   if (!same.length || same.some((known) => known.load === load)) return null

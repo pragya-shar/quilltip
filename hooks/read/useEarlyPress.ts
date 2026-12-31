@@ -3,7 +3,7 @@
 import { usePathname } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { TAP_WAIT_MS } from '@/lib/payments/store'
-import { EARLY_TIP_STORE } from '@/shell/earlyTipShared'
+import { EARLY_TIP_STORE, FIRST_TIP_RECORD } from '@/shell/earlyTipShared'
 import { sheetStack } from '@/shell/sheetStack'
 
 /**
@@ -32,10 +32,16 @@ export type EarlyPress<Line> = {
 
 /** The text of this browser's tips with no answer yet, for a press made now:
  * read by the payments code once it is here (`mayBecomeTip`). '' for none,
- * null when the browser refuses the read. */
+ * null when the browser refuses the read. After a line break, the browser's
+ * record of a first tip: a saved one is a tip with no answer too, and its
+ * record goes with the server's word of it. */
 export function tipsStood(): string | null {
   try {
-    return localStorage.getItem(EARLY_TIP_STORE) ?? ''
+    const first = localStorage.getItem(FIRST_TIP_RECORD)
+    return (
+      (localStorage.getItem(EARLY_TIP_STORE) ?? '') +
+      (first ? `\n${first}` : '')
+    )
   } catch {
     return null
   }
@@ -63,9 +69,9 @@ export function useEarlyPress<Line>() {
   const [missed, setMissed] = useState<boolean | 'earlier'>(false)
   /** Whether an earlier tip stopped a press: the bar's answer, asked in
    * the one place where a miss is marked. */
-  const earlier = useRef<((press: EarlyPress<Line>) => boolean) | null>(null)
+  const earlier = useRef<((press: EarlyPress<unknown>) => boolean) | null>(null)
   const mark = useCallback(
-    (press?: EarlyPress<Line> | null) =>
+    (press?: EarlyPress<unknown> | null) =>
       setMissed(press && earlier.current?.(press) ? 'earlier' : true),
     []
   )

@@ -32,6 +32,7 @@ import { firstTip, firstTipWriter, READY_WAIT_MS } from '../../shell/firstTip'
 import { tokenNames } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
+import { pressNow } from './pressNow'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -111,6 +112,7 @@ const answers = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: [],
     onChain: true,
   })
@@ -251,6 +253,8 @@ afterEach(async () => {
   release()
   release = () => {}
   forgetEngineMemory()
+  // Its ids are the same in every case.
+  leftTips.clear()
   // A new browser for the next test: no lock left held by a send that
   // never ends.
   freshWebLocks()
@@ -300,8 +304,7 @@ function Control({ id, target }: { id: string; target: TipTarget }) {
       tip.state.phase === 'idle',
     off: false,
     priceStopped: false,
-    send: (_line, pressPriceUsd, first, at) =>
-      void tip.tip({ pressPriceUsd, first, at }),
+    send: (_line, options) => void tip.tip(options),
     onHanded: () => void handed++,
     phase: tip.state.phase,
     checking: false,
@@ -326,7 +329,12 @@ const settle = (ms = 250) =>
   })
 /** `at`: when it began, where a busy page handles it later. */
 const press = (id: string, at?: number) =>
-  act(async () => void shows[id]!.tip(at === undefined ? undefined : { at }))
+  act(
+    async () =>
+      void shows[id]!.tip(
+        at === undefined ? undefined : pressNow({ at, steady: null })
+      )
+  )
 const second = () => `${fake.user}|session-second`
 
 /** The page with both lines ready for one reader. */

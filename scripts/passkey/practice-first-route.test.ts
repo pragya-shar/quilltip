@@ -33,6 +33,13 @@ const fields = {
   tip: { requestId: 'r', articleId: 'a', amountCents: 50 },
   forAccount: 'reader-1',
 }
+/** A press that goes on with a tip that is offered again under two ids. */
+const press = {
+  pressId: 'press-2',
+  firstPressId: 'press-1',
+  replacesRequestId: 'request-1',
+  seenRevision: null,
+}
 const post = (body: unknown = fields, override: Record<string, string> = {}) =>
   POST(
     new Request(origin + '/api/practice/first', {
@@ -220,6 +227,34 @@ describe('the first practice gift route', () => {
       })
     }
   )
+
+  it('names the press in full to the backend, also one that knew a number', async () => {
+    for (const seenRevision of [null, 'k3v9q0c7x2m8b1zt:0']) {
+      const tip = { ...fields.tip, ...press, seenRevision }
+      await post({ ...fields, tip })
+      expect(action.mock.lastCall![2].tip).toEqual(tip)
+    }
+  })
+
+  it('says what became of the tip of such a press', async () => {
+    const accepted = {
+      accepted: true,
+      requestId: 'request-1',
+      receipt: { receiptId: 'receipt-1' },
+      revision: null,
+    }
+    const tipRefused = {
+      code: 'TAB_TIP_CROSSED',
+      tipRevision: 'k3v9q0c7x2m8b1zt:0',
+    }
+    for (const told of [{ accepted }, { tipRefused }]) {
+      action.mockResolvedValueOnce({ ready: true, ...told })
+      expect(await (await post()).json()).toEqual({
+        status: 'success',
+        value: told,
+      })
+    }
+  })
 
   it('never invents a caller when the trusted header is absent, leaving only replay on hosted', async () => {
     await post(fields, {

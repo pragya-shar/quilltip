@@ -6,6 +6,10 @@
 import { formatMoney } from './money'
 import type { ActivityItem } from './types'
 
+/** One of which nobody can tell whether it was sent: these words, the same as
+ * the tip bar's (`TIP_LOST_WORDS` in system/money/tipNote.ts). */
+const LOST = 'We can’t tell whether this tip was sent.'
+
 /**
  * A row's label and detail, in the words the Balance uses (components/
  * pocket/copy.ts): "On its way" until a tip reaches who it is paid to, then
@@ -47,6 +51,12 @@ export function statusCopy(item: ActivityItem): {
         tone: 'done',
       }
     case 'not-paid': {
+      if (item.lost)
+        return {
+          label: LOST,
+          detail: LOST,
+          tone: 'plain',
+        }
       if (item.notSent)
         return {
           label: 'Not sent, not charged',

@@ -91,7 +91,12 @@ const server = vi.hoisted(() => ({
   /** What the reader can spend, in cents. */
   cents: 2000,
   /** Each tip the signer was given: the one place a send is counted. */
-  sends: [] as { requestId: string; cents: number; passage: unknown }[],
+  sends: [] as {
+    requestId: string
+    pressId: string | undefined
+    cents: number
+    passage: unknown
+  }[],
   /** The sends that wait for the server's answer: each takes it once. */
   waiting: [] as ((answer?: unknown) => void)[],
   /** The requests the server accepted: its reads list them from then on. */
@@ -138,6 +143,7 @@ const reads = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: accepted,
     onChain: true,
   })
@@ -207,8 +213,8 @@ vi.mock('@/lib/payments/live/signer', () => ({
     deviceState: async () => ({ state: 'ready', keyId: 1, view: 'ready' }),
     retireAfterBind: async () => [],
     send: async (entry: OutboxEntry) => {
-      const { requestId, amountCents, passage } = entry
-      server.sends.push({ requestId, cents: amountCents, passage })
+      const { requestId, amountCents: cents, passage } = entry
+      server.sends.push({ requestId, pressId: entry.press?.id, cents, passage })
       return new Promise((done) =>
         server.waiting.push((answer) => {
           if (!answer) server.accepted = [...server.accepted, requestId]
@@ -1929,6 +1935,15 @@ describe('a press is judged by its own beginning', () => {
     })
 })
 
+/** The shell's script, as the browser runs it: once for the page, before
+ * the dock is parsed. A second copy would take each click a second time. */
+let shellScriptRan = false
+function shellScriptRuns() {
+  if (shellScriptRan) return
+  shellScriptRan = true
+  new Function(EARLY_TIP_SCRIPT)()
+}
+
 // Another page shares storage but has its own outbox and engine memory.
 function inOtherTab(userId: string, more: Partial<OutboxEntry> = {}) {
   const other = createOutbox()
@@ -1957,7 +1972,7 @@ function inOtherTab(userId: string, more: Partial<OutboxEntry> = {}) {
 
 describe('a press in a second tab before its payments code loads', () => {
   beforeAll(() => {
-    new Function(EARLY_TIP_SCRIPT)()
+    shellScriptRuns()
   })
 
   for (const time of ['before hydration', 'after hydration']) {
@@ -2324,7 +2339,7 @@ describe('when another tab finishes between down and up, and the release comes l
 describe('when another tab finishes between down and up on the original html', () => {
   beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: false }))
   beforeAll(() => {
-    new Function(EARLY_TIP_SCRIPT)()
+    shellScriptRuns()
   })
   for (const who of ['same', 'other', 'none'] as const)
     for (const delay of [15, 600, 1100])
@@ -2419,6 +2434,53 @@ describe('when another tab finishes between down and up on the original html', (
       await tick(PAST_EVERY_WAIT)
       expect(server.accepted).toHaveLength(who === 'same' ? 0 : 1)
       if (who === 'none') return
+      await press()
+      await tick(400)
+      await answers()
+      await tick(PAST_EVERY_WAIT)
+      expect(tips()).toEqual([100])
+      expect(server.accepted).toHaveLength(1)
+    })
+
+  // The press is as old as its finger. The limit for a press that waits
+  // counts from there, as for a press that the bar keeps itself.
+  for (const [held, sent] of [
+    [1_500, [100]],
+    [3_200, []],
+  ] as const)
+    it(`a finger is held on the original button for ${held} ms with no tip standing, and the bar comes 300 ms after its click: ${sent.length ? 'one tip' : 'past the limit for a press that waits, nothing is sent, the button says so, and the next press is one tip'}`, async () => {
+      page.line = null
+      window.history.replaceState(null, '', ARTICLE.href)
+      Object.defineProperty(performance, 'timeOrigin', {
+        configurable: true,
+        value: Date.now() - 60_000,
+      })
+      host.innerHTML = '<button data-early-tip="100">Tip Tomás $1</button>'
+      await tick(300)
+      const b = host.querySelector('button')!
+      b.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
+      )
+      await tick(held)
+      b.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, isPrimary: true })
+      )
+      b.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+      )
+      expect(b.getAttribute('aria-busy')).toBe('true')
+      host.replaceChildren()
+      await tick(300)
+      await draw({ liveCode: false })
+      await liveCodeComes()
+      await answersSame()
+      await tick(PAST_EVERY_WAIT)
+      expect(tips()).toEqual(sent)
+      await answers()
+      await tick(PAST_EVERY_WAIT)
+      expect(server.accepted).toHaveLength(sent.length)
+      if (sent.length) return
+      expect(button().textContent).toBe('Nothing sent. Tap to tip $1')
       await press()
       await tick(400)
       await answers()
@@ -2643,12 +2705,12 @@ describe('a press on a ready button, by what stood at its two ends', () => {
 // as it went down.
 describe('a press that goes down before the bar is here and comes up on the bar', () => {
   beforeAll(() => {
-    new Function(EARLY_TIP_SCRIPT)()
+    shellScriptRuns()
   })
   beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: false }))
   const kept = () =>
     (window as unknown as Record<string, unknown>)[EARLY_TIP_DOWN_PROPERTY] as
-      | [Element, string | undefined]
+      | [Element, string | undefined, boolean, number, number]
       | null
       | undefined
   /** It goes down on the server's button, and the bar comes. React keeps
@@ -2721,6 +2783,67 @@ describe('a press that goes down before the bar is here and comes up on the bar'
       await clickComes(how)
       expect(await toTheEnd()).toEqual([100])
       expect(server.accepted).toHaveLength(1)
+    })
+  }
+
+  // The press is as old as that beginning. A tip that the page learns the
+  // end of while the finger or the key is still down ended under the press,
+  // though the click comes after it.
+  const serverNamesItAccepted = async () => {
+    server.accepted = ['first']
+    await draw()
+  }
+  for (const how of ['finger', 'Space', 'Enter'] as const) {
+    for (const leaves of [true, false])
+      it(`${how} goes down on the server’s button while a tip of this reader stands in another tab, the bar comes, the server names that tip accepted${leaves ? ' and the other tab takes it out' : ''}, and the click comes on the bar: no tip, and the next press is one`, async () => {
+        const end = inOtherTab(server.user)
+        expect(await downThenTheBar(how)).toContain(`"userId":"${server.user}"`)
+        await tick(300)
+        await serverNamesItAccepted()
+        await tick(100)
+        if (leaves) end()
+        await tick(100)
+        await clickComes(how)
+        await tick(400)
+        expect(tips()).toEqual([])
+        expect(button().textContent).toBe(EARLIER_WORDS)
+        expect(await toTheEnd()).toEqual([])
+        await press()
+        expect(await toTheEnd()).toEqual([100])
+      })
+
+    // The wall clock can be set back while the page is open. The time of
+    // the beginning on the page's own clock still says how old the press is.
+    it(`${how} goes down on the server’s button while a tip of this reader stands in another tab, the bar comes, the wall clock is set back by two hours, the server names that tip accepted, and the click comes on the bar: no tip, and the next press is one`, async () => {
+      inOtherTab(server.user)
+      expect(await downThenTheBar(how)).toContain(`"userId":"${server.user}"`)
+      vi.setSystemTime(Date.now() - 7_200_000)
+      await tick(300)
+      await serverNamesItAccepted()
+      await tick(200)
+      await clickComes(how)
+      await tick(400)
+      expect(tips()).toEqual([])
+      expect(await toTheEnd()).toEqual([])
+      await press()
+      expect(await toTheEnd()).toEqual([100])
+    })
+
+    // The page keeps what it knows while the bar goes and comes again (the
+    // reader opens another page of the site and comes back).
+    it(`a tip of this page has its result, the bar goes, and ${how} goes down before the bar is here again: a press after that end, one more tip`, async () => {
+      await settled()
+      await press()
+      expect(await toTheEnd()).toEqual([100])
+      await act(async () => root.unmount())
+      root = createRoot(host)
+      await tick(1_500)
+      // The list is there, with nothing in it.
+      expect(await downThenTheBar(how)).toBe('[]')
+      await tick(100)
+      await clickComes(how)
+      expect(await toTheEnd()).toEqual([100, 100])
+      expect(server.accepted).toHaveLength(2)
     })
   }
 
@@ -2965,7 +3088,7 @@ describe('the words of a dropped press before the payments code is here, by both
 // there. The press here is forgotten, as the bar forgets one of its own.
 describe('a press on the server’s HTML, and the page becomes hidden before the bar is here', () => {
   beforeAll(() => {
-    new Function(EARLY_TIP_SCRIPT)()
+    shellScriptRuns()
   })
   beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: false }))
   afterEach(() => void Reflect.deleteProperty(document, 'visibilityState'))
@@ -3130,9 +3253,11 @@ describe('a refusal with a button that only leaves it, and the tip button that c
               expect(server.accepted).toEqual([])
             })
 
-    // The same by the requests that left: a second one would carry an id of
-    // its own, and the stand-in accepts it.
+    // The same by the requests that left: a second one would be of a press of
+    // its own, and the stand-in accepts it. It asks for the same tip under the
+    // same id, so the server cannot take both.
     const ids = () => new Set(server.sends.map((sent) => sent.requestId)).size
+    const by = () => new Set(server.sends.map((sent) => sent.pressId)).size
     for (const [code, words] of [...BACK, LEAVES[3]])
       for (const how of ['finger', 'Space'] as const) {
         for (const after of [100, 200, 399, 600, 950])
@@ -3144,11 +3269,11 @@ describe('a refusal with a button that only leaves it, and the tip button that c
             await tick(after)
             await presses(how)
             expect(await sendsInAll()).toBe(1)
-            expect(ids()).toBe(1)
+            expect(by()).toBe(1)
             expect(server.accepted).toEqual([])
           })
 
-        it(`${code}, "${words}" left 1,100 ms after the result by ${how}, pressed again 1,105 ms later: exactly one more request, with its own id, accepted`, async () => {
+        it(`${code}, "${words}" left 1,100 ms after the result by ${how}, pressed again 1,105 ms later: exactly one more request, of its own press and under the same id, accepted`, async () => {
           await refusedWith(code, words)
           await tick(1_100)
           await presses(how)
@@ -3156,7 +3281,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
           await tick(1_105)
           await presses(how)
           expect(await sendsInAll()).toBe(2)
-          expect(ids()).toBe(2)
+          expect([ids(), by()]).toEqual([1, 2])
           expect(server.accepted).toEqual([server.sends[1]?.requestId])
         })
       }
@@ -3289,6 +3414,50 @@ describe('a refusal with a button that only leaves it, and the tip button that c
             expect(asked).toEqual([sheet])
           })
       }
+  })
+
+  // The server takes no tip from this page any more: only a load helps.
+  describe('a page that is out of date', () => {
+    const CODE = 'TAB_PAGE_OLD'
+    let loads: ReturnType<typeof vi.spyOn>
+    beforeEach(() => {
+      loads = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+    })
+    afterEach(() => loads.mockRestore())
+
+    it('says so, asks the server once, and offers no second try', async () => {
+      await refusedWith(CODE, 'Reload')
+      const said = document.body.textContent
+      expect(said).toContain(
+        'This page is out of date. Load it again to tip. You were not charged.'
+      )
+      expect(said).not.toMatch(/Try again|did not reach/)
+      expect(await sendsInAll()).toBe(1)
+      expect(loads).not.toHaveBeenCalled()
+    })
+
+    for (const how of ['finger', 'Space'] as const) {
+      it(`${how} down 505 ms after the result: nothing is loaded`, async () => {
+        await refusedWith(CODE, 'Reload')
+        await tick(505)
+        await presses(how, 70)
+        expect(says()).toBe('Reload')
+        expect(loads).not.toHaveBeenCalled()
+      })
+
+      for (const after of [120, 300])
+        it(`${how} 1,105 ms after the result, and again ${after} ms later: one load, no tip`, async () => {
+          await refusedWith(CODE, 'Reload')
+          await tick(1_105)
+          await presses(how)
+          expect(loads).toHaveBeenCalledTimes(1)
+          await tick(after)
+          await presses(how)
+          expect(await sendsInAll()).toBe(1)
+          expect(server.accepted).toEqual([])
+          expect(loads).toHaveBeenCalledTimes(1)
+        })
+    }
   })
 
   // A button that sends again keeps the full second after the result.

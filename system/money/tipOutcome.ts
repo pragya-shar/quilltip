@@ -68,6 +68,7 @@ const outcomes = {
   TAB_NOT_READY: 'refused',
   TAB_ACCEPTOR_MISMATCH: 'refused',
   TAB_CONTRACT_MISMATCH: 'refused',
+  TAB_PAGE_OLD: 'refused',
   TAB_EPOCH_CURRENT: 'refused',
   TAB_CONFIG_INVALID: 'refused',
   TAB_ACCOUNT_OTHER_USER: 'refused',
@@ -121,6 +122,10 @@ const outcomes = {
   // the server answered, for this request id, that it was not accepted and
   // its window has ended, so the signed voucher can no longer be accepted.
   EXPIRED_CONFIRMED: 'refused',
+  // the server can no longer tell how the tip ended (lib/payments/
+  // reconcile.ts, rule 5). It is over here, the button is free, and no words
+  // say that it was not sent or not charged (`CHARGE_NOT_CLAIMED`).
+  OUTCOME_LOST: 'refused',
   // The prepare could not be reached: nothing was signed
   // (lib/tab-ui/tip-flow.ts).
   UNREACHABLE: 'refused',

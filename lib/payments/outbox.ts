@@ -21,7 +21,7 @@
  * and take every figure from the server once it answers.
  */
 import { EARLIER_OUTBOX_KEY, OUTBOX_KEY } from './storedTips'
-import type { PassageRef, TipMeta } from './types'
+import type { PassageRef, RequestClocks, TipMeta } from './types'
 
 export type SignedSubmit = {
   prepareId: string
@@ -46,6 +46,25 @@ export type SignBase = {
   cumulative: string
   /** Server clock, from the prepare reserved before signing. Absent on older devices. */
   expiresAt?: number
+}
+
+/** One press of a tip (lib/payments/pressRule.ts). As private as the request
+ * id: never shown, logged or counted, and only its reader's server hears it. */
+export type TipPress = {
+  id: string
+  /** The number of the reader that the page knew as it went down; null: none. */
+  seen: string | null
+  /** It was kept, queued behind another tip, or made in the first tip's
+   * sheet. */
+  waited: boolean
+  /** Both clocks as it went down. */
+  down: RequestClocks
+  /** The presses whose tip it may take over, read once as it was made. */
+  names: readonly string[]
+  /** The first press of the tip that it goes on with. Missing: this one. */
+  first?: string
+  /** When the entry's request id was made. */
+  madeAt: RequestClocks
 }
 
 export type OutboxEntry = {
@@ -78,6 +97,9 @@ export type OutboxEntry = {
    * inside the signed submit (never shown, logged or counted here). */
   shareCode?: string
   submit?: SignedSubmit
+  /** The press that sends it. Kept with the entry, so that another page load
+   * can close the tip in its name. None on an entry of an earlier release. */
+  press?: TipPress
   /** The tip's first request id, kept when a fresh prepare renames it: the
    * name of its lock across tabs (`tipLockName`). */
   originId?: string
@@ -402,14 +424,16 @@ export function createOutbox(
         ),
       ].filter((e) => e.userId === userId)
     },
-    // One entry per request id; putting it again keeps its signed submit.
+    // One entry per request id; putting it again keeps its signed submit. A
+    // later press on the same tip signs for itself: the server takes no
+    // voucher in the name of a press that has not prepared it.
     put: (entry, requireStorage) =>
       change(
         KEY,
         (entries) => {
           const was = entries.find((e) => e.requestId === entry.requestId)
           const next =
-            was?.submit && !entry.submit
+            was?.submit && !entry.submit && was.press?.id === entry.press?.id
               ? { ...entry, submit: was.submit }
               : entry
           return [

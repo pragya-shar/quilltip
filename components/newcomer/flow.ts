@@ -4,7 +4,7 @@ import { canSaveSignInStorage } from '@/lib/auth/storageProbe'
 import { FIRST_TIP_FOR_MS, pressTooOld } from '@/lib/payments/firstTipRequest'
 import { mayBecomeTip } from '@/lib/payments/pressAfterResult'
 import { readerOf } from '@/lib/payments/store'
-import type { FirstTipRequest } from '@/lib/payments/types'
+import type { FirstTipRequest, RequestClocks } from '@/lib/payments/types'
 import {
   SLOW_AFTER_MS,
   firstTip,
@@ -26,6 +26,13 @@ import {
 } from './services'
 import type { HeldFirstTip } from './live/heldTip'
 import { watchSleep } from './asleep'
+import {
+  firstPress,
+  savePress,
+  underNumber,
+  wasAccepted,
+  type FirstPress,
+} from './firstPress'
 import { giftMark } from './giftMark'
 import { pressMoment, type PressMoment } from './pressMoment'
 import { FLOW_LIMIT_MS, HELD_PRESS_MS } from './flowLimit'
@@ -181,7 +188,12 @@ export type TabLock = {
    * else waits for it while the sheet is open. Resolves once it is known
    * whether this tab has it. */
   prime?(): Promise<void> | void
-  /** Told when a lock this tab waited for is now its own. */
+  /** The wait for the answer to that ask, while it is out: `take` says
+   * false then, and no other tab is known to have the lock. Null once it
+   * is known. It always ends: a request that fails answers too. */
+  asking?(): Promise<void> | null
+  /** Told when the lock is now this tab's own: one it waited for, or the
+   * answer to its first ask. */
   onHeld?(listener: () => void): void
   /** Lets the lock go: no first tip is under way or offered here (the
    * reader closed the sheet before a passkey, the run ended, sign-out). */
@@ -325,7 +337,7 @@ export function createFlow(deps: Deps) {
   let run: Offer | null = null
   /** A tip being saved, and the request it is saved under: the same one
    * until its outcome is known, so it is never saved twice. */
-  let saving: { tip: TipIntent; requestId: string } | null = null
+  let saving: { tip: TipIntent; request: FirstPress } | null = null
   /** A tip of this account was to be saved, and the network is cheap again:
    * the account's deploy, which its fee stopped, is asked for once more. */
   let cheaper = false
@@ -444,10 +456,32 @@ export function createFlow(deps: Deps) {
   let heldSheet: unknown = null
   /** What its button promised: the offer read by then, if any. */
   let heldMode: Offer['mode'] | null = null
-  const holdPress = (at: number, sheet: unknown, mode = offered()?.mode) => {
+  const holdPress = (
+    at: number,
+    sheet: unknown,
+    mode: Offer['mode'] | null | undefined = offered()?.mode
+  ) => {
     heldAt = at
     heldSheet = sheet
     heldMode = mode ?? null
+  }
+  /** The held press that create() is called for just now (preparedFor), or
+   * null for a press of its own. */
+  let standsFor: {
+    at: number
+    sheet: unknown
+    mode: Offer['mode'] | null
+  } | null = null
+  /**
+   * create() holds its press for an answer. A press that stands for a held
+   * one waits a second time (the offer came, the lock's answer or the next
+   * challenge has not): it keeps that press's time, sheet and promise, so
+   * HELD_PRESS_MS counts from the finger and never starts again.
+   */
+  const holdThisPress = () => {
+    const from = standsFor
+    if (from) holdPress(from.at, from.sheet, from.mode)
+    else holdPress(now(), ui.shown?.() ?? null)
   }
   /** The offer as last read, for a start. */
   const offered = (): Offer | null => prepared ?? early
@@ -551,8 +585,10 @@ export function createFlow(deps: Deps) {
     })
   }
   /** The last press that can lead to a handed tip: when it was made, by the
-   * clock that runs on while the phone sleeps, and XLM's price then. */
+   * clock that runs on while the phone sleeps, when its finger went down, and
+   * XLM's price then. */
   let runPress = 0
+  let runDown: RequestClocks = { steady: null, wall: 0 }
   let runPrice: Promise<number | null> = Promise.resolve(null)
   /** That press at its two ends, and the beginning of the click the page
    * handles now, where it saw one (`pressBegan`): taken once. */
@@ -563,6 +599,7 @@ export function createFlow(deps: Deps) {
     press = repeatedTap?.press ?? { down: began ?? up, up }
     began = null
     runPress = repeatedTap?.at ?? now()
+    runDown = { steady: press.down.steady, wall: press.down.at }
     runPrice = services.notePress().catch(() => null)
   }
   /** Whose gift this browser knew of (`giftMark`) as this start opened, or as
@@ -850,7 +887,7 @@ export function createFlow(deps: Deps) {
   }
   const barReady = (
     priceUsd: number,
-    pressedAt: number,
+    { wall, steady }: RequestClocks,
     first?: FirstTipRequest
   ) => {
     stopTimer?.()
@@ -872,7 +909,8 @@ export function createFlow(deps: Deps) {
       // pressed: never whoever this page's session is by then.
       account: accountUser,
       priceUsd,
-      pressedAt,
+      pressedAt: wall,
+      steady,
       ...(first ? { first } : {}),
       about: {
         amount: intent.amount.short ?? intent.amount.display,
@@ -1059,6 +1097,19 @@ export function createFlow(deps: Deps) {
       set({ name: 'no-gift', why: 'practice' })
       return
     }
+    // A signed-in start's press sends with no prompt, so it is never held:
+    // its button comes once the offer and the answer to the lock's first
+    // ask are both here. Until then nothing is there to press.
+    const placing = signedInStart && prepared ? lock.asking?.() : null
+    if (placing) {
+      set({ name: 'preparing' })
+      void placing.then(() => {
+        // A sheet closed meanwhile shows nothing; its next opening reads
+        // the offer and the lock again.
+        if (!closed && signedInStart && prepared) preparedFor(note)
+      })
+      return
+    }
     set({ name: 'start', note })
   }
 
@@ -1102,7 +1153,14 @@ export function createFlow(deps: Deps) {
     showStart(here ? 'tap-again' : note)
     if (!letGo && current().name === 'start') {
       if (late) set({ name: 'start', note: 'tap-again' })
-      else createNow()
+      else if (at !== null) {
+        standsFor = { at, sheet: heldIn, mode: promised }
+        try {
+          createNow()
+        } finally {
+          standsFor = null
+        }
+      }
     }
     repeating = false
   }
@@ -1175,6 +1233,11 @@ export function createFlow(deps: Deps) {
     view.name === 'away' ||
     view.name === 'still-opening'
 
+  /** Once a passkey or a run exists, the tip is the press that made it: the
+   * sheet always names the tip Try again sends. */
+  const ownIntent = () =>
+    inFlight() || passkey || run || repeating ? intent : null
+
   /** The account: one call in flight, shared by every run that needs it. */
   const openTheAccount = (run?: AbortSignal): Promise<OpenedAccount> => {
     if (account) return Promise.resolve(account)
@@ -1220,6 +1283,8 @@ export function createFlow(deps: Deps) {
     accountExpired = false
     if (view.name === 'account-failed')
       set({ name: 'refused', reason: 'network' })
+    // Whose tip this is, for a sheet that tells of it.
+    else listeners.forEach((listener) => listener())
   }
   /** This browser's key; a failure here is the browser's, not the
    * network's (some private windows keep nothing). */
@@ -1530,6 +1595,7 @@ export function createFlow(deps: Deps) {
   const runSave = async (id: number) => {
     // The press that started this run: its time, and the price noted then.
     const madeAt = runPress
+    const down = runDown
     const pressPrice = runPrice
     const ended = startCalls()
     // Nothing was asked for: not saved, for certain. After an ask it may be.
@@ -1539,6 +1605,15 @@ export function createFlow(deps: Deps) {
       if (!began || id !== runId || began.readerGone()) return
       const { reader, key } = began
       const tip = intent!
+      const session = firstTipWriter.sessionOf(reader)
+      const choice = {
+        articleId: tip.articleId,
+        amountCents: tip.amount.cents,
+        highlight: tip.passage ?? null,
+      }
+      /** What this press asks for once the server said that nothing is saved
+       * under the id it had. */
+      let next: FirstPress | null = null
       // The same tip, asked again: the same request, so it is never saved
       // twice.
       const ask = async (): Promise<SaveResult> => {
@@ -1547,20 +1622,19 @@ export function createFlow(deps: Deps) {
         // An old press asks for nothing. An ask before it may have saved the
         // tip: only the server knows of that one.
         if (pressTooOld(madeAt, now())) return { ok: asked ? 'unknown' : 'old' }
-        const { requestId } = (saving = asked ?? {
+        const { request } = (saving = asked ?? {
           tip,
-          requestId: crypto.randomUUID(),
+          request: next ?? savePress(session, choice, down),
         })
         // Before it leaves: from now a page after this one asks the server
         // whether the tip is saved.
-        firstTipWriter.saveAsked?.(tipId(), requestId)
+        firstTipWriter.saveAsked?.(
+          tipId(),
+          request.requestId,
+          request.madeAt.wall
+        )
         return services.saveFirstTip({
-          tip: {
-            requestId,
-            articleId: tip.articleId,
-            amountCents: tip.amount.cents,
-            highlight: tip.passage ?? null,
-          },
+          tip: request,
           devicePublicKey: key.publicKey,
           extractable: key.extractable,
           priceUsd: pressPrice,
@@ -1573,11 +1647,19 @@ export function createFlow(deps: Deps) {
       let answer = await ask()
       if (id !== runId) return
       if (answer.ok === 'lapsed') {
+        next = savePress(session, choice, down, saving!.request)
         saving = null
         answer = await ask()
         if (id !== runId) return
       }
-      const requestId = saving?.requestId ?? tipId()
+      // Once: a second old id ends as not saved.
+      if (answer.ok === 'old-id') {
+        next = underNumber(session, saving!.request, answer.tipRevision)
+        saving = null
+        answer = await ask()
+        if (id !== runId) return
+      }
+      const requestId = saving?.request.requestId ?? tipId()
       const about = {
         amount: tip.amount.short ?? tip.amount.display,
         writer: tip.writer,
@@ -1676,6 +1758,7 @@ export function createFlow(deps: Deps) {
     const startedAt = now()
     // The press that started this run: its time, and the price noted then.
     const madeAt = runPress
+    const down = runDown
     const pressPrice = runPrice
     // Ended with the run, whichever way it ends: a key step or an ask
     // still waiting then sends and writes nothing afterwards.
@@ -1737,14 +1820,8 @@ export function createFlow(deps: Deps) {
         amountCents: intent!.amount.cents,
         highlight: intent!.passage ?? null,
       }
-      const firstRequest: FirstTipRequest = firstTipWriter.leftAsk?.(
-        runReader,
-        choice
-      ) ?? {
-        requestId: crypto.randomUUID(),
-        ...choice,
-        madeAt: { steady: performance.now(), wall: Date.now() },
-      }
+      const session = firstTipWriter.sessionOf(runReader)
+      const firstRequest = firstPress(session, choice, down)
       pressedAt = Math.min(madeAt, firstRequest.madeAt.wall)
       // The bar knows its own tip by it before the ask leaves: the server
       // may list the tip before it answers.
@@ -2035,6 +2112,13 @@ export function createFlow(deps: Deps) {
         lock.drop?.()
         return
       }
+      if (gift.ok === true && gift.accepted) {
+        // An earlier press of this same tip was sent, and nobody heard of it:
+        // nothing is signed again, and it is said as sent.
+        wasAccepted(session, firstRequest, gift.accepted)
+        const { requestId } = gift.accepted
+        return follow({ requestId, endsAt: Date.now() }, true)
+      }
       // Said before the bar hears how this run ended, so its button is never
       // held for this request; a bar that sends the tip takes it back. (A
       // hold of it ended on the server: nothing goes under it.)
@@ -2062,7 +2146,7 @@ export function createFlow(deps: Deps) {
         if (id !== runId) return over()
         if (!priceUsd || tooLate) barUnpriced()
         else
-          barReady(priceUsd, madeAt, {
+          barReady(priceUsd, down, {
             ...firstRequest,
             ...(gift.ok === true && gift.prepared
               ? { prepared: gift.prepared }
@@ -2144,10 +2228,35 @@ export function createFlow(deps: Deps) {
     intentAnchor: () => intentAnchor,
     /** What the sheet shows for this press: the tip under way, if one
      * is, else this press. The same intent is the one sent. */
-    shown: (next: TipIntent): TipIntent =>
-      // Once a passkey or a run exists, the tip is the press that made it:
-      // the sheet always names the tip Try again sends.
-      (inFlight() || passkey || run || repeating) && intent ? intent : next,
+    shown: (next: TipIntent): TipIntent => ownIntent() ?? next,
+    /** Whether the sheet for this press tells of another one: the first tip
+     * under way, or how it ended. For no press: whether it tells of any. */
+    tellsOfAnother(next: TipIntent | null): boolean {
+      const own = ownIntent()
+      return (
+        view.name === 'still-opening' ||
+        (own !== null && !(next && sameTip(own, next)))
+      )
+    },
+    /** Whose first tip this is: null until the server has named the account. */
+    owner: () => accountUser,
+    /** The account is being made or signed in to: its name may come. */
+    opening: () => accountOpening || view.name === 'prompting',
+    /** A passkey was made, and no account is known to have opened with it. */
+    unconfirmed: () => Boolean(passkey) && !account,
+    /** Whether this browser holds a sign-in of that account. */
+    ownerStored: () => (deps.sessionUser?.() ?? null) === accountUser,
+    /** A first tip that ended, and whose account is not here, goes as at a
+     * sign-out. One under way stays. True when it went. */
+    forgetEnded(): boolean {
+      if (api.opening() || firstTipUnderWay()) return false
+      dropRun(accountUser)
+      // Also a press on Try again that waits for its new challenge.
+      heldAt = null
+      repeating = false
+      set({ name: 'preparing' })
+      return true
+    },
     prepared: () => prepared,
     /** What the sheet shows: the run under way, else what was prepared. */
     offer: (): Offer | null => run ?? offered(),
@@ -2486,6 +2595,9 @@ export function createFlow(deps: Deps) {
       }
       if (!armed || !sendsNow(prepared)) return false
       if (aged() || nextChallenge()) return false
+      // Not known yet whether this tab has the lock: the sheet's press
+      // waits for that answer, and no press is held with no sheet.
+      if (lock.asking?.()) return false
       if (
         next.amount.cents > Math.min(prepared.gift.cents, prepared.perTip.cents)
       )
@@ -2551,7 +2663,7 @@ export function createFlow(deps: Deps) {
         // press is held for the answer, as while the sheet prepares.
         const held = !old && !asksAgain()
         const again = signedInStart
-        if (held) holdPress(now(), ui.shown?.() ?? null)
+        if (held) holdThisPress()
         // Offline at open: this press asks again; no prompt without it.
         set({
           name: 'preparing',
@@ -2581,7 +2693,7 @@ export function createFlow(deps: Deps) {
       // press is held for it, as while the sheet prepares.
       const coming = signedInStart ? null : nextChallenge()
       if (coming) {
-        holdPress(now(), ui.shown?.() ?? null)
+        holdThisPress()
         set({ name: 'preparing', held: true })
         coming.then(() => preparedFor(null), notPrepared)
         return
@@ -2596,8 +2708,28 @@ export function createFlow(deps: Deps) {
         showStart('storage')
         return
       }
+      // The ask for the lock that was out before this press, if any: read
+      // before `take`, which asks again by itself. So a press held for an
+      // answer is never held for a second one (a lock manager that fails
+      // each time would hold it for ever).
+      const placing = lock.asking?.()
       if (!lock.take()) {
-        otherTab()
+        // That answer is not here: no tab is known to have the lock. This
+        // press is held for it, as for the challenge above, and goes on,
+        // once, when it comes: the prompt if the lock is this tab's,
+        // "another tab" if it is not.
+        if (!placing) {
+          otherTab()
+          return
+        }
+        // Never held on a signed-in start: no button until the answer.
+        if (signedInStart) {
+          showStart(view.note)
+          return
+        }
+        holdThisPress()
+        set({ name: 'preparing', held: true })
+        void placing.then(() => preparedFor(null))
         return
       }
       const { mode, gift, perTip, days } = prepared

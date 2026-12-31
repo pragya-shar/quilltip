@@ -8,7 +8,12 @@ import {
 } from 'react'
 import type { TipController } from '@/hooks/read/payments'
 import { earlierEnds, type EarlierEnd } from '@/lib/payments/earlierEnds'
-import { EARLIER_FAILED, EARLIER_NOT_SENT, EARLIER_SENT } from './refusalWords'
+import {
+  EARLIER_FAILED,
+  EARLIER_LOST,
+  EARLIER_NOT_SENT,
+  EARLIER_SENT,
+} from './refusalWords'
 
 /** What the bar says when a tip of an earlier page load ended: no amount and
  * no name, since the reader pressed nothing now. */
@@ -16,6 +21,7 @@ const END_WORDS: Record<EarlierEnd['outcome'], string> = {
   sent: EARLIER_SENT,
   'not-sent': EARLIER_NOT_SENT,
   'not-completed': EARLIER_FAILED,
+  lost: EARLIER_LOST,
 }
 
 export type EarlierLoad = {

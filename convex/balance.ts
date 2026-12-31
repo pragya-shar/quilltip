@@ -57,6 +57,8 @@ import {
   settlementExpectation,
 } from './lib/moneyViews'
 import { articleTipPayee } from './lib/articleTips'
+import { liveIdentity } from './lib/liveSession'
+import { presentRevision } from './lib/chain/tipRevision'
 
 /** The tip a single tap sends, in US cents. */
 export const DEFAULT_TIP_CENTS = 100
@@ -268,6 +270,10 @@ export const session = query({
       priceMaxAgeMs: TAB_PRICE_MAX_AGE_MS,
       ledger: clockOf(marked),
       settlement,
+      /** This server compares a press with the reader's number (`tipRevision`
+       * below). A page that does not read this asks for no number and
+       * prepares no tip: an earlier release has neither. */
+      comparesTips: true as const,
     }
     const account =
       me.address && chain.tabContractId
@@ -481,6 +487,21 @@ export const session = query({
         backupClosed: backupClosed !== null,
       }),
     }
+  },
+})
+
+/**
+ * The number a press is compared with (`tabs.prepareTip`), for the pair it is
+ * for, as in `session`. A read of its own: every tip changes the number twice,
+ * and a change sends all that a read holds to each open page again.
+ */
+export const tipRevision = query({
+  args: {},
+  handler: async (ctx) => {
+    const me = await liveIdentity(ctx)
+    if (!me) return null
+    const { revision } = await presentRevision(ctx, me.userId)
+    return { ...me, revision }
   },
 })
 

@@ -90,6 +90,7 @@ import {
   networkLabel,
   type WalletErrorKind,
 } from '../../lib/stellar/v2/wallet-errors'
+import { ANOTHER_PRESS } from '../../lib/tab-ui/tip-flow'
 
 const ROOT = path.join(__dirname, '../..')
 const ALL_PHASES = Object.keys(STATUS_LABEL) as PaymentPhase[]
@@ -850,6 +851,7 @@ describe('Convex tab refusals', () => {
       TAB_PREPARE_EXPIRED: 'refused:timedOut',
       TAB_DUPLICATE_REFERENCE: 'refused:duplicate',
       TAB_NO_WITHDRAWAL: 'refused:noWithdrawal',
+      TAB_PAGE_OLD: 'refused:generic',
     }
     const key = (code: string) => {
       const r = refusalFromTabError(code)
@@ -910,8 +912,9 @@ describe('Convex tab refusals', () => {
       }
     }
     expect(thrown.size).toBeGreaterThan(20)
+    // The page ends that press itself, as not sent (lib/payments/send-queue.ts).
     const unmapped = [...thrown].filter(
-      (code) => !TAB_REFUSAL_CODES.includes(code)
+      (code) => !TAB_REFUSAL_CODES.includes(code) && code !== ANOTHER_PRESS
     )
     expect(unmapped).toEqual([])
   })

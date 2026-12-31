@@ -20,9 +20,11 @@ import { TipBar } from '../../components/read/TipBar'
 import {
   EARLIER_CHECKING,
   EARLIER_FAILED,
+  EARLIER_LOST,
   EARLIER_NOT_SENT,
   EARLIER_SENT,
 } from '../../components/read/refusalWords'
+import { TIP_LOST_WORDS } from '../../system/money/tipNote'
 import { earlierEnds } from '../../lib/payments/earlierEnds'
 import { createOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import { loadLockName, pageLoad } from '../../lib/payments/pageLoad'
@@ -104,6 +106,7 @@ const reads = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: [],
     onChain: true,
   })
@@ -477,6 +480,11 @@ describe('the end of a tip of an earlier load, in the bar of its article', () =>
       () => ({ state: 'closed', code: 'TAB_NOT_ACCEPTED' }),
       EARLIER_FAILED,
     ],
+    [
+      'nobody can tell',
+      () => ({ state: 'unknown', why: 'not-here' }),
+      EARLIER_LOST,
+    ],
   ]
   it.each(ENDS)(
     '%s: said once, and the tip can be pressed',
@@ -558,6 +566,19 @@ describe('the end of a tip of an earlier load, in the bar of its article', () =>
 })
 
 describe('the end of a tip of an earlier load, away from its article', () => {
+  it('that nobody can tell has a row in Balance that says so, and no "not sent"', async () => {
+    const entry = left()
+    answer(entry, { state: 'unknown', why: 'not-here' })
+    await draw({ article: null, balance: true })
+    await tick(2_000)
+    expect(balance.rows!.items).toHaveLength(1)
+    expect(balance.rows!.items[0]).toMatchObject({
+      ...{ status: 'not-paid', lost: true, amount: { cents: 100 } },
+    })
+    expect(balance.rows!.items[0]).not.toHaveProperty('notSent')
+    expect(paymentsStore.get().readerActivity!.items).toEqual([])
+  })
+
   it('Balance has a row for it, once, and the list the Shelf reads has none', async () => {
     const entry = left()
     answer(entry, { state: 'none' })
@@ -904,6 +925,33 @@ describe('the bar of the article, as it is drawn', () => {
       // No amount and no name: nothing was pressed on this page.
       expect(note()).not.toMatch(/\$|Tomás/)
       expect(server.sends).toEqual([])
+    }
+  )
+
+  it.each<[string, Line]>([
+    ['the whole article', null],
+    ['a line', LINE],
+  ])(
+    '%s: nobody can tell its end: the bar names the earlier tip and never says "this tip", and the next press is one tip, asked for under that id first',
+    async (_name, passage) => {
+      const entry = left({ passage: passage as OutboxEntry['passage'] })
+      answer(entry, { state: 'unknown', why: 'not-here' })
+      await show(passage)
+      const drawn = new Set<string>()
+      for (let step = 0; step < 300; step++) {
+        await tick(20)
+        drawn.add(host.textContent ?? '')
+      }
+      expect(note()).toBe(EARLIER_LOST)
+      expect(spoken.filter((text) => text === EARLIER_LOST)).toHaveLength(1)
+      for (const text of [...drawn, ...spoken])
+        expect(text).not.toContain(TIP_LOST_WORDS)
+      expect(server.sends).toEqual([])
+      await press()
+      await tick(50)
+      expect(server.sends).toHaveLength(1)
+      expect(server.sends[0]!.requestId).toBe(entry.requestId)
+      expect(note()).toBeNull()
     }
   )
 

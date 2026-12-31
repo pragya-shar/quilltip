@@ -78,6 +78,7 @@ const answers = vi.hoisted(() => {
         revoked: false,
       },
     ],
+    comparesTips: true,
     recentRequestIds: recent,
     onChain: true,
   })
@@ -250,7 +251,7 @@ async function pressWhileOtherTabHoldsIt() {
   vi.spyOn(crypto, 'randomUUID').mockReturnValue(
     'pressed-1' as `${string}-${string}-${string}-${string}-${string}`
   )
-  otherTabHolds('pressed-1')
+  otherTabHolds('none-pressed-1')
   paymentsActions.register('control', { target: LINE, meta })
   await mountEngine()
   await vi.waitFor(() => expect(control()?.ready).toBe(true), {
@@ -265,14 +266,17 @@ async function pressWhileOtherTabHoldsIt() {
 describe('a tip another tab ran and ended', () => {
   it('renamed and accepted under the new id: the pressing tab must not say "not charged"', async () => {
     await pressWhileOtherTabHoldsIt()
-    // The other tab: prepare under pressed-1, a fresh prepare renames it to
+    // The other tab: prepare under none-pressed-1, a fresh prepare renames it to
     // renamed-1, the voucher is saved and submitted.
-    fake.answers.set('pressed-1', { requestId: 'pressed-1', state: 'open' })
+    fake.answers.set('none-pressed-1', {
+      requestId: 'none-pressed-1',
+      state: 'open',
+    })
     fake.answers.set('renamed-1', { requestId: 'renamed-1', state: 'open' })
     await otherTabWrites((o) => {
-      o.update('pressed-1', {
+      o.update('none-pressed-1', {
         requestId: 'renamed-1',
-        originId: 'pressed-1',
+        originId: 'none-pressed-1',
         submit: undefined,
       })
       o.update('renamed-1', { submit: voucherOf('renamed-1') })
@@ -299,15 +303,18 @@ describe('a tip another tab ran and ended', () => {
     await tick(10_000)
     // Accepted under its new id: Sent, before the first id's row closes.
     expect(control().state.phase).toBe('sent')
-    // Six minutes after its prepare, pressed-1's row is closed: prepared,
+    // Six minutes after its prepare, none-pressed-1's row is closed: prepared,
     // never submitted.
-    fake.answers.set('pressed-1', { requestId: 'pressed-1', state: 'closed' })
+    fake.answers.set('none-pressed-1', {
+      requestId: 'none-pressed-1',
+      state: 'closed',
+    })
     await tick(10_000)
     await tick(10_000)
     const state = control().state
     // Every id the tip had was asked about.
     const asked = new Set(fake.checks.flat())
-    expect(asked.has('pressed-1') && asked.has('renamed-1')).toBe(true)
+    expect(asked.has('none-pressed-1') && asked.has('renamed-1')).toBe(true)
     expect(fake.sends).toEqual([])
     // The product rule: one press, accepted under renamed-1, reads Sent.
     expect(state.phase).toBe('sent')
@@ -316,10 +323,10 @@ describe('a tip another tab ran and ended', () => {
   it('the other tab\'s prepare was refused (no row): the pressing tab must not stay "Checking" for ever', async () => {
     await pressWhileOtherTabHoldsIt()
     // The other tab's queue wrote the tip's ids before its prepare.
-    writeTipIds(fake.user, ['pressed-1'])
+    writeTipIds(fake.user, ['none-pressed-1'])
     // The other tab: prepare refused (a Convex refusal leaves no row); it
     // removes the entry and reports the refusal in its own tab only.
-    await otherTabWrites((o) => o.remove('pressed-1'))
+    await otherTabWrites((o) => o.remove('none-pressed-1'))
     releaseOther?.()
     // Twenty minutes, every check answered 'none'.
     for (let i = 0; i < 120; i++) await tick(10_000)
@@ -333,7 +340,7 @@ describe('a tip another tab ran and ended', () => {
 
   it('with no record of its ids, the pressing tab never says "not charged": it cannot confirm it', async () => {
     await pressWhileOtherTabHoldsIt()
-    await otherTabWrites((o) => o.remove('pressed-1'))
+    await otherTabWrites((o) => o.remove('none-pressed-1'))
     releaseOther?.()
     for (let i = 0; i < 120; i++) await tick(10_000)
     expect(control().state.phase).toBe('unconfirmed')

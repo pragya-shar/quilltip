@@ -38,19 +38,25 @@ import {
   TAB_UNACCEPTED_LOOKBACK_MS,
   TAB_UNACCEPTED_MAX_PAGES,
   TAB_UNACCEPTED_PAGE,
+  askJoins,
+  olderTips,
   expireUnacceptedTabTipsPage,
+  goneForGood,
   unacceptedTabTipCutoff,
   insertTabAccount,
   listedKeys,
   listedPairs,
   newTipsPaused,
+  openPrepares,
   pairOutstanding,
   prepareTabTip,
   preparedInSession,
+  preparesByPage,
   requireOriginatingSession,
   releaseTabPrepare,
   tipRowByRequest,
   requireFreshPrice,
+  renewalStands,
   requireTabChain,
   reservedOf,
   readerSpendable,
@@ -65,9 +71,26 @@ import {
   voidEpochPairs,
 } from './lib/chain/tabLedger'
 import { requireTabReady } from './lib/chain/tabReadiness'
-import { highlightValidator } from './lib/chain/tipArgs'
+import {
+  highlightValidator,
+  leftPressValidator,
+  pressFieldsValidator,
+} from './lib/chain/tipArgs'
+import {
+  callerOf,
+  endOldPages as setOldPages,
+  isEndedPage,
+  pressOf,
+  pressRowOf,
+  renewRevisions,
+  renewalOf,
+  standingOf,
+  textOfPrepare,
+  whyUnknown,
+} from './lib/chain/tipRevision'
 import {
   hasUncertainChoice,
+  prepareAnswer,
   recentOutcomes,
   tipRequestStates,
 } from './lib/chain/tipRequestState'
@@ -111,6 +134,14 @@ async function requireUserId(ctx: QueryCtx): Promise<Id<'users'>> {
  * Step 1 of a tab tip. Checks every acceptance rule and returns the pair's
  * `seq`, `cumulative_before`, the receipt fields and the earlier leaf hashes.
  * Repeating a `requestId` returns the same prepared tip.
+ *
+ * `seenRevision` and `pressId`: the number the page knew as the finger went
+ * down, and the press's own id; `leftPressId`: the earlier presses whose tip
+ * it may take over. `firstPressId`: the first press of the tip that this one
+ * goes on with. The answer then has the press's own step, how long ago the
+ * last change by another press was, and the reader's other tips that may still
+ * be sent (`prepareTabTip`). Where the tip it goes on with was accepted, under
+ * whatever id, the answer is `accepted`, with that receipt.
  */
 export const prepareTip = mutation({
   args: {
@@ -124,9 +155,22 @@ export const prepareTip = mutation({
     amountCents: v.number(),
     keyId: v.number(),
     highlight: v.optional(v.union(highlightValidator, v.null())),
+    ...pressFieldsValidator,
+    leftPressId: leftPressValidator,
   },
-  handler: async (ctx, { expectedReader, ...args }) => {
+  handler: async (
+    ctx,
+    {
+      expectedReader,
+      seenRevision,
+      pressId,
+      firstPressId,
+      leftPressId,
+      ...args
+    }
+  ) => {
     const { userId, sessionId } = await requireCaller(ctx)
+    const press = pressOf({ seenRevision, pressId, firstPressId, leftPressId })
     // Key numbers repeat across balances. A delayed prepare would otherwise
     // block the new reader's identical choice even if nothing gets signed.
     if (
@@ -138,12 +182,17 @@ export const prepareTip = mutation({
       tabError('TAB_READER_CHANGED', 'The reader or linked wallet changed.')
     if (await hasUncertainChoice(ctx, userId, args))
       tabError('TAB_TIP_PENDING', 'Checking the earlier tip.')
-    const prepared = await prepareTabTip(ctx, {
-      ...args,
-      sessionId,
-      userId,
-      now: Date.now(),
-    })
+    const prepared = await prepareAnswer(
+      ctx,
+      await prepareTabTip(ctx, {
+        ...args,
+        press,
+        sessionId,
+        userId,
+        now: Date.now(),
+      })
+    )
+    if ('accepted' in prepared) return prepared
     // Replaying an old request id can return a prepare from before a relink.
     if (
       expectedReader &&
@@ -163,16 +212,33 @@ export const prepareTip = mutation({
  * `prepareId`: the row the device holds. A page loaded again after a press
  * may know the tip by its request id alone; then only a row this same session
  * prepared is closed, and another session's answers false.
+ *
+ * `pressId` and `leftPressId`: the presses the call speaks for. A tip that
+ * another press has is not closed, and the answer is `another-press`. A page
+ * of an earlier release reads every word but false as "closed", so without
+ * `pressId` that answer is false. Closed, but not known to be unsent
+ * (`whyUnknown`): false too, and `checkTipRequests` says why. False as well
+ * while another tip of the same first press was or can be accepted
+ * (`goneForGood`).
  */
 export const releasePrepare = mutation({
   args: {
     requestId: v.string(),
     prepareId: v.optional(v.union(v.id('tips'), v.id('highlightTips'))),
+    pressId: v.optional(v.string()),
+    leftPressId: leftPressValidator,
   },
-  handler: async (ctx, { requestId, prepareId }) => {
+  handler: async (
+    ctx,
+    { requestId, prepareId, ...named }
+  ): Promise<boolean | 'another-press'> => {
     const { userId, sessionId } = await requireCaller(ctx)
+    const caller = callerOf(named)
     const row = await tipRowByRequest(ctx, requestId)
     if (!row || row.tipperId !== userId) return false
+    const press = await pressRowOf(ctx, row._id)
+    if (standingOf(press?.pressId, caller) === 'other')
+      return caller ? 'another-press' : false
     if (prepareId !== undefined && row._id !== prepareId) return false
     if (row.status === 'PREPARED') {
       if (
@@ -182,7 +248,11 @@ export const releasePrepare = mutation({
         return false
       await requireOriginatingSession(ctx, row._id, sessionId)
     }
-    return releaseTabPrepare(ctx, row)
+    if (!(await releaseTabPrepare(ctx, row))) return false
+    // Another press can have gone on with this tip under an id of its own.
+    const closed = (await ctx.db.get(row._id))!
+    if (!(await goneForGood(ctx, { row: closed, press }, userId))) return false
+    return (await whyUnknown(ctx, textOfPrepare(press))) === null
   },
 })
 
@@ -196,6 +266,9 @@ export const releasePrepare = mutation({
  * Checked on the server and recorded only for another signed-in person's
  * link to this article (`recordShareSource`); it never changes the tip and
  * never refuses it.
+ *
+ * `pressId`: the press that signed. Refused with `TAB_ANOTHER_PRESS` when
+ * another one has taken the tip over: nothing was accepted for this press.
  */
 export const submitTip = mutation({
   args: {
@@ -203,10 +276,12 @@ export const submitTip = mutation({
     receipt: receiptValidator,
     signature: v.string(),
     shareCode: v.optional(v.string()),
+    pressId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const { userId, sessionId } = await requireCaller(ctx)
     const now = Date.now()
+    callerOf(args)
     const { shareCode, ...tip } = args
     // Before acceptance, so the counts see the source when they first count
     // the tip; a refused tip rolls this back with everything else.
@@ -423,6 +498,107 @@ export const checkTipRequests = mutation({
       prepareIds: args.prepareIds,
       now: Date.now(),
     })
+  },
+})
+
+/**
+ * After an older release ran for a while and this one runs again, before new
+ * tips go on (docs/DEPLOYMENT.md, "Renew the tip numbers"): every number and
+ * every request id of an open page is an old one from here on, so each press
+ * from before is refused once (`tipRevision.ts`). Run by the operator while
+ * new tips are held back.
+ *
+ * `complete` is the answer to wait for. It writes nothing while a tip can
+ * still be accepted: a page of an earlier release would call that one not
+ * charged. A run after it is complete changes nothing, until a withdrawal
+ * ends. Without `apply` nothing is written at all. After the database was put
+ * back to a copy it is not this one: `renewRevisions` with `restored` then
+ * belongs to that step.
+ */
+export const renewNumbers = internalMutation({
+  args: { apply: v.optional(v.boolean()) },
+  handler: async (ctx, { apply }) => {
+    const now = Date.now()
+    if (!newTipsPaused())
+      tabError('TIPS_ARE_ON', 'Hold back new tips first (TAB_NEW_TIPS_PAUSED).')
+    const { open, more, lastEndsAt } = await openPrepares(ctx, now)
+    const ended = open === 0 && !more
+    const stands = ended && (await renewalStands(ctx))
+    const renews = apply === true && ended && !stands
+    if (renews) await renewRevisions(ctx, { now, restored: false })
+    return {
+      complete: stands || renews,
+      renewed: renews,
+      open,
+      more,
+      lastEndsAt: lastEndsAt && new Date(lastEndsAt).toISOString(),
+    }
+  },
+})
+
+/**
+ * Ends new tips from pages of an earlier release, which name no number: their
+ * press can be one from before another tab's tip (docs/DEPLOYMENT.md, "End new
+ * tips from old pages"). What such a page prepared, signed or saved goes on.
+ * Run by the operator. Without `ended` it writes nothing and counts the tips
+ * of the last day, by the page that prepared them.
+ */
+export const endOldPages = internalMutation({
+  args: { ended: v.optional(v.boolean()) },
+  handler: async (ctx, { ended }) => {
+    const now = Date.now()
+    const isLook = ended === undefined
+    const changed = !isLook && (await setOldPages(ctx, { now, ended }))
+    const since = (await renewalOf(ctx))?.oldPagesEndedAt
+    return {
+      since: since === undefined ? null : new Date(since).toISOString(),
+      changed,
+      // A look alone: a long count never stands in the way of the switch.
+      lastDay: isLook ? await preparesByPage(ctx, now - 86_400_000) : null,
+    }
+  },
+})
+
+/**
+ * What must still hold after an older release ran (docs/DEPLOYMENT.md, "Step
+ * back to a release without tip numbers"), before the numbers are renewed and
+ * new tips go on. Run by the operator before the step back and after it. It
+ * writes nothing, and answers with numbers, times and yes or no alone.
+ *
+ * `before`: the time of the first run. Only joins made up to it count, so that
+ * the second run looks at those of the first, and `olderTips` counts what an
+ * older release began since then (`null` without it).
+ */
+export const checkWayBack = internalMutation({
+  args: { before: v.optional(v.string()) },
+  handler: async (ctx, { before }) => {
+    const now = Date.now()
+    const until = before === undefined ? now : Date.parse(before)
+    if (Number.isNaN(until)) tabError('INVALID_TIME', '`before` is no time.')
+    const text = (time: number | null | undefined) =>
+      time ? new Date(time).toISOString() : null
+    // First, so that no later look takes from what they may read.
+    const joins = await askJoins(ctx, until)
+    const renewal = await renewalOf(ctx)
+    const open = await openPrepares(ctx, now)
+    const ended = open.open === 0 && !open.more
+    return {
+      at: new Date(now).toISOString(),
+      paused: newTipsPaused(),
+      joins: { ...joins, newestAt: text(joins.newestAt) },
+      olderTips: before === undefined ? null : await olderTips(ctx, until),
+      cutoff: {
+        since: text(renewal?.oldPagesEndedAt),
+        // The rule of a prepare itself, for a page that names no number.
+        holds: isEndedPage(renewal, undefined),
+      },
+      openPrepares: { ...open, lastEndsAt: text(open.lastEndsAt) },
+      renewal: {
+        at: text(renewal?.renewedAt),
+        count: renewal?.texts.length ?? 0,
+        complete: ended && (await renewalStands(ctx)),
+      },
+    }
   },
 })
 

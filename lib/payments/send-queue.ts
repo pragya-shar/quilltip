@@ -72,8 +72,21 @@
  *    since the press is enough (`closings`), also when the balance is open
  *    again by the time an answer comes: the reader asked to withdraw after
  *    that press. The next press is a tip.
+ * 9. **One press, one tip.** Every call names the press that makes it, and the
+ *    server's answer to a prepare says whether it still is a tip
+ *    (lib/payments/pressRule.ts, `rule`). One that is not signs nothing: its
+ *    prepare is closed, and it ends as not sent. So does one whose prepare a
+ *    newer press of the same tip has taken over. A tip that was accepted
+ *    before, under any id it had, is said as sent: nothing is signed. What a
+ *    press leaves is kept for the next one before the server is asked to close
+ *    it, and goes only when the server says closed.
  */
-import { convexErrorCode, type TabTipOutcome } from '@/lib/tab-ui/tip-flow'
+import type { PreparedTabTip, SubmitTipArgs } from '@/lib/stellar/v2/tab'
+import {
+  ANOTHER_PRESS,
+  convexErrorCode,
+  type TabTipOutcome,
+} from '@/lib/tab-ui/tip-flow'
 import { tipOutcome } from '@/system/money/tipOutcome'
 import {
   crossTabLockName,
@@ -87,10 +100,19 @@ import {
   type Outbox,
   type OutboxEntry,
 } from './outbox'
-import { pressTooOld } from './firstTipRequest'
+import type { OtherTips, RevisionStep } from './crossedPress'
+import { clocksNow, pressTooOld } from './firstTipRequest'
+import {
+  releaseEach,
+  type AcceptedBefore,
+  type PressFields,
+  type PressRule,
+  type ReleaseAnswer,
+} from './pressRule'
 import { NOT_THIS_LOAD } from './sentOnce'
 import { NOT_SENT, type BalanceTipDeps } from './tip'
 import type { JobStatus } from './tip-machine'
+import type { RequestClocks } from './types'
 
 export type QueueBinding = { userId: string; readerAddress: string }
 
@@ -121,16 +143,35 @@ export type QueueContext = {
  */
 export type Away = 'asking' | 'closed' | 'gone'
 
+/** The server's answer to a prepare. `receivedAt`: for one that a first tip's
+ * gift ask brought earlier, both clocks as it came. */
+export type PrepareAnswer =
+  | (PreparedTabTip & OtherTips & { receivedAt?: RequestClocks })
+  | AcceptedBefore
+
 export type SendQueueDeps = {
   context(): QueueContext
   outbox: Pick<Outbox, 'list' | 'update' | 'remove'>
-  convex: Pick<BalanceTipDeps, 'prepareTip' | 'submitTip'> & {
+  convex: {
+    prepareTip(
+      args: Parameters<BalanceTipDeps['prepareTip']>[0] & Partial<PressFields>
+    ): Promise<PrepareAnswer>
+    submitTip(args: SubmitTipArgs & { pressId?: string }): Promise<
+      Awaited<ReturnType<BalanceTipDeps['submitTip']>> & {
+        revision?: RevisionStep | null
+      }
+    >
     /** Without `prepareId`: whatever this session has open for the request. */
     releasePrepare?(args: {
       requestId: string
       prepareId?: string
-    }): Promise<boolean>
+      pressId?: string
+      leftPressId?: string[]
+    }): Promise<ReleaseAnswer>
   }
+  /** Rule 9. Left out, a press names itself nowhere and is compared with
+   * nothing: tests of the other rules. */
+  rule?: PressRule
   newRequestId(): string
   report(requestId: string, job: JobStatus): void
   /**
@@ -185,6 +226,8 @@ export type SendQueue = {
    * `closings`: as they were at the press that sends it now. A voucher that
    * the entry holds already (a kept tip) has then never left. */
   enqueue(entry: OutboxEntry, closings?: number): boolean
+  /** A tip runs or waits here: a press made now waits behind it. */
+  busy(): boolean
   /** Resolves when every queued job has finished. Never rejects. */
   idle(): Promise<void>
   dispose(): void
@@ -200,10 +243,15 @@ export function createSendQueue(
   deps: SendQueueDeps
 ): SendQueue {
   const maxErrors = deps.maxErrors ?? MAX_JOB_ERRORS
+  const { rule } = deps
   let tail: Promise<void> = Promise.resolve()
   let disposed = false
+  /** The presses that run or wait here: a later one of the same tip can go
+   * under the same id, and an earlier one keeps its press under a new id. */
   const queued = new Set<string>()
+  /** By press: a later one of the same tip can go under the same id. */
   const errors = new Map<string, number>()
+  const errorsOf = ({ press, requestId }: OutboxEntry) => press?.id ?? requestId
   /** Rule 8: how often the balance had closed as each press was made. */
   const closingsAt = new Map<string, number>()
   /** Rule 8: the presses whose saved voucher has never left. */
@@ -251,6 +299,7 @@ export function createSendQueue(
   const closings = () => deps.closings?.() ?? 0
   /** One press of a tip: a kept tip that is sent again is another one. */
   const pressOf = (entry: OutboxEntry) =>
+    entry.press?.id ??
     `${entry.originId ?? entry.requestId} ${entry.pressedAt ?? entry.createdAt}`
   /** Rule 8: the balance has closed since this press, and its reader is
    * here to hear of it. */
@@ -260,15 +309,49 @@ export function createSendQueue(
   /** A voucher of this tip may have left the device. */
   const mayHaveLeft = (entry: OutboxEntry) =>
     !!entry.submit && !unsent.has(pressOf(entry))
+  type Close = NonNullable<SendQueueDeps['convex']['releasePrepare']>
+  /** Closes a tip in the name of its press, under both its ids. Only the
+   * server's word that it is closed takes it off the list of left tips. */
+  const closeTip = async (
+    entry: OutboxEntry,
+    close: Close,
+    prepareId?: string,
+    /** Called in the moment the server's word is taken. */
+    isClosed = () => {}
+  ): Promise<ReleaseAnswer> => {
+    const { requestId, replacesRequestId } = entry
+    const ids = { requestId, replaces: rule && replacesRequestId }
+    const answer = await releaseEach(ids, (id) =>
+      close({
+        requestId: id,
+        ...(prepareId && id === requestId ? { prepareId } : {}),
+        ...rule?.names(entry),
+      })
+    )
+    if (answer === true) {
+      isClosed()
+      rule?.closed(entry)
+    }
+    return answer
+  }
   /** Closes what an earlier step prepared for this tip, if anything. Nothing
    * waits for it here: a new press of the same tip does (rule 7). */
-  const dropPrepare = ({ requestId }: OutboxEntry) => {
+  const dropPrepare = (entry: OutboxEntry) => {
     const close = deps.convex.releasePrepare
     if (close)
       drops.set(
-        requestId,
-        close({ requestId }).catch(() => {})
+        entry.requestId,
+        closeTip(entry, close).catch(() => {})
       )
+  }
+  /** Ends a tip before this queue has prepared it: its button offers it again.
+   * False: storage keeps the entry. */
+  const endUnsent = (entry: OutboxEntry): boolean => {
+    if (!deps.outbox.remove(entry.requestId)) return false
+    rule?.leaves(entry)
+    rule?.offers(entry)
+    deps.report(entry.requestId, { status: 'failed', code: NOT_SENT })
+    return true
   }
   /** The jobs that wait for `known`, to look again when the queue stops. */
   const looks = new Set<() => void>()
@@ -312,11 +395,6 @@ export function createSendQueue(
   const find = (requestId: string) =>
     deps.outbox.list(binding.userId).find((e) => e.requestId === requestId)
   const mine = (entry: OutboxEntry) => deps.mine?.(entry) ?? true
-  /** Rule 6: the entry is there, and it is still this load that sends it. */
-  const ours = (requestId: string) => {
-    const entry = find(requestId)
-    return !!entry && mine(entry)
-  }
 
   const lock =
     deps.lock ??
@@ -329,10 +407,7 @@ export function createSendQueue(
     if (!shut(entry)) return false
     const fresh = find(entry.requestId)
     if (!fresh || !mine(fresh) || mayHaveLeft(fresh)) return false
-    if (deps.outbox.remove(fresh.requestId)) {
-      dropPrepare(fresh)
-      deps.report(fresh.requestId, { status: 'failed', code: NOT_SENT })
-    }
+    if (endUnsent(fresh)) dropPrepare(fresh)
     return true
   }
 
@@ -362,8 +437,7 @@ export function createSendQueue(
     const fresh = find(entry.requestId)
     if (!fresh || !mine(fresh) || !bound()) return
     if (fresh.submit) deps.report(fresh.requestId, { status: 'checking' })
-    else if (deps.outbox.remove(fresh.requestId))
-      deps.report(fresh.requestId, { status: 'failed', code: NOT_SENT })
+    else endUnsent(fresh)
   }
 
   async function run(entry: OutboxEntry): Promise<void> {
@@ -376,6 +450,24 @@ export function createSendQueue(
     if (!fresh || !mine(fresh)) return
     if (Date.now() - fresh.createdAt > OUTBOX_TTL_MS) return
     let current = fresh.requestId
+    // The tip as its press asks for it now: a fresh prepare renames it.
+    let tip = fresh
+    /** Rules 6 and 9: it is still this load, and this press, that sends it: a
+     * later press of the same tip can have the entry of its id. */
+    const isOurs = (entry: OutboxEntry) =>
+      mine(entry) && entry.press?.id === fresh.press?.id
+    const ours = (requestId: string) => {
+      const entry = find(requestId)
+      return !!entry && isOurs(entry)
+    }
+    const heard: {
+      /** Rule 9: the tip had been accepted when this press asked for it. */
+      before: AcceptedBefore | null
+      /** How the acceptance of this press's own tip changed the number. */
+      step: RevisionStep | null
+      /** The server says that nothing of this press is open. */
+      closed: boolean
+    } = { before: null, step: null, closed: false }
     // Whether a signed submit of this tip may have left the device: one
     // saved by an earlier page, or one this job saved (a submit is sent only
     // after its save held). Known here, never read back from storage.
@@ -434,7 +526,23 @@ export function createSendQueue(
       deps.report(fresh.requestId, job)
       if (current !== fresh.requestId) deps.report(current, job)
     }
-    const prepareTip = guardOurs(deps.convex.prepareTip)
+    const askPrepare = guardOurs(deps.convex.prepareTip)
+    /** One ask, and what it says of its press now (rule 9). */
+    const prepareTip = async (
+      args: Parameters<BalanceTipDeps['prepareTip']>[0]
+    ) => {
+      const sent = tip.press && rule?.fields(tip.press)
+      // This server compares no tips: nothing is asked for.
+      if (rule && !sent) throw stoppedHere(NOT_SENT)
+      try {
+        const answer = await askPrepare({ ...args, ...sent })
+        const at = 'receivedAt' in answer ? answer.receivedAt : undefined
+        return { answer, received: at ?? clocksNow() }
+      } catch (error) {
+        if (sent) rule?.refused(sent, convexErrorCode(error)?.tipRevision)
+        throw error
+      }
+    }
     // Its reader closes it, also once their balance takes no more tips.
     const close = deps.convex.releasePrepare
     const releasePrepare =
@@ -444,6 +552,14 @@ export function createSendQueue(
         if (away() === 'gone') throw NOT_THIS_READER
         return close(args)
       })
+    /** Closes what this press has, and keeps it for the next press until the
+     * server says so. A signed tip is no left one while its end is open. */
+    const letGo = async (prepareId?: string): Promise<ReleaseAnswer> => {
+      if (!left) rule?.leaves(tip)
+      return closeTip(tip, releasePrepare!, prepareId, () => {
+        heard.closed = true
+      })
+    }
     /** Whether this job stopped as the reader's balance takes no more. */
     let closedHere = false
     const closed = () => {
@@ -471,26 +587,55 @@ export function createSendQueue(
       })
     /** Set when a prepare is given up on: drops what it still prepares. */
     let dropLate = () => {}
+    /** Rule 9: whether this press still is a tip, now that the server has
+     * prepared it. No answer to a question on the way is a no. */
+    const isTip = async (answer: OtherTips, received: RequestClocks) => {
+      if (!rule || !tip.press) return true
+      try {
+        return await rule.isTip(tip.press, answer, received, (args) =>
+          releasePrepare
+            ? timed(() => releasePrepare(args))
+            : Promise.resolve(false)
+        )
+      } catch (error) {
+        if (error === NOT_THIS_READER) throw error
+        return false
+      }
+    }
     // A persisted entry can resume after a reload. Only offer a new tip once
     // the original has been discarded; otherwise keep its existing request.
     const finishRefusal = (code: string) => {
       // The reader may cancel the withdrawal: then only this is still true.
       if (closedHere) code = NOT_SENT
       const removed = deps.outbox.remove(current)
+      if (removed && code === 'TAB_NOT_ACCEPTED') rule?.ends(tip)
+      else if (removed) {
+        if (!heard.closed) rule?.leaves(tip)
+        rule?.offers(tip)
+        dropLate()
+      }
       // A tip that stays keeps its prepare too: its resume continues it.
-      if (removed) dropLate()
+      else rule?.stays(tip)
       report(removed ? { status: 'failed', code } : { status: 'sending' })
     }
-    /** Rule 6: the entry is there, and another page load has it now. */
-    const givenUp = () => {
+    /** The entry is there, and another page load or press has it now. */
+    const givenUp = (): 'load' | 'press' | null => {
       try {
         const still = find(current)
-        return !!still && !mine(still)
+        if (!still || isOurs(still)) return null
+        return mine(still) ? 'press' : 'load'
       } catch {
         // Storage cannot be read now: nothing says so.
-        return false
+        return null
       }
     }
+    /** This press does not know its end. A later press of this load speaks for
+     * the tip itself. */
+    const notKnown = () => {
+      if (givenUp() !== 'press') report({ status: 'checking' })
+    }
+    const acceptedBefore = ({ requestId, revision }: AcceptedBefore) =>
+      rule?.accepted([requestId, ...ids()], { entry: tip, step: revision })
     let outcome: TabTipOutcome
     try {
       outcome = await c.signer!.send(fresh, c.keyId, {
@@ -500,36 +645,50 @@ export function createSendQueue(
           let asked: ReturnType<typeof prepare>
           await known()
           if (shut(fresh)) {
-            dropPrepare(fresh)
+            dropPrepare(tip)
             throw closed()
           }
-          const prepared = await timed(
+          const { answer, received } = await timed(
             () => (asked = prepare(args)),
             () => {
               dropLate = () =>
                 drops.set(
                   requestId,
                   asked
-                    .then(({ prepareId }) =>
-                      releasePrepare?.({ requestId, prepareId })
-                    )
+                    .then(async ({ answer }): Promise<unknown> => {
+                      if ('accepted' in answer) return acceptedBefore(answer)
+                      rule?.late(answer)
+                      if (releasePrepare)
+                        return closeTip(tip, releasePrepare, answer.prepareId)
+                    })
                     .catch(() => {})
                 )
             }
           )
+          if ('accepted' in answer) {
+            heard.before = answer
+            throw stoppedHere(NOT_SENT)
+          }
+          const { prepareId } = answer
+          if (!(await isTip(answer, received))) {
+            // The reader is not kept waiting for the close.
+            if (releasePrepare)
+              drops.set(
+                requestId,
+                letGo(prepareId).catch(() => {})
+              )
+            throw stoppedHere(NOT_SENT)
+          }
           // No signature begins while the page does not know who is here.
           await known()
           if (away() === 'gone') throw NOT_THIS_READER
-          if (!shut(fresh)) return prepared
-          const { prepareId } = prepared
+          if (!shut(fresh)) return answer
           if (releasePrepare)
-            await timed(() => releasePrepare({ requestId, prepareId })).catch(
-              () => {}
-            )
+            await timed(() => letGo(prepareId)).catch(() => {})
           throw closed()
         },
         releasePrepare:
-          releasePrepare && ((args) => timed(() => releasePrepare(args))),
+          releasePrepare && (({ prepareId }) => timed(() => letGo(prepareId))),
         submitTip: async (args) => {
           // In the moment it is saved, before the page can ask about it.
           if (away() === 'asking') await known()
@@ -540,12 +699,14 @@ export function createSendQueue(
             unsent.delete(pressOf(fresh))
           }
           // Its voucher may be accepted: not known, said at once.
-          return timed(
-            () => submitTip(args),
+          const answer = await timed(
+            () => submitTip({ ...args, ...rule?.signs(tip) }),
             () => {
-              if (sameReader()) report({ status: 'checking' })
+              if (sameReader()) notKnown()
             }
           )
+          heard.step = answer.revision ?? null
+          return answer
         },
         newRequestId: deps.newRequestId,
         saveSubmit: (requestId, submit) => {
@@ -569,7 +730,7 @@ export function createSendQueue(
           if (!ours(from)) throw notThisLoad
           // The old voucher belongs to the old request: never resent
           // under the new one.
-          const before = [...new Set([...past, from])].filter(
+          const pastIds = [...new Set([...past, from])].filter(
             (x) => x !== first
           )
           // The other tabs learn the new id before it is used; if the record
@@ -577,34 +738,34 @@ export function createSendQueue(
           // stays not known), so no tab ever reads a record missing an id.
           if (deps.noteIds && !deps.noteIds([...ids(), to]))
             throw new Error('Could not record the new tip request ID')
-          if (
-            !deps.outbox.update(from, {
-              requestId: to,
-              originId: first,
-              replacesRequestId: from,
-              // The new id's prepare is this press's own.
-              freshUntil: undefined,
-              // Every id the tip has had stays with it.
-              pastIds: before,
-              submit: undefined,
-            })
-          )
+          const renamed = {
+            requestId: to,
+            originId: first,
+            replacesRequestId: from,
+            // The new id's prepare is this press's own.
+            freshUntil: undefined,
+            // Every id the tip has had stays with it.
+            pastIds,
+            submit: undefined,
+            ...(tip.press
+              ? { press: { ...tip.press, madeAt: clocksNow() } }
+              : {}),
+          }
+          if (!deps.outbox.update(from, renamed))
             throw new Error('Could not save the new tip request ID')
-          past = before
+          past = pastIds
           current = to
+          tip = { ...tip, ...renamed }
         },
       })
     } catch (error) {
       if (error === NOT_THIS_READER) holdIfUnsent()
-      const n = (errors.get(fresh.requestId) ?? 0) + 1
-      errors.set(fresh.requestId, n)
-      if (current !== fresh.requestId) errors.set(current, n)
+      const n = (errors.get(errorsOf(fresh)) ?? 0) + 1
+      errors.set(errorsOf(fresh), n)
+      errors.set(errorsOf(tip), n)
       await known()
       if (!hears()) return
-      if (givenUp()) {
-        report({ status: 'checking' })
-        return
-      }
+      if (givenUp()) return notKnown()
       if (saved) {
         // It may have reached the server: leave it for resume, and for the
         // server's answer for its request id (lib/payments/reconcile.ts).
@@ -625,13 +786,20 @@ export function createSendQueue(
     if (!hears()) return
     if (outcome.kind === 'accepted') {
       report({ status: 'sent' })
+      rule?.accepted(ids(), { entry: tip, step: heard.step })
+      return
+    }
+    // Accepted before: said as sent once. The page that sent it may never have
+    // heard so, and the balance may list it under another id: it ends here.
+    if (heard.before) {
+      const { receiptId } = heard.before.receipt
+      report({ status: 'sent', receiptId })
+      acceptedBefore(heard.before)
+      if (!givenUp()) deps.outbox.remove(current)
       return
     }
     // The page that asks the server about it says how it ended.
-    if (givenUp()) {
-      report({ status: 'checking' })
-      return
-    }
+    if (givenUp()) return notKnown()
     // The signed voucher went and no answer came: not known until the
     // server's answer for this request ends it.
     if (outcome.kind === 'unconfirmed') {
@@ -639,6 +807,9 @@ export function createSendQueue(
       return
     }
     if (outcome.kind === 'refused' && KEEP_ON_REFUSAL.has(outcome.code)) return
+    // A newer press has the prepare: no voucher of this one is ever accepted.
+    if (outcome.kind === 'refused' && outcome.code === ANOTHER_PRESS)
+      return finishRefusal(NOT_SENT)
     // A voucher this job or an earlier page saved may have left: a refusal
     // made on the device (NOT_SENT after a resend's save) proves nothing.
     if (outcome.kind === 'refused' && outcome.code === NOT_SENT && saved) {
@@ -671,19 +842,20 @@ export function createSendQueue(
       const press = pressOf(entry)
       if (!closingsAt.has(press)) closingsAt.set(press, atPress ?? closings())
       if (atPress !== undefined && entry.submit) unsent.add(press)
-      if (queued.has(entry.requestId)) return false
-      if ((errors.get(entry.requestId) ?? 0) >= maxErrors) return false
-      queued.add(entry.requestId)
+      if (queued.has(press)) return false
+      if ((errors.get(errorsOf(entry)) ?? 0) >= maxErrors) return false
+      queued.add(press)
       tail = tail
         .then(() => job(entry))
         .catch(() => {
           // A job never rejects the queue; its own catch reported it.
         })
         .finally(() => {
-          queued.delete(entry.requestId)
+          queued.delete(press)
         })
       return true
     },
+    busy: () => queued.size > 0,
     idle: () => tail,
     dispose() {
       disposed = true

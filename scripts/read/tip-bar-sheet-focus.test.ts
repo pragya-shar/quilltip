@@ -3,8 +3,10 @@
 // money to tip $1" closes after the money is in, and the bar now shows the
 // Tip button in its place. Focus goes to that button, not to the page
 // content; and a replacement while the old button has focus keeps focus on
-// the bar. Focus the reader moved elsewhere is never taken back.
-import { act, createElement } from 'react'
+// the bar. Focus the reader moved elsewhere is never taken back. The watch
+// that does so loads with the money code (`useSlotWatch`); while that code is
+// not here, or did not load, the bar does it.
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -30,6 +32,7 @@ vi.mock('@/shell/balance', () => ({
 }))
 
 import { TipBar } from '@/components/read/TipBar'
+import { useSlotWatch } from '@/components/read/slotWatch'
 import { lineActsFirst, noKeep } from './lineActsFirst'
 import { Sheet } from '@/system/components/Sheet'
 import { resetPresses } from '@/system/pressGuard'
@@ -116,10 +119,27 @@ let main: HTMLElement
 type Props = Parameters<typeof TipBar>[0]
 let props: Props
 
-function renderBar(value: LiveTipValue) {
-  props = { ...props, live: value }
-  act(() => bar.render(createElement(TipBar, props)))
+/** What `LiveTip` does for the slot, for as long as it is on the page. */
+function MoneyCode() {
+  useSlotWatch()
+  return null
 }
+/** The bar as the island draws it: with the money code here (`code`), or
+ * from the server's first paint. */
+function draw(next: Partial<Props>, code = !!next.live) {
+  props = { ...props, ...next }
+  act(() =>
+    bar.render(
+      createElement(
+        Fragment,
+        null,
+        code ? createElement(MoneyCode, { key: 'code' }) : null,
+        createElement(TipBar, { key: 'bar', ...props })
+      )
+    )
+  )
+}
+const renderBar = (value: LiveTipValue) => draw({ live: value })
 const sheet = (open: boolean) =>
   createElement(Sheet, { open, onClose: () => {}, title: 'Add money' })
 const buttonNamed = (start: string) =>
@@ -131,10 +151,21 @@ const tipButton = () =>
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  // happy-dom lays nothing out: every element counts as shown.
-  vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([
-    {},
-  ] as unknown as DOMRectList)
+  // happy-dom lays nothing out: every element counts as shown but the bar's
+  // other copy (shell/shell.css), which takes no focus, as in a browser.
+  const hidden = (el: HTMLElement) => !!el.closest('[data-when="signed-out"]')
+  vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(
+    function (this: HTMLElement) {
+      return (hidden(this) ? [] : [{}]) as unknown as DOMRectList
+    }
+  )
+  const focus = HTMLElement.prototype.focus
+  vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
+    this: HTMLElement,
+    options?: FocusOptions
+  ) {
+    if (!hidden(this)) focus.call(this, options)
+  })
   main = document.createElement('main')
   main.id = 'content'
   const sheetHost = document.createElement('div')
@@ -188,6 +219,21 @@ describe('focus when the tip bar’s button is replaced', () => {
     expect(document.activeElement).toBe(tipButton())
   })
 
+  it('of two controls in the place, focus goes to the main one', async () => {
+    renderBar(READY)
+    tipButton()!.focus()
+    const two = () =>
+      createElement(
+        Fragment,
+        null,
+        createElement('button', null, 'Another way'),
+        createElement('button', { 'data-focus-main': '' }, 'The main one')
+      )
+    renderBar({ ...SHORT, ways: { ...heldWays, funds: two } as never })
+    await act(async () => {})
+    expect(document.activeElement).toBe(buttonNamed('The main one'))
+  })
+
   it('never takes focus back once the reader pressed elsewhere', async () => {
     renderBar(SHORT)
     buttonNamed('Add money to tip').focus()
@@ -199,4 +245,124 @@ describe('focus when the tip bar’s button is replaced', () => {
     await act(async () => {})
     expect(document.activeElement).not.toBe(tipButton())
   })
+})
+
+describe('focus on the tip bar while the money code is not here', () => {
+  const tryAgain = () => buttonNamed('Try again')
+  const failed = { live: null, liveFailed: true, onRetryLive: () => {} }
+  /** The links and buttons the slot shows. */
+  const shown = () =>
+    [...main.querySelectorAll('[data-when="held"] :is(a, button)')].map(
+      (el) => el.textContent
+    )
+
+  it('the money code comes and replaces the button: focus is on the new one', async () => {
+    draw({})
+    const first = tipButton()!
+    first.focus()
+    // The code is here first, then its report.
+    draw({}, true)
+    draw({ live: SHORT })
+    await act(async () => {})
+    expect(first.isConnected).toBe(false)
+    expect(document.activeElement).toBe(buttonNamed('Add money to tip'))
+  })
+
+  it('it did not load, tried again, failed again: focus stays on the one control', () => {
+    draw({})
+    tipButton()!.focus()
+    draw(failed)
+    expect(shown()).toEqual(['Try again'])
+    expect(document.activeElement).toBe(tryAgain())
+    draw({ liveFailed: false })
+    expect(shown()).toHaveLength(1)
+    expect(document.activeElement).toBe(tipButton())
+    draw(failed)
+    expect(document.activeElement).toBe(tryAgain())
+  })
+
+  it('focus on an amount goes on too, and never comes back to an amount', () => {
+    const picks = [100, 200, 500].map((cents) => ({
+      cents,
+      display: `$${cents / 100}`,
+    }))
+    draw({ firstPaint: { ...FIRST, picks } as never })
+    const pick = main.querySelector<HTMLInputElement>(
+      '[data-when="held"] input'
+    )!
+    expect(pick).not.toBeNull()
+    pick.focus()
+    draw(failed)
+    expect(document.activeElement).toBe(tryAgain())
+    draw({ liveFailed: false })
+    expect(main.querySelector('[data-when="held"] input')).not.toBeNull()
+    expect(document.activeElement).toBe(tipButton())
+  })
+
+  it('a draw that replaces nothing leaves focus on the amount', () => {
+    const picks = [100, 200].map((cents) => ({
+      cents,
+      display: `$${cents / 100}`,
+    }))
+    draw({ firstPaint: { ...FIRST, picks } as never })
+    const pick = main.querySelector<HTMLInputElement>(
+      '[data-when="held"] input'
+    )!
+    pick.focus()
+    draw({ passage: null })
+    draw({ passage: LINE })
+    expect(pick.isConnected).toBe(true)
+    expect(document.activeElement).toBe(pick)
+  })
+
+  it('it threw with its button in use: focus goes to the line that took its place', () => {
+    draw({ live: SHORT })
+    buttonNamed('Add money to tip').focus()
+    draw(failed)
+    expect(document.activeElement).toBe(tryAgain())
+  })
+
+  it('it threw with a tip on its way: focus goes to the reload of its code', () => {
+    draw({ live: READY })
+    tipButton()!.focus()
+    draw({
+      ...failed,
+      heldPhase: {
+        phase: 'sending',
+        amount: { cents: 100, display: '$1' },
+      } as never,
+    })
+    expect(document.activeElement).toBe(buttonNamed('Reload tip details'))
+  })
+
+  it('a control that nothing replaces is not looked for later', () => {
+    draw({})
+    tipButton()!.focus()
+    draw({ closed: true })
+    expect(shown()).toEqual([])
+    expect(document.activeElement).toBe(document.body)
+    draw({ closed: false })
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it.each(['a key', 'a press'] as const)(
+    'never takes focus back once the reader moved it by %s',
+    async (by) => {
+      const elsewhere = document.createElement('button')
+      document.body.append(elsewhere)
+      draw({})
+      tipButton()!.focus()
+      if (by === 'a key') elsewhere.focus()
+      else (document.activeElement as HTMLElement).blur()
+      const there = document.activeElement
+      draw(failed)
+      expect(document.activeElement).toBe(there)
+      draw({ liveFailed: false })
+      expect(document.activeElement).toBe(there)
+      draw({}, true)
+      draw({ live: SHORT })
+      await act(async () => {})
+      expect(document.activeElement).toBe(there)
+    }
+  )
 })

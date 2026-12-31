@@ -279,14 +279,14 @@ describe('a press made in one session', () => {
   it('sendWaiting reads the live session after readSession clears stale sends', () => {
     detaches.push(readerA())
     paymentsActions.sendWaiting('req-a')
-    expect(paymentsStore.get().waitingSends).toEqual([
+    expect(paymentsStore.get().waitingSends).toMatchObject([
       { requestId: 'req-a', pair: A },
     ])
     // Token silently changes to B before a press: readSession clears A's
     // waitingSends before recording B's press.
     writeToken(B)
     paymentsActions.sendWaiting('req-b')
-    expect(paymentsStore.get().waitingSends).toEqual([
+    expect(paymentsStore.get().waitingSends).toMatchObject([
       { requestId: 'req-b', pair: B },
     ])
   })

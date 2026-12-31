@@ -7,9 +7,10 @@ import {
   type FirstTipState,
 } from './firstTipState'
 import { figureHold } from './figureHold'
-import { leftTips, type LeftChoice } from '@/lib/payments/leftTips'
+import { leftOfFirst, leftTips } from '@/lib/payments/leftTips'
 import { pressTooOld } from '@/lib/payments/firstTipRequest'
 import { pageLoad } from '@/lib/payments/pageLoad'
+import { noteResult } from '@/lib/payments/pressAfterResult'
 import { paymentsStore } from '@/lib/payments/store'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import { showToast } from '@/system/toast'
@@ -179,9 +180,12 @@ type Started = {
   user: string | null
   /** When the grant was first sent; absent while it was not. */
   askedAt?: number
-  /** The request that grant named the tip by, when it was made, and the
-   * session that asked: the server may prepare the tip for it. */
-  asked?: { requestId: string; at: number; session: string }
+  /** The request that grant named the tip by, when it was made, the session
+   * that asked, and its press: the server may prepare the tip for it. */
+  asked?: { requestId: string; at: number; session: string } & Pick<
+    FirstTipRequest,
+    'press' | 'replaces'
+  >
   /** The passkey that made the account, once it opened: a signed-in start
    * from a reloaded page signs in with this passkey only. */
   credentialId?: string
@@ -204,6 +208,8 @@ type Started = {
    * only its own word says whether it did (`restoreSaving`). `true`: noted
    * by a page of an earlier build, with no id. */
   saving?: string | true
+  /** When that request id was made, on the wall clock. */
+  savingSince?: number
   /** The page stopped waiting and said so: a reloaded page says nothing more
    * of it, and offers the tip again. */
   again?: true
@@ -214,6 +220,16 @@ const localStore = (): Storage | null => {
     return window.localStorage
   } catch {
     return null
+  }
+}
+
+/** The press in a record; none in one of an earlier release. */
+function namesOf({ press, replaces }: Partial<NonNullable<Started['asked']>>) {
+  return {
+    ...(typeof press?.id === 'string' && Array.isArray(press.names)
+      ? { press }
+      : {}),
+    ...(typeof replaces === 'string' ? { replaces } : {}),
   }
 }
 
@@ -245,6 +261,7 @@ function readStarted(): Started | null {
               requestId: parsed.asked.requestId,
               at: parsed.asked.at,
               session: parsed.asked.session,
+              ...namesOf(parsed.asked),
             },
           }
         : {}),
@@ -259,6 +276,9 @@ function readStarted(): Started | null {
                 ? parsed.saving
                 : (true as const),
           }
+        : {}),
+      ...(typeof parsed.savingSince === 'number'
+        ? { savingSince: parsed.savingSince }
         : {}),
       ...(parsed.again ? { again: true as const } : {}),
       ...(parsed.about ? { about: parsed.about } : {}),
@@ -452,9 +472,9 @@ function noteHeld(
 }
 
 /** The ask to save this tip leaves now: it may be saved with no answer. */
-function noteSaveAsked(id: string, requestId: string) {
+function noteSaveAsked(id: string, requestId: string, savingSince: number) {
   const kept = ownRecord(id)
-  if (kept) writeStarted({ ...kept, saving: requestId })
+  if (kept) writeStarted({ ...kept, saving: requestId, savingSince })
 }
 
 /** The flow sent this tip's grant: from now its practice money may land,
@@ -472,6 +492,7 @@ function noteGrantAsked(id: string, request: FirstTipRequest) {
             requestId: request.requestId,
             at: request.madeAt.wall,
             session,
+            ...namesOf(request),
           },
         }
       : {}),
@@ -489,13 +510,16 @@ function sessionOf(user: string | null): string | null {
  * press of the same tip goes under that request. */
 function leaveAsked({ asked, articleId, amount, passage }: Started) {
   if (!asked || !amount) return
-  leftTips.leave(asked.session, {
-    requestId: asked.requestId,
-    articleId,
-    amountCents: amount.cents,
-    highlight: passage ?? null,
-    madeAt: { steady: null, wall: asked.at },
-  })
+  const { session, requestId, at, press, replaces } = asked
+  leftTips.leave(
+    session,
+    leftOfFirst({
+      ...{ requestId, articleId, amountCents: amount.cents },
+      highlight: passage ?? null,
+      madeAt: { steady: null, wall: at },
+      ...{ press, replaces },
+    })
+  )
 }
 
 let giftTimer: ReturnType<typeof setTimeout> | null = null
@@ -831,22 +855,44 @@ const showsAsked = (started: Started) => {
   return state.phase === 'opening' && state.id === started.id
 }
 
-/** What the server says of a tip that was being saved, once it takes no
- * signature of it any more (convex `savedTips.release`): undefined with no
- * answer. */
-async function releaseSaved(requestId: string, user: string): Promise<unknown> {
+/** One answer of the server for this reader: undefined with none. */
+async function answerFor(
+  user: string,
+  fn: Parameters<typeof convexHttp>[2],
+  args: Parameters<typeof convexHttp>[3]
+): Promise<unknown> {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
   const token = sessionToken()
   if (!url || !token || tokenReader(token) !== user) return undefined
-  return convexHttp(
-    url,
-    'mutation',
-    api.savedTips.release,
-    { requestId },
-    token,
-    fetch,
-    { timeoutMs: HELD_READ_LIMIT_MS }
-  ).catch(() => undefined)
+  return convexHttp(url, 'mutation', fn, args, token, fetch, {
+    timeoutMs: HELD_READ_LIMIT_MS,
+  }).catch(() => undefined)
+}
+
+/** What the server says of a tip that was being saved, once it takes no
+ * signature of it any more (convex `savedTips.release`). */
+const releaseSaved = (requestId: string, user: string) =>
+  answerFor(user, api.savedTips.release, { requestId })
+
+/**
+ * The server's data was put back to a copy, and it has no word of this tip.
+ * Whether that proves that it is not saved: only for an id that was made
+ * after that, since no copy can lack it. The server says how long ago it was
+ * for an id that a page made before it knew a number (`none-`), and knows
+ * the others by themselves. Undefined with no answer.
+ */
+async function madeSince(
+  requestId: string,
+  { user, started: { savingSince } }: AskingSaved
+): Promise<boolean | undefined> {
+  if (savingSince === undefined || !requestId.startsWith('none-')) return false
+  const found = await answerFor(user, api.tabs.checkTipRequests, {
+    requestIds: [requestId],
+  })
+  if (!Array.isArray(found)) return undefined
+  const [answer] = found as { restoredAgoMs?: unknown }[]
+  const age = Date.now() - savingSince
+  return age >= 0 && age < Number(answer?.restoredAgoMs)
 }
 
 /** Asks until the tip is not saved for certain, or its end was told. Signed
@@ -855,11 +901,17 @@ async function releaseSaved(requestId: string, user: string): Promise<unknown> {
 async function askReleased(asked: AskingSaved, requestId: string) {
   while (askingSaved === asked) {
     const answer = await releaseSaved(requestId, asked.user)
+    const unsaved =
+      answer === 'none' ||
+      (answer === 'not-here' ? await madeSince(requestId, asked) : undefined)
     if (askingSaved !== asked) return
-    if (answer === 'none' || answer === 'told') {
+    if (unsaved !== undefined || answer === 'told') {
+      // Its end, before the bar has a button again. The record stays as it
+      // is where a page that loads again still needs it.
+      noteResult(asked.user, [requestId])
       endAsking()
-      if (answer === 'none') sayNotSent(asked.started, asked.user, true)
-      else forgetStarted(asked.started.id)
+      if (answer === 'told') forgetStarted(asked.started.id)
+      else sayNotSent(asked.started, asked.user, unsaved ? 'unsaved' : 'lost')
       return
     }
     await new Promise((resolve) => setTimeout(resolve, HELD_READ_MS))
@@ -909,15 +961,20 @@ function endAsking() {
 /** The reloaded page's end of a first tip that was not sent: said once,
  * with "on its way" for practice money that may still land, or the press
  * that starts the first tip signed in when no grant was asked. `unsaved`:
- * it was to be saved, and the server says that it is not. */
-function sayNotSent(started: Started, now: string | null, unsaved = false) {
+ * it was to be saved, and the server says that it is not. `lost`: the server
+ * cannot tell any more, and the words say that. */
+function sayNotSent(
+  started: Started,
+  now: string | null,
+  end?: 'unsaved' | 'lost'
+) {
   set({
     phase: 'refused',
     id: started.id,
     articleId: started.articleId,
     notSent: true,
     unconfirmed: true,
-    ...(unsaved ? { unsaved: true as const } : {}),
+    ...(end ? { [end]: true } : {}),
     ...(started.about ? { about: started.about } : {}),
   })
   // The next article bar says it once.
@@ -1460,24 +1517,22 @@ export const firstTipWriter = {
     noteGrantAsked(id, request)
     const session = sessionOf(user)
     return () => {
-      if (sessionOf(user) === session) leftTips.leave(session, request)
+      if (sessionOf(user) === session)
+        leftTips.leave(session, leftOfFirst(request))
     }
   },
-  /** The ask to save the run's tip leaves now, under this request id. */
-  saveAsked(id: string, requestId: string) {
-    noteSaveAsked(id, requestId)
+  /** The ask to save the run's tip leaves now, under this request id, made
+   * at this time. */
+  saveAsked(id: string, requestId: string, madeAt: number) {
+    noteSaveAsked(id, requestId, madeAt)
   },
   /** The server tells of this reader's saved tip: that ends the wait of a
    * page that was reloaded while a tip was being saved. */
   savedWord(user: string) {
     if (askingSaved?.user === user) forgetStarted(endAsking()!.started.id)
   },
-  /** The request a run of this reader left for this same tip: the new run
-   * goes on under it, so the server never holds two. It stays left until the
-   * tip is sent: a run that ends early loses nothing. */
-  leftAsk(user: string | null, choice: LeftChoice): FirstTipRequest | null {
-    return leftTips.find(sessionOf(user), choice)
-  },
+  /** This reader's session, as the requests that a run leaves are kept for. */
+  sessionOf,
   /** The run's account signed in here (its own passkey step or sign-in):
    * the record is its reader's, with the passkey that made it. `unopened`:
    * the press only saves its tip, or the page stopped waiting for the

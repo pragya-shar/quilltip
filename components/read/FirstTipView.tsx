@@ -14,6 +14,7 @@ import { firstTipState, type FirstTipState } from '@/shell/firstTipState'
 import { firstTipNotSentElsewhere, firstTipTitle } from '@/shell/firstTipWords'
 import { firstTip } from '@/shell/firstTip'
 import { savedWords } from '@/shell/savedTipWords'
+import { TIP_LOST_WORDS } from '@/system/money/tipNote'
 import { followTwin } from './followTwin'
 import { KeepReading } from './KeepReading'
 import type { ChosenLine } from './LineEngine'
@@ -96,21 +97,25 @@ export default function FirstTipView({
       ? store
       : null
   const here = ended?.articleId === articleId
-  const endId = ended && (here || ended.about) ? ended.id : null
+  // One that nobody can tell is said on its own article only.
+  const endId =
+    ended && (here || (ended.about && !ended.lost)) ? ended.id : null
   const words = !ended
     ? FIRST_TIP_NOT_SENT
     : ended.why && ended.about
       ? `${savedWords.notSent(ended.about, !here)} ${ended.why}`
       : here
-        ? ended.atKey
-          ? FIRST_TIP_KEY_NOT_SENT
-          : ended.earlier
-            ? FIRST_TIP_EARLIER
-            : ended.unsaved
-              ? FIRST_TIP_NOT_SAVED
-              : ended.unconfirmed
-                ? FIRST_TIP_NOT_CHARGED
-                : FIRST_TIP_NOT_SENT
+        ? ended.lost
+          ? TIP_LOST_WORDS
+          : ended.atKey
+            ? FIRST_TIP_KEY_NOT_SENT
+            : ended.earlier
+              ? FIRST_TIP_EARLIER
+              : ended.unsaved
+                ? FIRST_TIP_NOT_SAVED
+                : ended.unconfirmed
+                  ? FIRST_TIP_NOT_CHARGED
+                  : FIRST_TIP_NOT_SENT
         : ended.about
           ? firstTipNotSentElsewhere(
               ended.about,

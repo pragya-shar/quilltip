@@ -20,12 +20,16 @@ import {
 } from '@/lib/addMoney/keyReservation'
 import { sentKeyRequests } from '@/lib/addMoney/keyRequests'
 import { renewalMessage } from '@/lib/balance/renewal'
+import { clocksNow } from '@/lib/payments/firstTipRequest'
+import type { AcceptedBefore } from '@/lib/payments/pressRule'
 import { paymentsStore } from '@/lib/payments/store'
+import type { FirstPrepared } from '@/lib/payments/types'
 import type { RefillAnswer } from '@/lib/pocket/practiceRefill'
 import { sessionToken } from './storedToken'
 import { tabConfig } from '@/lib/stellar/v2/tab/config'
 import type { SessionKeyScope } from '@/lib/stellar/v2/tab'
 import type { PreparedTabTip } from '@/lib/stellar/v2/tab/voucher'
+import { pressNames } from '../firstPress'
 import { keySupport } from '../keySupport'
 import { RENEW_AHEAD_MS } from '../renewAhead'
 import { scopeOnThisNetwork, type ServerKeyScope } from './keyScope'
@@ -147,7 +151,7 @@ const pageReader = (): string | null => {
  * `tabs.prepareTip` answers with; null otherwise. The signer checks its
  * contents as it checks any prepare.
  */
-function preparedOf(granted: unknown): PreparedTabTip | null {
+function preparedOf(granted: unknown): FirstPrepared | null {
   const p = (granted as { prepared?: unknown } | null)?.prepared as
     | Partial<PreparedTabTip>
     | undefined
@@ -159,7 +163,20 @@ function preparedOf(granted: unknown): PreparedTabTip | null {
     typeof p.receipt === 'object' &&
     p.receipt !== null &&
     Array.isArray(p.leafHashes)
-    ? (p as PreparedTabTip)
+    ? // The press is judged by when the answer came.
+      { ...(p as PreparedTabTip), receivedAt: clocksNow() }
+    : null
+}
+
+/** The answer that this very tip was sent before, when it names its receipt. */
+function acceptedOf(granted: unknown): AcceptedBefore | null {
+  const a = (granted as { accepted?: unknown } | null)?.accepted as
+    | Partial<AcceptedBefore>
+    | undefined
+  return a?.accepted === true &&
+    typeof a.requestId === 'string' &&
+    typeof a.receipt?.receiptId === 'string'
+    ? (a as AcceptedBefore)
     : null
 }
 
@@ -1304,6 +1321,9 @@ export function liveServices(): NewcomerServices {
                   articleId: tip.articleId,
                   amountCents: tip.amountCents,
                   highlight: tip.highlight,
+                  // It waited, so it names no number.
+                  ...(tip.press ? { seenRevision: null } : {}),
+                  ...pressNames(tip),
                 }
               : null
           const grantFirst = (withTip: boolean) =>
@@ -1345,10 +1365,12 @@ export function liveServices(): NewcomerServices {
           setup?.leave()
           done()
           const prepared = fields ? preparedOf(granted) : null
+          const accepted = fields ? acceptedOf(granted) : null
           const hold = fields ? holdOf(granted) : null
           return {
             ok: true,
             ...(prepared ? { prepared } : {}),
+            ...(accepted ? { accepted } : {}),
             ...(hold ? { hold } : {}),
           }
         } catch (error) {
