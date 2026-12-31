@@ -1304,6 +1304,34 @@ describe('a first tip of this reader is saved, and the tip button still stands',
     expect(await freshPress()).toBe(1)
   })
 
+  it('no record here, a tip saved on another phone is shown and then gone with no words, all before the first tip’s code: the press that waited is no tip, the next one is', async () => {
+    await bareBar()
+    await tick(1_500)
+    await pressNow()
+    await isShown()
+    await word('saved')
+    await tick(100)
+    await none()
+    await codeComes()
+    await tick(600)
+    expect([tips(), button().textContent]).toEqual([
+      0,
+      'No new tip. Tap to tip $1',
+    ])
+    expect(await freshPress()).toBe(1)
+  })
+
+  it('another reader’s record, and the balance does not come in time: the bar names no earlier tip', async () => {
+    stored({ user: 'somebody-else' })
+    await bareBar()
+    await tick(1_500)
+    await pressNow()
+    await tick(3_200)
+    expect(tips()).toBe(0)
+    expect(words()).toMatch(ANY_WORDS)
+    expect(saidNow()).not.toBe(EARLIER_SAID)
+  })
+
   it('it ends unsent while a press waits: the bar says how that tip ended, not that an earlier tip may have gone through', async () => {
     stored()
     await bareBar({ kit: firstTipKit })
