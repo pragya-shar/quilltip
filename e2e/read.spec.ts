@@ -4137,6 +4137,7 @@ for (const code of ['TAB_TIP_PENDING', 'TAB_GIFT_TOPPING_UP'] as const)
 for (const [code, words] of [
   ['TAB_OVER_BALANCE', 'Add money'],
   ['TAB_KEY_EXPIRED', 'Set it up'],
+  ['TAB_OVER_KEY_LIMIT', 'Set it up'],
 ] as const)
   for (const again of [120, 300])
     test(`${code}: "${words}" pressed after its full second, and the same place again ${again} ms later: no second sheet opens, and no tip leaves`, async ({
@@ -4211,7 +4212,7 @@ for (const [code, words] of [
       } else if (met !== 'a control in the sheet') {
         await expect(sheets).toHaveCount(1)
         await expect(sheets).toBeVisible()
-        if (code === 'TAB_KEY_EXPIRED')
+        if (words === 'Set it up')
           // Its one button would set this device up and close the sheet.
           await expect(
             sheets.getByRole('button', { name: 'Back to your tip' })
@@ -4220,6 +4221,96 @@ for (const [code, words] of [
       // Still so after the sheet's own checks.
       expect(sends()).toBe(1)
     })
+
+// More than this device's approval has left. The wallet's new approval sends
+// no tip: the tip is the reader's next press, on the same line, of the same
+// amount. An account a wallet funds.
+for (const how of ['a pointer', 'the keyboard'] as const)
+  test(`a tip above what the approval has left, by ${how}: a new approval, 11 seconds with nothing sent, then one press is one tip`, async ({
+    page,
+  }) => {
+    test.skip(
+      how === 'the keyboard' && touch(page),
+      'a phone has no keyboard for this'
+    )
+    const sends = countSends(page)
+    await page.clock.install()
+    await open(page, '&pay=failed&code=TAB_OVER_KEY_LIMIT')
+    await tapLine(page, 'person next to')
+    const line = page.locator('mark.qt-mark[data-state="chosen"]')
+    await expect(line).toHaveText(LINES.gate)
+    const dock = page.locator('.qt-read__dock')
+    const takes = async (target: Locator) => {
+      if (how === 'a pointer') return press(page, target)
+      await target.focus()
+      await page.keyboard.press('Enter')
+    }
+    await press(page, dock.getByText('$2', { exact: true }))
+    await expect(tipButton(page)).toHaveAccessibleName('Tip this line $2')
+    await tipTakesAPress(page)
+    await takes(tipButton(page))
+    const way = dock.getByRole('button', { name: 'Set it up' })
+    await expect(way).toBeVisible()
+    await expect(dock.locator('.qt-tip__note')).toHaveText(
+      '$2 is above your limit. You were not charged.'
+    )
+    expect(sends()).toBe(1)
+    await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 100)
+    await takes(way)
+    const sheet = page.getByRole('dialog', { name: 'Quick tips' })
+    await expect(sheet).toBeVisible()
+    expect(
+      JSON.parse(
+        (await sheet
+          .locator('[data-fixture="quick-tips"]')
+          .getAttribute('data-props'))!
+      )
+    ).toMatchObject({
+      need: { cents: 200 },
+      verb: 'renew',
+      limitReached: true,
+    })
+    await takes(sheet.getByRole('button', { name: 'Back to your tip' }))
+    await expect(sheet).toBeHidden()
+
+    for (let second = 0; second < 11; second++) await page.clock.runFor(1_000)
+    expect(sends()).toBe(1)
+    expect((await server(page)).requests).toBe(0)
+    await expect(line).toHaveText(LINES.gate)
+    await expect(tipButton(page)).toHaveAccessibleName('Tip this line $2')
+
+    await takes(tipButton(page))
+    await expect(receiptIn(page)).toBeVisible()
+    for (let second = 0; second < 5; second++) await page.clock.runFor(1_000)
+    expect(sends()).toBe(2)
+    expect((await server(page)).accepted).toMatchObject([
+      { cents: 200, target: { passage: { text: LINES.gate } } },
+    ])
+  })
+
+test('a tip above what the approval has left, and the sheet closed with no approval: the amounts take a press again, and nothing is sent', async ({
+  page,
+}) => {
+  const sends = countSends(page)
+  await page.clock.install()
+  await open(page, '&pay=failed&code=TAB_OVER_KEY_LIMIT')
+  const dock = page.locator('.qt-read__dock')
+  await tipTakesAPress(page)
+  await press(page, tipButton(page))
+  const way = dock.getByRole('button', { name: 'Set it up' })
+  await expect(way).toBeVisible()
+  await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 100)
+  await press(page, way)
+  const sheet = page.getByRole('dialog', { name: 'Quick tips' })
+  await expect(sheet).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toBeHidden()
+  for (let second = 0; second < 11; second++) await page.clock.runFor(1_000)
+  expect(sends()).toBe(1)
+  await press(page, dock.getByText('$2', { exact: true }))
+  await expect(tipButton(page)).toHaveAccessibleName(/\$2$/)
+  expect(sends()).toBe(1)
+})
 
 test('a refusal no retry can change stops the article at once: a line chosen before Keep reading sends nothing', async ({
   page,
