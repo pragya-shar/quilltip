@@ -191,7 +191,9 @@ const engineTakes = () => {
 /** Its tip is written to be sent, or nothing of it is. */
 const writes = () => {
   unlock()
-  pageOutbox().put(entry(kind), true)
+  const sent = entry(kind)
+  pageOutbox().put(sent, true)
+  paymentsActions.wroteWaiting(sent)
 }
 const letsGo = () => {
   unlock()
@@ -1013,7 +1015,7 @@ describe('on the way of a real press: the store, the lock of this page load, the
         pair: A,
         outbox,
         now,
-        written: () => {},
+        written: (tip) => paymentsActions.wroteWaiting(tip),
         letGo: () => paymentsActions.missWaiting(id, A),
       })
     }
