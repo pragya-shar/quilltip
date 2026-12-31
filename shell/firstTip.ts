@@ -10,7 +10,7 @@ import { figureHold } from './figureHold'
 import { leftOfFirst, leftTips } from '@/lib/payments/leftTips'
 import { pressTooOld } from '@/lib/payments/firstTipRequest'
 import { pageLoad } from '@/lib/payments/pageLoad'
-import { noteResult } from '@/lib/payments/pressAfterResult'
+import { firstTipStood, noteResult } from '@/lib/payments/pressAfterResult'
 import { paymentsStore } from '@/lib/payments/store'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import { showToast } from '@/system/toast'
@@ -467,8 +467,13 @@ function noteHeld(
       ...kept,
       held: { requestId: held.requestId, until: held.endsAt },
     })
-  // Written without it (JSON drops an undefined field).
-  else if (kept.held) writeStarted({ ...kept, held: undefined })
+  else if (kept.held) {
+    // Its end, for a press that began while it stood. The tip itself may go on
+    // from here as an ordinary one, under the same request.
+    if (kept.user) noteResult(kept.user, [kept.held.requestId])
+    // Written without it (JSON drops an undefined field).
+    writeStarted({ ...kept, held: undefined })
+  }
 }
 
 /** The ask to save this tip leaves now: it may be saved with no answer. */
@@ -1172,6 +1177,9 @@ async function askHeld(
   for (;;) {
     const answer = await readHold(held.requestId, user)
     if (!stillOurs()) return stop()
+    // Its end, before the bar has a button again: no press from before this is
+    // a tip, and the record that stays after "not sent" stops no later one.
+    if (typeof answer === 'string') noteResult(user, [held.requestId])
     if (answer === 'accepted' || answer === 'closed') {
       set(IDLE)
       endGiftWait()
@@ -1401,6 +1409,20 @@ export const firstTip = {
   endIsForReader(): boolean {
     return endReader === undefined || reader() === endReader
   },
+  /** A press was not sent beside a first tip of this browser's record, and
+   * this page may not know of it: another tab began it after this page was
+   * opened. Read now, as on a reload. Only while that tip stops the presses
+   * of the reader here, and not while this page watches that tab, or shows a
+   * first tip on its way itself. */
+  look(): void {
+    paymentsStore.readSession()
+    const now = reader()
+    const record = `\n${JSON.stringify(readStarted())}`
+    if (elsewhereFor || !now || !firstTipStood(now, Date.now(), record)) return
+    // How an earlier press ended, still on the bar.
+    if (firstTipState.get().phase === 'refused') set(IDLE)
+    void restoreStarted()
+  },
   /** An article bar that can say an end is mounted; the returned function
    * says it is gone. */
   listen(): () => void {
@@ -1448,6 +1470,7 @@ export const firstTipWriter = {
       return
     }
     if (accepted) {
+      noteResult(user, [held.requestId])
       forgetStarted(id)
       set(IDLE)
       showToast({

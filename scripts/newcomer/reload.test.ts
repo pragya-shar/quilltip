@@ -1659,6 +1659,196 @@ describe(
       expect(s.toasts()).toContain('Sent $1 to Deniz Kaya.')
     })
 
+    // The bar asks lib/payments/pressAfterResult.ts whether a press may become
+    // a tip: none that began before the held tip had its end, and every one
+    // after it, also where the record stays.
+    describe('its end, for a press on a tip button beside it', () => {
+      type Press = { at: number; stood: string }
+      const pressNow = (): Press => ({
+        at: Date.now(),
+        stood: record() ? `\n${record()}` : '',
+      })
+      /** The rule as the page that loaded last has it. */
+      const rule = async () => {
+        const { mayBecomeTip } = await import('@/lib/payments/pressAfterResult')
+        return ({ at, stood }: Press) => mayBecomeTip('reader-1', at, stood)
+      }
+      /** One press that saw the record, and one that began before it said
+       * that the tip is held. */
+      const during = () => [pressNow(), { ...pressNow(), stood: '' }]
+
+      it.each([
+        ['accepted', { status: 'accepted' }, false],
+        ['closed', { status: 'failed', failure: 'TAB_NOT_ACCEPTED' }, false],
+        ['failed', { status: 'failed', failure: 'SPONSOR_EXPIRED' }, true],
+        ['long gone', { status: 'failed', expiredMs: 25 * 60_000 }, false],
+      ])(
+        'read by a reloaded page as %s: the next press may, the earlier ones never',
+        async (_end, answer, stays) => {
+          await pressedAndHeld()
+          server({ 'firstTips:state': [{ holdId: 'h1', status: 'held' }] })
+          const r = await reloaded()
+          const may = await rule()
+          const [saw, first] = during()
+          expect([may(saw!), may(first!)]).toEqual([false, true])
+          server({ 'firstTips:state': [answer] })
+          await r.step(3_001)
+          expect(r.after.firstTip.get().phase).not.toBe('opening')
+          expect(record() !== null).toBe(stays)
+          expect([may(saw!), may(first!), may(pressNow())]).toEqual([
+            false,
+            false,
+            true,
+          ])
+        }
+      )
+
+      it.each([
+        ['let go unsigned', 'null'],
+        ['accepted, as its own page hears', 'followed'],
+      ])('%s: the same on that page', async (_end, way) => {
+        const { firstTipWriter } = await pressedAndHeld()
+        const may = await rule()
+        const [saw, first] = during()
+        expect([may(saw!), may(first!)]).toEqual([false, true])
+        vi.advanceTimersByTime(1_000)
+        const hold = { requestId: 'req-1', endsAt: Date.now() + LIFE }
+        if (way === 'null') firstTipWriter.heldTip('run-1', null)
+        else firstTipWriter.followHeld('run-1', 'reader-1', hold, true)
+        vi.advanceTimersByTime(1)
+        expect([may(saw!), may(first!), may(pressNow())]).toEqual([
+          false,
+          false,
+          true,
+        ])
+      })
+    })
+
+    // A page that was open before another tab began the tip has not read its
+    // record. The bar has it look when a press was not sent beside that tip.
+    describe('begun in another tab after this page was open', () => {
+      /** This page, then the other tab's press and its hold. That tab is
+       * closed, and holds its lock still where `busy`. */
+      async function openedBefore(busy = false) {
+        const r = await reloaded()
+        await pressedAndHeld()
+        closePage()
+        if (busy) lockHeldElsewhere()
+        else lockFree()
+        return r
+      }
+      const HELD = { 'firstTips:state': [{ holdId: 'h1', status: 'held' }] }
+
+      it('it says nothing by itself; a look asks, once however often it is looked at, and follows it to its end', async () => {
+        const asked = async (looks: number) => {
+          window.localStorage.clear()
+          const r = await openedBefore()
+          const calls = server(HELD)
+          await r.step(30_000)
+          expect([calls.length, r.after.firstTip.get().phase]).toEqual([
+            0,
+            'idle',
+          ])
+          for (let n = 0; n < looks; n++) r.after.firstTip.look()
+          await r.step(1_000)
+          for (let n = 1; n < looks; n++) r.after.firstTip.look()
+          await r.step(29_000)
+          expect(r.after.firstTip.get()).toMatchObject({
+            phase: 'opening',
+            detail: 'Your first tip is still on its way.',
+          })
+          server({ 'firstTips:state': [{ status: 'accepted' }] })
+          await r.step(3_000)
+          expect(r.after.firstTip.get().phase).toBe('idle')
+          expect(r.toasts()).toEqual(['Sent $1 to Deniz Kaya.'])
+          expect(record()).toBeNull()
+          return calls.length
+        }
+        const once = await asked(1)
+        expect(once).toBeGreaterThan(5)
+        expect(await asked(3)).toBe(once)
+      })
+
+      it('while the other tab still works on it, a look asks nothing; it asks once that tab lets go', async () => {
+        const r = await openedBefore(true)
+        const calls = server(HELD)
+        r.after.firstTip.look()
+        r.after.firstTip.look()
+        await r.step(10_000)
+        r.after.firstTip.look()
+        await r.step(1_000)
+        expect([calls.length, r.after.firstTip.get().phase]).toEqual([
+          0,
+          'idle',
+        ])
+        lockFree()
+        await r.step(4_000)
+        expect(calls.length).toBeGreaterThan(0)
+        expect(r.after.firstTip.get().phase).toBe('opening')
+      })
+
+      it('a look just after that tab let go leaves it to the watch: one end is said, and the practice money stays "on its way"', async () => {
+        const r = await openedBefore(true)
+        const calls = server({
+          'firstTips:state': [{ status: 'failed', failure: 'HOLD_EXPIRED' }],
+        })
+        r.after.firstTip.look()
+        await r.step(1_000)
+        lockFree()
+        r.after.firstTip.look()
+        await r.step(4_000)
+        expect({
+          asks: calls.length,
+          end: r.after.firstTip.get().phase,
+          onWay: onWay(),
+        }).toEqual({ asks: 1, end: 'refused', onWay: true })
+      })
+
+      it('over the end of an earlier press that this page still says', async () => {
+        const r = await openedBefore()
+        const calls = server(HELD)
+        r.after.firstTipWriter.set({
+          ...{ phase: 'refused', id: 'run-0', articleId: 'a1' },
+          ...{ notSent: true, earlier: true },
+        })
+        expect(record()).toContain('"held"')
+        r.after.firstTip.look()
+        await r.step(100)
+        expect(calls.length).toBe(1)
+        expect(r.after.firstTip.get().phase).toBe('opening')
+      })
+
+      it('its end is known here, or the record stops no press: a look changes nothing', async () => {
+        const r = await openedBefore()
+        server({
+          'firstTips:state': [{ status: 'failed', failure: 'HOLD_EXPIRED' }],
+        })
+        r.after.firstTip.look()
+        await r.step(100)
+        const told = r.after.firstTip.get()
+        expect([told.phase, record() !== null]).toEqual(['refused', true])
+        const calls = server(HELD)
+        r.after.firstTip.look()
+        await r.step(3_000)
+        const { held: _held, ...open } = JSON.parse(record()!)
+        for (const other of [
+          open,
+          { ...open, held: _held, user: 'reader-2' },
+          { ...open, held: _held, user: null },
+        ]) {
+          window.localStorage.setItem(
+            'qt:first-tip:started',
+            JSON.stringify(other)
+          )
+          r.after.firstTip.look()
+          await r.step(3_000)
+          expect(JSON.parse(record()!)).toEqual(other)
+        }
+        expect(calls).toEqual([])
+        expect(r.after.firstTip.get()).toBe(told)
+      })
+    })
+
     it('no hold for a recorded press leaves the outcome unknown', async () => {
       await pressedAndHeld()
       server({ 'firstTips:state': [null] })
