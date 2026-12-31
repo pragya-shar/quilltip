@@ -46,9 +46,10 @@ function lineToStandIn(): HTMLElement {
 
 /**
  * Whether a press is in the space where the caret between blocks stands: from
- * the foot of the block before it to the top of the next one. It is measured:
- * with the caret there, WebKit gives the press the place above the picture. A
- * press on a picture or a divider is outside it.
+ * the foot of the block before it to the top of the next one, whose first
+ * pixel is not in it: a press can come in whole pixels. It is measured: with
+ * the caret there, WebKit gives the press the place above the picture. A press
+ * on a picture or a divider is outside it.
  */
 function atTheCaret(view: EditorView, event: MouseEvent): boolean {
   const { selection } = view.state
@@ -64,7 +65,7 @@ function atTheCaret(view: EditorView, event: MouseEvent): boolean {
   // The space under the last block of the text has no end.
   const bottom = nodeAfter ? box(head)?.top : depth ? around?.bottom : Infinity
   if (top === undefined || bottom === undefined) return false
-  return event.clientY >= top && event.clientY <= bottom
+  return event.clientY >= top && event.clientY < Math.floor(bottom)
 }
 
 export const PicturePlace = Extension.create({

@@ -402,6 +402,29 @@ describe('a picture lands on the empty line the caret is on', () => {
       }
     })
 
+    // The divider is a line 1 px high: its edge is most of what can be pressed.
+    it('above a divider the space ends before the divider’s own edge', () => {
+      for (const [y, edge, kept] of [
+        [220, 240, true],
+        [239, 240, true],
+        [240, 240, false],
+        [241, 240, false],
+        // A press given in whole pixels, on an edge between two of them.
+        [239, 240.4, true],
+        [240, 240.4, false],
+      ] as const) {
+        const e = open('One.', '[a]', { type: 'horizontalRule' }, 'Two.')
+        const at = e.state.doc.child(0).nodeSize + e.state.doc.child(1).nodeSize
+        e.view.dispatch(
+          e.state.tr.setSelection(new GapCursor(e.state.doc.resolve(at)))
+        )
+        laidOut(e.view.dom.children)
+        e.view.dom.querySelector('hr')!.getBoundingClientRect = () =>
+          ({ top: edge, bottom: edge + 1 }) as DOMRect
+        expect(pressAt(e, y)).toBe(kept)
+      }
+    })
+
     it('above a first picture the space begins with the text', () => {
       for (const [y, kept] of [
         [-10, true],
