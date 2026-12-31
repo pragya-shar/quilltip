@@ -39,6 +39,7 @@ import {
   TAB_UNACCEPTED_MAX_PAGES,
   TAB_UNACCEPTED_PAGE,
   askJoins,
+  olderTips,
   expireUnacceptedTabTipsPage,
   goneForGood,
   unacceptedTabTipCutoff,
@@ -564,8 +565,9 @@ export const endOldPages = internalMutation({
  * new tips go on. Run by the operator before the step back and after it. It
  * writes nothing, and answers with numbers, times and yes or no alone.
  *
- * `before`: a time. Only joins made up to it count, so that the second run
- * looks at those of the first.
+ * `before`: the time of the first run. Only joins made up to it count, so that
+ * the second run looks at those of the first, and `olderTips` counts what an
+ * older release began since then (`null` without it).
  */
 export const checkWayBack = internalMutation({
   args: { before: v.optional(v.string()) },
@@ -584,6 +586,7 @@ export const checkWayBack = internalMutation({
       at: new Date(now).toISOString(),
       paused: newTipsPaused(),
       joins: { ...joins, newestAt: text(joins.newestAt) },
+      olderTips: before === undefined ? null : await olderTips(ctx, until),
       cutoff: {
         since: text(renewal?.oldPagesEndedAt),
         // The rule of a prepare itself, for a page that names no number.

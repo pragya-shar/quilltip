@@ -404,6 +404,48 @@ export async function renewalStands(ctx: QueryCtx): Promise<boolean> {
   return true
 }
 
+/** The most first tips saved since then that such a look reads. */
+export const MOST_SAVED_SINCE = 50
+
+/**
+ * What an older release began since then. While new tips are held back that is
+ * nothing, so a tip here says that the pause did not hold all the time. That
+ * release keeps nothing of a press: a tip it prepared has no row in
+ * `tipPresses`, and nothing leads from the tip that an open page still offers
+ * to it. A first tip that was saved before then is none of them, whoever sent
+ * it: its names were joined when it was saved. One saved since then counts by
+ * its save. `more`: there may be others.
+ */
+export async function olderTips(
+  ctx: QueryCtx,
+  since: number
+): Promise<{ count: number; more: boolean }> {
+  const saved = await ctx.db
+    .query('savedTips')
+    .withIndex('by_creation_time', (q) => q.gte('_creationTime', since))
+    .take(MOST_SAVED_SINCE)
+  const found = { count: saved.length, more: saved.length === MOST_SAVED_SINCE }
+  for (const table of ['tips', 'highlightTips'] as const) {
+    const { tips, more } = await balanceTips(
+      ctx,
+      ctx.db
+        .query(table)
+        .withIndex('by_creation_time', (q) => q.gte('_creationTime', since)),
+      MOST_RENEWAL_TIPS
+    )
+    if (more) found.more = true
+    for (const row of tips) {
+      if (await pressRowOf(ctx, row._id)) continue
+      const own = await ctx.db
+        .query('savedTips')
+        .withIndex('by_request', (q) => q.eq('requestId', row.requestId!))
+        .first()
+      if (own?.tipRowId !== row._id) found.count += 1
+    }
+  }
+  return found
+}
+
 /**
  * Whether an operator holds back new tips (`TAB_NEW_TIPS_PAUSED`,
  * docs/SETUP.md). Any value but `false` does, so a typing fault stops tips and

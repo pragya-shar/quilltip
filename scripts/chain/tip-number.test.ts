@@ -20,6 +20,7 @@ import {
   MOST_OF_ONE_PRESS,
   MOST_OF_A_DAY,
   MOST_RENEWAL_TIPS,
+  MOST_SAVED_SINCE,
   MOST_TIP_ROWS,
   TAB_PREPARE_TTL_MS,
   TIP_CLOSED_MARGIN_MS,
@@ -316,6 +317,9 @@ async function world({ transactionLimits = false } = {}) {
       return me.page
     },
     me: () => `${s.readerId}|${me.sessionId}`,
+    get sessionId() {
+      return me.sessionId
+    },
     /** The session ends, and the reader signs in again. */
     signInAgain: async () => {
       const was = me.sessionId
@@ -4342,7 +4346,7 @@ describe('the check before and after a release without tip numbers', () => {
     const { at, ...answer } = await check(w)
     expect(Math.abs(Date.parse(at) - Date.now())).toBeLessThan(SECOND)
     expect(answer).toEqual({
-      ...{ paused: false, joins: NO_JOINS },
+      ...{ paused: false, joins: NO_JOINS, olderTips: null },
       cutoff: { since: null, holds: false },
       openPrepares: NO_TIPS,
       renewal: { at: null, count: 0, complete: false },
@@ -4460,6 +4464,221 @@ describe('the check before and after a release without tip numbers', () => {
       expect((await check(w, { before: first.at })).joins).toEqual(NO_JOINS)
     }
   )
+
+  describe('what the other release began since the first look', () => {
+    /** The first look; then time passes. */
+    const first = async (w: World) => {
+      await w.pass(SECOND)
+      const { at } = await check(w)
+      await w.pass(MINUTE)
+      return async () => (await check(w, { before: at })).olderTips
+    }
+    /** A tip that names nothing of its press, as that release leaves it. */
+    const older = async (w: World, o: Ask = {}) => {
+      const p = await w.make({ ...o, press: null })
+      await w.forget(p)
+      return p
+    }
+    /** A first tip that was saved, and sent as this one. */
+    const save = (w: World, p?: Made) =>
+      w.t.run(async ({ db }) => {
+        const now = Date.now()
+        const amount = { amount: '1', priceUsd: 0.1, priceSource: 'test' }
+        await db.insert('savedTips', {
+          ...{ userId: w.s.readerId, requestId: p?.id ?? newPress() },
+          ...{ articleId: w.s.articleId, articleTitle: '', writerName: '' },
+          ...{ reader: READER, writerAddress: READER, network: 'TESTNET' },
+          ...{
+            chainEpoch: 'one',
+            tabContractId: 'tab',
+            sessionId: w.sessionId,
+          },
+          ...{ devicePublicKey: SESSION_PUBLIC, credentialId: 'key' },
+          ...{ ...amount, amountCents: 10, priceFetchedAt: now },
+          ...{ clientRef: '', contentHash: '', articleKey: '', textHash: '' },
+          ...{ highlightId: null, articleUpdatedAt: now, tries: 0 },
+          ...{ expiresAt: now + DAY, nextTryAt: now, createdAt: now },
+          ...{ updatedAt: now, status: p ? 'sent' : 'saved' },
+          ...(p && { tipRowId: p.prepareId }),
+        })
+      })
+
+    it('is nothing while only this one made tips', async () => {
+      const w = await world()
+      for (const kind of KINDS) await older(w, { kind, cents: 9 })
+      await save(w)
+      const since = await first(w)
+      expect(await since()).toEqual({ count: 0, more: false })
+      for (const kind of KINDS) {
+        await w.send(await w.make({ kind }))
+        await w.make({ kind, cents: 11, press: null })
+      }
+      expect(await since()).toEqual({ count: 0, more: false })
+    })
+
+    it.each(KINDS)(
+      'is each tip that has nothing of its press, but none from a wallet: %s',
+      async (kind) => {
+        const w = await world()
+        const since = await first(w)
+        const p = await older(w, { kind })
+        expect(await since()).toEqual({ count: 1, more: false })
+        await w.send(p)
+        await older(w, { kind, cents: 11 })
+        expect(await since()).toEqual({ count: 2, more: false })
+        await w.t.run(({ db }) => db.patch(p.prepareId, { channel: 'direct' }))
+        expect(await since()).toEqual({ count: 1, more: false })
+      }
+    )
+
+    it('is no first tip that was saved before, whichever release sent it', async () => {
+      const w = await world()
+      // The tip itself comes later: here its row is put behind the look.
+      const p = await older(w)
+      await w.send(p)
+      await save(w, p)
+      await w.pass(SECOND)
+      const { at } = await check(w)
+      await w.pass(MINUTE)
+      const since = async () => (await check(w, { before: at })).olderTips
+      const again = async (o: object) => {
+        const { _id, _creationTime, ...row } = await w.row(p)
+        await w.t.run(async ({ db }) => {
+          await db.delete(_id)
+          const tipRowId = await db.insert('tips', { ...row, ...o } as never)
+          const saved = (await db.query('savedTips').first())!
+          await db.patch(saved._id, { tipRowId })
+          p.prepareId = tipRowId
+        })
+      }
+      await again({})
+      expect(await since()).toEqual({ count: 0, more: false })
+      // Another tip under the id of a saved one is not the saved one.
+      await w.t.run(async ({ db }) => {
+        const saved = (await db.query('savedTips').first())!
+        await db.patch(saved._id, { tipRowId: undefined })
+      })
+      expect(await since()).toEqual({ count: 1, more: false })
+    })
+
+    it('is a first tip that was saved since then, once, also when it is sent', async () => {
+      const w = await world()
+      const since = await first(w)
+      await save(w)
+      expect(await since()).toEqual({ count: 1, more: false })
+      const p = await older(w)
+      await w.send(p)
+      await save(w, p)
+      expect(await since()).toEqual({ count: 2, more: false })
+    })
+
+    it('reads so many of each, and says when there can be others', async () => {
+      const w = await world({ transactionLimits: true })
+      const since = await first(w)
+      const both = [await older(w), await older(w, { kind: 'line' })]
+      const more = (p: Made, count: number) =>
+        w.t.run(async ({ db }) => {
+          const { _id, _creationTime, ...row } = (await db.get(p.prepareId))!
+          const table = 'highlightId' in row ? 'highlightTips' : 'tips'
+          for (let i = 0; i < count; i++) await db.insert(table, row as never)
+        })
+      for (const p of both) await more(p, MOST_RENEWAL_TIPS - 1)
+      const all = 2 * MOST_RENEWAL_TIPS
+      expect(await since()).toEqual({ count: all, more: false })
+      for (let i = 1; i < MOST_SAVED_SINCE; i++) await save(w)
+      const most = all + MOST_SAVED_SINCE
+      expect(await since()).toEqual({ count: most - 1, more: false })
+      await save(w)
+      expect(await since()).toEqual({ count: most, more: true })
+    })
+
+    it.each(KINDS)(
+      'says when there are more tips than it reads: %s',
+      async (kind) => {
+        const w = await world({ transactionLimits: true })
+        const since = await first(w)
+        const p = await older(w, { kind })
+        await w.t.run(async ({ db }) => {
+          const { _id, _creationTime, ...row } = (await db.get(p.prepareId))!
+          const table = 'highlightId' in row ? 'highlightTips' : 'tips'
+          for (let i = 0; i < MOST_RENEWAL_TIPS; i++)
+            await db.insert(table, row as never)
+        })
+        expect(await since()).toEqual({ count: MOST_RENEWAL_TIPS, more: true })
+      }
+    )
+
+    /** A page offers a tip that it prepared and never signed. The other
+     * release runs, `during` it something happens, and this one runs again. */
+    const stay = async (w: World, during: () => Promise<unknown>) => {
+      await joined(w, { cents: 30 }).then(({ p }) => w.send(p))
+      const p = await w.make()
+      await w.pass(SECOND)
+      paused()
+      const one = await check(w)
+      await w.pass(MINUTE)
+      await during()
+      await w.pass(8 * MINUTE)
+      const { olderTips, ...two } = await check(w, { before: one.at })
+      expect(two.joins).toEqual(one.joins)
+      expect(two.cutoff).toEqual(one.cutoff)
+      expect(
+        await w.t.mutation(internal.tabs.renewNumbers, { apply: true })
+      ).toMatchObject({ complete: true })
+      paused('')
+      // The page's next press goes on with its tip.
+      await w.send(await w.make({ ...offers(p), replaces: p.id }))
+      const { receipts } = await w.rows()
+      const sent = receipts.filter((x) => x.amountCents === 10)
+      return { olderTips, debits: sent.length }
+    }
+
+    it('is nothing while the pause held, and the next press is one tip', async () => {
+      expect(await stay(await world(), async () => {})).toEqual({
+        ...{ olderTips: { count: 0, more: false }, debits: 1 },
+      })
+    })
+
+    it('is the only sign that the pause was off for a moment, when the next press is a second tip', async () => {
+      const w = await world()
+      const during = async () => {
+        // The offered tip can no longer be accepted.
+        await w.pass(8 * MINUTE)
+        paused('')
+        const [was] = (await w.rows()).revisions
+        await w.send(await older(w))
+        const { _id, _creationTime, ...number } = was!
+        await w.t.run(({ db }) => db.replace(_id, number))
+        paused()
+      }
+      expect(await stay(w, during)).toEqual({
+        ...{ olderTips: { count: 1, more: false }, debits: 2 },
+      })
+    })
+  })
+
+  it('finds a tip from before by its press, when the other release accepted it', async () => {
+    const w = await world()
+    const p = await w.make()
+    await w.pass(SECOND)
+    paused()
+    const { at } = await check(w)
+    await w.pass(MINUTE)
+    await w.send(p)
+    const { _id } = await w.pressRow(p)
+    await w.t.run(({ db }) => db.patch(_id, { acceptance: undefined }))
+    await w.pass(MINUTE)
+    expect(await check(w, { before: at })).toMatchObject({
+      ...{ olderTips: { count: 0, more: false }, joins: NO_JOINS },
+    })
+    expect(
+      await w.t.mutation(internal.tabs.renewNumbers, { apply: true })
+    ).toMatchObject({ complete: true, renewed: true })
+    paused('')
+    expect(await w.ask({ ...offers(p), replaces: p.id })).toMatchObject({
+      ...{ accepted: true, requestId: p.id },
+    })
+  })
 
   it('takes no word that is no time', async () => {
     const w = await world()

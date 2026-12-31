@@ -537,34 +537,45 @@ must name a file. Otherwise go forward with a repair.
 
 Back:
 
-1. Run `tabs:checkWayBack` without arguments and write its answer down. If
-   `silent` is not 0, stay on this release and look for the cause.
-2. Hold back new tips, as above, and see that `tabs:newTipsPause` answers
-   `"paused": true`. Only then push the older release.
-3. Ask it again: the older release answers now. If it does not say
-   `"paused": true`, set `SETTLEMENT_ENABLED` to `false` at once. That stops
-   each tip from a balance, signed ones too.
+1. Hold back new tips, as above, and see that `tabs:newTipsPause` answers
+   `"paused": true`. From here on the pause stays on until step 8.
+2. Run `tabs:checkWayBack` without arguments and write its answer down. If
+   `silent` is not 0, or it gives no answer, this release may itself make a
+   joined tip a second time: the pause then stays on, also after the way
+   forward, until the cause is found. The step back is still allowed, for the
+   older release makes no new tip either.
+3. Push the older release, and ask `tabs:newTipsPause` again: that release
+   answers now. If it does not say `"paused": true`, set `SETTLEMENT_ENABLED` to
+   `false` at once. That stops each tip from a balance, signed ones too.
 
 Forward:
 
 4. Push the newer release and leave the pause on.
-5. Before anything else, run `tabs:checkWayBack` with the time that step 1
+5. Before anything else, run `tabs:checkWayBack` with the time that step 2
    answered: `{"before": "<at>"}`. All of this must hold, or the pause stays on
    and nothing is renewed:
    - `paused` is `true`;
-   - `cutoff` is the one from step 1;
-   - in `joins`, `count` and `newestAt` are those from step 1, `answered` is
-     not smaller, and `silent` is 0.
-6. Renew the tip numbers, as below, until it answers `"complete": true`.
-7. End the pause and press one tip: it is one tip.
+   - `cutoff` is the one from step 2;
+   - `olderTips` has `count` 0, and `more` is `false`. Otherwise the pause did
+     not hold all the time. An open page can then make such a tip a second time,
+     also after the numbers are renewed, and no step here ends that;
+   - in `joins`, `count` is not smaller than in step 2 and `newestAt` not
+     earlier, `answered` is not smaller, `noTip` is not larger, and `silent`
+     is 0.
+6. If step 3 turned `SETTLEMENT_ENABLED` off, set it to `true` again.
+7. Renew the tip numbers, as below, until it answers `"complete": true`.
+8. End the pause and press one tip: it is one tip.
 
 The check writes nothing, and names no reader, tip or amount. A join says that
-two ids stand for one tip. The check counts the newest 1,000 (`more`: there are
-others) and asks the newest 20 as a press does. `answered` found the tip,
-`noTip` has none yet, and a press on a `silent` one would make a second tip.
-`cutoff` says since when old pages are ended, and whether the rule refuses
-them. `openPrepares` and `renewal` say what the renewal waits for, and whether
-it is complete.
+two ids stand for one tip. The check counts the newest 1,000 and asks the newest
+20 as a press does. `answered` found the tip, `noTip` has none yet, and a press
+on a `silent` one would make a second tip. With `more` there are other joins,
+and `count` does not show that one is lost. With `answered` 0 nothing but the
+number of the joins was proven. `olderTips` counts what an older release began
+since `before`: tips from a balance, and first tips that were saved. `cutoff`
+says since when old pages are ended, and whether the rule refuses them.
+`openPrepares` and `renewal` say what the renewal waits for, and whether it is
+complete.
 
 ### Renew the tip numbers
 
