@@ -16,6 +16,7 @@ import {
   GETTING_REQUEST_READY,
   STILL_GETTING_REQUEST_READY,
 } from '@/lib/addMoney/words'
+import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 import {
   act,
   again,
@@ -321,12 +322,24 @@ describe('add money from a tip, where this browser keeps no key for quick tips',
     const { asked } = await slowThenNoKey()
     // Long after the press that asked for the review.
     await run(1_100)
+    // The button alone holds a press for its first 400 ms, so this one comes
+    // near the end of the longer hold. Its time is set, for a busy machine.
+    const made = performance.now() + SELF_CLOSE_HOLD_MS - 10
     await act(async () => asked[1]!.answer())
     await until(() => expect(button('Add $10')).toBeDefined())
+    await run(Math.max(0, made - performance.now()) + 5)
     const was = words()
-    await tap(button('Add $10')!)
-    expect(words()).toBe(was)
+    const late = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      detail: 1,
+    })
+    Object.defineProperty(late, 'timeStamp', { value: made })
+    await act(async () => {
+      button('Add $10')!.dispatchEvent(late)
+    })
     expect(log.asked).toEqual([])
+    expect(words()).toBe(was)
     await run(1_100)
     await tap(button('Add $10')!)
     await until(() => expect(log.asked).toHaveLength(1))
@@ -345,11 +358,9 @@ describe('add money from a tip, where this browser keeps no key for quick tips',
 
   it('the next request after a slow one starts with its plain words', async () => {
     const { asked } = await slowThenNoKey()
-    await act(async () => asked[1]!.answer())
-    await until(() => expect(button('Add $10')).toBeDefined())
-    window.__wallet.next = 'decline'
-    await press('Add $10')
-    await press('Review $10')
+    const refused: StepFailure = { kind: 'refused', message: 'No.' }
+    await act(async () => asked[1]!.answer(refused))
+    await press('Try again')
     await until(() => expect(asked).toHaveLength(3))
     expect(asked[2]!.withQuickTips).toBe(false)
     expect(status()).toBe(GETTING_REQUEST_READY)
