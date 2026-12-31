@@ -201,12 +201,26 @@ export type AcceptedAnswer = {
   revision: RevisionStep | null
 }
 
+/** Both the gift and the ordinary prepare answer the same way. */
+export type PreparedForPage = PreparedTabTip &
+  Partial<PressAnswer> & { stoppedRevision?: RevisionStep }
+
 /** What a prepare tells the page. */
 export async function prepareAnswer(
   ctx: QueryCtx,
   prepared: PreparedTabTip | (PreparedTabTip & PressAnswer) | AcceptedAsk
-): Promise<PreparedTabTip | (PreparedTabTip & PressAnswer) | AcceptedAnswer> {
-  if (!('accepted' in prepared)) return prepared
+): Promise<PreparedForPage | AcceptedAnswer> {
+  if (!('accepted' in prepared)) {
+    // A page of an earlier release does not read sameSavedTip. It
+    // refuses a prepare without revision. Keep the step for later presses,
+    // but never offer it as a step to sign here. Do not throw: the
+    // original step must survive a lost response.
+    if ('sameSavedTip' in prepared && prepared.sameSavedTip) {
+      const { revision, ...rest } = prepared
+      return { ...rest, stoppedRevision: revision }
+    }
+    return prepared
+  }
   const { row, receipt, revision } = prepared.accepted
   return {
     accepted: true,

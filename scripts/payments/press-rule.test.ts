@@ -334,6 +334,26 @@ describe('the server’s answer to a prepare', () => {
     expect(await is(4, 5)).toBe(false)
   })
 
+  it('a late saved refusal still updates the page without a step to sign', () => {
+    rule.late({ stoppedRevision: step(1, 2), sameSavedTip: 'saved' })
+    expect(tipNumber.after(ME, at(1))).toBe(at(2))
+  })
+
+  it('a missing saved id or conflicting steps cannot advance or sign', async () => {
+    const { release } = releases()
+    const stoppedRevision = step(1, 2)
+    for (const reply of [
+      { stoppedRevision },
+      { stoppedRevision, revision: step(1, 3) },
+      { stoppedRevision, revision: step(1, 3), sameSavedTip: 'saved' },
+    ]) {
+      const p = press().press
+      expect(await rule.isTip(p, reply, clocks(), release)).toBe(false)
+      rule.late(reply)
+      expect(tipNumber.after(ME, at(1))).toBe(at(1))
+    }
+  })
+
   it('one that comes too late to be used still moves the number', () => {
     rule.late(answer())
     expect(tipNumber.after(ME, at(1))).toBe(at(2))
