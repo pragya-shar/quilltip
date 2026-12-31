@@ -50,9 +50,9 @@ export const TIP_HISTORY_USD_NOTE =
   'Testnet tips. Dollar figures show what the XLM would have been worth as real XLM when sent. Testnet XLM has no value.'
 
 /**
- * The receipt's recorded dollar figure, in the form of the payment kit's
- * quote ("Worth about $1.00 if this were real XLM"). The figure was recorded
- * when the tip was sent, so it carries no "about" (#670).
+ * The receipt's recorded dollar figure: what the same amount would have been
+ * worth as real XLM. It was recorded when the tip was sent, so it carries no
+ * "about" (#670).
  */
 export function recordedUsdNote(usd: string): string {
   return `Worth ${usd} if this were real XLM, when sent`

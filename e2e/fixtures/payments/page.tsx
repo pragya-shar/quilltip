@@ -7,7 +7,6 @@
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { AmountSummary } from '../../../components/payments/AmountSummary'
 import { PaymentNotice } from '../../../components/payments/PaymentNotice'
 import { TransactionProgress } from '../../../components/payments/TransactionProgress'
 import { WalletGate } from '../../../components/payments/WalletGate'
@@ -73,13 +72,6 @@ function LiveProgress() {
       <a href="#elsewhere" id="elsewhere">
         Elsewhere
       </a>
-      <AmountSummary
-        total="10000000"
-        breakdown={[
-          { label: 'To the author', amount: '9750000' },
-          { label: 'Platform fee', amount: '250000' },
-        ]}
-      />
       {source === null ? (
         <button
           type="button"

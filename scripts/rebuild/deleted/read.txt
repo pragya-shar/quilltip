@@ -74,6 +74,7 @@ e2e/fixtures/tips-v2/playwright.split.config.ts
 e2e/tip-code-load.spec.ts
 components/highlights/highlights.css
 components/articles/TipButtonSkeleton.tsx
+components/payments/AmountSummary.tsx
 components/tab/LazyTabTipAction.tsx
 components/tab/TabTipAction.tsx
 components/tab/TabTipActionLive.tsx

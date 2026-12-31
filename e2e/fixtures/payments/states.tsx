@@ -5,7 +5,6 @@
  * fixture runs the same mapping as the flows.
  */
 import type { ReactNode } from 'react'
-import { AmountSummary } from '../../../components/payments/AmountSummary'
 import { PaymentNotice } from '../../../components/payments/PaymentNotice'
 import { PaymentStatusLabel } from '../../../components/payments/PaymentStatusLabel'
 import { SessionKeyRow } from '../../../components/payments/SessionKeyRow'
@@ -31,7 +30,7 @@ import { PAYMENT_FLOWS, type ClientStep } from '../../../lib/payments/ui-state'
 
 export type FixtureState = {
   id: string
-  group: 'gate' | 'progress' | 'result' | 'amount' | 'notice' | 'label' | 'key'
+  group: 'gate' | 'progress' | 'result' | 'notice' | 'label' | 'key'
   render: () => ReactNode
 }
 
@@ -541,152 +540,6 @@ export const STATES: FixtureState[] = [
     })
   ),
 
-  {
-    id: 'amount-tip',
-    group: 'amount',
-    render: () => (
-      <AmountSummary
-        total="10000000"
-        quoteCents={12}
-        breakdown={[
-          { label: 'To the author', amount: '9750000' },
-          { label: 'Platform fee', amount: '250000' },
-        ]}
-      />
-    ),
-  },
-  {
-    // Before prepare returns: a client conversion from the chosen cents.
-    id: 'amount-estimate',
-    group: 'amount',
-    render: () => (
-      <AmountSummary
-        total="10000000"
-        quoteCents={12}
-        estimate
-        breakdown={[
-          { label: 'To the author', amount: '9750000' },
-          { label: 'Platform fee', amount: '250000' },
-        ]}
-      />
-    ),
-  },
-  {
-    // An estimate of $1 at a rate that gives 8.1052384 XLM: the figures
-    // round to what an estimate can claim (#670).
-    id: 'amount-estimate-rounded',
-    group: 'amount',
-    render: () => (
-      <AmountSummary
-        total="81052384"
-        quoteCents={100}
-        estimate
-        breakdown={[
-          { label: 'To the author', amount: '79026075' },
-          { label: 'Platform fee', amount: '2026309' },
-        ]}
-      />
-    ),
-  },
-  {
-    // The basket before a price is known: its total sums to 0 (#670).
-    id: 'amount-estimate-none',
-    group: 'amount',
-    render: () => (
-      <AmountSummary
-        label="Basket total"
-        total="0"
-        estimate
-        breakdown={[
-          { label: 'To the writers', amount: '0' },
-          { label: 'Platform fee', amount: '0' },
-        ]}
-      />
-    ),
-  },
-  {
-    id: 'amount-long',
-    group: 'amount',
-    render: () => (
-      <AmountSummary
-        total="100000000001"
-        quoteCents={1200000}
-        breakdown={[
-          {
-            label: 'To Margarethe Josephine Abernathy-Castellanos, co-author',
-            amount: '48750000000',
-          },
-          { label: 'To the author', amount: '48750000001' },
-          { label: 'Platform fee', amount: '2500000000' },
-        ]}
-      />
-    ),
-  },
-  {
-    id: 'amount-basket',
-    group: 'amount',
-    render: () => (
-      <AmountSummary
-        label="Total for 3 tips"
-        total="35000000"
-        quoteCents={42}
-        items={[
-          {
-            label: 'The words we keep',
-            amount: '10000000',
-            status: 'confirmed',
-          },
-          {
-            label: '“A passage about rivers that ran backwards”',
-            amount: '5000000',
-            status: 'sent-to-registered',
-          },
-          {
-            label: 'Notes from a cold harbour',
-            amount: '20000000',
-            note: 'Tips aren’t on for this article yet.',
-          },
-        ]}
-        breakdown={[
-          { label: 'To the authors', amount: '34125000' },
-          { label: 'Platform fee', amount: '875000' },
-        ]}
-      />
-    ),
-  },
-  {
-    // The basket limit is 10 tips (section 5.4); titles are real-length.
-    id: 'amount-basket-full',
-    group: 'amount',
-    render: () => (
-      <AmountSummary
-        label="Total for 10 tips"
-        total="1000000000"
-        quoteCents={0.4}
-        items={Array.from({ length: 10 }, (_, index) => ({
-          label:
-            index === 0
-              ? 'Notes Toward a Natural History of Abandoned Railway Stations in the Polish Countryside, Part Three: Wiśniewska-Kowalczyk’s Ledger'
-              : index === 1
-                ? 'Jo'
-                : `Letters from the harbour, ${index + 1}`,
-          amount: index === 0 ? '40' : '111111107',
-        }))}
-        breakdown={[
-          { label: 'To the authors', amount: '975000000' },
-          { label: 'Platform fee', amount: '25000000' },
-        ]}
-      />
-    ),
-  },
-  {
-    id: 'amount-top-up',
-    group: 'amount',
-    render: () => (
-      <AmountSummary label="Top-up" total="100000000" quoteCents={120} />
-    ),
-  },
-
   notice('notice-paused', <PaymentNotice kind="paused" />),
   notice(
     'notice-paused-writer',
@@ -921,26 +774,6 @@ export const STATES: FixtureState[] = [
           onRenew={record('renew-key')}
         />
       </div>
-    ),
-  },
-  {
-    id: 'worst-basket',
-    group: 'amount',
-    render: () => (
-      <AmountSummary
-        label="Total for 2 tips"
-        total="123456789012"
-        items={[
-          {
-            label:
-              'Notes Toward a Natural History of Abandoned Railway Stations in the Polish Countryside',
-            amount: '123456789011',
-            status: 'sent-to-registered',
-            note: 'Paid to the article’s updated payout address GBZX…MADI after the writer moved wallets.',
-          },
-          { label: 'Jo', amount: '1', status: 'under-review' },
-        ]}
-      />
     ),
   },
   {
