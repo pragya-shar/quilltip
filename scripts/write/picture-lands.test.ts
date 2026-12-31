@@ -7,6 +7,7 @@
 import { Editor, type JSONContent } from '@tiptap/core'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { afterEach, describe, expect, it } from 'vitest'
+import { wordCount } from '@/lib/drafts/documentText'
 import { caretNear, caretOf, placeCaret } from '@/lib/editor/caretPlace'
 import {
   clearPicturePlace,
@@ -169,6 +170,85 @@ describe('a picture lands on the empty line the caret is on', () => {
       expect(stored(e)).toEqual(['One.', '[p]', 'Two'])
     }
   )
+
+  describe('the line the caret stands in under a picture is only drawn', () => {
+    const line = (e: Editor) => [
+      ...e.view.dom.querySelectorAll('.qt-write__gap-line'),
+    ]
+    const landed = () => {
+      const e = open('One.', '')
+      caretIn(e, 1)
+      choose(e)
+      expect(line(e)).toHaveLength(0)
+      land(e, 'p')
+      expect(line(e)).toHaveLength(1)
+      return e
+    }
+    const press = (e: Editor, key: string) =>
+      e.view.dom.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      )
+
+    it('directly after the picture, not read aloud, and locked with the page', () => {
+      const e = landed()
+      const [only] = line(e)
+      expect(only?.previousElementSibling?.querySelector('img')).toBeTruthy()
+      expect(only?.nextElementSibling?.className).toContain('gapcursor')
+      // The browser's own caret is between the two.
+      expect(e.view.domAtPos(e.state.selection.head, -1)).toEqual({
+        node: e.view.dom,
+        offset: [...e.view.dom.childNodes].indexOf(only!),
+      })
+      expect(only?.getAttribute('aria-hidden')).toBe('true')
+      // It has no word of its own on writing: it follows the editor.
+      expect(only?.hasAttribute('contenteditable')).toBe(false)
+      e.setEditable(false)
+      expect(e.view.dom.getAttribute('contenteditable')).toBe('false')
+      expect(line(e)[0]?.hasAttribute('contenteditable')).toBe(false)
+    })
+
+    it('not in the draft, the words counted, a copy, Undo or Redo', () => {
+      const e = landed()
+      expect(stored(e)).toEqual(['One.', '[p]'])
+      expect(wordCount(storedDoc(e.getJSON()))).toBe(1)
+      const { dom, text } = e.view.serializeForClipboard(
+        e.state.doc.slice(0, e.state.doc.content.size)
+      )
+      expect(dom.querySelectorAll('img')).toHaveLength(1)
+      expect(dom.innerHTML).not.toContain('gap-line')
+      expect(dom.querySelectorAll('br')).toHaveLength(0)
+      expect(text.trim()).toBe('One.')
+      e.commands.undo()
+      expect(line(e)).toHaveLength(0)
+      expect(stored(e)).toEqual(stored(open('One.', '')))
+      e.commands.redo()
+      expect(stored(e)).toEqual(['One.', '[p]'])
+    })
+
+    it('gone with the first letter, when the caret leaves, and with the page', () => {
+      const typed = landed()
+      letter(typed)
+      expect(line(typed)).toHaveLength(0)
+      const moved = landed()
+      caretIn(moved, 0)
+      expect(line(moved)).toHaveLength(0)
+      landed()
+      const drawn = () => document.querySelectorAll('.qt-write__gap-line')
+      expect(drawn()).toHaveLength(1)
+      while (editors.length) editors.pop()!.destroy()
+      expect(drawn()).toHaveLength(0)
+    })
+
+    it('Backspace selects the picture first, and only the next one takes it', () => {
+      const e = landed()
+      press(e, 'Backspace')
+      expect(e.state.selection).toBeInstanceOf(NodeSelection)
+      expect(line(e)).toHaveLength(0)
+      expect(stored(e)).toEqual(['One.', '[p]'])
+      press(e, 'Backspace')
+      expect(JSON.stringify(stored(e))).not.toContain('[p]')
+    })
+  })
 
   it('in a quote: the letter leaves the picture', () => {
     const e = open('One.', {

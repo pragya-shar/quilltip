@@ -29,6 +29,20 @@ function marker(): HTMLElement {
   return el
 }
 
+/**
+ * The caret between blocks, as under a picture, has no line to stand in.
+ * WebKit then gives no event at all for a word that comes whole, and the word
+ * is lost. This empty line is only drawn there, never part of the document,
+ * and not read aloud. It can be written in while the editor can.
+ */
+function lineToStandIn(): HTMLElement {
+  const el = document.createElement('div')
+  el.className = 'qt-write__gap-line'
+  el.setAttribute('aria-hidden', 'true')
+  el.appendChild(document.createElement('br'))
+  return el
+}
+
 export const PicturePlace = Extension.create({
   name: 'picturePlace',
   addProseMirrorPlugins() {
@@ -81,12 +95,28 @@ export const PicturePlace = Extension.create({
             : tr.setSelection(caretNear(doc.resolve(end)))
         },
         props: {
-          decorations: (state) => picturePlaceKey.getState(state),
+          decorations: (state) => {
+            const places = picturePlaceKey.getState(state)
+            const { doc, selection } = state
+            return selection instanceof GapCursor
+              ? (places ?? DecorationSet.empty).add(doc, [
+                  Decoration.widget(selection.head, lineToStandIn, {
+                    key: 'gap-line',
+                    // After the caret, so that a picture stays directly
+                    // before it: the editor then sets the caret again in
+                    // WebKit, and the page hears of it.
+                    side: 0,
+                    // Not closed for writing, as the editor's other marks are.
+                    raw: true,
+                  }),
+                ])
+              : places
+          },
           handleDOMEvents: {
             // A word that comes whole, with no key: the phone's keyboard
             // suggests it, or it is dictated. Under a picture there is no
-            // line yet to write it in, and WebKit drops it: it begins one,
-            // as a letter does.
+            // line of the document to write it in: it begins one, as a
+            // letter does.
             beforeinput: (view, event) => {
               if (
                 !(view.state.selection instanceof GapCursor) ||

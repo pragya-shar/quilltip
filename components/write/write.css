@@ -645,6 +645,14 @@
   .qt-write__body .ProseMirror-gapcursor::after {
     border-top-color: var(--qt-marker-ink) !important;
   }
+  /* The line that caret stands in for the browser: seen by nobody, and it
+     moves nothing. */
+  .qt-write__gap-line {
+    position: absolute;
+    inline-size: 1px;
+    overflow: hidden;
+    pointer-events: none;
+  }
   .qt-write__body .ProseMirror-selectednode {
     outline: 2px solid var(--qt-focus);
     outline-offset: 2px;

@@ -9724,7 +9724,9 @@ test.describe('a picture that lands on the empty line the caret is on', () => {
   const blocks = (page: Page) =>
     body(page).evaluate((el) =>
       [...el.children]
-        .filter((c) => !c.classList.contains('ProseMirror-gapcursor'))
+        .filter(
+          (c) => !c.matches('.ProseMirror-gapcursor, .qt-write__gap-line')
+        )
         .map((c) => c.querySelector('img')?.src ?? c.textContent ?? '')
     )
   /** The draft in the account, in the same form. */
@@ -9784,6 +9786,34 @@ test.describe('a picture that lands on the empty line the caret is on', () => {
     await expect.poll(() => blocks(page)).toEqual(['A line.', src, 'Below'])
     await page.keyboard.type(' it.')
     await expect.poll(saved).toEqual(['A line.', src, 'Below it.'])
+  })
+
+  test('the line the caret stands in under a picture is only drawn, and Backspace does what it did', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const src = (await pictures(page).getAttribute('src'))!
+    const line = body(page).locator('.qt-write__gap-line')
+    await expect(line).toHaveCount(1)
+    await expect(line).toHaveAttribute('aria-hidden', 'true')
+    expect(await line.evaluate((el: HTMLElement) => el.isContentEditable)).toBe(
+      true
+    )
+    await expect.poll(saved).toEqual(['A line.', src])
+    await page.keyboard.type('x')
+    await expect.poll(() => blocks(page)).toEqual(['A line.', src, 'x'])
+    await expect(line).toHaveCount(0)
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Backspace')
+    await expect(pictures(page)).toHaveCount(1)
+    await page.keyboard.press('ArrowUp')
+    await expect(line).toHaveCount(0)
+    await expect
+      .poll(async () => (await saved()).slice(0, 2))
+      .toEqual(['A line.', src])
   })
 
   test('two in a row stand in the order they were chosen, and the next letter leaves both', async ({
