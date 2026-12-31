@@ -46,6 +46,7 @@ import { leftoverKeys, leftoverStep } from '../../lib/payments/leftovers'
 import type { OutboxEntry } from '../../lib/payments/outbox'
 import {
   EXPIRED_CONFIRMED,
+  OUTCOME_LOST,
   PREPARE_KEY,
   type RequestAnswer,
 } from '../../lib/payments/reconcile'
@@ -3362,9 +3363,8 @@ describe('the database is put back to a copy', () => {
     expect(await told(next.id)).toMatchObject({ state: 'closed' })
   })
 
-  /** What a page loaded later concludes of a tip that an earlier load signed:
-   * the page of the release before this one and of this one, with the server's
-   * own answer for each name of it. */
+  /** What a page loaded later concludes of a tip that an earlier load signed,
+   * with the server's own answer for each name of it. */
   const concluded = async (w: World, p: Made, expiresAt: number) => {
     const entry = {
       ...{ requestId: p.id, userId: w.s.readerId, articleId: w.s.articleId },
@@ -3390,7 +3390,7 @@ describe('the database is put back to a copy', () => {
     ['prepared before the copy', 'closed', 'the id of a page'],
     ['prepared before the copy', 'closed', 'the id of an earlier page'],
   ])(
-    'a tip %s, and accepted after it: the copy says "%s", and no page reads that as "not sent" (%s)',
+    'a tip %s, and accepted after it: the copy says "%s", and the page never reads that as "not sent" (%s)',
     async (when, state, whose) => {
       const w = await world()
       const make = () =>
@@ -3410,9 +3410,21 @@ describe('the database is put back to a copy', () => {
         job: { status: 'failed', code: EXPIRED_CONFIRMED },
       })
       await renewed(w)
+      // Tips are still held back: the page says nothing yet.
+      vi.stubEnv('SETTLEMENT_ENABLED', 'false')
       expect(await concluded(w, p, p.expiresAt)).toEqual({
         states: ['unknown', 'unknown'],
         step: { do: 'wait' },
+      })
+      // With tips on, it says that nobody can tell.
+      vi.stubEnv('SETTLEMENT_ENABLED', 'true')
+      expect(await concluded(w, p, p.expiresAt)).toEqual({
+        states: ['unknown', 'unknown'],
+        step: {
+          do: 'end',
+          job: { status: 'failed', code: OUTCOME_LOST },
+          sameId: false,
+        },
       })
     }
   )

@@ -39,6 +39,8 @@ const ALLOWED: Record<string, string> = {
     'a page retired by an account change whose own load the reader refused: the load, offered as a button',
   'components/read/ReaderIsland.tsx: location.reload(':
     'a full reload the reader asked for ("This article was updated.", Reload); a later change may refresh the article in place',
+  'components/read/heldWays.tsx: location.reload(':
+    'a reload the reader asked for: the page is from an earlier release, and the server makes no new tip for it ("This page is out of date.", Reload)',
   'components/signin/useGoBack.ts: location.replace(':
     'to a page outside the new app (goBackPlan), or from a page load that held another account before this sign-in (it is retired); other in-app targets use the router',
   'components/signin/useGoBack.ts: location.assign(':
