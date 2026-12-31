@@ -1327,6 +1327,8 @@ describe('a reader who asks to withdraw, and cancels it', () => {
         madeAt: { wall: Date.now(), steady: null },
       })
     )
+    // A press goes on with what stood here before the finger went down.
+    await runs(100)
     server.late = { prepare: 500, sign: 0, submit: 100 }
     await press()
     await runs(700)
@@ -1471,11 +1473,11 @@ describe('a tip on its way as somebody else is named, and then the first session
 
 describe('a tip on its way as its reader signs in again, and then the first session is back', () => {
   it.each([
-    ['its prepare is out', { prepare: 4_000 }],
-    ['it is being signed', { sign: 4_000 }],
+    ['its prepare is out', { prepare: 4_000 }, 1],
+    ['it is being signed', { sign: 4_000 }, 2],
   ])(
     'goes out only on its reader\'s own press on "Send": %s',
-    async (_when, late) => {
+    async (_when, late, signed) => {
       await opens()
       server.late = { prepare: 50, sign: 0, submit: 100, ...late }
       await press()
@@ -1489,7 +1491,16 @@ describe('a tip on its way as its reader signs in again, and then the first sess
       server.late = { prepare: 50, sign: 0, submit: 100 }
       await act(async () => paymentsActions.sendWaiting(stored()[0]!.requestId))
       await runs(3_000)
-      expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+      // "Send" is a press of its own: what an earlier one signed never left,
+      // and the key signs the same prepare once more. One submit, one tip.
+      expect(books()).toEqual({
+        signed,
+        accepted: 1,
+        rows: ['accepted'],
+        stored: [],
+      })
+      expect(server.signed.size).toBe(1)
+      expect(count('tabs:submitTip')).toBe(1)
     }
   )
 })
