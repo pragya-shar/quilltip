@@ -1221,7 +1221,7 @@ const MAX_TIP_CENTS = 1_000_000
 /**
  * The largest whole-cent tip whose base units at `priceUsd` stay within
  * `maxBaseUnits` (the same rounding as `centsToStroops`), or 0 when even one
- * cent is above it. The tip dialog offers no amount above this.
+ * cent is above it.
  */
 export function maxCentsWithin(maxBaseUnits: bigint, priceUsd: number): number {
   if (!(priceUsd > 0) || !Number.isFinite(priceUsd)) return 0
