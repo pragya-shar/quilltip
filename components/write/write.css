@@ -641,9 +641,19 @@
     cursor: pointer;
   }
   /* The caret between blocks, as under a picture. The editor's own rule is
-     black in both schemes, and stands outside the layers. */
+     black in both schemes; it stands outside the layers. */
   .qt-write__body .ProseMirror-gapcursor::after {
+    border-top-width: 2px !important;
     border-top-color: var(--qt-marker-ink) !important;
+  }
+  /* That rule draws it on the last edge of the block before it: here it is in
+     the middle of the space after that block. Above a first picture, and after
+     a divider, which keeps its own space, it stands over the next block. */
+  .qt-write__body
+    :not(hr)
+    + .qt-write__gap-line
+    + .ProseMirror-gapcursor::after {
+    inset-block-start: calc(var(--qt-read-para-gap) / 2 - 1px) !important;
   }
   /* The line that caret stands in for the browser: seen by nobody, and it
      moves nothing. */

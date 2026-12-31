@@ -9769,6 +9769,18 @@ test.describe('a picture that lands on the empty line the caret is on', () => {
           await body(page).evaluate((el) => getComputedStyle(el).caretColor),
           'block',
         ])
+        // And it is seen under the picture, not on it.
+        const mark = await caret.evaluate((el) => {
+          const after = getComputedStyle(el, '::after')
+          return {
+            top: el.getBoundingClientRect().top + parseFloat(after.top),
+            thick: parseFloat(after.borderTopWidth),
+          }
+        })
+        const foot = (await span(pictures(page))).bottom
+        expect(mark.top).toBeGreaterThan(foot + 4)
+        expect(mark.top).toBeLessThan(foot + 24)
+        expect(mark.thick).toBe(2)
         await page.keyboard.type('x')
         expect(await blocks(page)).toEqual([...before, src, 'x'])
         await expect.poll(saved).toEqual([...before, src, 'x'])
@@ -9814,6 +9826,33 @@ test.describe('a picture that lands on the empty line the caret is on', () => {
     await expect
       .poll(async () => (await saved()).slice(0, 2))
       .toEqual(['A line.', src])
+  })
+
+  test('above a first picture: the caret is seen over it, not on it, and the next letter goes to a line there', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await add(page, 'chosen')
+    const src = (await pictures(page).getAttribute('src'))!
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('ArrowLeft')
+    const caret = body(page).locator('.ProseMirror-gapcursor')
+    await expect
+      .poll(() =>
+        caret.evaluate((el) => !!el.nextElementSibling?.querySelector('img'))
+      )
+      .toBe(true)
+    const foot = await caret.evaluate((el) => {
+      const after = getComputedStyle(el, '::after')
+      return (
+        el.getBoundingClientRect().top +
+        parseFloat(after.top) +
+        parseFloat(after.borderTopWidth)
+      )
+    })
+    expect(foot).toBeLessThanOrEqual((await span(pictures(page))).top)
+    await page.keyboard.type('x')
+    await expect.poll(() => blocks(page)).toEqual(['x', src])
   })
 
   test('two in a row stand in the order they were chosen, and the next letter leaves both', async ({
