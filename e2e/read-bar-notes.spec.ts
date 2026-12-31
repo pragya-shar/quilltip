@@ -23,6 +23,7 @@ import {
   tapWallet,
   wideFromTheStart,
 } from './helpers/articleBar'
+import { contrastScan } from './helpers/lightSurface'
 import { passkeysOffered } from './helpers/webAuthn'
 import { FONTS, setInAWideFont, unreadableWords } from './helpers/wideFont'
 
@@ -1388,3 +1389,124 @@ test('an earlier tip being checked: another amount can be tipped at once', async
   await page.clock.runFor(300)
   await expect.poll(() => asked(page)).toBe(1)
 })
+
+// What an accessibility scan reports of the bar and of the sheets it opens
+// (WCAG A and AA; a contrast it cannot decide counts too), in light and dark.
+// The bar and its sheets are the real ones. A stand-in answers for the tip
+// engine, the wallet and the first tip's services, so a state is reached as
+// the fixture reaches it, and only what is drawn is scanned.
+const NEWCOMER = '&pay=signed-out&offer=high&firstTip=fixture'
+const BAR = '.qt-read__dock'
+/** What the scan reports of the balance figure in the bar, and why it
+ * stands. A state that shows the figure expects these two lines and no other:
+ * the same rule on another element is a new line, and a repair takes the line
+ * out here. */
+const BALANCE_FIGURE = [
+  // WCAG 2.5.3. It draws "≈ $18.40 ready to tip" and is named "about 18
+  // dollars 40 ready to tip. Open balance": an amount is spoken in words, the
+  // same everywhere (system/money). Known, not repaired: voice control by the
+  // drawn words has not been tried on a phone.
+  'label-content-name-mismatch: .qt-balance-caption__open',
+  // Undecided, not too weak: the scan does not judge a text of symbols only.
+  // By the colours in system/tokens.css, "≈" has 7.5 to 1 in light and 9.9 to
+  // 1 in dark, where 4.5 is needed.
+  'color-contrast: .qt-balance-caption__open > .qt-money[data-size="s"][data-tone="default"] > .qt-money__figure > .qt-money__digits[aria-hidden="true"] > .qt-money__approx',
+]
+const SCANNED: {
+  state: string
+  query?: string
+  reach?: (page: Page) => Promise<void>
+  /** What is scanned once it is drawn. */
+  part?: string
+  /** Words the state has, so that no other state is scanned for it. */
+  has: string | RegExp
+  /** Findings that are known, word for word. */
+  known?: string[]
+}[] = [
+  { state: 'the bar at rest', has: /Tip Tomás \$1/, known: BALANCE_FIGURE },
+  {
+    state: 'a line chosen',
+    reach: (page) => tapLine(page, LINES.pesos),
+    has: /Tip this line/,
+    known: BALANCE_FIGURE,
+  },
+  {
+    state: 'a newcomer’s row',
+    query: NEWCOMER,
+    part: '.qt-read__rest',
+    has: 'Tip the article',
+  },
+  {
+    state: 'a newcomer’s bar, open',
+    query: NEWCOMER,
+    reach: async (page) => {
+      const rest = page.locator('.qt-read__rest')
+      await tap(page, rest.getByRole('link', { name: 'Tip the article' }))
+      await expect(dock(page)).toHaveAttribute('data-open', '')
+    },
+    has: /Use a wallet/,
+  },
+  {
+    state: 'a tip refused',
+    query: '&pay=failed',
+    reach: press,
+    has: /You were not charged\./,
+  },
+  {
+    state: 'a tip being checked',
+    query: '&pay=failed-unknown',
+    reach: press,
+    has: /Checking this tip/,
+  },
+  {
+    state: 'a wallet tip declined',
+    query: '&wallet=connected',
+    reach: async (page) => {
+      await walletNext(page, 'decline')
+      await pressWallet(page)
+    },
+    has: 'You cancelled in your wallet. Nothing was sent.',
+  },
+  {
+    state: 'the choice of a wallet',
+    reach: pressWallet,
+    part: '[data-wallet-tip]',
+    has: 'Stellar testnet. No cash value.',
+  },
+  {
+    state: 'the first-tip sheet',
+    // The passkey is late, so the press opens the sheet.
+    query: `${NEWCOMER}&wallets=phone&prepareMs=6000`,
+    reach: async (page) => {
+      await tapLine(page, LINES.pesos)
+      await tap(
+        page,
+        dock(page).locator('.qt-read__signin').filter({ visible: true })
+      )
+    },
+    part: '.qt-newcomer',
+    has: 'Create a passkey and tip $1',
+  },
+  {
+    state: 'the receipt',
+    reach: press,
+    part: '.qt-receipt',
+    has: /97\.5% goes to Tomás\./,
+  },
+]
+
+for (const { state, query, reach, part = BAR, has, known = [] } of SCANNED)
+  for (const colorScheme of ['light', 'dark'] as const)
+    test(`${state}, in ${colorScheme}: an accessibility scan reports nothing new`, async ({
+      page,
+    }) => {
+      // Still: a colour on its way to another is not the one that is read.
+      await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+      await page.addInitScript(passkeysOffered)
+      await open(page, query)
+      await reach?.(page)
+      const drawn = page.locator(part).filter({ visible: true })
+      await expect(drawn).toContainText(has)
+      await stillBox(page, drawn)
+      expect(await contrastScan(page, part)).toEqual(known)
+    })
