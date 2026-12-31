@@ -31,6 +31,16 @@ const reading = vi.hoisted(() => ({
   },
 }))
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
+// A sent tip's receipt loads after the page, and its Share asks the Convex
+// client for the line's address. No client stands here: nothing is asked
+// before a press on Share, and no case here presses it. The receipt is
+// drawn the same way whether its code came early or late.
+vi.mock('convex/react', async (original) => ({
+  ...(await original<typeof import('convex/react')>()),
+  useConvex: () => null,
+  useMutation: () => async () => null,
+  useQuery: () => undefined,
+}))
 
 import { TipBar, type SentTip } from '@/components/read/TipBar'
 import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
