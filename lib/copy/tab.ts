@@ -152,7 +152,7 @@ export const TAB_KEYS = {
     'Stellar testnet is confirming quick tips for this device. This page updates by itself when it is done.',
   stoppedTitle: 'Quick tips are stopped on this device',
   stoppedDetail:
-    'This device’s tab history did not match Quilltip’s, so it stopped using its key. Your balance is safe and tips you already sent still settle. Set up quick tips again to keep tipping.',
+    'This device’s tab history did not match Quilltip’s, so it stopped using its key. Your balance is safe. Set up quick tips again to keep tipping.',
   storageTitle: 'This browser can’t keep a quick-tip key',
   storageDetail:
     'Its storage is blocked, which some private windows do. Tip from your wallet, or use a normal window.',

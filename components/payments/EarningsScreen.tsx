@@ -45,8 +45,7 @@ export function EarningsScreen({
           role="status"
           data-testid="earnings-unavailable"
         >
-          Your earnings are unavailable right now. They come back on their own;
-          nothing is lost.
+          Your earnings are unavailable right now. They come back on their own.
         </p>
       ) : null}
       {earnings.exact && earnings.exact.available !== '0' ? (
