@@ -20,7 +20,9 @@ import { LIBRARY_TEXTS, sourceNameOf } from '../../../lib/library/texts'
 import { toReadArticle } from '../../../components/read/readModel'
 import { TippedLinesSourceContext } from '../../../hooks/read/tippedLines'
 import { VisiblePair } from '../../../lib/auth/privateView'
+import { earlierEnds } from '../../../lib/payments/earlierEnds'
 import { PaymentsRuntimeContext } from '../../../lib/payments/runtime'
+import { paymentsStore } from '../../../lib/payments/store'
 import { ARTICLE, LINES } from './article'
 import { useFixturePair, useFixtureSession } from './convex-react'
 import { fakeRuntime, useFakeBalanceReading } from './payments'
@@ -175,6 +177,24 @@ if (
   firstTipEnd === 'unsaved'
 )
   endFirstTip(firstTipEnd, query.get('endWriter') ?? undefined)
+
+// A tip of an earlier page load is over, and nobody can tell whether it was
+// sent: the money layer says so (lib/payments/earlierEnds.ts).
+const loseEarlierTip = () => {
+  const pair = paymentsStore.get().session
+  if (!pair) throw new Error('[fixture] nobody is signed in')
+  const entry = {
+    ...{ requestId: 'fixture-lost', userId: pair.split('|')[0]! },
+    ...{ articleId: ARTICLE._id, passage: null, amountCents: 100 },
+    ...{ estimate: '0', createdAt: Date.now() - 86_400_000 },
+    meta: { articleTitle: '', writerName: '', href: null },
+  }
+  earlierEnds.add(
+    { pair, ids: [entry.requestId], entry, outcome: 'lost' },
+    false
+  )
+}
+Object.assign(window, { loseEarlierTip })
 
 /**
  * The money layer's public tip terms as the server read them, for the tip
