@@ -28,10 +28,8 @@ const PRICE = 0.127328
 const KEY = 0
 const AMOUNT = (maxAmountFor(100, PRICE) * BigInt(10)) / BigInt(11)
 const ARTICLE = bytesToHex(articleId(WRITER_G, articleRef('article-1')))
-const anotherPress = () =>
-  Object.assign(new Error('TAB_ANOTHER_PRESS'), {
-    data: { code: 'TAB_ANOTHER_PRESS', message: null },
-  })
+const refusal = (code: string) =>
+  Object.assign(new Error(code), { data: { code, message: null } })
 
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory()
@@ -75,7 +73,8 @@ async function world() {
   const press = (
     requestId: string,
     prepareTip: () => ReturnType<typeof prepare>,
-    submitTip: (args: SubmitTipArgs) => Promise<SubmittedTabTip>
+    submitTip: (args: SubmitTipArgs) => Promise<SubmittedTabTip>,
+    closes: true | 'another-press' = true
   ) =>
     // Each tab has a signer of its own over the same browser storage.
     createSigner(READER).send(entryOf(requestId), KEY, {
@@ -86,8 +85,8 @@ async function world() {
       noteSignBase: () => true,
       renameRequest: () => {},
       releasePrepare: async () => {
-        closed.push(requestId)
-        return true
+        if (closes === true) closed.push(requestId)
+        return closes
       },
       sleep: async () => {},
     })
@@ -96,11 +95,18 @@ async function world() {
 }
 
 it.each([
-  ['its answer comes', false],
-  ['its answer never comes', true],
+  ['by the answer to its tip', 'its answer comes', 'TAB_ANOTHER_PRESS', false],
+  ['by that answer', 'its answer never comes', 'TAB_ANOTHER_PRESS', true],
+  [
+    'as it closes a refused tip',
+    'its answer comes',
+    'TAB_PREPARE_EXPIRED',
+    false,
+  ],
+  ['at that closing', 'its answer never comes', 'TAB_PREPARE_EXPIRED', true],
 ])(
-  'the older press is told of the newer one before that is accepted, and %s: one tip, and the key goes on',
-  async (_, lost) => {
+  'the older press is told of the newer one %s, before that is accepted, and %s: one tip, and the key goes on',
+  async (_way, _answer, code, lost) => {
     const { server, prepare, press, pair, closed } = await world()
     const row = prepare()
     // The older press has signed, and its submit is on its way.
@@ -112,9 +118,10 @@ it.each([
       () => row,
       () =>
         new Promise((_resolve, reject) => {
-          tellOlder = () => reject(anotherPress())
+          tellOlder = () => reject(refusal(code))
           olderLeft()
-        })
+        }),
+      'another-press'
     )
     await left
     // The newer one has the same prepare, and signs it.
