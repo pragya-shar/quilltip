@@ -59,6 +59,7 @@ import {
   readingNow,
   subscribe as subscribeChain,
 } from '../add-money/emulated'
+import { SignInState } from '../signInState'
 import { ArticleStandIn } from './ArticleStandIn'
 import { ElsewherePage } from './ElsewherePage'
 import { TodayStandIn } from './TodayStandIn'
@@ -825,16 +826,18 @@ createRoot(document.getElementById('root')!).render(
     >
       <PasskeysSourceContext.Provider value={passkeys}>
         <PocketSourceContext.Provider value={source}>
-          <AppShell
-            beside={
-              <>
-                <SheetHost />
-                <ToastRegion />
-              </>
-            }
-          >
-            <Page />
-          </AppShell>
+          <SignInState>
+            <AppShell
+              beside={
+                <>
+                  <SheetHost />
+                  <ToastRegion />
+                </>
+              }
+            >
+              <Page />
+            </AppShell>
+          </SignInState>
         </PocketSourceContext.Provider>
       </PasskeysSourceContext.Provider>
     </AddMoneyServicesProvider>
