@@ -260,9 +260,13 @@ async function endOnce(
     noteTipsLeft(tips.map((tip) => tip.id))
   }
   // The page is retired before its load is asked for (the account check,
-  // loaded already on a page that took a session).
+  // loaded already on a page that took a session). Retired v1/v2 tip entries
+  // go here too, without adding them to this module's first-load imports.
   await import('./session').then(
-    (m) => m.signedOut(),
+    (m) => {
+      m.clearLegacyTips(storage)
+      m.signedOut()
+    },
     () => {}
   )
   window.location.replace(signInPageOf(signedOutTo))

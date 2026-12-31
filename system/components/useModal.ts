@@ -31,8 +31,11 @@ const shown = (el: HTMLElement | null | undefined): el is HTMLElement =>
 
 /**
  * Where focus returns when a modal's opener is gone: the control that took
- * its place (a focus slot); else, when the opener sat in a modal that has
- * closed since, where that modal's own focus would return, and so on out.
+ * its place (a focus slot); else, when the opener sat in a modal that is
+ * still open and stays, that modal's title, as when it opened (the page
+ * content is inert under it, so focus would fall to the body); else, when
+ * that modal has closed since, where its own focus would return, and so on
+ * out. One that is closing places the focus itself when its exit ends.
  * Each modal is passed once: two that name each other end the walk.
  */
 function standIn(
@@ -42,7 +45,11 @@ function standIn(
   const inSlot = slotControl(by.slot)
   if (inSlot) return inSlot
   const outer = by.outer
-  if (!outer || outer.open || seen.has(outer)) return null
+  if (!outer || seen.has(outer)) return null
+  if (outer.open)
+    return outer.dataset.closing === undefined
+      ? outer.querySelector<HTMLElement>('[data-modal-title]')
+      : null
   seen.add(outer)
   const before = openedBy.get(outer)
   if (!before) return null
@@ -75,9 +82,10 @@ export function focusables(root: HTMLElement): HTMLElement[] {
  *   Option (Safari reaches buttons only with Option+Tab; both wrap here).
  * - Escape goes through `onClose`, so React stays the source of truth.
  * - Focus returns to the element that opened it (the focused one, or the
- *   one pressed when Safari focused none), or to the page content if
- *   that element is gone (never the page body); if the page moved focus
- *   elsewhere while it closed, focus stays there.
+ *   one pressed when Safari focused none); if that element is gone, to the
+ *   title of the modal it sat in while that one stays open, else to the
+ *   page content (never the page body); if the page moved focus elsewhere
+ *   while it closed, focus stays there.
  * - The page behind does not scroll (iOS Safari included).
  * - It is one history entry: the browser's Back closes it, through
  *   `onClose`, and a close by its own controls takes the entry away
@@ -257,7 +265,11 @@ export function useModal(
         // the body. Reading the layout first updates it (the opener's check
         // above already reads it; the page content needs its own read).
         target?.getClientRects()
-        target?.focus({ preventScroll: true })
+        // The title of the sheet that stays is a destination, as at an open:
+        // its ring shows only for a keyboard.
+        if (target !== opener && target?.matches('[data-modal-title]'))
+          focusDestination(target)
+        else target?.focus({ preventScroll: true })
       }
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
       if (reduced.matches) finish()

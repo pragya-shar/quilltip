@@ -11,6 +11,7 @@ import {
 import { Sheet } from '@/system/components/Sheet'
 import { Skeleton } from '@/system/components/Skeleton'
 import { declaredSheet } from '.'
+import { KeptBody } from './KeptBody'
 import {
   forgetSheet,
   lazySheetBody,
@@ -23,6 +24,7 @@ import {
   holdPressedLook,
   sheetOpener,
 } from './pressedOpener'
+import { belongsToAccount, useSheetOwner } from './sheetOwner'
 import { holdPresses } from '@/system/pressGuard'
 
 export { FIRST_OPEN_WAIT_MS }
@@ -34,6 +36,12 @@ export { FIRST_OPEN_WAIT_MS }
  * FIRST_OPEN_WAIT_MS (the control that opened it keeps its pressed look
  * meanwhile), and then draws a placeholder while it loads inside.
  * These boundaries sit inside the overlay, never above reading content.
+ *
+ * A sheet of an account (./sheetOwner) shows nothing of it while the page asks
+ * again whether that sign-in still stands: a title that names nothing, and a
+ * placeholder for the body, which stays as it is out of the page. It closes
+ * when the account is gone, as the reader's own Close does, with no word of it
+ * in the closing sheet.
  */
 export function LazySheet({
   id,
@@ -98,12 +106,30 @@ export function LazySheet({
     void attempt
     return waited ? (loadedSheetBody(id) ?? lazySheetBody(id)) : null
   }, [id, attempt, waited])
+  const owner = useSheetOwner(id, open, onClose)
   const declaration = declaredSheet(id)
   if (!declaration) return null
   const title =
     typeof declaration.title === 'function'
-      ? declaration.title(props)
+      ? declaration.title(owner === 'here' ? props : null)
       : declaration.title
+  const body = Body ? (
+    <>
+      <Body
+        props={props}
+        close={onClose}
+        open={open}
+        openingKey={openingKey}
+        // Outside the body, so it leaves here.
+        footer={owner === 'here' ? footer : null}
+      />
+      <BodyCommitted
+        onCommit={() => {
+          committed.current = true
+        }}
+      />
+    </>
+  ) : null
   return (
     <Sheet
       open={open && waited}
@@ -115,7 +141,7 @@ export function LazySheet({
     >
       {/* Nothing in the body until the wait ends: no hidden placeholder,
           and no lazy body suspending while the code may still arrive. */}
-      {Body ? (
+      {body ? (
         <SheetLoadBoundary
           key={attempt}
           sheet={id}
@@ -147,18 +173,11 @@ export function LazySheet({
               </div>
             }
           >
-            <Body
-              props={props}
-              close={onClose}
-              open={open}
-              openingKey={openingKey}
-              footer={footer}
-            />
-            <BodyCommitted
-              onCommit={() => {
-                committed.current = true
-              }}
-            />
+            {belongsToAccount(id) ? (
+              <KeptBody away={owner !== 'here'}>{body}</KeptBody>
+            ) : (
+              body
+            )}
           </Suspense>
         </SheetLoadBoundary>
       ) : null}

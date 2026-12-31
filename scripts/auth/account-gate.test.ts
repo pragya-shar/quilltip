@@ -1034,3 +1034,181 @@ it('connects both write observers before the first authenticated call', async ()
     await gate.close()
   }
 })
+
+describe('legacy tip storage across sign-in, ended session, and device sign-out', () => {
+  const seedLegacyAndPresent = () => {
+    // Retired v1 + v2 tip entries across two accounts.
+    localStorage.setItem('quilltip:pendingTipIntent', '{}')
+    localStorage.setItem('quilltip:pendingArticleTipReceipts', '[]')
+    localStorage.setItem(
+      'quilltip:pendingArticleTipReceipt:v2:a:b:TESTNET',
+      '{}'
+    )
+    localStorage.setItem('quilltip:xlm_usd_tip_rate_v1', '{}')
+    localStorage.setItem('quilltip:tip-basket:v2:u1', '{"items":[]}')
+    localStorage.setItem('quilltip:tip-basket:v2:u2', '{"items":[]}')
+    localStorage.setItem('quilltip:tip-pending:v2:u1:article:a', '{"tx":"1"}')
+    localStorage.setItem('quilltip:tip-pending:v2:u2:highlight:h', '{"tx":"2"}')
+    sessionStorage.setItem('quilltip:pendingTipIntent', '{}')
+    // Present keys that must stay untouched.
+    localStorage.setItem('quilltip-balance-tips', '[{"requestId":"r1"}]')
+    localStorage.setItem('quilltip-balance-outbox', '[{"requestId":"r0"}]')
+    localStorage.setItem('qt:first-tip:left', '[{"id":"l1"}]')
+    localStorage.setItem('qt:first-tip:started', '{"id":"s1"}')
+    localStorage.setItem('quilltip:saved-tip:req-1', '{"id":"req-1"}')
+    localStorage.setItem('quilltip:passkey:hint', '{"at":1,"until":2}')
+    localStorage.setItem('quilltip:drafts-here', '1')
+    localStorage.setItem('quilltip:published-drafts:v1', '[]')
+    localStorage.setItem('quilltip:draft-emergency:v1', '{"title":"Draft"}')
+    sessionStorage.setItem('quilltip:passkey:lost', '{"c":"ch1"}')
+    sessionStorage.setItem('quilltip:passkey:close', '{"c":"ch1","k":"secret"}')
+  }
+
+  const expectLegacyGone = () => {
+    for (const key of [
+      'quilltip:pendingTipIntent',
+      'quilltip:pendingArticleTipReceipts',
+      'quilltip:pendingArticleTipReceipt:v2:a:b:TESTNET',
+      'quilltip:xlm_usd_tip_rate_v1',
+      'quilltip:tip-basket:v2:u1',
+      'quilltip:tip-basket:v2:u2',
+      'quilltip:tip-pending:v2:u1:article:a',
+      'quilltip:tip-pending:v2:u2:highlight:h',
+    ]) {
+      expect(localStorage.getItem(key), key).toBeNull()
+    }
+    expect(sessionStorage.getItem('quilltip:pendingTipIntent')).toBeNull()
+  }
+
+  const expectPresentKept = (options?: { allowPasskeyCleared?: boolean }) => {
+    expect(localStorage.getItem('quilltip-balance-tips')).toBe(
+      '[{"requestId":"r1"}]'
+    )
+    expect(localStorage.getItem('quilltip-balance-outbox')).toBe(
+      '[{"requestId":"r0"}]'
+    )
+    expect(localStorage.getItem('qt:first-tip:left')).toBe('[{"id":"l1"}]')
+    expect(localStorage.getItem('qt:first-tip:started')).toBe('{"id":"s1"}')
+    expect(localStorage.getItem('quilltip:drafts-here')).toBe('1')
+    expect(localStorage.getItem('quilltip:published-drafts:v1')).toBe('[]')
+    expect(localStorage.getItem('quilltip:draft-emergency:v1')).toBe(
+      '{"title":"Draft"}'
+    )
+    if (!options?.allowPasskeyCleared) {
+      expect(localStorage.getItem('quilltip:saved-tip:req-1')).toBe(
+        '{"id":"req-1"}'
+      )
+      expect(localStorage.getItem('quilltip:passkey:hint')).toBe(
+        '{"at":1,"until":2}'
+      )
+      expect(sessionStorage.getItem('quilltip:passkey:lost')).toBe(
+        '{"c":"ch1"}'
+      )
+      expect(sessionStorage.getItem('quilltip:passkey:close')).toBe(
+        '{"c":"ch1","k":"secret"}'
+      )
+    }
+  }
+
+  it('clears all accounts’ old tip entries on sign-in from a signed-out browser while keeping present keys', async () => {
+    const { gate } = await client()
+    try {
+      seedLegacyAndPresent()
+      await move.enter(
+        gate,
+        async () => {
+          localStorage.setItem(KEY, token('u1|s1'))
+          localStorage.setItem(REFRESH, 'ref-1')
+          return { signingIn: true }
+        },
+        'password',
+        { flow: 'signIn' }
+      )
+      expectLegacyGone()
+      expectPresentKept()
+    } finally {
+      await gate.close()
+    }
+  })
+
+  it('clears all accounts’ old tip entries when a session ends on the server while keeping present keys', async () => {
+    const { gate } = await client()
+    try {
+      seedLegacyAndPresent()
+      localStorage.setItem(KEY, token('u1|s1'))
+      let ended = false
+      gate.setAuth(async () => {
+        if (ended) {
+          localStorage.removeItem(KEY)
+          return null
+        }
+        return localStorage.getItem(KEY)
+      })
+      await vi.waitFor(() => expect(gate.handed).toBe(token('u1|s1')), {
+        timeout: 5_000,
+      })
+      await settle()
+      ended = true
+      await move.refreshEndedSession('u1|s1')
+      expectLegacyGone()
+      expectPresentKept()
+    } finally {
+      await gate.close()
+    }
+  })
+
+  it('clears all accounts’ old tip entries when another tab signs in as someone else', async () => {
+    const { gate } = await client()
+    try {
+      await signedIn(gate, 'u1|s1')
+      seedLegacyAndPresent()
+      storedElsewhere(token('u2|s2'))
+      await vi.waitFor(() => expect(gate.retired).toBe(true))
+      expectLegacyGone()
+      expectPresentKept()
+    } finally {
+      await gate.close()
+    }
+  })
+
+  it('clears all accounts’ old tip entries when a new password signs in', async () => {
+    window.history.replaceState(null, '', '/signin/reset')
+    const { gate } = await client()
+    try {
+      seedLegacyAndPresent()
+      await move.enter(
+        gate,
+        async () => {
+          localStorage.setItem(KEY, token('u1|s1'))
+          localStorage.setItem(REFRESH, 'ref-1')
+          return { signingIn: true }
+        },
+        'password',
+        { flow: 'reset-verification' }
+      )
+      expectLegacyGone()
+      expectPresentKept()
+    } finally {
+      await gate.close()
+    }
+  })
+
+  it('clears all accounts’ old tip entries on fallback device sign-out before leaving', async () => {
+    const { gate } = await client()
+    try {
+      seedLegacyAndPresent()
+      await signedIn(gate, 'u1|s1')
+      vi.spyOn(window.location, 'replace').mockImplementation(() => {})
+      const { endOnThisDevice } = await import('@/shell/signOut/thisDevice')
+      expect(
+        await endOnThisDevice(async () => {
+          localStorage.removeItem(KEY)
+        }, 50)
+      ).toBe(true)
+      expectLegacyGone()
+      expectPresentKept({ allowPasskeyCleared: true })
+    } finally {
+      await gate.close()
+    }
+  })
+})

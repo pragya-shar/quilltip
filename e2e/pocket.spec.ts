@@ -7,6 +7,7 @@ import {
 } from './helpers/systemAudit'
 import { everySentence } from './helpers/everySentence'
 import { pressAsItChanges } from './helpers/heldPress'
+import { goesWithItsReader } from './helpers/signInOfASheet'
 import {
   FONTS,
   FONTS_WITH_AMOUNTS,
@@ -11165,5 +11166,90 @@ test.describe('while a passkey of the account is being removed', () => {
             expect(await pastTheEdge(page), at).toEqual([])
           }
         }
+    })
+})
+
+// Another tab signs out, or the page asks again whether the sign-in still
+// stands, while a sheet of the balance is open. In the app with two real tabs:
+// e2e/auth-open-sheets.spec.ts.
+test.describe('an open sheet of the balance goes with its reader', () => {
+  const row = (page: Page) =>
+    page.locator('.qt-pocket:visible').locator('.qt-activity')
+  const SHEETS: [
+    name: string,
+    query: string,
+    /** What opens it; none: the address does. */
+    opener: ((page: Page) => Locator) | null,
+    title: string,
+  ][] = [
+    [
+      'the receipt of a tip that waits',
+      'scenario=sending&role=reader&waiting-tip',
+      (page) =>
+        row(page)
+          .filter({ hasText: 'Waiting for you' })
+          .getByRole('button')
+          .first(),
+      'Receipt',
+    ],
+    [
+      'the receipt of a tip that arrived',
+      'scenario=ready&role=reader',
+      (page) => row(page).first().getByRole('button').first(),
+      'Receipt',
+    ],
+    [
+      'the exact amount',
+      'scenario=ready',
+      (page) => page.getByRole('button', { name: /Show the exact amount/ }),
+      'Exact amount',
+    ],
+    [
+      'the saved tip',
+      'scenario=none&role=reader&passkey&saved-tip',
+      (page) => page.getByRole('button', { name: 'See your saved tip' }),
+      'Saved, not sent',
+    ],
+    [
+      'the words readers tipped',
+      'role=writer&open=tipped-words',
+      null,
+      'Words readers tipped',
+    ],
+    [
+      'the withdrawal of earnings',
+      'scenario=ready&role=writer&open=withdraw',
+      null,
+      'Withdraw',
+    ],
+    [
+      'the withdrawal of a balance',
+      'scenario=closing-ready&balance=3&gift=3&connected&open=balance-withdraw',
+      null,
+      'Withdraw your balance',
+    ],
+    [
+      'the wallet for earnings',
+      'scenario=ready&role=writer&open=pocket-wallet',
+      null,
+      'Your earnings wallet',
+    ],
+    ['quick tips', 'scenario=ready&open=quick-tips', null, 'Quick tips'],
+    ['adding money', 'scenario=ready&open=add-money', null, 'Add money'],
+  ]
+  for (const [name, query, opener, title] of SHEETS)
+    test(`${name}: out of the page while the sign-in is checked, back as it was, closed when it ended`, async ({
+      page,
+    }) => {
+      await page.goto(`/pocket?${query}`)
+      if (opener) {
+        await opener(page).focus()
+        await press(opener(page))
+      }
+      const sheet = page.getByRole('dialog', { name: title, exact: true })
+      await expect(sheet).toBeVisible()
+      await expect(sheet.locator('[aria-busy="true"]')).toHaveCount(0)
+      await settled(page)
+      await goesWithItsReader(page, title)
     })
 })

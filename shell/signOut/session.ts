@@ -35,6 +35,10 @@ import {
   browserStorage,
   forgetAllRememberedWallets,
 } from '@/lib/wallet/remembered-wallet'
+import {
+  browserSessionStorage,
+  clearLegacyTipStorage,
+} from '@/lib/tip/legacyTipStorage'
 import { hasAuthToken } from '../prePaint'
 import { clearBrowserReadingAtSignOut } from './clearAtPress'
 import {
@@ -115,6 +119,10 @@ const cleanUpAfterPress = (after: SignOutAfter) =>
     after
   )
 
+export function clearLegacyTips(storage: MarkerStorage | null): void {
+  clearLegacyTipStorage(storage, browserSessionStorage())
+}
+
 /**
  * What a shell load or a change to signed out does: with no token held,
  * remove every wallet record; if the marker says this browser was signed
@@ -131,6 +139,7 @@ export async function settleSignedOut(
   signedOutOfSavedTips(storage)
   dropSavedTips(storage)
   forgetAllRememberedWallets(storage)
+  clearLegacyTips(storage)
   if (!marked(storage)) return false
   await run(
     !isSigningOut() && retirementPending(storage)
@@ -185,7 +194,10 @@ async function signOutOnce(
   // runs (a sign-in in another tab) stays.
   const startedWith = storedSession(storage)
   const tips = savedTipsHere(storage)
-  const forget = () => forgetAllRememberedWallets(storage)
+  const forget = () => {
+    forgetAllRememberedWallets(storage)
+    clearLegacyTips(storage)
+  }
   const target = typeof window === 'undefined' ? null : window
   target?.addEventListener('pagehide', forget)
   forget()

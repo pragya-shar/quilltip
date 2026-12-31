@@ -5,6 +5,7 @@ import { PocketBodyPart, PocketPanelPart } from './pocket/pocketFrame'
 import { sheetFor } from './sheetRegistry'
 import { declaredSheet } from './sheets'
 import { LazySheet } from './sheets/LazySheet'
+import { RegisteredSheet } from './sheets/RegisteredSheet'
 import { sheetStack } from './sheetStack'
 import type { useSheets } from './useSheets'
 
@@ -13,6 +14,7 @@ type Entries = ReturnType<typeof useSheets>
 /**
  * The open sheets, drawn: each entry stays mounted through its exit
  * animation. On a desktop the Pocket is a right panel instead of a sheet.
+ * A sheet of an account leaves with it (./sheets/sheetOwner).
  * Loaded after the page (./sheetLayerPart); SheetHost keeps the stack,
  * the history and the focus rules.
  */
@@ -51,8 +53,10 @@ export function SheetLayer({
             const Registered = sheetFor(entry.id)
             if (Registered)
               return (
-                <Registered
+                <RegisteredSheet
                   key={entry.key}
+                  id={entry.id}
+                  of={Registered}
                   open={entry.open}
                   onClose={close}
                   props={entry.props}

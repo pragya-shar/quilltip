@@ -10,6 +10,7 @@ import {
   type BalanceReading,
 } from '../../../shell/balance'
 import { AddMoneyServicesProvider } from '../../../components/pocket/money/services'
+import { SignInState } from '../signInState'
 import { emulatedServices } from './emulated'
 import { TipStandIn } from './TipStandIn'
 
@@ -44,16 +45,18 @@ function Root() {
 createRoot(document.getElementById('root')!).render(
   <BalanceSourceContext.Provider value={useFakeBalance}>
     <AddMoneyServicesProvider services={emulatedServices}>
-      <AppShell
-        beside={
-          <>
-            <SheetHost />
-            <ToastRegion />
-          </>
-        }
-      >
-        <Root />
-      </AppShell>
+      <SignInState>
+        <AppShell
+          beside={
+            <>
+              <SheetHost />
+              <ToastRegion />
+            </>
+          }
+        >
+          <Root />
+        </AppShell>
+      </SignInState>
     </AddMoneyServicesProvider>
   </BalanceSourceContext.Provider>
 )

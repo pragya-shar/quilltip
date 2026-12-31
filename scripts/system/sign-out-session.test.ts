@@ -373,3 +373,104 @@ describe('server retirement and voluntary sign-out', () => {
     expect(storage.map.size).toBe(0)
   })
 })
+
+describe('legacy tip storage at sign-out', () => {
+  const legacyAndPresent = () => ({
+    // Retired v1 + v2 tip entries across two accounts.
+    'quilltip:pendingTipIntent': '{}',
+    'quilltip:pendingArticleTipReceipts': '[]',
+    'quilltip:pendingArticleTipReceipt:v2:a:b:TESTNET': '{}',
+    'quilltip:xlm_usd_tip_rate_v1': '{}',
+    'quilltip:tip-basket:v2:user1': '{"items":[]}',
+    'quilltip:tip-basket:v2:user2': '{"items":[]}',
+    'quilltip:tip-pending:v2:user1:article:a': '{"tx":"1"}',
+    'quilltip:tip-pending:v2:user2:highlight:h': '{"tx":"2"}',
+    // Remembered wallet (cleared by sign-out).
+    [RECORD]: '{}',
+    // Present keys that must stay untouched.
+    'quilltip-balance-tips': '[{"requestId":"r1"}]',
+    'quilltip-balance-outbox': '[{"requestId":"r0"}]',
+    'qt:first-tip:left': '[{"id":"l1"}]',
+    'qt:first-tip:started': '{"id":"s1"}',
+    'quilltip:passkey:lost': '{"c":"ch1"}',
+    'quilltip:passkey:close': '{"c":"ch1","k":"secret"}',
+    'quilltip:passkey:hint': '{"at":1,"until":2}',
+    'quilltip:drafts-here': '1',
+    'quilltip:published-drafts:v1': '[]',
+    'quilltip:draft-emergency:v1': '{"title":"Draft"}',
+  })
+
+  const expectedRemaining = [
+    'qt:first-tip:left',
+    'qt:first-tip:started',
+    'quilltip-balance-outbox',
+    'quilltip-balance-tips',
+    'quilltip:draft-emergency:v1',
+    'quilltip:drafts-here',
+    'quilltip:passkey:close',
+    'quilltip:passkey:hint',
+    'quilltip:passkey:lost',
+    'quilltip:published-drafts:v1',
+  ]
+
+  it('clears both accounts’ old tip entries and remembered wallet while keeping drafts, outbox, saved first tip and passkey notes', async () => {
+    const storage = memoryStorage({
+      [TOKEN]: 't',
+      [SIGNED_IN_MARKER]: '1',
+      ...legacyAndPresent(),
+    })
+    const outcome = await signOutHere(
+      async () => void storage.removeItem(TOKEN),
+      storage,
+      WHO,
+      async () => {},
+      null
+    )
+    expect(outcome).toBe('confirmed')
+    expect([...storage.map.keys()].sort()).toEqual(expectedRemaining)
+  })
+
+  it('clears old tip entries on an already signed-out load with no marker', async () => {
+    const storage = memoryStorage(legacyAndPresent())
+    expect(await settleSignedOut(storage, async () => {})).toBe(false)
+    expect([...storage.map.keys()].sort()).toEqual(expectedRemaining)
+  })
+
+  it('does not stop or delay sign-out when removing an old tip key throws', async () => {
+    const inner = memoryStorage({
+      [TOKEN]: 't',
+      [SIGNED_IN_MARKER]: '1',
+      ...legacyAndPresent(),
+    })
+    const flaky = {
+      get length() {
+        return inner.length
+      },
+      key: (i: number) => inner.key(i),
+      getItem: (k: string) => inner.getItem(k),
+      setItem: (k: string, v: string) => inner.setItem(k, v),
+      removeItem: (k: string) => {
+        if (k === 'quilltip:tip-basket:v2:user1') throw new Error('blocked')
+        inner.removeItem(k)
+      },
+    }
+    const outcome = await signOutHere(
+      async () => void inner.removeItem(TOKEN),
+      flaky,
+      WHO,
+      async () => {},
+      null
+    )
+    expect(outcome).toBe('confirmed')
+    expect(inner.getItem('quilltip:tip-basket:v2:user2')).toBeNull()
+    expect(inner.getItem('quilltip:tip-pending:v2:user1:article:a')).toBeNull()
+    expect(
+      inner.getItem('quilltip:tip-pending:v2:user2:highlight:h')
+    ).toBeNull()
+    expect(inner.getItem(RECORD)).toBeNull()
+    expect(inner.getItem('quilltip:draft-emergency:v1')).toBe(
+      '{"title":"Draft"}'
+    )
+    expect(inner.getItem('quilltip-balance-tips')).toBe('[{"requestId":"r1"}]')
+  })
+})

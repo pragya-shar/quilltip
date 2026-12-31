@@ -63,6 +63,7 @@ const NOT_IN_FIRST_LOAD = [
   'system/modalHistorySteps.ts',
   'shell/DeferredAnalyticsShell.tsx',
   'components/analytics/ShellAnalyticsConsent.tsx',
+  'lib/tip/legacyTipStorage.ts',
 ]
 
 describe('the shell’s first load', () => {
@@ -99,6 +100,7 @@ describe('the article’s first load', () => {
         'system/money/figure.ts',
         'shell/signInHref.ts',
         'lib/auth/safeReturnPath.ts',
+        'lib/tip/legacyTipStorage.ts',
       ].filter((file) => reached.has(file))
     ).toEqual([])
   })

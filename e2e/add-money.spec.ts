@@ -3,6 +3,11 @@ import { horizontalOverflow } from './helpers/systemAudit'
 import { everySentence } from './helpers/everySentence'
 import { pressAsItChanges } from './helpers/heldPress'
 import {
+  focusOnThePage,
+  markSheet,
+  signInBecomes,
+} from './helpers/signInOfASheet'
+import {
   FONTS,
   FONTS_WITH_AMOUNTS,
   notWhole,
@@ -3351,3 +3356,92 @@ test.describe('a browser without Web Locks', () => {
     expect((await log(page)).signed).toEqual(['deposit'])
   })
 })
+
+// Another tab signs out, or the page asks again whether the sign-in still
+// stands, while a request is on its way (shell/sheets/sheetOwner.ts).
+test('the amount leaves the title too, a request under way goes on, and nothing is asked again', async ({
+  page,
+}) => {
+  await open(page, 'balance=0&connected')
+  await toReview(page)
+  await page.evaluate(() => {
+    window.__chain.holdPoll = true
+  })
+  await press(sheet(page).getByRole('button', { name: /^Add \$10/ }))
+  await expect(sheet(page).getByRole('status').first()).toContainText(
+    'Adding $10.00.'
+  )
+  await expect(sheet(page)).toHaveAccessibleName('Add money to tip $1.00')
+  const signed = (await log(page)).signed
+  await markSheet(page)
+
+  expect(await signInBecomes(page, 'checking')).toEqual({
+    left: 0,
+    text: '',
+    title: 'Add money',
+    checked: true,
+    focusInside: true,
+  })
+  await expect(sheet(page)).toHaveAccessibleName('Add money')
+  await expect(sheet(page)).not.toContainText('$')
+
+  // The sign-in still stands: the same request, still followed.
+  expect(await signInBecomes(page, 'current')).toMatchObject({
+    title: 'Add money to tip $1.00',
+    checked: false,
+  })
+  await expect(sheet(page).getByRole('status').first()).toContainText(
+    'Adding $10.00.'
+  )
+
+  // It ended: the sheet closes as by Close, and the request is as it was.
+  expect(await signInBecomes(page, 'checking', 'signed-out')).toMatchObject({
+    left: 0,
+    title: 'Add money',
+  })
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(await focusOnThePage(page)).toBe(true)
+  expect((await log(page)).signed).toEqual(signed)
+})
+
+// The next reader's own button is under the sheet, and has the focus.
+for (const [name, once] of [
+  ['Enter', (page: Page) => page.keyboard.press('Enter')],
+  [
+    'an assistive press',
+    (page: Page) => tipButton(page).evaluate((el: HTMLElement) => el.click()),
+  ],
+] as const)
+  test(`${name} meant for a sheet that closed with its sign-in does not tip from the button under it`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await open(page, 'balance=0&device=ready&connected')
+    await press(tipButton(page))
+    await expect(sheet(page)).toContainText('Add money to tip $1')
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000))
+    // In one step, as when another tab signs in as somebody else.
+    await page.evaluate(() => {
+      window.__signIn('signed-out')
+      window.__chain.move(100_000_000, 'other')
+      window.__signIn('current')
+    })
+    const tip = tipButton(page)
+    await expect(tip).toHaveText('Tip this line $1')
+    await once(page)
+    expect((await log(page)).tips, 'at once').toBe(0)
+    for (const [step, at] of [
+      [500, 500],
+      [499, 999],
+    ] as const) {
+      await page.clock.runFor(step)
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      await expect(tip).toBeFocused()
+      await once(page)
+      expect((await log(page)).tips, `at ${at} ms`).toBe(0)
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+    }
+    await page.clock.runFor(1)
+    await once(page)
+    expect((await log(page)).tips, 'at 1,000 ms').toBe(1)
+  })
