@@ -1143,6 +1143,16 @@ export const chainTables = {
     lastOkAt: v.optional(v.number()),
   }).index('by_name', ['name']),
 
+  // One successful run, separate from the lease schema used by older
+  // releases. Never infer the scope from the current lease holder.
+  settlerRunStatus: defineTable({
+    leaseId: v.id('chainLeases'),
+    at: v.number(),
+    network: chainNetworkValidator,
+    chainEpoch: v.string(),
+    tabContractId: v.string(),
+  }),
+
   /**
    * Where the wallet tip sweep (convex/walletTipSweep.ts) has read Core's
    * events to, per network and epoch: one row.

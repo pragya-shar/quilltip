@@ -1111,7 +1111,15 @@ async function resolveOpen(
 
 /** A run that ends without an error and not `failed` records its end time. */
 async function recordOk(deps: SettlerDeps, result: CycleResult): Promise<void> {
-  if (result.status !== 'failed') await deps.ledger.recordRun(deps.now())
+  if (result.status === 'failed') return
+  // This is only an operator heartbeat. Losing it must not hide a confirmed
+  // payment from the index or prevent another batch from being scheduled.
+  const at = deps.now()
+  try {
+    await deps.ledger.recordRun(at)
+  } catch {
+    deps.log('TAB_SETTLER_STATUS_NOT_RECORDED', {})
+  }
 }
 
 /**
@@ -1142,7 +1150,9 @@ export async function runSettlementCycle(
   let result: CycleResult
   try {
     result = await settleOnce(deps, run)
-    if (listed.length || left().length) await recordOk(deps, result)
+    // A following run can take the lease immediately after release. Record
+    // the primary cycle while its claim to this lease can still be checked.
+    await recordOk(deps, result)
   } finally {
     // After the first cycle, whatever became of it. Nothing here throws.
     for (const contract of listed) {
@@ -1155,7 +1165,6 @@ export async function runSettlementCycle(
     await deps.ledger.releaseLease(deps.holder)
   }
   if (listed.length || left().length) return { ...result, extras }
-  await recordOk(deps, result)
   return result
 }
 

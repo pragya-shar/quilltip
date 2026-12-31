@@ -380,9 +380,9 @@ dependency on Convex is stated, not removed.
 
 ## 3.8 Settlement policy (Convex settler)
 
-**Cadence.** An accepted tip schedules one settler run 15 seconds later; tips
-accepted inside those 15 seconds join the same run, and the first acceptance
-after it starts the next. A run settles every pair that is ready when it
+**Cadence.** An accepted tip schedules one settler run: 1 second later when no
+tip came in the last minute, else 15 seconds later. Tips accepted before the
+run join it, and the first acceptance after it starts the next. A run settles every pair that is ready when it
 starts. A run that paid at least one pair and left pairs due starts the next
 run at once, up to 20 more runs: a chain is at most 21 runs and 672
 vouchers, and the next fallback run starts a new one. A run whose
@@ -406,10 +406,11 @@ When that does not happen:
   bound. The fallback retries every minute and the lag alert fires at 5
   minutes.
 
-`TAB_SETTLE_AFTER_ACCEPT_MS` changes the delay (1 s to 10 min). The value
-`off` holds settlement, for maintenance: no run follows an acceptance, and
-the cron applies rules 3 and 4 only. Rules 1 and 2 steer only the fallback
-run: a run that follows an acceptance settles every ready pair.
+`TAB_SETTLE_AFTER_ACCEPT_MS` sets one delay for every run (1 s to 10 min), also
+after a quiet minute. The value `off` holds settlement, for maintenance: no run
+follows an acceptance, and the cron applies rules 3 and 4 only. Rules 1 and 2
+steer only the fallback run: a run that follows an acceptance settles every
+ready pair.
 
 **When a pair is due for the cron.** A `(reader, key_id, writer)` pair is due
 when any of these holds:

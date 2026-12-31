@@ -396,12 +396,13 @@ Tab's `acceptor_keys` (read by the hourly `refresh chain config` cron; a
 mismatch logs `TAB_ACCEPTOR_MISMATCH` and refuses acceptance).
 
 **Tab settler.** An accepted tab tip schedules one settler run
-(`tabSettler:settleDue`) 15 seconds later. The same action is the fallback, for
-pairs older than 30 seconds: `idleLook:look` starts it every minute while
-anything waits. Every 10 minutes the `settle due tab vouchers` cron runs
-`tabSettler:settleFallback`. It closes parked pairs whose window ended, reads
-the settler's balance and records that the settler still runs, and it starts
-`settleDue` if something waits. No setting is needed.
+(`tabSettler:settleDue`): 1 second later when no tip came in the last minute,
+else 15 seconds later. The same action is the fallback, for pairs older than
+30 seconds: `idleLook:look` starts it every minute while anything waits. Every
+10 minutes the `settle due tab vouchers` cron runs `tabSettler:settleFallback`.
+It closes parked pairs whose window ended, reads the settler's balance and
+records that the settler still runs, and it starts `settleDue` if something
+waits. No setting is needed.
 
 A run holds the `settler` lease and submits at most one `Tab.settle` of up to
 32 vouchers, 60 waiting tips and 500 tips with the paid ones (the first voucher
@@ -418,12 +419,12 @@ released.
 
 Settler settings:
 
-- `TAB_SETTLE_AFTER_ACCEPT_MS`: the delay in milliseconds, 1000 to 600000.
-  Only the value `off` holds settlement (any case, spaces around it
-  allowed): no run follows an acceptance, and the fallback settles only
-  closing tabs and keys within 2 days of their window end. Removing it
-  resumes settlement. Any other value outside 1000 to 600000 gives the
-  default 15 seconds; that includes `0`, which no longer means "no run".
+- `TAB_SETTLE_AFTER_ACCEPT_MS`: one delay for every run, in milliseconds, 1000
+  to 600000. It also replaces the 1 second after a quiet minute. Only the value
+  `off` holds settlement (any case, spaces around it allowed): no run follows
+  an acceptance, and the fallback settles only closing tabs and keys within 2
+  days of their window end. Removing it resumes settlement. Any other value outside 1000 to 600000 gives the
+  default (1 or 15 seconds); that includes `0`, which no longer means "no run".
 - `TAB_SETTLE_DUE_AGE_MS` and `TAB_SETTLE_DUE_AMOUNT` (base units): the
   fallback run's thresholds. They steer only the fallback: a run that follows
   an acceptance settles every ready pair, and while settlement is held they
