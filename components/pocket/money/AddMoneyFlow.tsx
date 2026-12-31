@@ -921,8 +921,8 @@ export function AddMoneyFlow({
     </Button>
   )
   const network = networkName()
-  const priceAt = reading?.priceAt
-    ? formatUntil(new Date(reading.priceAt))
+  const priceAt = shownReading?.priceAt
+    ? formatUntil(new Date(shownReading.priceAt))
     : null
 
   const quickTipsText = entry === 'balance' ? (outcome?.line ?? null) : null
