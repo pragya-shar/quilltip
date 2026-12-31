@@ -320,6 +320,15 @@ async function linesLoaded(page: Page) {
     .toContain('qt_opened=')
 }
 
+/**
+ * Makes the next scroll the reader's own, as a turn of the wheel does. With no
+ * input before it, the page takes a scroll for the browser's in the frame where
+ * the text is laid out again, and keeps no place for it.
+ */
+async function asTheReader(page: Page) {
+  await page.evaluate(() => dispatchEvent(new WheelEvent('wheel')))
+}
+
 /** Waits until the scroll and the saved place both hold. */
 async function placeHeld(page: Page) {
   await settled(page)
@@ -3633,6 +3642,7 @@ test('a place beside the video is the same part of it after a reload, with more 
   await open(page, '&hold-lines')
   await mountLines(page)
   await linesLoaded(page)
+  await asTheReader(page)
   await page.evaluate(() => {
     const video = document.querySelector('#read-body iframe')!
     const { top, height } = video.getBoundingClientRect()
@@ -4520,6 +4530,40 @@ const savedPlace = (page: Page) =>
     return place ? { when: place.updatedAt, read: place.percent } : null
   })
 
+// Find in page, Tab to a link further down, a click on the scroll bar's track:
+// one jump, and no wheel, finger or scroll key before it.
+test('a jump that no input told of is kept as the place, on a page at rest', async ({
+  page,
+}) => {
+  await open(page)
+  await linesLoaded(page)
+  const textHeight = () =>
+    page.evaluate(
+      () => document.getElementById('read-body')!.getBoundingClientRect().height
+    )
+  let height = 0
+  await expect
+    .poll(
+      async () => {
+        const last = height
+        height = await textHeight()
+        return height === last
+      },
+      { intervals: [300] }
+    )
+    .toBe(true)
+  expect(await savedPlace(page)).toBeNull()
+  await pointAt(page, 'Ten to the school')
+  await settled(page)
+  expect(
+    Math.abs((await textHeight()) - height),
+    'the text was at rest as the page jumped'
+  ).toBeLessThanOrEqual(1)
+  await placeHeld(page)
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(400)
+  expect(await offFromReadingLine(page)).toBeLessThan(60)
+})
+
 test('a reader who scrolls before the lines load, and no more, comes back to that place', async ({
   page,
 }) => {
@@ -4540,6 +4584,7 @@ test('a returning reader who scrolls before the lines load stays where they are,
 }) => {
   await open(page)
   await linesLoaded(page)
+  await asTheReader(page)
   await pointAt(page, 'Read about the ledger tradition')
   await placeHeld(page)
   const old = (await savedPlace(page))!
@@ -4615,6 +4660,7 @@ test('a returning reader who only nudges the page before the lines load still go
 }) => {
   await open(page)
   await linesLoaded(page)
+  await asTheReader(page)
   await pointAt(page, 'Read about the ledger tradition')
   await placeHeld(page)
   const old = (await savedPlace(page))!
@@ -4656,6 +4702,7 @@ test('an external link opens in place, and Back returns to the same passage', as
   )
   await linesLoaded(page)
   // Midway down: the link's paragraph, as a reader reaches it.
+  await asTheReader(page)
   await pointAt(page, 'Read about the ledger tradition')
   await placeHeld(page)
   const before = await page.evaluate(() => window.scrollY)
@@ -4702,6 +4749,7 @@ test('a page shown again from the back-forward cache keeps the reader where they
 }) => {
   await open(page)
   await linesLoaded(page)
+  await asTheReader(page)
   await pointAt(page, 'Read about the ledger tradition')
   await placeHeld(page)
   const place = () =>
@@ -4711,7 +4759,7 @@ test('a page shown again from the back-forward cache keeps the reader where they
     }))
   const before = await place()
   // The suite's engines never keep the article in the cache, so the event
-  // the cache sends is fired here: the one synthetic event in this suite.
+  // the cache sends is fired here.
   await page.evaluate(() => {
     dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
     dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
@@ -5637,6 +5685,7 @@ test('?highlight= marks the kept line, and leaves a reader who already read on w
 }) => {
   await open(page)
   await linesLoaded(page)
+  await asTheReader(page)
   await pointAt(page, 'Read about the ledger tradition')
   await placeHeld(page)
   const old = await savedPlace(page)
@@ -8121,6 +8170,7 @@ test('back from sign-in, the line is chosen again where the reader left it', asy
 }) => {
   await open(page, '&pay=signed-out&offer=high')
   await linesLoaded(page)
+  await asTheReader(page)
   await tapLine(page, 'person next to')
   await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
     LINES.gate
@@ -8174,6 +8224,7 @@ for (const [reader, does] of [
     )
     await open(page, '&pay=signed-out&offer=high')
     await linesLoaded(page)
+    await asTheReader(page)
     await tapLine(page, 'person next to')
     await expect(page.locator('mark.qt-mark[data-state="chosen"]')).toHaveText(
       LINES.gate
