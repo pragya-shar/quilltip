@@ -49,7 +49,6 @@ import {
   writerShareCents,
 } from '../../convex/lib/authorEarnings'
 import { creditTabTipTotals } from '../../convex/lib/lifetimeEarnings'
-import { checkTabTipAmount, tabTipLimitsAt } from '../../lib/tab-ui/tip-limits'
 import { signEd25519 } from '../../lib/stellar/v2/tab/encoding'
 import { commitAcceptedTip, signTabTip } from '../../lib/stellar/v2/tab'
 import {
@@ -958,11 +957,7 @@ describe('tip limits in getMyTab (#546)', () => {
       // $1 per XLM: 500 cents is 5 XLM, the default maximum.
       tipMaxCents: 500,
     })
-    // The client's check and prepare agree at the maximum.
-    const check = (cents: number, now: number, l = limits) =>
-      checkTabTipAmount({ cents, limits: l, free: '1000000000', now })
-    expect(check(500, T0)).toMatchObject({ ok: true })
-    expect(check(501, T0)).toMatchObject({ reason: 'above-max' })
+    // Prepare holds to that maximum.
     expect(await errorCode(prepare(t, s, { cents: 501 }))).toBe(
       'TAB_ABOVE_TIP_MAX'
     )
@@ -974,19 +969,14 @@ describe('tip limits in getMyTab (#546)', () => {
       acceptedDay: '2026-12-02',
     })
     // Nothing in the query depends on the time: a subscription left open
-    // across midnight keeps these values, and the client applies the day.
+    // across midnight keeps these values, and the page applies the day.
     vi.setSystemTime(T0 + 24 * 3600 * 1000)
     expect((await reader.query(api.tabs.getMyTab, {}))!.tipLimits).toEqual(
       after
     )
-    const nextDay = T0 + 24 * 3600 * 1000
-    // The next day starts again at the whole day, in cents and in the guard.
-    expect(
-      tabTipLimitsAt({ ...after, priceFetchedAt: nextDay }, nextDay)
-    ).toMatchObject({ dailyLeftCents: 2000, dailyLeft: BigInt(4_000_000_000) })
   })
 
-  it('gives the price with its age, so the client and prepare agree it is stale', async () => {
+  it('gives the price with its age, and prepare refuses it once it is stale', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t, { open: false })
     await ingest(t, ev.deposited(READER, BigInt(10) * XLM, BigInt(10) * XLM))
@@ -996,15 +986,9 @@ describe('tip limits in getMyTab (#546)', () => {
     const limits = (await as(t, s.readerId).query(api.tabs.getMyTab, {}))!
       .tipLimits!
     expect(limits).toMatchObject({ priceUsd: 1, priceFetchedAt: T0 })
-    expect(tabTipLimitsAt(limits, stale)).toMatchObject({
-      priceUsd: null,
-      tipMaxCents: null,
-    })
     expect(await errorCode(prepare(t, s, { cents: 10 }))).toBe(
       'TAB_PRICE_UNAVAILABLE'
     )
-    // One millisecond earlier both still use it.
-    expect(tabTipLimitsAt(limits, stale - 1).priceUsd).toBe(1)
   })
 
   it('follows TAB_TIP_MAX and a price that does not divide evenly', async () => {

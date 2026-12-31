@@ -161,7 +161,7 @@ export const utcDayOf = (at: number) => new Date(at).toISOString().slice(0, 10)
  * What `tabs.getMyTab` returns as `tipLimits`, at the fixture's price: raw
  * values, fetched now, nothing accepted today unless the scenario says.
  */
-export function tipLimitsFor(
+function tipLimitsFor(
   o: Partial<NonNullable<MyTab['tipLimits']>> = {}
 ): NonNullable<MyTab['tipLimits']> {
   const tipMax = BigInt(o.tipMax ?? TIP_MAX.toString())

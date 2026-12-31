@@ -6,7 +6,7 @@ import {
   SETTLE_CRON_MINUTES,
 } from '../../convex/lib/chain/settleSchedule'
 import { RESULT_COPY } from '../../lib/copy/payment-states'
-import { TAB_HISTORY, TAB_TIP } from '../../lib/copy/tab'
+import { TAB_HISTORY } from '../../lib/copy/tab'
 import { SETTLEMENT_DELAY_MIN_MS } from '../../lib/payments/settlement-delay'
 
 /**
@@ -21,7 +21,6 @@ const NAMES_A_TIME =
 
 describe('tab tip settlement copy', () => {
   const texts = {
-    'quick tip note': TAB_TIP.noPrompt,
     'accepted result': RESULT_COPY.accepted.detail,
     'history row': TAB_HISTORY.accepted,
     'reader’s receipt': TAB_HISTORY.acceptedReceipt.reader,

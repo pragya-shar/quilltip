@@ -1,8 +1,8 @@
 /*
  * Tab screens (issue #449). They live on the account surface
  * (components/account/account.css) and reuse its paper, ink, wine and rule
- * colours, type and rows. `.tab-ui` restates the tokens so the quick-tip
- * action also renders inside the tip dialog, which has no account surface.
+ * colours, type and rows. `.tab-ui` restates the tokens, so a part keeps its
+ * colours also on a page without the account surface.
  */
 .tab-ui {
   --tab-paper: #faf5ec;
@@ -401,23 +401,6 @@
 .tab-timeline strong {
   display: block;
   font-weight: 600;
-}
-
-/* Quick tip action: compact, for the tip dialog. */
-.tab-tip-action {
-  display: grid;
-  gap: 14px;
-}
-.tab-tip-action-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 16px;
-}
-.tab-tip-action-title {
-  font-weight: 600;
-  font-size: 17px;
 }
 
 /* Skeleton lines while the tab loads. */

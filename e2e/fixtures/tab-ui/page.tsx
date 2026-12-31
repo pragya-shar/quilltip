@@ -12,7 +12,6 @@ import { CollectPanel } from '../../../components/tab/CollectPanel'
 import { CreatorStatsPanel } from '../../../components/dashboard/CreatorStatsPanel'
 import { CompactEarningsFigures } from '../../../components/dashboard/CompactEarningsFigures'
 import { TabHome } from '../../../components/tab/TabHome'
-import { TabTipAction } from '../../../components/tab/TabTipAction'
 import { WalletActivityView } from '../../../components/dashboard/WalletActivityView'
 import { useTabServices } from '../../../hooks/tab/TabServicesContext'
 import type { TipActivityItem } from '../../../lib/account/tipActivity'
@@ -82,18 +81,6 @@ function Fixture() {
                 <h1>Tab</h1>
               </div>
               <TabHome />
-            </div>
-          ) : view === 'tip' ? (
-            <div className="tab-ui" style={{ maxWidth: 440, paddingTop: 24 }}>
-              <TabTipAction
-                articleId="article-1"
-                recipientCount={scenario?.splits ? 2 : 1}
-                writerName="Ada Lovelace"
-                manageHref="#tab"
-                onTipFromWallet={() =>
-                  document.body.setAttribute('data-wallet-tip', 'opened')
-                }
-              />
             </div>
           ) : view === 'wallet' ? (
             <div className="tab-ui" style={{ paddingTop: 24 }}>

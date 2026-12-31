@@ -6,14 +6,6 @@ import { test as base, expect } from '@playwright/test'
  * fixture spec. A test that expects an error removes it from `consoleErrors`
  * before it ends, or allows it with `expectConsoleErrors()`.
  */
-/**
- * Logs the app writes on purpose for a failure it has handled and shown to
- * the reader. `TipButton` (components/tipping) logs every wallet refusal,
- * timeout or wrong network with `console.error`; the copy the reader sees is
- * asserted by each test.
- */
-const HANDLED_FAILURE_LOGS = [/^Stellar tip error: WalletError: /]
-
 export const test = base.extend<{
   consoleErrors: string[]
   /**
@@ -36,7 +28,6 @@ export const test = base.extend<{
       page.on('console', (message) => {
         if (message.type() !== 'error') return
         const text = message.text()
-        if (HANDLED_FAILURE_LOGS.some((pattern) => pattern.test(text))) return
         const expected = expectedConsoleErrors.find((pattern) =>
           pattern.test(text)
         )

@@ -1,7 +1,8 @@
 'use client'
 
 /**
- * The passage tip from the balance: state for `PassageTipBar`. Keeps the
+ * The passage tip from the balance, for this test page only: a plain press on
+ * the payment engine and its outbox. State for `PassageTipBar`. Keeps the
  * chosen passage visible: it is marked in the article (CSS Custom Highlight
  * API, so the editor's DOM is untouched), scrolled above the bar when the
  * bar would cover it, and never moved after a tip, so the confirmation

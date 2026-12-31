@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 /**
- * A press on the passage tip bar keeps the chosen passage. The bar renders
- * inside the article element, whose press handler closes the passage
- * (`HighlightableArticle` -> `handleArticleHighlightOverlayPointerDown`).
+ * A press on the passage tip bar of the balance test page keeps the chosen
+ * passage. The bar renders inside the article element, whose press handler
+ * closes the passage (`HighlightableArticle` ->
+ * `handleArticleHighlightOverlayPointerDown`).
  * The bar opts out with `data-article-overlay`; a press on the article text
  * still closes. The real-browser check is the guarded journey
  * (`e2e/real-run/journey.ts`).
@@ -10,7 +11,7 @@
 import { act, createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { PassageTipBar } from '../../components/payments/PassageTipBar'
+import { PassageTipBar } from '../../e2e/fixtures/balance/PassageTipBar'
 import { handleArticleHighlightOverlayPointerDown } from '../../lib/highlights/articleOverlayPointerDismiss'
 import { money } from '../../lib/payments/money'
 ;(

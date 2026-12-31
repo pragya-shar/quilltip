@@ -2,10 +2,8 @@
  * Payment kit fixture. `?state=<id>` renders one state from `states.tsx`;
  * `?state=live-progress`, `?state=live-gate` and `?state=live-notice` are
  * driven by the spec through `window.__payments`; no parameter lists every
- * state. `&theme=dark` renders the dark palette; `&surface=page` renders the
- * live progress on a page surface instead of the tip dialog;
- * `&surface=dashboard` renders any state on the dashboard surface, which
- * stays light in dark appearance.
+ * state. `&theme=dark` renders the dark palette; `&surface=dashboard` renders
+ * any state on the dashboard surface, which stays light in dark appearance.
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -19,9 +17,8 @@ import type {
   WalletGateState,
 } from '../../../components/payments/payment-types'
 import '../../../components/account/account.css'
-import '../../../components/tipping/tipping.css'
 import './fixture.css'
-import { HASH, STATES, record, sourceForPhase, type Surface } from './states'
+import { HASH, STATES, record, sourceForPhase } from './states'
 
 const params = new URLSearchParams(location.search)
 const id = params.get('state')
@@ -38,13 +35,7 @@ type Driver = {
 const driver: Driver = {}
 ;(window as unknown as { __payments: Driver }).__payments = driver
 
-function Frame({
-  surface,
-  children,
-}: {
-  surface: Surface
-  children: ReactNode
-}) {
+function Frame({ children }: { children: ReactNode }) {
   if (params.get('surface') === 'dashboard') {
     // The markup of AccountSurface, without the app chrome.
     return (
@@ -60,19 +51,6 @@ function Frame({
       </div>
     )
   }
-  if (surface === 'dialog') {
-    // The tip dialog's surface and tokens, without the modal behaviour.
-    return (
-      <section
-        className="tip-dialog pay-fixture-dialog"
-        aria-label="Fixture"
-        data-surface="dialog"
-      >
-        <h2>Support the writer</h2>
-        {children}
-      </section>
-    )
-  }
   return (
     <section className="pay-fixture-page" aria-label="Fixture">
       <h2 className="pay-fixture-heading">Your tab</h2>
@@ -83,7 +61,6 @@ function Frame({
 
 function LiveProgress() {
   const [source, setSource] = useState<ProgressSource | null>(null)
-  const surface: Surface = params.get('surface') === 'page' ? 'page' : 'dialog'
   useEffect(() => {
     driver.source = setSource
     driver.phase = (phase) => setSource(sourceForPhase(phase))
@@ -91,7 +68,7 @@ function LiveProgress() {
   const hasHash =
     source !== null && 'record' in source && source.record.status !== 'PREPARED'
   return (
-    <Frame surface={surface}>
+    <Frame>
       {/* Somewhere else to keep focus, as a reader does mid-article. */}
       <a href="#elsewhere" id="elsewhere">
         Elsewhere
@@ -135,7 +112,7 @@ function LiveNotice() {
     driver.notice = setShown
   }, [])
   return (
-    <Frame surface="dialog">
+    <Frame>
       <button
         type="button"
         className="pay-fixture-send"
@@ -156,7 +133,7 @@ function LiveGate() {
     driver.gate = setState
   }, [])
   return (
-    <Frame surface="dialog">
+    <Frame>
       <WalletGate
         state={state}
         onConnect={record('connect')}
@@ -201,7 +178,7 @@ function Fixture() {
   if (!state) return <Index />
   return (
     <main className="pay-fixture" data-state-id={state.id}>
-      <Frame surface={state.surface}>{state.render()}</Frame>
+      <Frame>{state.render()}</Frame>
     </main>
   )
 }
