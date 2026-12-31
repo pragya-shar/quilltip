@@ -6,6 +6,7 @@ import {
   type WalletTipPhase,
 } from '@/lib/walletTip/flow'
 import {
+  LEFT,
   OBSERVER_KEY_KEY,
   PENDING_KEY,
   tabObserverKey,
@@ -14,6 +15,7 @@ import {
   leaveUnconfirmed,
   readPending,
   readUnconfirmed,
+  settleReader,
   writePending,
   type PendingWalletTip,
 } from '@/lib/walletTip/pending'
@@ -784,10 +786,45 @@ describe('the server clock and the server’s end', () => {
     async (state, phase) => {
       const h = harness({ address: 'GREADER', pay: sendingPay })
       await run(h).start()
-      leaveUnconfirmed(readPending(h.store)!, null, h.store)
+      leaveUnconfirmed(readPending(h.store)!, h.store)
       expect(readUnconfirmed(h.store)).not.toBeNull()
       h.push(receipt(state, { txHash: 'hash-1' }))
       expect(h.last().phase).toBe(phase)
+      expect(h.store.getItem(PENDING_KEY)).toBeNull()
+    }
+  )
+
+  // Also on a page that shows no bar any more: the wallet can still answer.
+  it.each(['stopped', 'followed'])(
+    'its reader left while the wallet was open, and the wallet sends it then: nobody’s, with no note at its end (%s)',
+    async (how) => {
+      let input: PayInput
+      let answer = (_: PayResult) => {}
+      const h = harness({
+        address: 'GREADER',
+        pay: (given) => {
+          input = given
+          given.onPrepared('sub-1', MAX_TIME, 1_000)
+          return new Promise((resolve) => (answer = resolve))
+        },
+      })
+      const mine = run(h, 'ann')
+      void mine.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(readPending(h.store)?.reader).toBe('ann')
+      if (how === 'stopped') mine.stop()
+      settleReader(null, h.store)
+      input!.onSent('hash-1')
+      answer({ kind: 'sent', submissionId: 'sub-1', txHash: 'hash-1' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(readPending(h.store)).toMatchObject({
+        submissionId: 'sub-1',
+        txHash: 'hash-1',
+        reader: LEFT,
+      })
+      if (how === 'stopped') return
+      h.push(receipt('checking', { txHash: 'hash-1' }))
+      h.push(null)
       expect(h.store.getItem(PENDING_KEY)).toBeNull()
     }
   )
@@ -807,7 +844,7 @@ describe('the server clock and the server’s end', () => {
     first.stop()
     const old = readPending(h.store)!
     writePending({ ...old, requestId: 'req-later' }, h.store)
-    leaveUnconfirmed(readPending(h.store)!, null, h.store)
+    leaveUnconfirmed(readPending(h.store)!, h.store)
     answer({ kind: 'cancelled', submissionId: 'sub-1' })
     await vi.advanceTimersByTimeAsync(0)
     expect(readUnconfirmed(h.store)).toEqual({

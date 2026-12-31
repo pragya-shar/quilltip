@@ -174,6 +174,14 @@ const listeners = new Set<() => void>()
 let engineWanted: (() => void) | null = null
 let retryLoad: (() => void) | null = null
 
+/** Who is here: a reader's id, or null for nobody. Undefined while the page
+ * does not know: the server's word and the stored token have to agree. */
+export function readerHere(): string | null | undefined {
+  const { auth, session } = state
+  if (auth === 'signed-in') return readerOf(session) ?? undefined
+  return auth === 'signed-out' && session === null ? null : undefined
+}
+
 /** Asks the shell to load the engine (`storeActions.ts` shares the callback). */
 export function requestEngine() {
   engineWanted?.()

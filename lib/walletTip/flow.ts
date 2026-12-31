@@ -24,7 +24,8 @@
  *   the row is missing: that proves nothing.
  * - Where nobody heard the end, in either of these two ways, a note stays in
  *   the tip's place (`leaveUnconfirmed`) until the reader has put the words
- *   away, or until this page hears the end after all.
+ *   away, or until this page hears the end after all. None stays of a tip
+ *   whose reader has left.
  * - A sent hash the server has not got is recorded again.
  */
 import {
@@ -173,7 +174,7 @@ export function walletTipRun(
 
   /** Nobody heard how it ended, and it may still arrive. */
   const endUnconfirmed = (pending: PendingWalletTip) => {
-    leaveUnconfirmed(pending, request.reader, store())
+    leaveUnconfirmed(pending, store())
     unfollow()
     say({ phase: 'not-sent', message: WORDS.unconfirmed })
   }
@@ -242,7 +243,10 @@ export function walletTipRun(
     writePending(pending, store())
     say({ phase: 'preparing' })
     const keep = (next: Partial<PendingWalletTip>) => {
-      pending = { ...pending, ...next }
+      // Who pressed it can have left since (`settleReader`): that stays so.
+      const kept = readPending(store())
+      const { reader } = kept?.requestId === pending.requestId ? kept : pending
+      pending = { ...pending, ...next, reader }
       writePending(pending, store())
     }
     let result

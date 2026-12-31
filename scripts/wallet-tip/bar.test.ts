@@ -13,10 +13,10 @@ import type {
   WalletTipServices,
 } from '@/lib/walletTip/services'
 import {
+  LEFT,
   PENDING_KEY,
   clearUnconfirmed,
   readPending,
-  settleUnconfirmed,
   writePending,
   type PendingWalletTip,
 } from '@/lib/walletTip/pending'
@@ -143,6 +143,9 @@ function AsDrawn({ asDrawn }: { asDrawn: () => void }) {
   return null
 }
 const button = () => host.querySelector('button')!
+/** The quiet line over the button of a visitor's tip. */
+const quietly = () =>
+  host.querySelector('[data-check-first]')?.textContent ?? null
 const says = () => button().textContent!.trim()
 const note = () => host.querySelector('.qt-tip__note')?.textContent ?? null
 const heard = () => host.querySelector('[role=status]')!.textContent
@@ -154,6 +157,8 @@ beforeEach(() => {
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
   sessionStorage.clear()
+  // Nobody is signed in, and the page knows it.
+  paymentsStore.setAuth('signed-out')
   connected = 'GREADER'
   requests = 0
   h.receipt = undefined
@@ -197,6 +202,7 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   walletTip.stop()
+  paymentsStore.setAuth('loading')
   vi.useRealTimers()
 })
 
@@ -228,7 +234,9 @@ describe('a tip from the wallet, in the bar', () => {
     await press()
     expect(h.opened).toEqual([])
     expect(says()).toBe('Approve in your wallet')
-    expect(heard()).toBe('Approve in your wallet')
+    expect(heard()).toBe(
+      'Approve in your wallet. Check your wallet before tipping again.'
+    )
     expect(button().getAttribute('aria-busy')).toBe('true')
     expect(document.activeElement).toBe(button())
     expect(held()?.line).toMatchObject({ startOffset: 0 })
@@ -378,6 +386,7 @@ describe('a tip this tab had open before the page loaded', () => {
       line: { text: 'A line.', startOffset: 0, endOffset: 7 },
       amountCents: 100,
       startedAt: Date.now(),
+      reader: null,
       ...over,
     })
 
@@ -537,6 +546,7 @@ describe('a tip that could not be confirmed in time', () => {
         line: null,
         amountCents: 100,
         startedAt: T0,
+        reader: null,
       })
       h.receipt = view('checking', txHash)
       draw()
@@ -577,6 +587,20 @@ describe('a tip that could not be confirmed in time', () => {
   }
   const another = { ...(article as object), id: 'article-2' } as never
   const LATE = 5 * MINUTE + 15 * MINUTE
+  /** The tab's storage takes none of these. */
+  const refuses = (which: ('getItem' | 'setItem' | 'removeItem')[]) => {
+    const real = sessionStorage
+    const no = () => {
+      throw new DOMException('refused', 'SecurityError')
+    }
+    vi.stubGlobal('sessionStorage', {
+      getItem: which.includes('getItem') ? no : real.getItem.bind(real),
+      setItem: which.includes('setItem') ? no : real.setItem.bind(real),
+      removeItem: which.includes('removeItem')
+        ? no
+        : real.removeItem.bind(real),
+    })
+  }
 
   describe('after a reload', () => {
     it.each(ends)(
@@ -885,12 +909,23 @@ describe('a tip that could not be confirmed in time', () => {
     const token = (sub: string) =>
       `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, '')}.s`
     const nobody = () => localStorage.removeItem(TOKEN)
-    const isHere = (sub: string | null) =>
+    const holds = (sub: string | null) =>
       sub === null ? nobody() : localStorage.setItem(TOKEN, token(sub))
+    /** What the sign-in library of the page says. */
+    const answers = (auth: 'loading' | 'signed-in' | 'signed-out') =>
+      act(() => {
+        paymentsStore.readSession()
+        paymentsStore.setAuth(auth)
+      })
+    /** Who is here at the next load, as that page knows it. */
+    const isHere = (sub: string | null) => {
+      holds(sub)
+      act(() => paymentsStore.setAuth(sub ? 'signed-in' : 'signed-out'))
+    }
     /** The page hears of it: a sign-in or sign-out of any tab. */
     const comes = (sub: string | null) => {
-      isHere(sub)
-      act(() => paymentsStore.readSession())
+      holds(sub)
+      answers(sub ? 'signed-in' : 'signed-out')
     }
     beforeEach(() => {
       vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', 'https://x.convex.cloud')
@@ -921,9 +956,9 @@ describe('a tip that could not be confirmed in time', () => {
       expect(slot()).toEqual(noteOf('ann'))
     })
 
-    it('is there for them in a new session, by the first draw', async () => {
+    it('is there for them after a reload, by the first draw', async () => {
       lateFor('ann')
-      isHere('ann|s2')
+      isHere('ann|s1')
       draw(null)
       await onlyKeepsReading(LAST)
     })
@@ -1089,31 +1124,431 @@ describe('a tip that could not be confirmed in time', () => {
       nothingSaid()
     })
 
-    it('a tip kept before the account was: who is here at that load', () => {
-      lateFor(undefined)
-      isHere('ann|s1')
-      draw(null)
-      expect(note()).toBe(LAST)
-      expect(slot()).toEqual(noteOf('ann'))
-      comes('ben|s1')
-      expect(note()).toBeNull()
+    it.each(['ann|s1', null])(
+      'a tip kept before the account was can be anybody’s: nobody is told (here: %s)',
+      (sub) => {
+        lateFor(undefined)
+        isHere(sub)
+        draw(null)
+        nothingSaid()
+      }
+    )
+
+    describe('while the page does not know who is here', () => {
+      /** Nothing of the old tip is said, and no next one starts. */
+      const waits = async () => {
+        expect(note()).toBeNull()
+        expect(quietly()).toBeNull()
+        expect(says()).toBe(OFFER)
+        expect(host.textContent).not.toMatch(/last|confirm|A line/)
+        expect(button().getAttribute('aria-disabled')).toBe('true')
+        const before = [requests, h.load.mock.calls.length, h.opened.length]
+        await press()
+        expect([requests, h.load.mock.calls.length, h.opened.length]).toEqual(
+          before
+        )
+        expect(says()).toBe(OFFER)
+      }
+      /** Then the next one is a tip as ever. */
+      const tips = async () => {
+        expect(button().getAttribute('aria-disabled')).toBeNull()
+        const before = requests
+        await press()
+        expect(requests).toBe(before + 1)
+      }
+
+      it.each<['a note' | 'a tip', string | null]>([
+        ['a note', 'ann'],
+        ['a tip', 'ann'],
+        ['a note', null],
+        ['a tip', null],
+      ])(
+        'a load with %s of %s: hidden and kept, and said once its reader is known',
+        async (what, reader) => {
+          lateFor(reader)
+          if (what === 'a note')
+            sessionStorage.setItem(PENDING_KEY, JSON.stringify(noteOf(reader)))
+          const before = slot()
+          holds(reader && `${reader}|s1`)
+          answers('loading')
+          draw(null)
+          await waits()
+          expect(slot()).toEqual(before)
+          answers(reader ? 'signed-in' : 'signed-out')
+          await onlyKeepsReading(LAST)
+          await tips()
+        }
+      )
+
+      it.each<[string, string | null]>([
+        ['nobody is here', null],
+        ['another account is here', 'ben|s1'],
+      ])('it goes for good once %s', async (_who, sub) => {
+        lateFor('ann')
+        holds(sub)
+        answers('loading')
+        draw(null)
+        await waits()
+        expect(slot()).toMatchObject({ requestId: 'req-kept', reader: 'ann' })
+        answers(sub ? 'signed-in' : 'signed-out')
+        nothingSaid()
+        comes('ann|s2')
+        nothingSaid()
+        loads()
+        nothingSaid()
+        await tips()
+      })
+
+      // Another tab's sign-out: the token is gone before the page's own
+      // sign-in library has said so.
+      it('an open page hides it when the token goes, and deletes it when the sign-out is sure', async () => {
+        isHere('ann|s1')
+        draw()
+        await press()
+        await runs(LATE)
+        expect(note()).toBe(THIS)
+        holds(null)
+        act(() => paymentsStore.readSession())
+        await waits()
+        expect(slot()).toEqual(noteOf('ann'))
+        // Not a sign-out after all: it is said as before.
+        comes('ann|s1')
+        expect(note()).toBe(THIS)
+        holds(null)
+        act(() => paymentsStore.readSession())
+        answers('signed-out')
+        nothingSaid()
+        comes('ann|s2')
+        nothingSaid()
+      })
+
+      it('a session that ended by itself: hidden while its token is stored, and then gone for good', async () => {
+        lateFor('ann')
+        isHere('ann|s1')
+        draw(null)
+        expect(note()).toBe(LAST)
+        answers('signed-out')
+        await waits()
+        expect(slot()).toEqual(noteOf('ann'))
+        // The shell drops the token that the server refused.
+        holds(null)
+        act(() => paymentsStore.readSession())
+        nothingSaid()
+        comes('ann|s2')
+        nothingSaid()
+        loads()
+        nothingSaid()
+      })
+
+      it('its time ends meanwhile: kept for its reader, and said to them', async () => {
+        vi.setSystemTime(T0)
+        kept({ reader: 'ann' })
+        h.receipt = view('checking')
+        isHere('ann|s1')
+        draw(null)
+        answers('loading')
+        await runs(LATE + 100)
+        await waits()
+        expect(slot()).toEqual(noteOf('ann'))
+        answers('signed-in')
+        await onlyKeepsReading()
+      })
+    })
+
+    // The tip itself stays: it is checked, and holds the tab, as before.
+    describe('a tip whose reader left while it was under way', () => {
+      const LEAVES: [string, string | null, string | null][] = [
+        ['a sign-out', 'ann|s1', null],
+        ['another account', 'ann|s1', 'ben|s1'],
+        ['a sign-in of a visitor', null, 'ann|s1'],
+      ]
+      const WAYS = Object.keys(NOT_HEARD) as (keyof typeof NOT_HEARD)[]
+
+      it.each(
+        LEAVES.flatMap((each) => WAYS.map((way) => [...each, way] as const))
+      )(
+        '%s (%s, then %s): nobody hears of it where %s, also not its reader, back again',
+        async (_how, first, then, way) => {
+          const reader = first && 'ann'
+          kept({ reader })
+          h.receipt = view('checking')
+          isHere(first)
+          draw(null)
+          expect(says()).toBe('On its way $1')
+          comes(then)
+          expect(slot()).toMatchObject({
+            requestId: 'req-kept',
+            txHash: 'hash-1',
+            observerKey: KEY,
+            reader: LEFT,
+          })
+          expect(sessionStorage.getItem(PENDING_KEY)).not.toContain('ann')
+          expect(says()).toBe('On its way $1')
+          expect(quietly()).toBeNull()
+          // The guard on a second press is as before.
+          await press()
+          expect(requests).toBe(0)
+          comes(first && 'ann|s2')
+          expect(quietly()).toBeNull()
+          loads()
+          expect(says()).toBe('On its way $1')
+          expect(quietly()).toBeNull()
+          await press()
+          expect(requests).toBe(0)
+          await NOT_HEARD[way]()
+          nothingSaid()
+          loads()
+          nothingSaid()
+        }
+      )
+
+      it.each(LEAVES)(
+        '%s (%s, then %s), on the page it was pressed on',
+        async (_how, first, then) => {
+          isHere(first)
+          draw()
+          await press()
+          comes(then)
+          expect(says()).toBe('On its way $1')
+          expect(slot()).toMatchObject({ requestId: 'req-0', reader: LEFT })
+          comes(first && 'ann|s2')
+          await press()
+          expect(requests).toBe(1)
+          await runs(LATE)
+          nothingSaid()
+          loads()
+          nothingSaid()
+        }
+      )
+
+      // Reconciliation is as before: what is known is said.
+      it.each([
+        ['arrived', view('confirmed'), null],
+        ['failed on the network', view('failed'), WORDS.failedAfterSend],
+      ])('a late result is still heard: it %s', async (how, end, words) => {
+        kept({ reader: 'ann', requestId: `req-late-${how}` })
+        h.receipt = view('checking')
+        isHere('ann|s1')
+        draw(null)
+        comes(null)
+        await runs(LATE - MINUTE)
+        h.receipt = end
+        draw(null)
+        expect(onSent).toHaveBeenCalledTimes(words ? 0 : 1)
+        expect(note()).toBe(words)
+        expect(slot()).toBeNull()
+        loads()
+        nothingSaid()
+      })
+
+      it('while the wallet was being chosen: it is kept as nobody’s', async () => {
+        connected = null
+        isHere('ann|s1')
+        draw()
+        await press()
+        expect(says()).toBe('Opening your wallet')
+        comes(null)
+        comes('ann|s2')
+        await act(async () => void walletTip.choose({ id: 'any' } as never))
+        await runs(0)
+        expect(requests).toBe(1)
+        expect(slot()).toMatchObject({ requestId: 'req-0', reader: LEFT })
+        await runs(LATE)
+        nothingSaid()
+      })
+    })
+
+    describe('where this tab can keep nothing', () => {
+      const ALL = ['getItem', 'setItem', 'removeItem'] as const
+      afterEach(() => vi.unstubAllGlobals())
+
+      it('a visitor is asked to look in their wallet before they leave, and nobody is told after it', async () => {
+        refuses([...ALL])
+        draw()
+        await press()
+        expect(says()).toBe('On its way $1')
+        expect(quietly()).toBe(WORDS.checkFirst)
+        comes('ann|s1')
+        expect(quietly()).toBeNull()
+        comes(null)
+        expect(quietly()).toBeNull()
+        // The guard on a second press is as before.
+        await press()
+        expect(requests).toBe(1)
+        await runs(LATE)
+        expect(note()).toBeNull()
+        expect(says()).toBe(OFFER)
+      })
+
+      it('its own reader hears it on the open page, and not once they have left', async () => {
+        refuses([...ALL])
+        isHere('ann|s1')
+        draw()
+        await press()
+        await runs(LATE)
+        expect(note()).toBe(THIS)
+        comes(null)
+        expect(note()).toBeNull()
+        comes('ann|s2')
+        expect(note()).toBeNull()
+        expect(says()).toBe(OFFER)
+      })
+
+      it('nor where no page can read the token: who the server answered for counts', async () => {
+        refuses([...ALL])
+        vi.stubGlobal('localStorage', {
+          getItem: () => {
+            throw new DOMException('refused', 'SecurityError')
+          },
+        })
+        const answered = (owner: string | null) =>
+          act(() =>
+            paymentsStore.set({ auth: 'signed-in', session: null, owner })
+          )
+        answered('ann|s1')
+        draw()
+        await press()
+        expect(quietly()).toBeNull()
+        await runs(LATE)
+        expect(note()).toBe(THIS)
+        // Hidden while the server has not answered.
+        answered(null)
+        expect(note()).toBeNull()
+        expect(button().getAttribute('aria-disabled')).toBe('true')
+        answered('ann|s1')
+        expect(note()).toBe(THIS)
+        answered('ben|s1')
+        expect(note()).toBeNull()
+        answered('ann|s1')
+        expect(note()).toBeNull()
+      })
+
+      it('a tip that cannot be marked as left holds the tab all the same, and is not said to who is here', async () => {
+        kept({ reader: 'ann' })
+        h.receipt = view('checking')
+        refuses(['setItem'])
+        isHere(null)
+        draw(null)
+        expect(slot()).toMatchObject({ requestId: 'req-kept', reader: 'ann' })
+        expect(says()).toBe('On its way $1')
+        expect(quietly()).toBeNull()
+        await press()
+        expect(requests).toBe(0)
+        await runs(LATE + 100)
+        nothingSaid()
+      })
+    })
+
+    describe('a visitor’s tip under way, before they leave it to sign in', () => {
+      const FIRST = 'Check your wallet before tipping again.'
+      /** The line, with no button of its own. */
+      const saysFirst = () => {
+        expect(quietly()).toBe(FIRST)
+        expect(note()).toBeNull()
+        expect(host.querySelectorAll('button')).toHaveLength(1)
+        expect(button().getAttribute('aria-busy')).toBe('true')
+        expect(heard()).toMatch(new RegExp(`\\. ${FIRST}$`))
+      }
+
+      it('from the wallet’s prompt until it has arrived, late too', async () => {
+        let answer = (_: PayResult) => {}
+        let input: PayInput
+        pay = (given) => {
+          input = given
+          return new Promise((resolve) => (answer = resolve))
+        }
+        // A request of its own: each is told once in a page.
+        requests = 60
+        draw()
+        expect(quietly()).toBeNull()
+        await press()
+        // Nothing was asked of the wallet yet.
+        expect(says()).toBe('Opening your wallet')
+        expect(quietly()).toBeNull()
+        act(() => {
+          input.onPrepared('sub-1', maxTime, Date.now())
+          input.onSigning()
+        })
+        expect(says()).toBe('Approve in your wallet')
+        saysFirst()
+        await act(async () => {
+          input.onSent('hash-1')
+          answer({ kind: 'sent', submissionId: 'sub-1', txHash: 'hash-1' })
+        })
+        saysFirst()
+        await runs(LATE - MINUTE)
+        saysFirst()
+        act(() => push(view('confirmed')))
+        expect(onSent).toHaveBeenCalledTimes(1)
+        expect(quietly()).toBeNull()
+        expect(says()).toBe(OFFER)
+      })
+
+      it.each([
+        ['was cancelled', { kind: 'cancelled', submissionId: 'sub-1' }],
+        ['was refused', { kind: 'refused', code: null, submissionId: 'sub-1' }],
+      ] as [string, PayResult][])(
+        'goes with a tip that %s',
+        async (_how, result) => {
+          pay = async (input) => {
+            input.onPrepared('sub-1', maxTime, Date.now())
+            input.onSigning()
+            return result
+          }
+          draw()
+          await press()
+          expect(note()).toMatch(/Nothing was sent\.$/)
+          expect(quietly()).toBeNull()
+        }
+      )
+
+      it.each(ends)(
+        'is there after a reload, until the whole warning takes its place: %s',
+        async (_kind, txHash, meanwhile, after) => {
+          kept({ txHash })
+          h.receipt = view('checking', txHash)
+          draw(null)
+          expect(says()).toBe(meanwhile)
+          saysFirst()
+          await runs(5 * MINUTE + after + 100)
+          expect(note()).toBe(THIS)
+          expect(quietly()).toBeNull()
+        }
+      )
+
+      it('a late failure takes it away', () => {
+        kept()
+        h.receipt = view('checking')
+        draw(null)
+        saysFirst()
+        h.receipt = view('failed')
+        draw(null)
+        expect(note()).toBe(WORDS.failedAfterSend)
+        expect(quietly()).toBeNull()
+      })
+
+      it('is for nobody signed in, and not before the page knows that', async () => {
+        kept()
+        h.receipt = view('checking')
+        answers('loading')
+        draw(null)
+        expect(says()).toBe('On its way $1')
+        expect(quietly()).toBeNull()
+        answers('signed-out')
+        saysFirst()
+        comes('ann|s1')
+        expect(quietly()).toBeNull()
+
+        sessionStorage.clear()
+        act(() => kept({ reader: 'ann' }))
+        loads()
+        expect(says()).toBe('On its way $1')
+        expect(quietly()).toBeNull()
+      })
     })
   })
 
   describe('where this tab can keep nothing', () => {
-    const refuses = (which: ('getItem' | 'setItem' | 'removeItem')[]) => {
-      const real = sessionStorage
-      const no = () => {
-        throw new DOMException('refused', 'SecurityError')
-      }
-      vi.stubGlobal('sessionStorage', {
-        getItem: which.includes('getItem') ? no : real.getItem.bind(real),
-        setItem: which.includes('setItem') ? no : real.setItem.bind(real),
-        removeItem: which.includes('removeItem')
-          ? no
-          : real.removeItem.bind(real),
-      })
-    }
     afterEach(() => vi.unstubAllGlobals())
 
     it('the page says it for as long as it is open; the next load knows of no tip', async () => {
@@ -1141,14 +1576,20 @@ describe('a tip that could not be confirmed in time', () => {
   it('goes with the sign-out, and a tip that can still arrive stays', async () => {
     const { cleanups } = await import('@/shell/signOut/pocket')
     const { run } = cleanups.find(({ name }) => name === 'wallet tip warning')!
-    kept()
-    await run({ unfinished: [] })
-    expect(slot()).toMatchObject({ requestId: 'req-kept' })
-    vi.setSystemTime(T0 + LATE)
-    settleUnconfirmed(null)
-    expect(slot()).toMatchObject({ unconfirmed: true })
-    await run({ unfinished: [] })
-    expect(slot()).toBeNull()
+    for (const reader of ['ann', null]) {
+      vi.setSystemTime(T0)
+      kept({ reader })
+      const { reader: _, ...tip } = slot()
+      await run({ unfinished: [] })
+      // Nobody is told how it ends.
+      expect(slot()).toEqual({ ...tip, reader: LEFT })
+      vi.setSystemTime(T0 + LATE)
+      await run({ unfinished: [] })
+      expect(slot()).toBeNull()
+      sessionStorage.setItem(PENDING_KEY, JSON.stringify(noteOf(reader)))
+      await run({ unfinished: [] })
+      expect(slot()).toBeNull()
+    }
   })
 
   it('leaves a tip that still holds the tab where it is', () => {

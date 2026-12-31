@@ -10,12 +10,14 @@
  * A tip that nobody heard the end of leaves a note in the same slot
  * (`leaveUnconfirmed`) once its time is over, or once the server has no row for
  * a tip that was sent: that there was one, and whose. A page from before the
- * note reads it as an empty slot.
+ * note reads it as an empty slot. Once its reader has left (`settleReader`), a
+ * tip leaves none.
  *
- * No dependencies, so the tip bar can read it without loading wallet code.
+ * No wallet code, so the tip bar can read it without loading any.
  */
+import { WALLET_TIP_KEY } from '../payments/storedTips'
 
-export const PENDING_KEY = 'quilltip.walletTip.v1'
+export const PENDING_KEY = WALLET_TIP_KEY
 /** This tab's observer key: one for all the tab's wallet tips. */
 export const OBSERVER_KEY_KEY = 'quilltip.walletTip.key.v1'
 
@@ -55,10 +57,21 @@ export type PendingWalletTip = {
   line: PendingLine | null
   amountCents: number
   startedAt: number
-  /** The account it was pressed under, null for nobody signed in. Absent on
-   * a tip kept before this was kept. */
+  /** The account it was pressed under, null for nobody signed in, `LEFT` once
+   * they are not here any more. Absent on a tip kept before this was kept: it
+   * can be anybody's, and is read as `LEFT`. */
   reader?: string | null
 }
+
+/** The same, as this tab reads it. */
+export type KeptWalletTip = PendingWalletTip & { reader: string | null }
+
+/**
+ * The reader of a tip whose own one is not here any more: no account has this
+ * id, so nobody is told how it ends, also not the same person once they are
+ * back. The tip stays, to be checked, and holds the tab as before.
+ */
+export const LEFT = ''
 
 /** What is left of a tip that is over with its end not known: nothing of the
  * tip itself. */
@@ -93,7 +106,7 @@ export function tabStore(): Store | null {
 
 export function readPending(
   store: Store | null = tabStore()
-): PendingWalletTip | null {
+): KeptWalletTip | null {
   try {
     const raw = store?.getItem(PENDING_KEY)
     if (!raw) return null
@@ -109,6 +122,10 @@ export function readPending(
           ? value.clockOffsetMs
           : 0,
       line: value.line ?? null,
+      reader:
+        value.reader === null || typeof value.reader === 'string'
+          ? value.reader
+          : LEFT,
     }
   } catch {
     return null
@@ -161,23 +178,20 @@ export function readUnconfirmed(
 
 /**
  * The tip is over and nobody heard how it ended: the note takes its place, for
- * the same reader (`here`, where the tip does not say). Only this
+ * the reader the slot names now, and none for one who has left. Only this
  * tip's: never in the place of a newer one, or of an emptied slot. Where the
  * note cannot be kept, the tip goes all the same.
  */
 export function leaveUnconfirmed(
-  pending: PendingWalletTip,
-  here: string | null,
+  pending: Pick<PendingWalletTip, 'requestId'>,
   store: Store | null = tabStore()
 ): void {
-  if (readPending(store)?.requestId !== pending.requestId) return
-  const note: UnconfirmedNote = {
-    unconfirmed: true,
-    reader: pending.reader === undefined ? here : pending.reader,
-  }
+  const kept = readPending(store)
+  if (kept?.requestId !== pending.requestId) return
+  const note: UnconfirmedNote = { unconfirmed: true, reader: kept.reader }
   try {
     store?.removeItem(PENDING_KEY)
-    store?.setItem(PENDING_KEY, JSON.stringify(note))
+    if (note.reader !== LEFT) store?.setItem(PENDING_KEY, JSON.stringify(note))
   } catch {
     // Full or blocked storage: the page says it for as long as it is open.
   }
@@ -203,7 +217,7 @@ export function clearKnown(
 }
 
 /** A prepared tip that can be let go: it may have been sent all the same. */
-const isOver = (pending: PendingWalletTip | null, now: number) =>
+export const isOver = (pending: PendingWalletTip | null, now: number) =>
   !!pending?.submissionId && !holdsBrowser(pending, now)
 
 /** The reader has read it, or it is not theirs: the note goes, and so does a
@@ -222,19 +236,35 @@ export function clearUnconfirmed(
 }
 
 /**
- * The slot as it has to stand for who is here now: a tip whose time is over
- * becomes its note, and a note of anybody else goes for good.
+ * Who is here now, once the page knows it: a tip of anybody else is nobody's
+ * from now on (`LEFT`), and a note of anybody else goes for good. Not while
+ * the page is still finding out: then nothing here changes. Where the tab can
+ * write nothing, the tip stays as it is, and holds the tab.
  */
+export function settleReader(
+  here: string | null,
+  store: Store | null = tabStore()
+): void {
+  const kept = readPending(store)
+  if (kept && kept.reader !== here && kept.reader !== LEFT)
+    writePending({ ...kept, reader: LEFT }, store)
+  const note = readUnconfirmed(store)
+  if (note && note.reader !== here) clearUnconfirmed(undefined, store)
+}
+
+/** The same, and a tip whose time is over becomes its note. */
 export function settleUnconfirmed(
   here: string | null,
   now: number = Date.now(),
   store: Store | null = tabStore()
 ): void {
+  settleReader(here, store)
   const kept = readPending(store)
-  if (kept && isOver(kept, now)) leaveUnconfirmed(kept, here, store)
-  const note = readUnconfirmed(store)
-  if (note && note.reader !== here) clearUnconfirmed(now, store)
+  if (kept && isOver(kept, now)) leaveUnconfirmed(kept, store)
 }
+
+/** A sign-out: nobody hears of anything from before it. */
+export const forgetReader = () => settleUnconfirmed(LEFT)
 
 /** For `useSyncExternalStore`: this tab's writes. */
 export function subscribePending(listener: () => void): () => void {

@@ -122,6 +122,7 @@ describe('a reload during the wallet prompt', () => {
         line: null,
         amountCents: 100,
         startedAt: T0 - 60_000,
+        reader: null,
       },
       store
     )

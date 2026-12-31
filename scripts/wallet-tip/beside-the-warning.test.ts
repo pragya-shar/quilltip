@@ -57,6 +57,7 @@ import { tipOutcome } from '@/components/read/tipOutcome'
 import { walletTip } from '@/components/read/walletTipStore'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
+import { paymentsStore } from '@/lib/payments/store'
 import { PENDING_KEY } from '@/lib/walletTip/pending'
 import { WORDS } from '@/lib/walletTip/words'
 import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
@@ -192,6 +193,8 @@ beforeEach(async () => {
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
+  // The store knows of nobody signed in, as the note says.
+  paymentsStore.setAuth('signed-out')
   sessionStorage.setItem(
     PENDING_KEY,
     JSON.stringify({ unconfirmed: true, reader: null })
@@ -213,6 +216,7 @@ afterEach(() => {
   host.remove()
   walletTip.stop()
   sessionStorage.clear()
+  paymentsStore.setAuth('loading')
   showSignedIn(false)
   vi.useRealTimers()
 })

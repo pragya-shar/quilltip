@@ -199,6 +199,45 @@ test('with no account: a wallet chosen, one approval, and a way to save after it
   await expect(mine(page)).toHaveCount(1)
 })
 
+test('with no account: while a wallet tip is under way a quiet line says to look in the wallet, also after a reload, until its result is known', async ({
+  page,
+}) => {
+  await page.addInitScript(passkeysOffered)
+  const first = dock(page).locator('[data-check-first]')
+  await open(page, '&wallet=connected&pay=signed-out')
+  await tapLine(page, LINES.pesos)
+  await chooseAWallet(page)
+  await stands(page, 'sending')
+  /** With no button of its own, whole in the bar, over the tip's state. */
+  const quietly = async () => {
+    await expect(first).toHaveText('Check your wallet before tipping again.')
+    await expect(first).toBeVisible()
+    await expect(
+      dock(page).locator('.qt-read__wallet-tip').getByRole('button')
+    ).toHaveText(['On its way $1'])
+    await expect.poll(() => inTheBar(first)).toBe(true)
+    await expect.poll(() => inTheBar(action(page))).toBe(true)
+    await fitsWidth(dock(page))
+  }
+  await quietly()
+  await page.reload()
+  await stands(page, 'sending')
+  await quietly()
+  await verify(page)
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+  await expect(first).toHaveCount(0)
+
+  // A reader who is signed in is told how it ended: no such line.
+  await page.evaluate(() => {
+    localStorage.clear()
+    sessionStorage.clear()
+  })
+  await open(page, '&wallet=connected')
+  await tap(page, action(page))
+  await stands(page, 'sending')
+  await expect(first).toHaveCount(0)
+})
+
 test('with no account and no line: a cancelled wallet tip keeps its reason in the bar when the reader reads on', async ({
   page,
 }) => {

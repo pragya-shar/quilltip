@@ -48,6 +48,7 @@ vi.mock('@/shell/balance', () => ({
 import '@/components/read/WalletTipAction'
 import { TipBar } from '@/components/read/TipBar'
 import { walletTip } from '@/components/read/walletTipStore'
+import { paymentsStore } from '@/lib/payments/store'
 import { PENDING_KEY } from '@/lib/walletTip/pending'
 import { WORDS } from '@/lib/walletTip/words'
 import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
@@ -116,6 +117,8 @@ beforeEach(async () => {
   ;(
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
+  // The store knows of nobody signed in, as the kept tip says.
+  paymentsStore.setAuth('signed-out')
   sessionStorage.setItem(
     PENDING_KEY,
     JSON.stringify({
@@ -175,6 +178,7 @@ afterEach(() => {
   host.remove()
   walletTip.stop()
   sessionStorage.clear()
+  paymentsStore.setAuth('loading')
   vi.useRealTimers()
 })
 

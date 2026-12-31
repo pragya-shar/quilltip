@@ -78,6 +78,9 @@ export const WORDS = {
    * another article, beside another line. */
   unconfirmedLast:
     'We couldn’t confirm your last wallet tip. Check your wallet before tipping again.',
+  /** Beside a visitor's tip that is under way, while no result is known: a
+   * sign-in is one tap away, and after it nobody is told how the tip ended. */
+  checkFirst: 'Check your wallet before tipping again.',
 } as const
 
 /** The one thing that helps after a tip that ended without being sent, or
