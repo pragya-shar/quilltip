@@ -200,6 +200,11 @@ export type StepFailure =
       /** No answer came: nobody refused it. */
       unreached?: true
     }
+  /** This browser could not make or keep a quick-tips key before anything
+   * was prepared or sent: `engine` (no protected-key support), `no-storage`
+   * (the key store refused to read or write), or `failed` (key-making failed
+   * transiently and may work on a later try). */
+  | { kind: 'no-key'; cause: 'engine' | 'no-storage' | 'failed' }
   /** Another tab holds the reader's quick tips setup until `until` (device
    * ms); Try again opens after it. */
   | { kind: 'held-elsewhere'; until: number }

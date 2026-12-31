@@ -142,6 +142,7 @@ export function QuickTipsFlow({
   // With no wallet linked the sheet ends, as it does for another reader once
   // the request is sent. With nobody signed in it says so.
   const [limit, setLimit] = useState(limitReached)
+  const [noKey, setNoKey] = useState(false)
   const restart = useCallback(
     (now: Pick<Reading, 'userId' | 'address'> | null) => {
       attempt.current++
@@ -152,6 +153,7 @@ export function QuickTipsFlow({
         return
       }
       setLimit(false)
+      setNoKey(false)
       setVariant(null)
       setStep({ at: 'checking' })
     },
@@ -183,6 +185,8 @@ export function QuickTipsFlow({
     (failure: StepFailure) => {
       if (left.current) return
       if (failure.kind === 'cancelled') return choseNotTo()
+      if (failure.kind === 'no-key' && failure.cause !== 'failed')
+        setNoKey(true)
       const view = failureView(failure, { balance: null, verb: 'approve' })
       if (view) setStep({ at: 'problem', view })
     },
@@ -652,7 +656,7 @@ export function QuickTipsFlow({
     <>
       {/* A browser that cannot keep quick tips is offered no set-up: the
           sheet's own title, "Quick tips", is the one heading. */}
-      {reading?.device === 'storage-unavailable' ? null : (
+      {reading?.device === 'storage-unavailable' || noKey ? null : (
         <h3 className="qt-add__heading">{heading}</h3>
       )}
       <div className="qt-add" ref={settle} data-step={step.at}>
