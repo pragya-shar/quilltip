@@ -6,6 +6,13 @@ import {
   type Locator,
   type Page,
 } from '@playwright/test'
+import {
+  pointAt,
+  seenFirst,
+  sinceItCame,
+  untilAfterItCame,
+  watchPrimary,
+} from './helpers/cameByItself'
 import { webAuthnAsFunction } from './helpers/webAuthn'
 import { notWhole, setInAWideFont } from './helpers/wideFont'
 
@@ -127,6 +134,15 @@ async function authenticator(
 const prompts = (page: Page) =>
   page.evaluate(() => (window as unknown as { __prompts: string[] }).__prompts)
 
+/** How often the server was asked for the gift. */
+const giftAsks = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __giftAsks?: number }).__giftAsks ?? 0
+  )
+/** A signed-in start's button: it names the gift, and its press sends with
+ * no prompt. */
+const GIFT = 'Get $5 and tip $1'
+
 /** A control's box once it has stopped moving (two equal reads), so a slow
  * machine's entering animation or press release is not read as a move. */
 async function settledBox(control: Locator) {
@@ -187,7 +203,10 @@ async function signedInGoesOn(page: Page) {
   // The closed sheet's exit (220 ms) ends before the next press.
   await page.waitForTimeout(400)
   await pressTip(page)
-  await sheet(page).getByRole('button', { name: 'Get $5 and tip $1' }).tap()
+  const gift = sheet(page).getByRole('button', { name: GIFT })
+  // It came by itself: its first second takes no press.
+  await seenFirst(page, gift)
+  await gift.tap()
   await expect(sheet(page)).toBeHidden()
   await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
 }
@@ -1036,7 +1055,7 @@ test.describe('when it stops', () => {
   }) => {
     await authenticator(page, context, browserName)
     // A passkey's challenge would take its time: this start needs none, so
-    // the button works from the moment it shows.
+    // its button comes with the offer.
     await open(page, '?scenario=gift-not-started&giftMs=300&prepareMs=1500')
     await pressTip(page)
     const primary = sheet(page).getByRole('button', {
@@ -1047,11 +1066,86 @@ test.describe('when it stops', () => {
     await expect(sheet(page).locator('.qt-newcomer__notice')).toHaveText(
       'Your account is ready. Quilltip gives you $5 of practice money. This $1 comes out of it, and the rest is ready to tip from this phone.'
     )
+    // It came by itself where its placeholder stood: its first second takes
+    // no press.
+    await seenFirst(page, primary)
     await primary.tap()
     await expect(sheet(page)).toBeHidden()
     await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
     expect(await prompts(page)).toEqual([])
   })
+
+  test("signed in, the gift's button comes where its placeholder stood: taps 120 and 300 ms after it ask for no gift, and one press after its first second asks for one", async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    // The offer comes after every hold of the sheet's opening has ended.
+    await open(page, '?scenario=gift-not-started&giftMs=300&offerMs=600')
+    await watchPrimary(page, GIFT)
+    await pressTip(page)
+    const gift = sheet(page).getByRole('button', { name: GIFT })
+    await untilAfterItCame(page, 0)
+    const tap = await pointAt(page, gift)
+    for (const after of [120, 300]) {
+      await untilAfterItCame(page, after)
+      await tap()
+    }
+    const held = (await sinceItCame(page)).presses
+    // Only taps inside the second count as a proof.
+    expect(held).toHaveLength(2)
+    expect(held[1]).toBeLessThan(1_000)
+    // A held tap is not kept: its second over, nothing was asked for.
+    await untilAfterItCame(page, 1_400)
+    expect(await giftAsks(page)).toBe(0)
+    await expect(gift).toBeVisible()
+    await tap()
+    await expect(sheet(page)).toBeHidden()
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+    expect((await sinceItCame(page)).presses[2]).toBeGreaterThanOrEqual(1_000)
+    expect(await giftAsks(page)).toBe(1)
+    expect(await prompts(page)).toEqual([])
+  })
+
+  for (const after of [120, 300])
+    test(`signed in and offline at the opening: Enter on "Try again", and Enter again ${after} ms after the gift's button came under it, asks for no gift; Enter after its first second asks for one`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await authenticator(page, context, browserName)
+      await open(
+        page,
+        '?scenario=gift-not-started&prepare=offline&giftMs=300&offerMs=600'
+      )
+      await pressTip(page)
+      await expect(sheet(page)).toContainText(
+        'You are offline. Nothing was sent.'
+      )
+      const again = sheet(page).getByRole('button', { name: 'Try again' })
+      const gift = sheet(page).getByRole('button', { name: GIFT })
+      await expect(again).toBeVisible()
+      await watchPrimary(page, GIFT)
+      await again.focus()
+      await page.keyboard.press('Enter')
+      // The answer comes between the reader's two presses of Enter.
+      await untilAfterItCame(page, after)
+      await page.keyboard.press('Enter')
+      const held = (await sinceItCame(page)).presses
+      // Only a press inside the second counts as a proof.
+      expect(held).toHaveLength(1)
+      expect(held[0]).toBeLessThan(1_000)
+      // A held press is not kept: its second over, nothing was asked for.
+      await untilAfterItCame(page, 1_400)
+      expect(await giftAsks(page)).toBe(0)
+      await expect(gift).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(sheet(page)).toBeHidden()
+      await expect(tipButton(page)).toContainText('Sent', { timeout: 10_000 })
+      expect(await giftAsks(page)).toBe(1)
+      expect(await prompts(page)).toEqual([])
+    })
 
   test('signed in, the sheet open for four minutes: a press while the offer is read again sends the tip', async ({
     page,
@@ -1128,12 +1222,16 @@ test.describe('when it stops', () => {
     await expect(note).toHaveText(
       'You are already signed in. Nothing was sent.'
     )
+    // The start's button changed its words by itself: its first second
+    // takes no press.
+    const gift = sheet(page).getByRole('button', { name: GIFT })
+    await seenFirst(page, gift)
     // The other tab signs out: this press sends nothing, and the sheet
     // offers the passkey again, with no word of a sign-in.
     await page.evaluate(() =>
       (window as unknown as { __sessionGone: () => void }).__sessionGone()
     )
-    await sheet(page).getByRole('button', { name: 'Get $5 and tip $1' }).tap()
+    await gift.tap()
     await expect(create).toBeVisible()
     await expect(note).toHaveText('')
     await expect(sheet(page)).not.toContainText(/sign in again/i)
