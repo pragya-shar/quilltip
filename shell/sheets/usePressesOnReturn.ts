@@ -5,6 +5,14 @@ import {
   pressedAt,
 } from '@/system/pressGuard'
 
+/** What a click on a button counts for: a finger, or a key that presses. Any
+ * other key says nothing about it, and can stay down for long: a screen
+ * reader's own keys do while the reader moves through the sheet. */
+const presses = (event: Event) =>
+  !(event instanceof KeyboardEvent) ||
+  event.key === 'Enter' ||
+  event.key === ' '
+
 /**
  * Content that comes back by itself takes no press for a second
  * (SELF_CLOSE_HOLD_MS): the reader did not choose the moment, and a button
@@ -13,8 +21,10 @@ import {
  * assistive press count too. A key that was down before the content came back
  * is heard by its repeats; a finger that was down pressed what stood there
  * before, and makes no click here. What stands around the content (a sheet's
- * Close) takes presses at once. `footer`: the sheet's own place for the
- * content's actions, which come back with it.
+ * Close) takes presses at once, and so does a way out in it: a button marked
+ * `data-leaves`, which only leaves the step or the sheet and never sends,
+ * signs or asks a wallet. `footer`: the sheet's own place for the content's
+ * actions, which come back with it.
  */
 export function usePressesOnReturn(
   content: HTMLElement,
@@ -37,6 +47,7 @@ export function usePressesOnReturn(
     let down = Infinity
     let up = Infinity
     const onDown = (event: Event) => {
+      if (!presses(event)) return
       up = Infinity
       // A key that is held repeats: still the one press, also where it went
       // down before the content came back.
@@ -44,7 +55,10 @@ export function usePressesOnReturn(
       else if (down === Infinity) down = -Infinity
     }
     const onUp = (event: Event) => {
+      if (!presses(event)) return
       up = pressedAt(event)
+      // It went down before the content came back, and was not heard since.
+      if (down === Infinity) down = -Infinity
     }
     // Nobody hears a key or a finger come up outside the window. One that is
     // still down when it comes back repeats.
@@ -60,8 +74,9 @@ export function usePressesOnReturn(
       if (!early && pressedAt(event) >= until) return
       const { target } = event
       if (
-        !(target instanceof Node) ||
-        !(content.contains(target) || beside.current?.contains(target))
+        !(target instanceof Element) ||
+        !(content.contains(target) || beside.current?.contains(target)) ||
+        target.closest('[data-leaves]')
       )
         return
       event.preventDefault()

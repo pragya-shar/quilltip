@@ -179,8 +179,69 @@ const fingers = async (name: string | RegExp, after: number) => {
   await finger(name, after)
   if (button(name)) await finger(name, after)
 }
+/** The same sheet in the body that a sign-in check takes out of the page and
+ * brings back (shell/sheets/KeptBody.tsx). */
+let check: (away: boolean) => void = () => {}
+const checked = <S extends Sheet>(sheet: S): S => ({
+  ...sheet,
+  async element(services: AddMoneyServices, close: () => void) {
+    const { createElement, useState } = await import('react')
+    const { KeptBody } = await import('@/shell/sheets/KeptBody')
+    const body = await sheet.element(services, close)
+    return createElement(function Checked() {
+      const [away, setAway] = useState(false)
+      check = setAway
+      return createElement(KeptBody, { away, children: body })
+    })
+  },
+})
+/** The check, and its end at `clock` 20,000: long after the review came. */
+const comesBack = async () => {
+  clock = 19_000
+  await act(async () => check(true))
+  clock = 20_000
+  await act(async () => check(false))
+}
 /** What asks: the wallet, and for quick tips Quilltip before it. */
 const asked = () => log.asked.length + log.stopped.length
+
+for (const sheet of CASES)
+  describe(`${sheet.name}: a press as the sheet comes back from a sign-in check`, () => {
+    it('the button that asks takes none for a second, by a finger or without one; then one press asks once', async () => {
+      await open(checked(sheet))
+      await comesBack()
+      for (const after of [0, 120, 300, 500, 999]) {
+        await fingers(sheet.confirm, 10_000 + after)
+        await act(async () => event(button(sheet.confirm)!, 'click', 0))
+      }
+      await run(30)
+      expect(asked()).toBe(0)
+      await finger(sheet.confirm, 11_050)
+      await until(() => expect(log.asked).toHaveLength(1))
+    })
+
+    it.each([0, 120, 300, 999])(
+      'the way out works at %i ms, and nothing is asked',
+      async (after) => {
+        await open(checked(sheet))
+        await comesBack()
+        await finger(sheet.out, 10_000 + after)
+        expect(log.closed).toBe(1)
+        expect(asked()).toBe(0)
+      }
+    )
+  })
+
+it('a request that is open in the wallet can be cancelled as the sheet comes back', async () => {
+  const sheet = CASES[0]!
+  await open(checked(sheet), () => ({ approve: () => new Promise(() => {}) }))
+  await click(button(sheet.confirm)!)
+  await until(() => expect(button('Cancel'), words()).toBeDefined())
+  await comesBack()
+  await finger('Cancel', 10_120)
+  expect(button('Cancel')).toBeUndefined()
+  expect(log.sent).toEqual([])
+})
 
 for (const sheet of CASES)
   describe(`${sheet.name}: a press as the button comes`, () => {
@@ -460,12 +521,15 @@ const CONFIRMS: {
   name: string
   confirm: string
   first: (string | RegExp)[]
+  /** What stands there again once its Cancel was pressed. */
+  after: string | RegExp
   element: Sheet['element']
 }[] = [
   {
     name: 'add money',
     confirm: 'Confirm wallet',
     first: [/Albedo/],
+    after: /Albedo/,
     async element(services, close) {
       const { createElement } = await import('react')
       const { AddMoneyFlow } =
@@ -477,6 +541,7 @@ const CONFIRMS: {
     name: 'the earnings wallet',
     confirm: WALLET_WORDS.confirm,
     first: [WALLET_WORDS.choose, /Albedo/],
+    after: WALLET_WORDS.choose,
     async element(services, close) {
       const { createElement } = await import('react')
       const { EarningsWalletFlow } =
@@ -513,4 +578,33 @@ for (const { name, confirm, first, element } of CONFIRMS)
     expect(links).toBe(0)
     await finger(confirm, SETTLE_MS + 50)
     expect(links).toBe(1)
+  })
+
+for (const { name, confirm, first, after, element } of CONFIRMS)
+  it(`${name}: as the sheet comes back, “${confirm}” takes no press for a second, and Cancel works at once`, async () => {
+    let links = 0
+    await open(
+      checked({ name, search: 'linked=no', confirm: first[0]!, element }),
+      (): Partial<AddMoneyServices> => ({
+        link: () => {
+          links++
+          return new Promise(() => {})
+        },
+      })
+    )
+    for (const press of first) {
+      await until(() => expect(button(press), words()).toBeDefined())
+      await click(button(press)!)
+    }
+    await until(() => expect(button(confirm), words()).toBeDefined())
+    await comesBack()
+    for (const at of [0, 120, 300, 500, 999]) {
+      await fingers(confirm, 10_000 + at)
+      await act(async () => event(button(confirm)!, 'click', 0))
+    }
+    expect(links).toBe(0)
+    await finger('Cancel', 10_999)
+    await until(() => expect(button(after), words()).toBeDefined())
+    expect(button(confirm)).toBeUndefined()
+    expect(links).toBe(0)
   })
