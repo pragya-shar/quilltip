@@ -30,6 +30,7 @@ import { ConvexHttpClient } from 'convex/browser'
 import { api } from '../convex/_generated/api'
 import { AUTH_MESSAGES } from '../lib/auth/authErrors'
 import { SIGNED_OUT_THIS_DEVICE } from '../shell/signOut/note'
+import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { test } from './auth/test'
 
 const CONVEX_URL = process.env.AUTH_E2E_CONVEX_URL
@@ -4912,6 +4913,71 @@ async function holdFirstRefresh(page: Page) {
   return { reached, release }
 }
 
+/** Counts whole document loads (`load` event) and main-frame GET document
+ * requests after sign-out, ignoring same-document `history.replaceState`. */
+function watchWholeLoads(page: Page) {
+  let loads = 0
+  const docs: string[] = []
+  page.on('load', () => {
+    loads += 1
+  })
+  page.on('request', (req) => {
+    if (
+      req.isNavigationRequest() &&
+      req.resourceType() === 'document' &&
+      req.method() === 'GET' &&
+      req.frame() === page.mainFrame()
+    ) {
+      docs.push(new URL(req.url()).pathname)
+    }
+  })
+  return {
+    loads: () => loads,
+    docs: () => [...docs],
+  }
+}
+
+const UNSAVED_DRAFT_SIGN_OUT_SENTENCE =
+  'One draft has words saved only on this device, not yet in your account. It stays here, and you see it when you sign in again.'
+
+/** Counts how many times our own `"Sign out?"` alertdialog mounts on `page`. */
+async function watchSignOutQuestions(page: Page) {
+  await page.evaluate(() => {
+    const seen = new WeakSet<Element>()
+    const w = window as { __signOutQuestions?: number }
+    w.__signOutQuestions = 0
+    const countCurrent = () => {
+      for (const el of document.querySelectorAll('[role="alertdialog"]')) {
+        if (!seen.has(el) && el.textContent?.includes('Sign out?')) {
+          seen.add(el)
+          w.__signOutQuestions = (w.__signOutQuestions ?? 0) + 1
+        }
+      }
+    }
+    countCurrent()
+    new MutationObserver(countCurrent).observe(document.body, {
+      childList: true,
+      subtree: true,
+    })
+  })
+}
+
+async function confirmUnsavedDraftSignOut(you: Page): Promise<number> {
+  const question = you.getByRole('alertdialog', { name: 'Sign out?' })
+  await expect(question).toHaveCount(1)
+  await expect(question).toBeVisible({ timeout: 15_000 })
+  await expect(question).toContainText(UNSAVED_DRAFT_SIGN_OUT_SENTENCE)
+  const opened = await you.evaluate(
+    () => (window as { __signOutQuestions?: number }).__signOutQuestions ?? 0
+  )
+  expect(opened).toBe(1)
+  await you.waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
+  await question
+    .getByRole('button', { name: 'Sign out anyway', exact: true })
+    .click()
+  return opened
+}
+
 test.describe('slow sign-out leaves without a retired-client beforeunload prompt', () => {
   test('held sign-out answer on /you with a concurrent refresh reloads once with no beforeunload prompt, no session left, and no "Signed out on this device."', async ({
     page,
@@ -4951,11 +5017,7 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
       dialogs.push(dialog.type())
       void dialog.accept()
     })
-    const navigations: string[] = []
-    page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame())
-        navigations.push(new URL(frame.url()).pathname)
-    })
+    const nav = watchWholeLoads(page)
 
     await signOut.click()
     await held.asked
@@ -4968,11 +5030,15 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
     await expect
       .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
       .toBe(false)
+    await expect.poll(() => nav.loads(), { timeout: 15_000 }).toBe(1)
     await expect(page.getByText('Sign in to see your account.')).toBeVisible({
       timeout: 15_000,
     })
+    await page.waitForTimeout(1_500)
     expect(dialogs).toEqual([])
-    expect(navigations).toEqual(['/you'])
+    expect(nav.loads()).toBe(1)
+    expect(nav.docs()).toEqual(['/you'])
+    expect(new URL(page.url()).pathname).toBe('/you')
     expect(await storedAccount(page)).toBeNull()
     expect(held.authAfterSignOut.filter((t) => t !== null)).toEqual([])
     const writesAfterClear = await watcher.evaluate(
@@ -4995,6 +5061,7 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
   }) => {
     test.setTimeout(90_000)
     const writer = await newAccount()
+    const wire = await watchWire(page)
     await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
     await signInWithForm(page, writer)
     await page.waitForURL(
@@ -5010,6 +5077,9 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
       timeout: 15_000,
     })
 
+    // Take /write offline so the next edit stays saved only on this device
+    // (deterministically unsynced to the account when /you checks on press).
+    await wire.offline(true)
     // Guard the draft with beforeunload (as while latest words are unsent).
     await page.evaluate(() => {
       window.addEventListener('beforeunload', (event) => {
@@ -5024,6 +5094,10 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
     })
     await page.getByRole('textbox', { name: 'Article' }).click()
     await page.keyboard.type(' Unsaved ending.')
+    await expect(page.locator('.qt-write__status-text')).not.toHaveText(
+      'Saved',
+      { timeout: 10_000 }
+    )
     await markPage(page)
 
     const you = await context.newPage()
@@ -5034,31 +5108,35 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
     await expect(signOut).toBeVisible({ timeout: 15_000 })
     await refresh.reached
     await markPage(you)
+    await watchSignOutQuestions(you)
 
     const youDialogs: string[] = []
     you.on('dialog', (dialog) => {
       youDialogs.push(dialog.type())
       void dialog.accept()
     })
-    const youNavigations: string[] = []
-    you.on('framenavigated', (frame) => {
-      if (frame === you.mainFrame())
-        youNavigations.push(new URL(frame.url()).pathname)
-    })
+    const youNav = watchWholeLoads(you)
 
     await signOut.click()
+    const opened = await confirmUnsavedDraftSignOut(you)
+    expect(opened).toBe(1)
     await held.asked
     await held.serverDone
+    await wire.offline(false)
     refresh.release()
 
     await expect
       .poll(() => sameLoad(you).catch(() => true), { timeout: 15_000 })
       .toBe(false)
+    await expect.poll(() => youNav.loads(), { timeout: 15_000 }).toBe(1)
     await expect(you.getByText('Sign in to see your account.')).toBeVisible({
       timeout: 15_000,
     })
+    await you.waitForTimeout(1_500)
     expect(youDialogs).toEqual([])
-    expect(youNavigations).toEqual(['/you'])
+    expect(youNav.loads()).toBe(1)
+    expect(youNav.docs()).toEqual(['/you'])
+    expect(new URL(you.url()).pathname).toBe('/you')
     await expect
       .poll(() => writeDialogs, { timeout: 15_000 })
       .toEqual(['beforeunload'])
@@ -5091,6 +5169,7 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
       timeout: 15_000,
     })
 
+    await wire.offline(true)
     await page.evaluate(() => {
       window.addEventListener('beforeunload', (event) => {
         event.preventDefault()
@@ -5104,6 +5183,10 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
     })
     await page.getByRole('textbox', { name: 'Article' }).click()
     await page.keyboard.type(' Unsaved draft line.')
+    await expect(page.locator('.qt-write__status-text')).not.toHaveText(
+      'Saved',
+      { timeout: 10_000 }
+    )
     await markPage(page)
 
     const you = await context.newPage()
@@ -5114,14 +5197,18 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
     await expect(signOut).toBeVisible({ timeout: 15_000 })
     await refresh.reached
     await markPage(you)
+    await watchSignOutQuestions(you)
 
     const youDialogs: string[] = []
     you.on('dialog', (dialog) => {
       youDialogs.push(dialog.type())
       void dialog.accept()
     })
+    const youNav = watchWholeLoads(you)
 
     await signOut.click()
+    const opened = await confirmUnsavedDraftSignOut(you)
+    expect(opened).toBe(1)
     await held.asked
     await held.serverDone
     refresh.release()
@@ -5129,10 +5216,15 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
     await expect
       .poll(() => sameLoad(you).catch(() => true), { timeout: 15_000 })
       .toBe(false)
+    await expect.poll(() => youNav.loads(), { timeout: 15_000 }).toBe(1)
     await expect(you.getByText('Sign in to see your account.')).toBeVisible({
       timeout: 15_000,
     })
+    await you.waitForTimeout(1_500)
     expect(youDialogs).toEqual([])
+    expect(youNav.loads()).toBe(1)
+    expect(youNav.docs()).toEqual(['/you'])
+    expect(new URL(you.url()).pathname).toBe('/you')
     await expect
       .poll(() => writeDialogs, { timeout: 15_000 })
       .toEqual(['beforeunload'])
@@ -5149,6 +5241,7 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
     await expect(page.getByRole('main').getByText(title)).toHaveCount(0)
     expect(await storedAccount(page)).toBeNull()
 
+    await wire.offline(false)
     const mark = wire.log.length
     await page.waitForTimeout(1_500)
     expect(writeDialogs).toEqual(['beforeunload'])
@@ -5196,17 +5289,14 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
     await expect
       .poll(() => completedRefreshes, { timeout: 15_000 })
       .toBeGreaterThan(0)
+    await markPage(page)
 
     const dialogs: string[] = []
     page.on('dialog', (dialog) => {
       dialogs.push(dialog.type())
       void dialog.accept()
     })
-    const navigations: string[] = []
-    page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame())
-        navigations.push(new URL(frame.url()).pathname)
-    })
+    const nav = watchWholeLoads(page)
 
     await signOut.click()
     await dropped.asked
@@ -5216,11 +5306,18 @@ test.describe('slow sign-out leaves without a retired-client beforeunload prompt
     await page.waitForURL((url) => url.pathname === '/signin', {
       timeout: 15_000,
     })
-    expect(dialogs).toEqual([])
-    expect(navigations).toEqual(['/signin'])
+    await expect.poll(() => nav.loads(), { timeout: 15_000 }).toBe(1)
+    await expect
+      .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
     await expect(
       page.getByText(SIGNED_OUT_THIS_DEVICE, { exact: true })
     ).toBeVisible({ timeout: 10_000 })
+    await page.waitForTimeout(1_500)
+    expect(dialogs).toEqual([])
+    expect(nav.loads()).toBe(1)
+    expect(nav.docs()).toEqual(['/signin'])
+    expect(new URL(page.url()).pathname).toBe('/signin')
     expect(await storedAccount(page)).toBeNull()
   })
 })
