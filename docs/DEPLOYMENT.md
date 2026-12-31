@@ -524,6 +524,48 @@ To see that it holds, press one tip from a balance that nobody gave before: it
 is refused, and no tip is prepared. A release from before this setting ignores
 it, so check again after a step back.
 
+### Step back to a release without tip numbers
+
+An older release does not know which request ids stand for one tip, and it does
+not read that old pages were ended. On it a page that stood open could make the
+same tip a second time. So new tips are held back for as long as it runs, and
+no waiting time ends that.
+
+Step back to the release directly before this one and no further, and to none
+that does not know the pause: `git grep -c TAB_NEW_TIPS_PAUSED <commit> -- convex`
+must name a file. Otherwise go forward with a repair.
+
+Back:
+
+1. Run `tabs:checkWayBack` without arguments and write its answer down. If
+   `silent` is not 0, stay on this release and look for the cause.
+2. Hold back new tips, as above, and see that `tabs:newTipsPause` answers
+   `"paused": true`. Only then push the older release.
+3. Ask it again: the older release answers now. If it does not say
+   `"paused": true`, set `SETTLEMENT_ENABLED` to `false` at once. That stops
+   each tip from a balance, signed ones too.
+
+Forward:
+
+4. Push the newer release and leave the pause on.
+5. Before anything else, run `tabs:checkWayBack` with the time that step 1
+   answered: `{"before": "<at>"}`. All of this must hold, or the pause stays on
+   and nothing is renewed:
+   - `paused` is `true`;
+   - `cutoff` is the one from step 1;
+   - in `joins`, `count` and `newestAt` are those from step 1, `answered` is
+     not smaller, and `silent` is 0.
+6. Renew the tip numbers, as below, until it answers `"complete": true`.
+7. End the pause and press one tip: it is one tip.
+
+The check writes nothing, and names no reader, tip or amount. A join says that
+two ids stand for one tip. The check counts the newest 1,000 (`more`: there are
+others) and asks the newest 20 as a press does. `answered` found the tip,
+`noTip` has none yet, and a press on a `silent` one would make a second tip.
+`cutoff` says since when old pages are ended, and whether the rule refuses
+them. `openPrepares` and `renewal` say what the renewal waits for, and whether
+it is complete.
+
 ### Renew the tip numbers
 
 An open page keeps the number that its next tip is compared with. An older
@@ -579,8 +621,10 @@ What a reader on such a page hears:
   on it: a second tip on purpose reads that too.
 - A first tip: the first practice money comes, the tip does not.
 
-`{"ended": false}` lets them tip again. That is a decision of its own, for it
-brings back presses that nothing compares. Do not clear it for a step back: an
+`{"ended": false}` lets them tip again, until the numbers are renewed for the
+first time. That is a decision of its own, for it brings back presses that
+nothing compares. After a renewal it changes nothing for them: such a page
+sends no new tip until it is loaded again. Do not clear it for a step back: an
 older release does not read it and leaves it as it is, and so does the renewal
 of the numbers. Hold back new tips for as long as that release runs.
 

@@ -2001,6 +2001,102 @@ async function joinPresses(
   }
 }
 
+/** So many of the newest joins a look counts, and so many of them it asks. */
+export const MOST_JOINS = 1_000
+export const MOST_JOINS_ASKED = 20
+
+/** Every write of a look that must change nothing ends in this. */
+const LOOKS_ONLY = new Error('This look writes nothing.')
+
+/** The tips that this first press leads to with no join. */
+async function tipsOfFirst(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  first: string
+): Promise<TipRow[]> {
+  const presses = await ctx.db
+    .query('tipPresses')
+    .withIndex('by_first_press', (q) =>
+      q.eq('userId', userId).eq('firstPressId', first)
+    )
+    .take(MOST_OF_ONE_PRESS)
+  const rows = [
+    ...(await Promise.all(presses.map((each) => ctx.db.get(each.prepareId)))),
+    ...(await Promise.all(
+      idsOfPress(first).map((id) => tipRowByRequest(ctx, id))
+    )),
+  ]
+  return rows.flatMap((row) =>
+    row?.tipperId === userId && row.channel === 'tab' ? [row] : []
+  )
+}
+
+/**
+ * Asks the newest joins, of every reader, with the question of a prepare:
+ * does a press that goes on with one of the two find the tip of the other?
+ * Asked is the one with no tip of its own, for which only the join leads on.
+ * Writes nothing.
+ *
+ * - `answered`: it does, or a prepare makes no second tip for other reasons;
+ * - `noTip`: nothing was prepared for either of them;
+ * - `silent`: it does not. So is a question that would have to write a join:
+ *   what it reached was not joined before.
+ *
+ * Only joins made up to `until`, so that a later look asks the same ones.
+ */
+export async function askJoins(ctx: MutationCtx, until: number) {
+  const refuse = () => {
+    throw LOOKS_ONLY
+  }
+  const writes = { insert: refuse, patch: refuse, replace: refuse }
+  const looks: MutationCtx = {
+    ...ctx,
+    db: { ...ctx.db, ...writes, delete: refuse },
+  }
+  const joins = await ctx.db
+    .query('joinedPresses')
+    .withIndex('by_creation_time', (q) => q.lte('_creationTime', until))
+    .order('desc')
+    .take(MOST_JOINS + 1)
+  const found = { asked: 0, answered: 0, noTip: 0, silent: 0 }
+  for (const join of joins.slice(0, MOST_JOINS_ASKED)) {
+    const { bytesRead } = await ctx.meta.getTransactionMetrics()
+    if (bytesRead.remaining < 2 * TIP_BYTES_LEFT) break
+    found.asked += 1
+    const { userId, firstPressId, otherPressId } = join
+    let from = firstPressId
+    let wanted = await tipsOfFirst(ctx, userId, otherPressId)
+    if (wanted.length === 0) {
+      from = otherPressId
+      wanted = await tipsOfFirst(ctx, userId, firstPressId)
+    }
+    const [tip] = wanted
+    if (!tip) {
+      found.noTip += 1
+      continue
+    }
+    const choice = choiceOf(tip, userId)
+    const press = { id: '', first: from }
+    const tips = await tipsOfOnePress(looks, choice, { press }).then(
+      (all) => all && new Set<string>(all.tips.map((each) => each.row._id)),
+      (error) => {
+        if (error !== LOOKS_ONLY) throw error
+        return new Set<string>()
+      }
+    )
+    const leadsOn =
+      !tips ||
+      wanted.every((row) => !isChoice(row, choice) || tips.has(row._id))
+    found[leadsOn ? 'answered' : 'silent'] += 1
+  }
+  return {
+    count: Math.min(joins.length, MOST_JOINS),
+    more: joins.length > MOST_JOINS,
+    newestAt: joins[0]?._creationTime ?? null,
+    ...found,
+  }
+}
+
 /** What the reader chose with this tip. */
 function choiceOf(row: TipRow, userId: Id<'users'>) {
   return {
