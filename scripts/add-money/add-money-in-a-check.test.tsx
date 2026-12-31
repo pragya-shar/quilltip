@@ -144,6 +144,15 @@ const toWallet = async () => {
   expect(dialog()!.textContent).toContain('Open your wallet.')
 }
 
+/** The reader is here again, and their balance is not read yet: the sheet has
+ * moved on under its cover, and shows neither where to nor why. */
+const staysCovered = async () => {
+  await wait(1_000)
+  expect(covered()).toBe(true)
+  expect(document_()).not.toMatch(/Review|Open your wallet/)
+  expect(document_()).not.toContain(REQUEST_ADDED_NOTHING)
+}
+
 describe('the same reader', () => {
   it.each([
     ['in the same session', HERE],
@@ -193,6 +202,7 @@ describe('the same reader', () => {
     wallet.no()
     await wait(0)
     await become(HERE)
+    await staysCovered()
     await tell(true)
     await wait(1_000)
     expect(dialog()!.textContent).toContain(REQUEST_ADDED_NOTHING)
@@ -206,6 +216,7 @@ describe('the same reader', () => {
     wallet.yes()
     await wait(0)
     await become(HERE)
+    await staysCovered()
     await tell(true)
     await wait(30_000)
     expect(sent).toEqual([])
