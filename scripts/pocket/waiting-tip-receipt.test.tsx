@@ -9,7 +9,15 @@
  */
 import { act, createElement as h, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
 import Receipt from '@/components/pocket/sheets/Receipt'
 import { ActivitySection } from '@/components/pocket/ActivitySection'
 import { activityLists } from '@/components/pocket/activityModel'
@@ -247,13 +255,18 @@ const ends = (lost = false) => {
   listed(notSentItemOf(last, lost))
 }
 
-const open = (item: ActivityItem = waits()) =>
+/** The receipt; with `stays` false as it leaves, still mounted. */
+const open = (item: ActivityItem = waits(), stays = true) =>
   act(async () => {
     root.render(
       h(
         PocketSourceContext.Provider,
         { value: source as never },
-        h(Receipt, { props: { item }, close: () => void (closed += 1) })
+        h(Receipt, {
+          props: { item },
+          close: () => void (closed += 1),
+          open: stays,
+        })
       )
     )
     await frame()
@@ -295,6 +308,20 @@ const key = (on: EventTarget, type: string, name: string) => {
   const event = new KeyboardEvent(type, { key: name, bubbles: true })
   Object.defineProperty(event, 'timeStamp', { value: clock })
   on.dispatchEvent(event)
+}
+/** A button of the page under the receipt, and Enter on it `after` ms from
+ * now. */
+const beneath = () => {
+  const under = document.body.appendChild(document.createElement('button'))
+  onTestFinished(() => under.remove())
+  const pressed = vi.fn()
+  under.addEventListener('click', pressed)
+  const enter = (after = 0) => {
+    clock += after
+    key(under, 'keydown', 'Enter')
+    dispatch(under, 'click')
+  }
+  return { pressed, enter }
 }
 /** A finger's tap on `on`, `after` ms from now, down for `held` ms. */
 const tap = (on: Element, after = 0, held = 0) => {
@@ -514,14 +541,7 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
   })
 
   it('it closes by itself once the press was taken: for a second no key presses what stood under it', async () => {
-    const under = document.body.appendChild(document.createElement('button'))
-    const pressed = vi.fn()
-    under.addEventListener('click', pressed)
-    const enter = (after: number) => {
-      clock += after
-      key(under, 'keydown', 'Enter')
-      dispatch(under, 'click')
-    }
+    const { pressed, enter } = beneath()
     await opened()
     await tap(button()!)
     await later(2_000, goesOut)
@@ -530,7 +550,17 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     expect(pressed).not.toHaveBeenCalled()
     enter(1)
     expect(pressed).toHaveBeenCalledTimes(1)
-    under.remove()
+  })
+
+  it('closed by the reader before the press was taken: it holds no press on the page, and closes nothing more', async () => {
+    const { pressed, enter } = beneath()
+    await opened()
+    await tap(button()!)
+    await open(waits(), false)
+    await later(100, goesOut)
+    expect(closed).toBe(0)
+    enter()
+    expect(pressed).toHaveBeenCalledTimes(1)
   })
 
   it('taken, and ended before a frame showed it on its way: the receipt closes as for every taken press', async () => {

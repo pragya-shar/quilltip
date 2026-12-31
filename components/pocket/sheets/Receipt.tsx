@@ -58,6 +58,7 @@ export type ReceiptProps = { item: ActivityItem }
 export default function ReceiptBody({
   props,
   close,
+  open,
 }: SheetBodyProps<ReceiptProps>) {
   const source = usePocketSource()
   const { format } = source
@@ -81,8 +82,10 @@ export default function ReceiptBody({
     list: activity.status,
     balance,
     // It closes by itself, up to seconds after the press: a key meant for it
-    // presses nothing of what stood under it (system/pressGuard, rule 6).
+    // presses nothing of what stood under it (system/pressGuard, rule 6). One
+    // that the reader closed meanwhile is on its way out, and changes nothing.
     taken: () => {
+      if (open === false) return
       holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
       close()
     },
