@@ -416,7 +416,8 @@ test('by keys a line opens and closes with the focus on it', async ({
 // the second press. Between the two the page can ask again whether the sign-in
 // still stands. The sheet is covered then: for that check, and until its own
 // list has answered again (shell/sheets/useKeptAnswer.ts). The second press
-// closes nothing and opens nothing, and the sheet comes back as it was.
+// closes nothing and opens nothing, and the sheet comes back with the same
+// lines. The place that a line names is asked for again, as at the first time.
 for (const [covered, views] of [
   ['while the sign-in is checked', ['checking']],
   ['until its list has answered again', ['checking', 'current']],
@@ -464,11 +465,15 @@ for (const [covered, views] of [
     await pressThere()
     const pressed = await now()
     // Whole, with the place that each of its twin lines asks for.
-    await expect(async () => {
-      await page.clock.runFor(5)
-      const places = sheet.locator('.qt-words__where:not([aria-busy])')
-      expect(await places.count()).toBe(2)
-    }).toPass({ intervals: [20], timeout: 15_000 })
+    const places = sheet.locator('.qt-words__where:not([aria-busy])')
+    const placed = () =>
+      expect(async () => {
+        await page.clock.runFor(5)
+        expect(await places.count()).toBe(2)
+      }).toPass({ intervals: [20], timeout: 15_000 })
+    await placed()
+    // What stands in a place line is drawn anew with its next answer.
+    const inPlaces = await places.locator('*').count()
     const was = await markSheet(page)
     const away = {
       left: 0,
@@ -497,7 +502,10 @@ for (const [covered, views] of [
       (window as unknown as { answerWords: () => void }).answerWords()
     )
     await expect(sheet.locator('[data-sheet-checked]')).toHaveCount(0)
-    await expect(page.locator('[data-was-in-the-sheet]')).toHaveCount(was.parts)
+    await placed()
+    await expect(page.locator('[data-was-in-the-sheet]')).toHaveCount(
+      was.parts - inPlaces
+    )
     expect(await sheet.locator('.qt-modal__body').textContent()).toBe(was.text)
 
     // A press of its own there does close it, covered or not.

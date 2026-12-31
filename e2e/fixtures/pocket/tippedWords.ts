@@ -21,8 +21,9 @@ import type {
 //   ?tipped-page=  the page size (default 25)
 //   ?tipped-place=twice  the older of two lines with the same words was
 //             tipped before an edit
-//   ?tipped-read=held  as the live read: while the sign-in is checked it has
-//             no answer, and after that none until `answerWords()`
+//   ?tipped-read=held  as the live reads: while the sign-in is checked they
+//             have no answer. After that the list has none until
+//             `answerWords()`, and each place is asked for again
 // `arriveWords()`: a tip arrives on the line that was tipped first.
 // `thanksHeld`, `wordsAsked`: what was read, by receipt id.
 
@@ -282,11 +283,16 @@ Object.assign(window, {
   },
 })
 
+/** Whether the sign-in is being checked, for a read that then starts anew. */
+const useChecked = () => {
+  const here = useContext(PrivateView) === 'current'
+  return readsAnew && !here
+}
+
 export function useTippedWords(articleId: string | null): TippedWordsView {
   const all = useSyncExternalStore(subscribe, () => entries)
   const hasAnswer = useSyncExternalStore(subscribe, () => answered)
-  const here = useContext(PrivateView) === 'current'
-  const checked = readsAnew && !here
+  const checked = useChecked()
   const [pages, setPages] = useState(1)
   const [loading, setLoading] = useState(false)
   useEffect(() => {
@@ -323,14 +329,17 @@ export function useTippedWords(articleId: string | null): TippedWordsView {
 }
 
 export function useWordsPlace(receiptId: string): WordsPlaceView {
+  const checked = useChecked()
   const [place, setPlace] = useState<WordsPlaceView>(undefined)
+  if (checked && place !== undefined) setPlace(undefined)
   useEffect(() => {
+    if (checked) return
     wordsAsked.push(receiptId)
     const id = window.setTimeout(
       () => setPlace(PLACES[receiptId] ?? { at: 'gone', href: '/article' }),
       150
     )
     return () => window.clearTimeout(id)
-  }, [receiptId])
+  }, [receiptId, checked])
   return place
 }

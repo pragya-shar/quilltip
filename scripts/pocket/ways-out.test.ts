@@ -54,6 +54,14 @@ const all = ['components', 'shell', 'system'].flatMap((folder) =>
 )
 const marked = all.filter(({ tag }) => tag.includes('data-leaves'))
 
+/**
+ * What such a button may do. Its lines are read as one, so nothing shows where
+ * a comment ends: a comment here has words only, and no call, no assignment.
+ * `cancelled` takes names only, for the same reason.
+ */
+const LEAVES =
+  /^(?:close|onCancel|onNotNow|choseNotTo|leaveLink|cancelled\([\w .,:?{}]*\)|(?:\/\/ [\w ;.]* )?attempt\.current\+\+ (?:choseNotTo\(\)|setStep\(\{ at: 'start', note: WALLET_WORDS\.nothingLinked \}\)) ?\}?)$/
+
 describe('a button that takes a press as its sheet comes back', () => {
   it('is one of these, and each only leaves', () => {
     const lists: Record<string, string[]> = {}
@@ -81,11 +89,21 @@ describe('a button that takes a press as its sheet comes back', () => {
     const does = marked.map(({ tag }) =>
       /onClick=\{(?:\(\) => )?\{?\s*(.*)\}$/.exec(tag)?.[1]?.trim()
     )
-    for (const what of does)
-      expect(what).toMatch(
-        /^(?:close|onCancel|onNotNow|choseNotTo|leaveLink|cancelled\([^()]*\)|(?:\/\/ .*? )?attempt\.current\+\+ (?:choseNotTo\(\)|setStep\(\{ at: 'start', note: WALLET_WORDS\.nothingLinked \}\)) ?\}?)$/
-      )
+    for (const what of does) expect(what).toMatch(LEAVES)
     expect(does).toHaveLength(26)
+  })
+
+  it.each([
+    '// This request ends; the sheet does not. sign(x) attempt.current++ choseNotTo() }',
+    '// This request ends; the sheet does not. x = y attempt.current++ choseNotTo() }',
+    'attempt.current++ choseNotTo() sign(x) }',
+    'cancelled(x) ?? sign(y)',
+    'cancelled(sign(x))',
+    'cancelled(sign`x`)',
+    'cancelled(x++)',
+    'cancelled(x = y)',
+  ])('and this would not be one of them: %s', (what) => {
+    expect(what).not.toMatch(LEAVES)
   })
 
   it('is never the one that asks the wallet', () => {
