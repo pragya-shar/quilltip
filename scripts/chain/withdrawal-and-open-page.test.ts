@@ -14,11 +14,19 @@
  * is the server's own. Only the network between the two, the browser's key and
  * the way a page subscribes to a query are stand-ins.
  */
-import { act, createElement as h, useState } from 'react'
+import { act as reactAct, createElement as h, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { convexTest } from 'convex-test'
 import { getFunctionName } from 'convex/server'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
@@ -257,6 +265,23 @@ let pair: string
 let view: Visibility
 /** The phone sleeps: no answer to a subscription reaches the page. */
 let asleep: boolean
+/** Whether the case that runs now has run out of time, and its word that it
+ * has stopped. */
+let over: AbortSignal
+let stops: () => void
+let stopped: Promise<void>
+
+/** Everything a case draws goes through here. A case that runs out of time
+ * goes on by itself: it stops here, at its next step, and the next one waits
+ * for that. Two that draw at once leave React's count of open `act` calls
+ * wrong for good, and nothing in this file would be drawn any more. */
+const act = async (work: () => Promise<unknown>) => {
+  if (over.aborted) {
+    stops()
+    throw over.reason
+  }
+  await reactAct(work)
+}
 
 const draw = async () => {
   const shell = () =>
@@ -291,7 +316,8 @@ const draw = async () => {
   }
   if (news) await shell()
 }
-/** Time passes in small steps, and the server answers in each. */
+/** Time passes in small steps, and the server answers in each. A step costs
+ * the same however long it is: where a case only waits, it takes larger ones. */
 async function runs(ms: number, step = 100) {
   for (let gone = 0; gone < ms; gone += step) {
     await act(async () => {
@@ -328,6 +354,13 @@ const words = () => {
   return shown.textContent!.replace(/\s+/g, ' ')
 }
 const NOT_CHARGED = /You were not charged/
+/** Time passes, and after no step is the reader told "not charged". */
+async function neverNotCharged(ms: number) {
+  for (let gone = 0; gone < ms; gone += 250) {
+    await runs(250, 250)
+    expect(words()).not.toMatch(NOT_CHARGED)
+  }
+}
 const count = (call: string) => page.calls.filter((c) => c === call).length
 const asks = () =>
   ['tabs:prepareTip', 'sign', 'tabs:submitTip'].map((call) => count(call))
@@ -390,7 +423,7 @@ async function withdrawalUnseen() {
 /** The page is drawn, with its button ready. */
 async function opens() {
   await draw()
-  await runs(3_000)
+  await runs(3_000, 250)
   expect(tipButton()?.textContent).toMatch(/\$1/)
 }
 /** The same reader opens the page again. */
@@ -417,7 +450,7 @@ function leavesPage() {
 /** The next press is one tip, and the only one. */
 async function nextIsOneTip() {
   const before = await accepted()
-  await runs(2_000)
+  await runs(2_000, 250)
   await tap()
   await runs(3_000)
   expect(await accepted()).toBe(before + 1)
@@ -427,20 +460,22 @@ async function nextIsOneTip() {
  * session, and as it is shown again after a sleep. */
 async function nothingGoesByItself() {
   const before = { asks: asks(), accepted: await accepted() }
-  await runs(60_000, 1_000)
+  await runs(60_000, 2_000)
   view = 'checking'
-  await runs(1_000)
+  await runs(1_000, 250)
   view = 'current'
-  await runs(1_000)
+  await runs(1_000, 250)
   await act(async () => {
     document.dispatchEvent(new Event('visibilitychange'))
     window.dispatchEvent(new Event('pageshow'))
   })
-  await runs(15_000, 500)
+  await runs(15_000, 1_000)
   expect({ asks: asks(), accepted: await accepted() }).toEqual(before)
 }
 
-beforeEach(async () => {
+beforeEach(async ({ signal }) => {
+  over = signal
+  stopped = new Promise((done) => (stops = done))
   freshWebLocks()
   localStorage.clear()
   view = 'current'
@@ -466,7 +501,10 @@ beforeEach(async () => {
   root = createRoot(host)
 })
 afterEach(async () => {
-  await act(async () => root.unmount())
+  // One that ended by itself meanwhile does not say so.
+  if (over.aborted)
+    await Promise.race([stopped, new Promise((go) => realTimeout(go, 3_000))])
+  await reactAct(async () => root.unmount())
   leavesPage()
   localStorage.clear()
 })
@@ -524,7 +562,7 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
       t.run(async ({ db }) => (await db.get(own._id as Id<'tips'>))!.status)
     await withdrawalUnseen()
     expect(await status()).toBe('PREPARED')
-    await runs(5_000)
+    await runs(5_000, 250)
     expect(await accepted()).toBe(0)
     expect(words()).toMatch(NOT_CHARGED)
     // The page released it.
@@ -848,7 +886,7 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
     await read(2, CANCELLED)
     page.lost.call.clear()
     page.late.sign = 0
-    await runs(60_000, 500)
+    await runs(60_000, 1_000)
     expect(await accepted()).toBe(0)
     expect(stored()).toEqual([])
     await nothingGoesByItself()
@@ -872,21 +910,16 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
       expect(await accepted()).toBe(1)
       expect(words()).toMatch(/Sending/)
       // A call that fails is made again, until the page says it is checking.
-      for (let n = 0; how === 'fails' && n < 20; n++) {
-        await runs(500)
-        expect(words()).not.toMatch(NOT_CHARGED)
-      }
-      if (how === 'fails')
+      if (how === 'fails') {
+        await neverNotCharged(10_000)
         expect(count('tabs:submitTip')).toBeGreaterThanOrEqual(4)
+      }
       expect(await accepted()).toBe(1)
       await withdrawalUnseen()
       page.lost.answer.clear()
       page.lost.call.clear()
       if (where !== 'the same page') await loadsAgain()
-      for (let n = 0; n < 40; n++) {
-        await runs(500)
-        expect(words()).not.toMatch(NOT_CHARGED)
-      }
+      await neverNotCharged(20_000)
       expect(await accepted()).toBe(1)
       expect(stored()).toEqual([])
       await nothingGoesByItself()
@@ -903,13 +936,6 @@ describe.each(Object.keys(TARGETS) as Target[])(
       'Your tip did not reach Quilltip. You were not charged.'
     const holdBack = (on = true) =>
       vi.stubEnv('TAB_NEW_TIPS_PAUSED', String(on))
-    /** Time passes, and at no moment is the reader told "not charged". */
-    const neverNotCharged = async (ms: number) => {
-      for (let gone = 0; gone < ms; gone += 500) {
-        await runs(500, 250)
-        expect(words()).not.toMatch(NOT_CHARGED)
-      }
-    }
     /** What a tab of this session asked the server for, outside this page. */
     const elsewhere = async (o: { accepted?: boolean } = {}) => {
       const { api } = await import('../../convex/_generated/api')
@@ -950,7 +976,7 @@ describe.each(Object.keys(TARGETS) as Target[])(
       await opens()
       for (const presses of [1, 2, 3]) {
         await tap()
-        await runs(3_000)
+        await runs(3_000, 250)
         expect(asks()).toEqual([presses, 0, 0])
         expect(words()).toMatch(/Tipping is busy right now/)
         expect(words()).toMatch(NOT_CHARGED)
@@ -1179,6 +1205,9 @@ describe.each(Object.keys(TARGETS) as Target[])(
 describe.each(Object.keys(TARGETS) as Target[])(
   'a press on the %s for the same tip as a saved first tip that was sent, where the server knows of nobody who was told',
   (of) => {
+    // The page asks this part of the server here for the first time. It loads
+    // on the real clock, and the steps of a case do not wait for that.
+    beforeAll(async () => void (await modules['../../convex/savedTips.ts']!()))
     beforeEach(() => void (target = of))
     const SENT = /Your earlier tip was sent\./
     const CHECKING = /Checking your earlier tip for this\./
