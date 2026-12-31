@@ -3,7 +3,13 @@
 // (`LiveAgain`) loads then, and never with the page. While it is on its way,
 // or when it does not come, the failure stands as one that is not asked
 // again, and the article around it stays.
-import { act, Activity, createElement, type ActivityProps } from 'react'
+import {
+  act,
+  Activity,
+  createElement,
+  type ActivityProps,
+  type ComponentType,
+} from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { LiveBoundary } from '@/components/read/LiveBoundary'
@@ -11,6 +17,8 @@ import { PART_RETRY_MS } from '@/system/lazyPart'
 
 /** How often the code was asked for, and how many of the next asks fail. */
 const code = { asked: 0, refusals: 0 }
+/** Each load of the code that a page began. */
+const loads: Promise<unknown>[] = []
 
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -60,15 +68,31 @@ async function open(how?: Parameters<typeof draw>[0]) {
     if (code.refusals-- > 0) throw new Error('the file did not load')
     return original()
   })
+  // The page's own `lazyPart`, with each load it begins noted.
+  vi.doMock('@/system/lazyPart', async (original) => {
+    const real = await original<typeof import('@/system/lazyPart')>()
+    return {
+      ...real,
+      lazyPart: <P extends object>(
+        load: () => Promise<ComponentType<P>>,
+        rests?: readonly number[]
+      ) =>
+        real.lazyPart(() => {
+          const begun = load()
+          loads.push(begun)
+          return begun
+        }, rests),
+    }
+  })
   Boundary = (await import('@/components/read/LiveBoundary')).LiveBoundary
   draw(how)
 }
-/** The code that was asked for is here, or refused: its rest, or the wait
- * before the next try, has begun (or, after the last try, nothing has). */
-const answered = async () => {
-  for (let turn = 0; turn < 100 && vi.getTimerCount() === 0; turn++)
-    await act(() => new Promise<void>((done) => setImmediate(done)))
-}
+/** Each load has ended: the code is here, or it was refused. It waits for the
+ * loads themselves, however long they take; with none begun, for nothing. */
+const answered = () =>
+  act(async () => {
+    await Promise.allSettled(loads)
+  })
 const after = async (ms: number) => {
   act(() => vi.advanceTimersByTime(ms))
   await answered()
@@ -82,6 +106,7 @@ beforeEach(() => {
   read.refused = true
   onError.mockClear()
   Object.assign(code, { asked: 0, refusals: 0 })
+  loads.length = 0
 })
 afterEach(() => {
   act(() => root.unmount())
@@ -143,13 +168,21 @@ it('code that never comes leaves the failure as one that is not asked again', as
   expect(onError).toHaveBeenCalledTimes(1)
 })
 
-it('a page left while the code is on its way asks nothing', async () => {
-  await open()
-  act(() => root.unmount())
-  await answered()
-  expect(vi.getTimerCount()).toBe(0)
-  root = createRoot(host)
-})
+it.each([
+  ['and comes', 0],
+  ['and does not come', 1],
+])(
+  'a page left while the code is on its way, %s, asks nothing',
+  async (_, refusals) => {
+    code.refusals = refusals
+    await open()
+    act(() => root.unmount())
+    await answered()
+    expect(code.asked).toBe(1)
+    expect(vi.getTimerCount()).toBe(0)
+    root = createRoot(host)
+  }
+)
 
 it('after code that did not come, a later failure on the page asks for it again', async () => {
   code.refusals = PART_RETRY_MS.length + 1
@@ -174,9 +207,8 @@ it.each(['before the code is here', 'after it came'] as const)(
     await open()
     if (when === 'after it came') await answered()
     draw({ mode: 'hidden' })
-    if (when !== 'after it came')
-      for (let turn = 0; turn < 20; turn++)
-        await act(() => new Promise<void>((done) => setImmediate(done)))
+    if (when !== 'after it came') await answered()
+    expect(code.asked).toBe(1)
     expect(vi.getTimerCount()).toBe(0)
     expect(onError).toHaveBeenCalledTimes(1)
     draw()
