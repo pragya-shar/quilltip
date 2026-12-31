@@ -197,22 +197,32 @@ async function twoTouches(page: Page, asked: number) {
   return { gap, on: second.on, moved: second.top - first.top }
 }
 
-type DoubleTap = { first: number; drawn: number; second: number; on: string }
+/** What the second tap of a double tap meets: a row of the list that the first
+ * one brought, or the scrim of the sheet around that list. */
+type Meets = 'row' | 'scrim'
+type DoubleTap = {
+  first: number
+  drawn: number
+  second: number
+  meets: Meets
+  on: string
+}
 /**
  * From now on, the second tap of a double tap: the page sends it to `at`
  * itself, so the gap does not depend on the way from the test to the browser.
- * It comes in the first frame that has one of `selector` under the finger (a
- * sheet slides up after it is drawn), or, where none comes there, 320 ms after
- * the first. The first tap is the test's own, and comes after this. Each time
- * is by the page's own clock.
+ * It keeps no set time, which a slow machine would miss: it comes as soon as a
+ * list of `rows` is drawn and what it `meets` is under the finger (a sheet can
+ * need a frame or two to be there). The first tap is the test's own, and comes
+ * after this. Each time is by the page's own clock.
  */
 const tapAgainAsDrawn = (
   page: Page,
-  selector: string,
+  rows: string,
+  meets: Meets,
   at: { x: number; y: number }
 ) =>
   page.evaluate(
-    ({ selector, at }) => {
+    ({ rows, meets, at }) => {
       const w = window as unknown as { __doubleTap?: DoubleTap }
       let first = NaN
       window.addEventListener(
@@ -240,41 +250,48 @@ const tapAgainAsDrawn = (
         under.dispatchEvent(new PointerEvent('pointerdown', finger))
         under.dispatchEvent(new PointerEvent('pointerup', finger))
         under.dispatchEvent(new PointerEvent('click', { ...finger, detail: 1 }))
-        w.__doubleTap = { first, drawn, second: performance.now(), on }
+        w.__doubleTap = { first, drawn, second: performance.now(), meets, on }
       }
       const observer = new MutationObserver(() => {
-        if (!document.querySelector(selector)) return
+        if (!document.querySelector(rows)) return
         observer.disconnect()
         const drawn = performance.now()
         const look = () => {
           const there = document.elementFromPoint(at.x, at.y)
-          if (there?.closest(selector) || performance.now() - first >= 320)
+          const scrim = document.querySelector(rows)?.closest('dialog')
+          if (meets === 'row' ? there?.closest(rows) : there && there === scrim)
             tap(drawn)
           else requestAnimationFrame(look)
         }
-        requestAnimationFrame(look)
+        look()
       })
       observer.observe(document, { childList: true, subtree: true })
     },
-    { selector, at }
+    { rows, meets, at }
   )
 
 /**
- * The second tap of `tapAgainAsDrawn` was one that a sheet of Write holds: it
- * came within 400 ms of the first, or at once after a change that followed
- * the first within a second (`holdAfterChange` holds 100 ms from there). A
- * slow page can bring it later. Then it is no double tap, and the case fails
- * with the times in place of blaming the page. Returns what it landed on.
+ * The second tap of `tapAgainAsDrawn` was one that Write holds. A wallet row
+ * takes no press for 400 ms from its first frame, however late it came
+ * (`useFreshAction`). The sheet around it holds until 400 ms after the first
+ * tap, or for 100 ms after a change that followed the first within a second
+ * (`holdAfterChange`). A slow page can bring the tap later. Then it is no
+ * double tap, and the case fails with the times in place of blaming the page.
+ * Returns what it landed on.
  */
 async function secondTapInTime(page: Page) {
   await page.waitForFunction(
-    () => !!(window as unknown as { __doubleTap?: DoubleTap }).__doubleTap
+    () => !!(window as unknown as { __doubleTap?: DoubleTap }).__doubleTap,
+    null,
+    { timeout: 15_000 }
   )
-  const { first, drawn, second, on } = await page.evaluate(
+  const { first, drawn, second, meets, on } = await page.evaluate(
     () => (window as unknown as { __doubleTap: DoubleTap }).__doubleTap
   )
   expect(
-    second - first < 400 || (drawn - first <= 1000 && second - drawn < 50),
+    meets === 'row'
+      ? second - drawn < 400
+      : second - first < 400 || (drawn - first <= 1000 && second - drawn < 50),
     `This run proves nothing: the second tap came ${Math.round(second - first)} ms after the first and ${Math.round(second - drawn)} ms after what it lands on (${on}). Run it again on a quieter machine.`
   ).toBe(true)
   return on
@@ -6402,18 +6419,25 @@ test.describe('turning tips on after publishing', () => {
     context,
     page,
   }, info) => {
+    const phone = !!info.project.use.hasTouch
     const sheet = await publishAs(context, page)
+    // On a phone the rows come under the finger. There the picker comes with
+    // no slide, so a row is there within a frame or two on any machine.
+    if (phone) await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.waitForTimeout(500)
     await countPresses(page)
     const at = await centre(sheet.getByRole('button', { name: 'Turn on tips' }))
-    await tapAgainAsDrawn(page, '[aria-label="Wallets you can use"] button', at)
-    await page.mouse.click(at.x, at.y)
-    // On a phone the rows come under the finger. On a wide screen the page
-    // around the picker is there, and a tap on it closes the picker.
-    const on = await secondTapInTime(page)
-    expect(on).toMatch(
-      info.project.use.hasTouch ? /Installed$|new window$/ : /^DIALOG$/
+    await tapAgainAsDrawn(
+      page,
+      '[aria-label="Wallets you can use"] button',
+      phone ? 'row' : 'scrim',
+      at
     )
+    await page.mouse.click(at.x, at.y)
+    // On a wide screen the page around the picker is under the finger, and a
+    // tap on it closes the picker.
+    const on = await secondTapInTime(page)
+    expect(on).toMatch(phone ? /Installed$|new window$/ : /^DIALOG$/)
     await page.waitForTimeout(600)
     expect(await presses(page)).toBe(1)
     const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
