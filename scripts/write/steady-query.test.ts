@@ -93,11 +93,12 @@ function Standing() {
   stands = useSteadyState(QUERY, {})
   return null
 }
-function Reader({ name }: { name: string }) {
-  if (name === STANDING) return createElement(Standing)
+function Value({ name }: { name: string }) {
   seen[name] = useSteadyQuery(QUERY, {}, { lasting })
   return null
 }
+const Reader = ({ name }: { name: string }) =>
+  name === STANDING ? createElement(Standing) : createElement(Value, { name })
 class Boundary extends Component<{ children: ReactNode }, { down: boolean }> {
   override state = { down: false }
   static getDerivedStateFromError() {

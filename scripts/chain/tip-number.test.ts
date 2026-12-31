@@ -3299,6 +3299,50 @@ describe('the database is put back to a copy', () => {
     }
   )
 
+  it.each([
+    ['open, by a press of its own', 'open'],
+    ['accepted, by a press of its own', 'accepted'],
+    ['open, by the same press', 'same'],
+  ])(
+    'a lost tip that another tab goes on with is no second one for a page that knows its lost id alone: %s',
+    async (_, how) => {
+      const w = await world()
+      const putBack = await copyOf(w)
+      const lost = await w.make()
+      await w.send(lost)
+      await putBack()
+      await w.pass(10 * MINUTE)
+      await renewed(w)
+      await w.pass(SECOND)
+      const other = await w.make({
+        ...(how === 'same' ? { press: lost.press, seen: null } : offers(lost)),
+        replaces: lost.id,
+      })
+      if (how === 'accepted') await w.send(other)
+      // This page says that nobody can tell, and its button is free. The other
+      // tab's id is not known here.
+      expect(await w.question(lost.id)).toMatchObject({ why: 'not-here' })
+      for (const press of [offers({ id: lost.id, press: null }), offers(lost)])
+        for (const way of ways(lost.id))
+          for (const seen of [null, await w.number()]) {
+            const next = () => w.ask({ ...press, ...way, seen })
+            if (how === 'accepted')
+              expect(await next()).toMatchObject({
+                accepted: true,
+                requestId: other.id,
+              })
+            // A press that is named here is taken over under its own id only.
+            else if (how === 'same' && press.left.length)
+              await w.refused('TAB_TIP_PENDING', next, {
+                earlierRequestId: other.id,
+              })
+            else await w.refused('TAB_ANOTHER_PRESS', next)
+          }
+      if (how !== 'accepted') await w.send(other)
+      expect(await w.tips()).toEqual(['ACCEPTED'])
+    }
+  )
+
   it('no question is ever answered "not sent" for a tip the copy may have lost', async () => {
     const w = await world()
     const open = await w.make({ kind: 'line' })
