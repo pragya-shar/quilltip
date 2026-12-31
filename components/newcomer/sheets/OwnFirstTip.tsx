@@ -46,16 +46,18 @@ export function OwnFirstTip(sheet: ComponentProps<typeof ShownFirstTip>) {
   const [pressedHere, setPressedHere] = useState(byItself || !tells)
   if (!pressedHere && !tells) setPressedHere(true)
   const own = pressedHere && !flow.tellsOfAnother(pressed)
-  /** An account stood by what this sheet tells. */
-  const [seen, setSeen] = useState(false)
+  /** The account that stood by what this sheet tells. */
+  const [seen, setSeen] = useState<string | null>(null)
   const stands = (): Stand => {
     if (!tells) return 'here'
     if (visibility === 'current') {
       if (!here || here === owner) return 'here'
+      // Nobody said whose it is yet: the first account beside it, no other.
+      const its = own && owner === null && (!seen || seen === here)
       // A sign-in under way ends with a name: this one, or not.
-      if (flow.opening()) return own && owner === null ? 'here' : 'checked'
-      // The account opened, and nobody said whose it is: the one that is here.
-      return own && owner === null && !flow.unconfirmed() ? 'here' : 'gone'
+      if (flow.opening()) return its ? 'here' : 'checked'
+      // The account opened, and got no name: the one that is here.
+      return its && !flow.unconfirmed() ? 'here' : 'gone'
     }
     if (own && !seen) return 'here'
     if (visibility === 'checking') return 'checked'
@@ -66,7 +68,7 @@ export function OwnFirstTip(sheet: ComponentProps<typeof ShownFirstTip>) {
     return seen || !flow.ownerStored() ? 'gone' : 'checked'
   }
   const stand = stands()
-  if (!seen && tells && here && stand === 'here') setSeen(true)
+  if (tells && here && here !== seen && stand === 'here') setSeen(here)
 
   const [closed, setClosed] = useState(false)
   const stood = useRef(false)

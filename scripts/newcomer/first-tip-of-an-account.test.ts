@@ -825,6 +825,50 @@ describe('the sheet of the reader who pressed', () => {
     expect(close).toHaveBeenCalledTimes(1)
   })
 
+  it('where the passkey named nobody, and another account takes the place of the one that stood by, with no sign-out between: nothing of it, and it closes', async () => {
+    answer.openAccount = async () => {
+      paymentsStore.setSession('reader-1|s-reader-1')
+      return { account: 'a' }
+    }
+    await firstTip()
+    await opensItself()
+    await become(as('reader-1'))
+    expect(said()).toMatch(TELLS)
+    inOneCommit(as('reader-2'))
+    expect(said()).not.toMatch(TELLS)
+    await settle()
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(taken()).toEqual([false, false])
+    // Nor for the one that stood by, once the sheet has closed.
+    await become(as('reader-1'))
+    expect(said()).not.toMatch(TELLS)
+    expect(signInWithPasskey).not.toHaveBeenCalled()
+  })
+
+  it('where another account takes the place of the one that stood by while its own Try again signs in: nothing of it until the flow knows whose it is', async () => {
+    answer.openAccount = async () => {
+      paymentsStore.setSession('reader-1|s-reader-1')
+      return { account: 'a' }
+    }
+    let signs!: (account: OpenedAccount) => void
+    answer.signIn = () => new Promise((done) => (signs = done))
+    answer.grantGift = never
+    await firstTip()
+    await opensItself()
+    await become(as('reader-1'))
+    await act(async () => button('Sign in and tip $1')!.click())
+    expect(said()).toMatch(TELLS)
+    inOneCommit(as('reader-2'))
+    expect(said()).not.toMatch(TELLS)
+    await settle()
+    expect(close).not.toHaveBeenCalled()
+    // The passkey was that account's: the tip is theirs.
+    await act(async () => signs({ account: 'a', user: 'reader-2' }))
+    await settle()
+    expect(pageFlow(services).owner()).toBe('reader-2')
+    expect(said()).toMatch(TELLS)
+  })
+
   it('where the passkey named nobody, and the page asks again whether the sign-in stands: nothing of it, then it is as it was', async () => {
     answer.openAccount = async () => {
       paymentsStore.setSession('reader-1|s-reader-1')
