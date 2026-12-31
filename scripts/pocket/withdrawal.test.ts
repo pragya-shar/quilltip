@@ -82,7 +82,7 @@ describe('the withdrawal view', () => {
 
   it('keeps checking without another action when confirmation takes longer', () => {
     const view = {
-      message: 'Still checking. Your earnings are safe either way.',
+      message: 'Still checking.',
       action: null,
     }
     expect(withdrawalView(status('checking'), true)).toEqual(view)

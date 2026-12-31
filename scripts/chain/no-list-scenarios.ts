@@ -168,6 +168,30 @@ const store = (t: T): Promise<Store> =>
     }
     for (const table of TABLES) keep(table, await db.query(table).collect())
     keep('scheduled', await db.system.query('_scheduled_functions').collect())
+    // The historical trace has every lease write, but predates the
+    // independent status row. First compare it with the successful lease
+    // at each snapshot, then compare the original tables as before.
+    if ('settlerRunStatus' in schema.tables) {
+      const markers = Object.values(all.settlerRunStatus ?? {})
+      const lease = Object.values(all.chainLeases ?? {}).find(
+        (row) => row.name === 'settler'
+      )
+      const [marker] = markers
+      if (
+        lease?.lastOkAt === undefined
+          ? markers.length !== 0
+          : markers.length !== 1 ||
+            !marker ||
+            marker.leaseId !== lease._id ||
+            marker.at !== lease.lastOkAt ||
+            marker.network !== 'TESTNET' ||
+            marker.chainEpoch !== EPOCH ||
+            marker.tabContractId !== TAB
+      ) {
+        throw Error('Unexpected settler run status')
+      }
+      delete all.settlerRunStatus
+    }
     return all
   })
 
@@ -705,7 +729,15 @@ async function traced(
       .map((of) => of.eventId)
       .sort()
   )
-  return { start, runs: historical(runs) as RunTrace[], asks, moved }
+  // convex-test uses one ID counter for every table. Remove just the
+  // allocation for the status row from later test IDs, including RPC
+  // results. All of the original settlement rows still have to match.
+  const marker =
+    'settlerRunStatus' in schema.tables
+      ? await run(t, async ({ db }) => db.query('settlerRunStatus').unique())
+      : null
+  const comparable = marker ? renumbered([serial(marker)])(runs) : runs
+  return { start, runs: historical(comparable) as RunTrace[], asks, moved }
 }
 
 function parsed(line: unknown): unknown {

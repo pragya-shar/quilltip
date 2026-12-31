@@ -32,7 +32,6 @@ import {
   tabLimits,
   tabPriceIsFresh,
 } from '../../convex/lib/chain/tabLedger'
-import { checkTabTipAmount } from '../../lib/tab-ui/tip-limits'
 
 withTabEnv()
 
@@ -351,32 +350,24 @@ describe('the settings, the guards and the price', () => {
     expect(tabLimits({}, Infinity)).toEqual(tabLimits({}, null))
   })
 
-  it('tells the older tip dialog the day in cents, as the server counts it', async () => {
-    const check = async (t: Awaited<ReturnType<typeof at>>['t'], s: Seeded) => {
+  it('tells a page the day in cents, as the server counts it', async () => {
+    const left = async (t: Awaited<ReturnType<typeof at>>['t'], s: Seeded) => {
       const tab = (await as(t, s.readerId).query(api.tabs.getMyTab, {}))!
-      return checkTabTipAmount({
-        cents: 500,
-        limits: tab.tipLimits!,
-        free: tab.available,
-        now: Date.now(),
-      })
+      const { dailyLimitCents, acceptedTodayCents } = tab.tipLimits!
+      return dailyLimitCents - acceptedTodayCents!
     }
     // $10 at $0.12, then the price rises: $10 is left, and $5 fits.
     const rise = await at(0.12)
     await tip(rise.t, rise.s, { cents: 500 })
     await tip(rise.t, rise.s, { cents: 500 })
     await setPrice(rise.t, 0.5)
-    expect(await check(rise.t, rise.s)).toMatchObject({ ok: true })
+    expect(await left(rise.t, rise.s)).toBe(1000)
     await tip(rise.t, rise.s, { cents: 500 })
     // $20 at $0.50, then the price falls: nothing is left.
     const fall = await at(0.5)
     for (let i = 0; i < 4; i++) await tip(fall.t, fall.s, { cents: 500 })
     await setPrice(fall.t, 0.05)
-    expect(await check(fall.t, fall.s)).toMatchObject({
-      ok: false,
-      reason: 'daily-limit',
-      left: '0',
-    })
+    expect(await left(fall.t, fall.s)).toBe(0)
     expect(await errorCode(prepare(fall.t, fall.s, { cents: 500 }))).toBe(
       'TAB_DAILY_LIMIT'
     )

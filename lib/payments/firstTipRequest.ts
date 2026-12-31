@@ -131,8 +131,12 @@ export function firstPrepares() {
      * any. One that says nothing of the reader's other tips proves nothing
      * for this press: the server is asked. */
     offer(requestId: string, prepared?: FirstPrepared) {
-      if (prepared?.revision) held.set(requestId, prepared)
-      else held.delete(requestId)
+      if (
+        prepared?.revision ||
+        (prepared?.sameSavedTip && prepared.stoppedRevision)
+      ) {
+        held.set(requestId, prepared)
+      } else held.delete(requestId)
     },
     /** The prepare for this request id and key, once; null otherwise. */
     take(args: { requestId: string; keyId: number }): FirstPrepared | null {

@@ -14,11 +14,10 @@ import {
   type EmulatorOptions,
 } from './helpers/walletEmulators'
 import { installVarialEmulator } from './helpers/varialEmulator'
-import { SEND_TIP } from './helpers/sendButton'
 
 /**
  * Every wallet Quilltip offers (#511), through the real wallet runtime,
- * Wallets Kit modules, picker, tip dialog and address proof, against fake
+ * Wallets Kit modules, picker, a payment and address proof, against fake
  * providers shaped like each wallet's API (e2e/helpers/walletEmulators.ts).
  * xBull's web wallet runs in a real window served by a stand-in page
  * (e2e/fixtures/wallet/xbull-web.ts). Nothing reaches a network.
@@ -57,16 +56,6 @@ const requests = (page: Page) =>
   page.evaluate(
     () => (window as unknown as { __walletRequests: Requests }).__walletRequests
   )
-
-/** Opens the v2 article tip dialog with the default amount ($1, 10 XLM). */
-async function openCheckout(page: Page) {
-  await page.getByRole('button', { name: 'Tip article', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'Tip this article' })
-  await expect(
-    dialog.getByRole('button', { name: '$1', exact: true })
-  ).toHaveAttribute('aria-pressed', 'true')
-  return dialog
-}
 
 async function connectWith(page: Page, name: RegExp) {
   await page.getByRole('button', { name: 'Connect Wallet' }).click()
@@ -134,7 +123,7 @@ for (const c of CASES) {
     test('is listed as installed, connects and signs a testnet tip', async ({
       page,
     }) => {
-      await open(page, 'connected')
+      await open(page, 'connected', '?view=signing')
       await page.getByRole('button', { name: 'Connect Wallet' }).click()
       const installed = picker(page).getByRole('region', {
         name: 'In this browser',
@@ -148,8 +137,7 @@ for (const c of CASES) {
       // Shown for wallets that cannot report a network too.
       await expect(account).toContainText(/testnet/i)
 
-      const dialog = await openCheckout(page)
-      await dialog.getByRole('button', { name: SEND_TIP }).click()
+      await page.getByRole('button', { name: 'Sign a payment' }).click()
       await expect.poll(() => signedXdr(page)).toBeTruthy()
       const signing = (await requests(page)).find((r) => /sign/i.test(r.method))
       // Rabet takes a network name; the others take the passphrase.
@@ -174,39 +162,19 @@ for (const c of CASES) {
       await expect(picker(page)).toBeHidden()
     })
 
-    test('wrong network is refused and nothing is sent', async ({ page }) => {
-      await open(page, 'wrong-network')
-      await connectWith(page, c.name)
-      if (c.reportsNetwork) {
+    // A wallet that cannot say which network it is on connects: its signature
+    // is checked instead (e2e/wallet-signing.spec.ts).
+    if (c.reportsNetwork)
+      test('wrong network is refused when it connects', async ({ page }) => {
+        await open(page, 'wrong-network')
+        await connectWith(page, c.name)
         await expect(
           page.getByText('Switch your wallet to Testnet')
         ).toBeVisible()
         expect(
           (await requests(page)).filter((r) => /sign/i.test(r.method))
         ).toEqual([])
-        return
-      }
-      // The wallet cannot say which network it is on: its signature is
-      // checked against testnet instead.
-      const dialog = await openCheckout(page)
-      await dialog.getByRole('button', { name: SEND_TIP }).click()
-      await expect(
-        dialog.getByText('Switch your wallet to Testnet')
-      ).toBeVisible()
-      await expect(dialog.getByText(/Nothing was sent\./)).toBeVisible()
-      expect(await signedXdr(page)).toBeNull()
-    })
-
-    test('refused signature', async ({ page }) => {
-      await open(page, 'reject')
-      await connectWith(page, c.name)
-      const dialog = await openCheckout(page)
-      await dialog.getByRole('button', { name: SEND_TIP }).click()
-      await expect(
-        dialog.getByText('Request declined in your wallet')
-      ).toBeVisible()
-      expect(await signedXdr(page)).toBeNull()
-    })
+      })
   })
 }
 
@@ -224,7 +192,7 @@ test.describe('xBull web wallet (no extension)', () => {
 
   async function serveXbull(
     context: BrowserContext,
-    mode: 'approve' | 'reject' | 'close' | 'wrong-network'
+    mode: 'approve' | 'reject' | 'close'
   ) {
     await context.route('https://wallet.xbull.app/**', (route) =>
       route.fulfill({
@@ -249,7 +217,7 @@ test.describe('xBull web wallet (no extension)', () => {
     context,
   }) => {
     await serveXbull(context, 'approve')
-    await page.goto(`/?secret=${secret}`)
+    await page.goto(`/?view=signing&secret=${secret}`)
     await page.getByRole('button', { name: 'Connect Wallet' }).click()
     const popup = context.waitForEvent('page')
     await chooseXbull(page)
@@ -263,8 +231,7 @@ test.describe('xBull web wallet (no extension)', () => {
       page.getByRole('button', { name: 'Open wallet menu' })
     ).toContainText(/testnet/i)
 
-    const dialog = await openCheckout(page)
-    await dialog.getByRole('button', { name: SEND_TIP }).click()
+    await page.getByRole('button', { name: 'Sign a payment' }).click()
     await expect.poll(() => signedXdr(page)).toBeTruthy()
   })
 
@@ -317,22 +284,6 @@ test.describe('xBull web wallet (no extension)', () => {
     await expect(
       page.getByText('Your browser blocked the wallet window')
     ).toBeVisible({ timeout: 3000 })
-  })
-
-  test('a wallet on mainnet is refused after signing; nothing is sent', async ({
-    page,
-    context,
-  }) => {
-    await serveXbull(context, 'wrong-network')
-    await page.goto(`/?secret=${secret}`)
-    await page.getByRole('button', { name: 'Connect Wallet' }).click()
-    await chooseXbull(page)
-    const dialog = await openCheckout(page)
-    await dialog.getByRole('button', { name: SEND_TIP }).click()
-    await expect(
-      dialog.getByText('Switch your wallet to Testnet')
-    ).toBeVisible()
-    expect(await signedXdr(page)).toBeNull()
   })
 })
 

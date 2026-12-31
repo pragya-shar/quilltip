@@ -232,9 +232,7 @@ export function EarningsSection({
     >
       {heading}
       {status === 'unavailable' ? (
-        <Notice tone="failure">
-          Your earnings cannot be shown right now. Nothing you earned is lost.
-        </Notice>
+        <Notice tone="failure">Your earnings cannot be shown right now.</Notice>
       ) : null}
       {updating ? (
         <MoneyFigure
@@ -284,8 +282,8 @@ export function EarningsSection({
       {ready ? (
         <p className="qt-pocket__plain">
           {earnings.lagging
-            ? 'Some tips are taking longer than usual and are not paid out yet.'
-            : 'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'}
+            ? 'Some tips are taking longer than usual. Quilltip has recorded them, but they have not arrived in your earnings yet.'
+            : 'Quilltip records a new tip first and shows it as on its way. Your share arrives in your earnings only after Stellar testnet confirms it.'}
         </p>
       ) : null}
       {/* Tips that earned nothing have no line there. */}

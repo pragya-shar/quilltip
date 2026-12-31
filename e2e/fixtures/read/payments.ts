@@ -356,7 +356,8 @@ async function tip(target: TipTarget, first?: FirstTipRequest) {
     // `/api/hold` like an answer), so "Sending" shows first, as it does.
     ok =
       refusedAfterRefill() !== null ||
-      scenario === 'failed' ||
+      // The wallet approved this device again: the server takes the next tip.
+      (scenario === 'failed' && !state.setUp) ||
       scenario === 'not-ready' ||
       scenario === 'failed-final' ||
       scenario === 'price-at-press' ||

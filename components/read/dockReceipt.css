@@ -316,7 +316,9 @@
     .qt-receipt {
       display: grid;
       grid-template-columns: minmax(13rem, 1fr) minmax(11rem, 14rem);
-      align-content: center;
+      /* Rows taller than the receipt start at its top: what stands over the
+       * start of a scrolling box is cut, and no scroll reaches it. */
+      align-content: safe center;
       column-gap: var(--qt-space-6);
       padding-block: var(--qt-space-3)
         max(var(--qt-space-2), var(--qt-safe-bottom));

@@ -8,6 +8,13 @@ import {
 import { WITH_PAGE_MS } from '../components/read/pageShown'
 import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
 import { VIDEO_HOST } from './helpers/articleBar'
+import {
+  pointAt,
+  seenFirst,
+  sinceItCame,
+  untilAfterItCame,
+  watchPrimary,
+} from './helpers/cameByItself'
 import { networkQuiet } from './helpers/networkQuiet'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 
@@ -3517,15 +3524,59 @@ test('an account that did not open: the bar offers the first tip signed in, and 
   await atRest(start(page))
   await page.screenshot({ path: info.outputPath('unopened-start.png') })
   expect(await asked()).toEqual([])
-  await start(page)
-    .getByRole('button', { name: 'Get $5 and tip $1', exact: true })
-    .click()
+  const gift = start(page).getByRole('button', { name: GIFT, exact: true })
+  // It came by itself where its placeholder stood: its first second takes
+  // no press.
+  await seenFirst(page, gift)
+  await gift.click()
   await expect(start(page)).toBeHidden()
   await expect.poll(asked).toEqual(['account', 'gift'])
   await expect(bar(page)).toContainText(/opening|adding/i)
   await expect(page.locator('body')).not.toContainText('Sent $1')
   await page.screenshot({ path: info.outputPath('unopened-under-way.png') })
   expect((await page.evaluate(() => window.__firstTip!)).creates).toBe(0)
+})
+
+test("an account that did not open: the gift's button comes where its placeholder stood, a tap 600 ms after it asks for nothing, and one after its first second asks once", async ({
+  page,
+}, info) => {
+  await openSaved(page, runOf(info), { more: '&firstTip=fixture' })
+  await page.evaluate(() =>
+    (
+      window as unknown as { __firstTipAgain: (now: boolean) => void }
+    ).__firstTipAgain(true)
+  )
+  const asked = () => page.evaluate(() => window.__firstTip!.asked)
+  const offer = bar(page).getByRole('button', { name: 'Tip $1', exact: true })
+  await expect(offer).toBeVisible()
+  // It came by itself: its first second takes no press.
+  await page.waitForTimeout(1_100)
+  await watchPrimary(page, GIFT)
+  await offer.click()
+  const gift = start(page).getByRole('button', { name: GIFT, exact: true })
+  await untilAfterItCame(page, 0)
+  const tap = await pointAt(page, gift)
+  // Past every hold of the sheet's opening, and inside the button's own.
+  await untilAfterItCame(page, 600)
+  await tap()
+  const held = (await sinceItCame(page)).presses
+  info.annotations.push({
+    type: 'the tap came after the button by',
+    description: `${Math.round(held[0] ?? NaN)} ms`,
+  })
+  // Only a tap inside the second counts as a proof.
+  expect(held).toHaveLength(1)
+  expect(held[0]).toBeLessThan(1_000)
+  // A held tap is not kept: its second over, nothing was asked for.
+  await untilAfterItCame(page, 1_700)
+  expect(await asked()).toEqual([])
+  await expect(gift).toBeVisible()
+  await tap()
+  await expect(start(page)).toBeHidden()
+  await expect.poll(asked).toEqual(['account', 'gift'])
+  expect((await sinceItCame(page)).presses[1]).toBeGreaterThanOrEqual(1_000)
+  await page.waitForTimeout(700)
+  expect(await asked()).toEqual(['account', 'gift'])
 })
 
 // The reader gave the first tip in another tab while this one was asleep,
@@ -3707,6 +3758,196 @@ for (const after of [0, 300, 700])
     expect((await since()).taps[1]).toBeGreaterThanOrEqual(1_000)
   })
 
+// The amounts come with that button, to stand where the left part of the
+// first one stood. A tap meant for the first button that lands on an amount
+// chooses nothing in the amounts' first second.
+for (const taps of [[0], [300], [700], [120, 300]])
+  test(`the usual button comes by itself where the first tip offered again stood: ${taps.length > 1 ? 'two taps' : 'a tap'} on an amount that came to stand there, ${taps.join(' and ')} ms after it, ${taps.length > 1 ? 'choose' : 'chooses'} nothing, and one 1,500 ms after it chooses that amount`, async ({
+    page,
+  }, info) => {
+    const run = runOf(info)
+    await openSaved(page, run, { more: '&firstTip=fixture' })
+    await page.evaluate(() =>
+      (
+        window as unknown as { __firstTipAgain: (now: boolean) => void }
+      ).__firstTipAgain(true)
+    )
+    const offer = bar(page).locator('button[data-tips]')
+    const usual = bar(page).locator(
+      'button.qt-tip__button:not([data-wallet-tip-action])'
+    )
+    await expect(offer).toHaveText('Tip $1')
+    await page.waitForTimeout(1_100)
+    const stood = (await offer.boundingBox())!
+    // Every tip the server was asked for.
+    const asked = async () => (await sent(page, run)).requests
+    // The change and each tap are timed in the page, on its own clock: a
+    // tap by its own event's time, with whether an amount was its target.
+    await page.evaluate(() => {
+      const taps: { at: number; amount: boolean }[] = []
+      Object.assign(window, { __taps: taps })
+      addEventListener(
+        'pointerdown',
+        (event) =>
+          taps.push({
+            at: event.timeStamp,
+            amount: !!(event.target as Element).closest('.qt-tip__picks'),
+          }),
+        { capture: true }
+      )
+      ;(window as unknown as { __moneyArrives: () => void }).__moneyArrives()
+      Object.assign(window, { __changed: performance.now() })
+    })
+    await expect(usual).toContainText('Tip')
+    const since = () =>
+      page.evaluate(() => {
+        const { __changed, __taps } = window as unknown as {
+          __changed: number
+          __taps: { at: number; amount: boolean }[]
+        }
+        return {
+          now: performance.now() - __changed,
+          taps: __taps.map(({ at }) => at - __changed),
+          amounts: __taps.map(({ amount }) => amount),
+        }
+      })
+    /** The amount that is chosen, as it reads. */
+    const chosen = () =>
+      bar(page).locator('.qt-tip__picks label:has(input:checked)').innerText()
+    // An amount that is not the chosen one, where the first button stood.
+    const amount = bar(page).locator('.qt-tip__picks label', {
+      hasText: '$5',
+    })
+    const box = (await amount.boundingBox())!
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    expect(at.x).toBeGreaterThan(stood.x)
+    expect(at.x).toBeLessThan(stood.x + stood.width)
+    expect(at.y).toBeGreaterThan(stood.y)
+    expect(at.y).toBeLessThan(stood.y + stood.height)
+    const words = await usual.innerText()
+    expect(await chosen()).toBe('$1')
+    for (const after of taps) {
+      await page.waitForTimeout(Math.max(0, after - (await since()).now))
+      await page.touchscreen.tap(at.x, at.y)
+    }
+    const first = await since()
+    info.annotations.push({
+      type: 'the taps came after the change by',
+      description: first.taps.map((ms) => `${Math.round(ms)} ms`).join(', '),
+    })
+    // Only taps inside the second, each given to an amount, are a proof.
+    expect(first.taps).toHaveLength(taps.length)
+    for (const ms of first.taps) expect(ms).toBeLessThan(1_000)
+    expect(first.amounts).toEqual(taps.map(() => true))
+    await page.waitForTimeout(700)
+    expect(await chosen()).toBe('$1')
+    expect(await usual.innerText()).toBe(words)
+    expect(await asked()).toBe(0)
+    await expect(start(page)).toHaveCount(0)
+    await page.waitForTimeout(Math.max(0, 1_500 - (await since()).now))
+    await page.touchscreen.tap(at.x, at.y)
+    await expect.poll(chosen).toBe('$5')
+    await expect(usual).toContainText('$5')
+    expect((await since()).taps[taps.length]).toBeGreaterThanOrEqual(1_000)
+    // Choosing never sends.
+    await page.waitForTimeout(700)
+    expect(await asked()).toBe(0)
+  })
+
+// The tap that chose "$5" in CI: at half the first button's width. At 360 px
+// that is the gap between the amounts and the button that came, and WebKit
+// on Linux gives a tap there to the amount beside it. What the tap met is
+// in the report; whatever it met, it chooses nothing and is no tip.
+for (const after of [0, 300])
+  test(`the usual button comes by itself where the first tip offered again stood: a tap at half the first button's width, ${after} ms after it, chooses no amount and is no tip`, async ({
+    page,
+  }, info) => {
+    const run = runOf(info)
+    await openSaved(page, run, { more: '&firstTip=fixture' })
+    await page.evaluate(() =>
+      (
+        window as unknown as { __firstTipAgain: (now: boolean) => void }
+      ).__firstTipAgain(true)
+    )
+    const offer = bar(page).locator('button[data-tips]')
+    const usual = bar(page).locator(
+      'button.qt-tip__button:not([data-wallet-tip-action])'
+    )
+    await expect(offer).toHaveText('Tip $1')
+    await page.waitForTimeout(1_100)
+    const box = (await offer.boundingBox())!
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    // Every tip the server was asked for.
+    const asked = async () => (await sent(page, run)).requests
+    // The change is timed in the page, on its own clock, and so is the tap,
+    // by its own event's time. What the finger and its click were given.
+    await page.evaluate(() => {
+      const met: { type: string; at: number; on: string }[] = []
+      Object.assign(window, { __met: met })
+      for (const type of ['pointerdown', 'click'])
+        addEventListener(
+          type,
+          (event) => {
+            const on = event.target as Element
+            met.push({
+              type,
+              at: event.timeStamp,
+              on: on.closest('.qt-tip__picks')
+                ? `the amount "${on.closest('label')?.innerText.trim() ?? ''}"`
+                : on.closest('button')
+                  ? 'the button'
+                  : on.tagName.toLowerCase(),
+            })
+          },
+          { capture: true }
+        )
+      ;(window as unknown as { __moneyArrives: () => void }).__moneyArrives()
+      Object.assign(window, { __changed: performance.now() })
+    })
+    await expect(usual).toContainText('Tip')
+    const since = () =>
+      page.evaluate(() => {
+        const { __changed, __met } = window as unknown as {
+          __changed: number
+          __met: { type: string; at: number; on: string }[]
+        }
+        return {
+          now: performance.now() - __changed,
+          met: __met.map(({ type, at, on }) => ({
+            type,
+            on,
+            after: at - __changed,
+          })),
+        }
+      })
+    const chosen = () =>
+      bar(page).locator('.qt-tip__picks label:has(input:checked)').innerText()
+    const words = await usual.innerText()
+    expect(await chosen()).toBe('$1')
+    await page.waitForTimeout(Math.max(0, after - (await since()).now))
+    await page.touchscreen.tap(at.x, at.y)
+    await page.waitForTimeout(700)
+    const { met } = await since()
+    info.annotations.push({
+      type: 'the tap met',
+      description:
+        met
+          .map(
+            ({ type, on, after }) => `${type} on ${on}, ${Math.round(after)} ms`
+          )
+          .join('; ') || 'nothing',
+    })
+    // Only a tap inside the second counts as a proof.
+    const downs = met.filter(({ type }) => type === 'pointerdown')
+    expect(downs).toHaveLength(1)
+    expect(downs[0]!.after).toBeLessThan(1_000)
+    expect(await chosen()).toBe('$1')
+    expect(await usual.innerText()).toBe(words)
+    expect(await asked()).toBe(0)
+    await expect(bar(page)).not.toContainText(/Sending|Sent/)
+    await expect(start(page)).toHaveCount(0)
+  })
+
 for (const [reason, said, tries] of [
   ['account-failed', 'could not open your account', ['account', 'gift']],
   ['account-fee', 'fees are higher than Quilltip can pay', ['account', 'gift']],
@@ -3737,9 +3978,15 @@ for (const [reason, said, tries] of [
     }
     const ask = ['account', 'gift']
     await press()
-    await button('Get $5 and tip $1').click()
-    // Its one "Try again", where it has one.
-    if (tries.length) await button('Try again').click()
+    // It came by itself where its placeholder stood: its first second takes
+    // no press.
+    await seenFirst(page, button(GIFT))
+    await button(GIFT).click()
+    // Its one "Try again", where it has one. It came by itself too.
+    if (tries.length) {
+      await seenFirst(page, button('Try again'))
+      await button('Try again').click()
+    }
     await expect(start(page)).toContainText(said)
     await expect(button('Try again')).toHaveCount(0)
     await expect.poll(asked).toEqual([...ask, ...tries])
@@ -3760,7 +4007,7 @@ for (const [reason, said, tries] of [
       look()
     })
     await press()
-    await expect(button('Get $5 and tip $1')).toBeVisible()
+    await expect(button(GIFT)).toBeVisible()
     await atRest(start(page))
     const drawn = await page.evaluate(
       () => (window as unknown as { __drawn: string[] }).__drawn
@@ -3768,8 +4015,9 @@ for (const [reason, said, tries] of [
     expect(drawn.length).toBeGreaterThan(0)
     expect(drawn.filter((text) => text.includes('was not sent'))).toEqual([])
     await page.screenshot({ path: info.outputPath('again-start.png') })
-    // It asks as a first press does.
-    await button('Get $5 and tip $1').click()
+    // It asks as a first press does, once the reader has seen it.
+    await seenFirst(page, button(GIFT))
+    await button(GIFT).click()
     await expect.poll(asked).toEqual([...ask, ...tries, ...ask])
     if (tries.length) await expect(button('Try again')).toBeVisible()
   })
@@ -3944,6 +4192,9 @@ for (const [font, wide] of FONTS)
 
 const start = (page: Page) => page.getByRole('dialog')
 const SAVE = 'Save this $1 with a passkey'
+/** A signed-in start's button: it names the gift, and its press sends with
+ * no prompt. */
+const GIFT = 'Get $5 and tip $1'
 
 test('a signed-out press at a high network price: the sheet says saved, not sent, before any passkey, with the way to tip now', async ({
   page,
@@ -4174,7 +4425,11 @@ test('a tip that was not saved is pressed again: the bar no longer holds the old
   await hear(page, AGAIN)
   await page.waitForTimeout(1_100)
   await bar(page).getByRole('button', { name: 'Tip $1', exact: true }).tap()
-  await start(page).getByRole('button', { name: 'Save this $1' }).tap()
+  const save = start(page).getByRole('button', { name: 'Save this $1' })
+  // It came by itself where its placeholder stood: its first second takes
+  // no press.
+  await seenFirst(page, save)
+  await save.tap()
   await expect(taken(page)).toContainText('Saving your tip')
   await expect(bar(page)).not.toContainText(NOT_SAVED)
   await expect(spoken(page)).toHaveText('')

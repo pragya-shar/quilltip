@@ -63,6 +63,7 @@ import { Rows } from './Rows'
 import { SignedOutBody } from './SignedOutBody'
 import { WalletChoice } from './WalletChoice'
 import { HeldProblem } from './HeldProblem'
+import { usedLine } from './QuickTipsPanel'
 
 type Step =
   | { at: 'checking' }
@@ -142,6 +143,7 @@ export function QuickTipsFlow({
   // With no wallet linked the sheet ends, as it does for another reader once
   // the request is sent. With nobody signed in it says so.
   const [limit, setLimit] = useState(limitReached)
+  const [noKey, setNoKey] = useState(false)
   const restart = useCallback(
     (now: Pick<Reading, 'userId' | 'address'> | null) => {
       attempt.current++
@@ -152,6 +154,7 @@ export function QuickTipsFlow({
         return
       }
       setLimit(false)
+      setNoKey(false)
       setVariant(null)
       setStep({ at: 'checking' })
     },
@@ -183,6 +186,8 @@ export function QuickTipsFlow({
     (failure: StepFailure) => {
       if (left.current) return
       if (failure.kind === 'cancelled') return choseNotTo()
+      if (failure.kind === 'no-key' && failure.cause !== 'failed')
+        setNoKey(true)
       const view = failureView(failure, { balance: null, verb: 'approve' })
       if (view) setStep({ at: 'problem', view })
     },
@@ -422,15 +427,26 @@ export function QuickTipsFlow({
     variant === 'renew' || variant === 'limit'
       ? 'Renew quick tips'
       : 'Set up quick tips'
-  let limitDollars: string | null = null
-  if (variant === 'limit' && price && reading?.deviceKeyId != null) {
-    const key = reading.keys.find((k) => k.keyId === reading.deviceKeyId)
-    // By the rule a limit is stated with, as the list of devices reads the
-    // same amount (`usedLine`): a limit tipped in full is the limit's figure.
-    const cents = key?.acceptedTotal
-      ? limitCents(key.acceptedTotal, price)
-      : null
-    if (cents !== null) limitDollars = formatMoney(cents, { converted: true })
+  // Why the sheet opened. For the limit, both figures come from one read of
+  // this device's key: with nothing left, the most it allows; with something
+  // left, that the tip was more than, what is used of it, as the list of
+  // devices says it. With no key read, or no figures, neither is said.
+  let reason = variant ? whyLine(variant) : null
+  if (variant === 'limit') {
+    const key = reading?.keys.find((k) => k.keyId === reading.deviceKeyId)
+    const { acceptedTotal: used, spendLimit: limit } = key ?? {}
+    if (!used || !limit) reason = null
+    else if (BigInt(used) < BigInt(limit))
+      reason = `${usedLine(used, limit, price)}.`
+    else {
+      // By the rule a limit is stated with (`limitCents`): a limit tipped in
+      // full is the limit's figure.
+      const cents = limitCents(used, price)
+      reason = whyLine('limit', {
+        limitDollars:
+          cents === null ? null : formatMoney(cents, { converted: true }),
+      })
+    }
   }
 
   let body: ReactNode = null
@@ -460,9 +476,7 @@ export function QuickTipsFlow({
       : null
     body = (
       <div className="qt-add__step">
-        {variant ? (
-          <p className="qt-add__body">{whyLine(variant, { limitDollars })}</p>
-        ) : null}
+        {reason ? <p className="qt-add__body">{reason}</p> : null}
         <p className="qt-add__body">{QUICK_TIPS_DEFINITION}</p>
         <p className="qt-add__consent">
           {quickTipsSignsLine(consent.until, consent.cap)}
@@ -652,7 +666,7 @@ export function QuickTipsFlow({
     <>
       {/* A browser that cannot keep quick tips is offered no set-up: the
           sheet's own title, "Quick tips", is the one heading. */}
-      {reading?.device === 'storage-unavailable' ? null : (
+      {reading?.device === 'storage-unavailable' || noKey ? null : (
         <h3 className="qt-add__heading">{heading}</h3>
       )}
       <div className="qt-add" ref={settle} data-step={step.at}>

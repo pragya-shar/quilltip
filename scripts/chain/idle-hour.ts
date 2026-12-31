@@ -119,6 +119,13 @@ async function counted(cost: Cost, run: () => Promise<unknown>): Promise<void> {
   }
 }
 
+/** What `run` and the runs it schedules cost. */
+export async function costOf(run: () => Promise<unknown>): Promise<Cost> {
+  const cost = none()
+  await counted(cost, run)
+  return cost
+}
+
 const minutesOf = ({ schedule: s }: Job): number =>
   s.type === 'interval'
     ? (s.hours ?? 0) * 60 + (s.minutes ?? 0) + (s.seconds ?? 0) / 60

@@ -50,7 +50,7 @@ import {
   isHexOfLength,
   newClientRefHex,
 } from './ids'
-import { firstTipHoldsEnabled, liveHoldOf } from './firstTipHold'
+import { firstTipHoldsEnabled, liveHoldOf, type HoldRow } from './firstTipHold'
 import { liveSavedTip } from './savedReader'
 import { sessionLives } from '../liveSession'
 import {
@@ -74,7 +74,13 @@ import {
   type TipPress,
   type TipPressRow,
 } from './tipRevision'
-import { isSavedChoice, savedTipsEnabled } from './savedTip'
+import {
+  isSavedChoice,
+  savedTipsEnabled,
+  savedTipsOf,
+  toldTipOf,
+  type SavedRow,
+} from './savedTip'
 import {
   canonicalPassage,
   highlightSource,
@@ -1215,7 +1221,7 @@ const MAX_TIP_CENTS = 1_000_000
 /**
  * The largest whole-cent tip whose base units at `priceUsd` stay within
  * `maxBaseUnits` (the same rounding as `centsToStroops`), or 0 when even one
- * cent is above it. The tip dialog offers no amount above this.
+ * cent is above it.
  */
 export function maxCentsWithin(maxBaseUnits: bigint, priceUsd: number): number {
   if (!(priceUsd > 0) || !Number.isFinite(priceUsd)) return 0
@@ -1239,9 +1245,9 @@ export function maxCentsWithin(maxBaseUnits: bigint, priceUsd: number): number {
 /**
  * The tab tip limits a reader's next quick tip is checked against, as raw
  * values: nothing here depends on the time, because a subscribed query does
- * not re-run as time passes. The client applies the UTC day and the price's
- * age with its own clock (`lib/tab-ui/tip-limits.ts`) and explains an amount
- * above a limit before it prepares anything.
+ * not re-run as time passes. Pages of earlier releases apply the UTC day and
+ * the price's age with their own clock and explain an amount above a limit
+ * before they prepare anything.
  */
 export type TabTipLimitsView = {
   /** Base units: the per-tip dollar cap at `priceUsd`, within `TAB_TIP_MAX`. */
@@ -1749,14 +1755,15 @@ async function newestTips(
  * before it, and still open now or accepted at or after it. A press that
  * waited is no tip beside one of them. A later tip is not named: it was
  * compared with this one. The moment of a tip is the one of its press, not of
- * its row, which can be a later prepare of the same press.
+ * its row, which can be a later prepare of the same press. A saved first tip
+ * is named until its reader was told that it was sent (`untoldSavedTip`).
  */
 async function otherOpenTips(
   ctx: QueryCtx,
   userId: Id<'users'>,
-  own: { rowId: TipRow['_id']; steppedAt: number },
+  own: { row: TipRow; steppedAt: number },
   now: number
-): Promise<string[]> {
+): Promise<Pick<PressAnswer, 'otherOpen' | 'sameSavedTip'>> {
   const since = own.steppedAt - TAB_PREPARE_TTL_MS - TIP_CLOSED_MARGIN_MS
   const open: string[] = []
   for (const table of ['tips', 'highlightTips'] as const) {
@@ -1764,7 +1771,7 @@ async function otherOpenTips(
     // Older ones may be open too.
     if (rows.length === MOST_PREPARES) open.push(MORE_OPEN)
     for (const row of rows) {
-      if (row._id === own.rowId || !row.requestId) continue
+      if (row._id === own.row._id || !row.requestId) continue
       const accepted = wasAccepted(row)
       if (!accepted && !(await canBeAccepted(ctx, row, now))) continue
       const press = await pressRowOf(ctx, row._id)
@@ -1781,7 +1788,40 @@ async function otherOpenTips(
       open.push(row.requestId)
     }
   }
-  return open
+  const saved = await untoldSavedTip(ctx, userId, own.steppedAt)
+  if (saved) open.push(saved.requestId)
+  return {
+    otherOpen: [...new Set(open)],
+    // The balance number alone cannot show that the reader saw the
+    // result of this automatic payment, especially on another device.
+    ...(saved && isChoice(own.row, saved)
+      ? { sameSavedTip: saved.requestId }
+      : {}),
+  }
+}
+
+/**
+ * The reader's saved first tip, when it was sent before the step of this
+ * tip's press and its reader was not told so at that step. Quilltip sent it by
+ * itself: a press that waited may have been made for the same tip.
+ *
+ * It is the very one that `savedTips.mine` tells as sent. Another one is never
+ * told, so it would stop such presses for good. One told later is still named,
+ * so that a repeat after a lost answer hears the same. A press from before that
+ * word whose step comes after it is stopped by the number (`savedTips.seen`).
+ */
+async function untoldSavedTip(
+  ctx: QueryCtx,
+  userId: Id<'users'>,
+  steppedAt: number
+): Promise<SavedRow | null> {
+  const row = toldTipOf(await savedTipsOf(ctx, userId))
+  if (!row) return null
+  // Its own two times first: once its reader was told, no more is read.
+  const { sentAt, seenAt } = row
+  if (sentAt !== undefined && sentAt > steppedAt) return null
+  if (seenAt !== undefined && seenAt < steppedAt) return null
+  return (await isToldAsSent(ctx, row)) ? row : null
 }
 
 /** Only the original reader can reach this row. The other tab needs its exact
@@ -1874,8 +1914,12 @@ export type PressAnswer = {
   revision: RevisionStep
   /** How long ago the last change by another press was, before this one. */
   otherChangeAgoMs: number | null
-  /** The request ids of the reader's other tips that may still be sent. */
+  /** The request ids of the reader's other tips that may still be sent, and
+   * of a saved first tip that was sent and that the reader was not told of. */
   otherOpen: string[]
+  /** The request id of that saved tip, when it was for the same article,
+   * amount and exact passage as this one. */
+  sameSavedTip?: string
 }
 
 async function pressResponse(
@@ -1890,12 +1934,12 @@ async function pressResponse(
     revision: press.step,
     otherChangeAgoMs:
       press.beforeAt === null ? null : Math.max(0, now - press.beforeAt),
-    otherOpen: await otherOpenTips(
+    ...(await otherOpenTips(
       ctx,
       row.tipperId!,
-      { rowId: row._id, steppedAt: press.steppedAt },
+      { row, steppedAt: press.steppedAt },
       now
-    ),
+    )),
   }
 }
 
@@ -2904,6 +2948,59 @@ function storedReceiptOf(r: Doc<'tabReceipts'>): StoredReceipt {
     highlightId: r.highlightId ?? null,
     seq: r.seq,
   }
+}
+
+/** What became of the receipt of a first tip that Quilltip accepted itself: a
+ * held one (`firstTips`), or a saved one (`savedTips`). Null when it is not
+ * clear. */
+export async function holdReceiptState(
+  ctx: QueryCtx,
+  row: Pick<
+    HoldRow,
+    | 'receiptId'
+    | 'tipRowId'
+    | 'network'
+    | 'amountCents'
+    | 'reader'
+    | 'userId'
+    | 'requestId'
+    | 'articleId'
+    | 'amount'
+    | 'writerAddress'
+    | 'clientRef'
+    | 'chainEpoch'
+  >
+) {
+  if (!row.receiptId || !row.tipRowId) return null
+  const receipt = await ctx.db.get(row.receiptId)
+  const tip = await ctx.db.get(row.tipRowId)
+  if (
+    !receipt ||
+    !tip ||
+    receipt.network !== row.network ||
+    tip.amountCents !== row.amountCents ||
+    tip.expectedTipperAddress !== row.reader ||
+    tip.tipperId !== row.userId ||
+    tip.requestId !== row.requestId ||
+    receipt.articleId !== row.articleId ||
+    receipt.amount !== row.amount ||
+    receipt.writerAddress !== row.writerAddress ||
+    receipt.clientRef !== row.clientRef ||
+    receipt.chainEpoch !== row.chainEpoch
+  )
+    return null
+  return (await tabReceiptEvidence(ctx, tip, receipt))?.state ?? null
+}
+
+/** Whether a saved first tip was sent, as its reader is told: one that was
+ * sent and closed unpaid since is not told as sent any more. */
+export async function isToldAsSent(
+  ctx: QueryCtx,
+  row: SavedRow
+): Promise<boolean> {
+  return (
+    row.status === 'sent' && (await holdReceiptState(ctx, row)) !== 'failed'
+  )
 }
 
 /** Both sides of the atomic acceptance must describe the same payment. */

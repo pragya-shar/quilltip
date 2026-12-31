@@ -29,6 +29,8 @@ import { ConvexHttpClient } from 'convex/browser'
 
 import { api } from '../convex/_generated/api'
 import { AUTH_MESSAGES } from '../lib/auth/authErrors'
+import { SIGNED_OUT_THIS_DEVICE } from '../shell/signOut/note'
+import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { test } from './auth/test'
 
 const CONVEX_URL = process.env.AUTH_E2E_CONVEX_URL
@@ -4810,5 +4812,600 @@ test.describe('Release 72: kept press bound to its account', () => {
       releaseOutgoing?.()
       await ctx.close()
     }
+  })
+})
+
+/**
+ * Intercepts `auth:signOut` on a page's Convex WebSocket:
+ * - `'hold-response'` forwards the action to the server (so the server deletes
+ *   the session), signals `serverDone` once the server's `ActionResponse`
+ *   reaches the proxy, and holds that response until `release()`.
+ * - `'drop-request'` swallows the outgoing `Action(auth:signOut)` frame so the
+ *   server never ends the session and the answer never arrives.
+ */
+async function interceptSignOut(
+  page: Page,
+  mode: 'hold-response' | 'drop-request'
+) {
+  let markAsked!: () => void
+  let markServerDone!: () => void
+  let release!: () => void
+  const asked = new Promise<void>((done) => (markAsked = done))
+  const serverDone = new Promise<void>((done) => (markServerDone = done))
+  const free = new Promise<void>((done) => (release = done))
+  const authAfterSignOut: (string | null)[] = []
+  let signedOutSent = false
+
+  await page.routeWebSocket(/\/api\/[^/]+\/sync/, (ws) => {
+    const server = ws.connectToServer()
+    const held = new Set<number>()
+    ws.onMessage((message) => {
+      if (typeof message === 'string') {
+        if (signedOutSent && message.includes('"type":"Authenticate"')) {
+          try {
+            const parsed = JSON.parse(message) as {
+              tokenType?: string
+              value?: string
+            }
+            authAfterSignOut.push(
+              parsed.tokenType === 'None' ? null : (parsed.value ?? null)
+            )
+          } catch {
+            // ignore
+          }
+        }
+        if (message.includes('"udfPath":"auth:signOut"')) {
+          const id = (JSON.parse(message) as { requestId: number }).requestId
+          held.add(id)
+          signedOutSent = true
+          markAsked()
+          if (mode === 'drop-request') return
+        }
+      }
+      server.send(message)
+    })
+    server.onMessage((message) => {
+      if (
+        mode === 'hold-response' &&
+        typeof message === 'string' &&
+        message.includes('"ActionResponse"') &&
+        held.has((JSON.parse(message) as { requestId: number }).requestId)
+      ) {
+        markServerDone()
+        return void free.then(() => {
+          try {
+            ws.send(message)
+          } catch {
+            // socket already closed
+          }
+        })
+      }
+      ws.send(message)
+    })
+  })
+  return { asked, serverDone, release, authAfterSignOut }
+}
+
+/** Holds the first HTTP token refresh (`auth:signIn { refreshToken }`) on a
+ * page until `release()` is called, reproducing a slow initial refresh racing
+ * with sign-out. */
+async function holdFirstRefresh(page: Page) {
+  let markReached!: () => void
+  let release!: () => void
+  const reached = new Promise<void>((done) => (markReached = done))
+  const free = new Promise<void>((done) => (release = done))
+  let count = 0
+  const actionUrl = new URL('/api/action', CONVEX_URL!).href
+  await page.route(actionUrl, async (route) => {
+    const body = route.request().postData() ?? ''
+    if (
+      body.includes('"path":"auth:signIn"') &&
+      body.includes('"refreshToken"')
+    ) {
+      count += 1
+      if (count === 1) {
+        markReached()
+        await free
+      }
+    }
+    await route.continue()
+  })
+  return { reached, release }
+}
+
+/** Counts whole document loads (`load` event) and main-frame GET document
+ * requests after sign-out, ignoring same-document `history.replaceState`. */
+function watchWholeLoads(page: Page) {
+  let loads = 0
+  const docs: string[] = []
+  page.on('load', () => {
+    loads += 1
+  })
+  page.on('request', (req) => {
+    if (
+      req.isNavigationRequest() &&
+      req.resourceType() === 'document' &&
+      req.method() === 'GET' &&
+      req.frame() === page.mainFrame()
+    ) {
+      docs.push(new URL(req.url()).pathname)
+    }
+  })
+  return {
+    loads: () => loads,
+    docs: () => [...docs],
+  }
+}
+
+const UNSAVED_DRAFT_SIGN_OUT_SENTENCE =
+  'One draft has words saved only on this device, not yet in your account. It stays here, and you see it when you sign in again.'
+
+/** Counts how many times our own `"Sign out?"` alertdialog mounts on `page`. */
+async function watchSignOutQuestions(page: Page) {
+  await page.evaluate(() => {
+    const seen = new WeakSet<Element>()
+    const w = window as { __signOutQuestions?: number }
+    w.__signOutQuestions = 0
+    const countCurrent = () => {
+      for (const el of document.querySelectorAll('[role="alertdialog"]')) {
+        if (!seen.has(el) && el.textContent?.includes('Sign out?')) {
+          seen.add(el)
+          w.__signOutQuestions = (w.__signOutQuestions ?? 0) + 1
+        }
+      }
+    }
+    countCurrent()
+    new MutationObserver(countCurrent).observe(document.body, {
+      childList: true,
+      subtree: true,
+    })
+  })
+}
+
+async function confirmUnsavedDraftSignOut(you: Page): Promise<number> {
+  const question = you.getByRole('alertdialog', { name: 'Sign out?' })
+  await expect(question).toBeVisible({ timeout: 15_000 })
+  await expect(question).toHaveCount(1)
+  await expect(question).toContainText(UNSAVED_DRAFT_SIGN_OUT_SENTENCE)
+  const opened = await you.evaluate(
+    () => (window as { __signOutQuestions?: number }).__signOutQuestions ?? 0
+  )
+  expect(opened).toBe(1)
+  const anyway = question.getByRole('button', {
+    name: 'Sign out anyway',
+    exact: true,
+  })
+  await expect(anyway).toBeVisible({ timeout: 15_000 })
+  // Wait past SELF_CLOSE_HOLD_MS on the browser's own monotonic clock after
+  // the button is mounted so slow Linux CI IPC never clicks inside the hold.
+  const shownAt = await you.evaluate(() => performance.now())
+  await expect
+    .poll(() => you.evaluate((t0) => performance.now() - t0, shownAt), {
+      timeout: 15_000,
+    })
+    .toBeGreaterThanOrEqual(SELF_CLOSE_HOLD_MS + 250)
+  await anyway.click()
+  await expect(anyway).toHaveAttribute('data-loading', 'true', {
+    timeout: 10_000,
+  })
+  return opened
+}
+
+/** Waits until the offline edit on `/write` has actually been written to
+ * IndexedDB (`quilltip-drafts` -> `drafts`, `rev > syncedRev`) so `/you`'s
+ * sign-out warning tests the "Sign out?" question for a stored edit.
+ *
+ * Named limit left out by this wait: two visible windows side by side where
+ * sign-out is pressed in the second window within 2 seconds of the last key
+ * while the first window is still writing to IndexedDB (no `visibilitychange`
+ * fires, and `useDraft` does not flush on `blur`). There the "Sign out?"
+ * question can be missing, and the first window still keeps the words. */
+async function waitForUnsyncedDraftStored(page: Page, snippet: string) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          (wanted) =>
+            new Promise<boolean>((resolve) => {
+              const req = indexedDB.open('quilltip-drafts')
+              req.onerror = () => resolve(false)
+              req.onsuccess = () => {
+                const db = req.result
+                if (!db.objectStoreNames.contains('drafts')) {
+                  db.close()
+                  resolve(false)
+                  return
+                }
+                const tx = db.transaction('drafts', 'readonly')
+                const all = tx.objectStore('drafts').getAll()
+                all.onerror = () => {
+                  db.close()
+                  resolve(false)
+                }
+                all.onsuccess = () => {
+                  const rows = (all.result ?? []) as Array<{
+                    rev?: number
+                    syncedRev?: number | null
+                    doc?: unknown
+                  }>
+                  const ok = rows.some(
+                    (row) =>
+                      typeof row.rev === 'number' &&
+                      row.rev > (row.syncedRev ?? -1) &&
+                      JSON.stringify(row.doc ?? null).includes(wanted)
+                  )
+                  db.close()
+                  resolve(ok)
+                }
+              }
+            }),
+          snippet
+        ),
+      { timeout: 15_000 }
+    )
+    .toBe(true)
+}
+
+test.describe('slow sign-out leaves without a retired-client beforeunload prompt', () => {
+  test('held sign-out answer on /you with a concurrent refresh reloads once with no beforeunload prompt, no session left, and no "Signed out on this device."', async ({
+    page,
+    context,
+  }) => {
+    test.setTimeout(90_000)
+    const reader = await newAccount()
+    await page.goto('/signin?returnTo=%2Fpocket')
+    await signInWithForm(page, reader)
+    await page.waitForURL((url) => url.pathname === '/pocket', {
+      timeout: 20_000,
+    })
+
+    // Watch storage writes from a sibling tab so any late session write back
+    // after sign-out would be caught immediately.
+    const watcher = await context.newPage()
+    await watcher.goto('/robots.txt')
+    await watcher.evaluate((key) => {
+      const writes: (string | null)[] = []
+      ;(window as { __sessionWrites?: (string | null)[] }).__sessionWrites =
+        writes
+      window.addEventListener('storage', (event) => {
+        if (event.key === key) writes.push(event.newValue)
+      })
+    }, tokenKey())
+
+    const held = await interceptSignOut(page, 'hold-response')
+    const refresh = await holdFirstRefresh(page)
+    await page.goto('/you')
+    const signOut = page.getByRole('button', { name: 'Sign out', exact: true })
+    await expect(signOut).toBeVisible({ timeout: 15_000 })
+    await refresh.reached
+    await markPage(page)
+
+    const dialogs: string[] = []
+    page.on('dialog', (dialog) => {
+      dialogs.push(dialog.type())
+      void dialog.accept()
+    })
+    const nav = watchWholeLoads(page)
+
+    await signOut.click()
+    await held.asked
+    // Wait until the server has deleted the session row before releasing the
+    // held refresh so the refresh deterministically returns `{ tokens: null }`
+    // while `ActionResponse` for `auth:signOut` remains held.
+    await held.serverDone
+    refresh.release()
+
+    await expect
+      .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
+    await expect.poll(() => nav.loads(), { timeout: 15_000 }).toBe(1)
+    await expect(page.getByText('Sign in to see your account.')).toBeVisible({
+      timeout: 15_000,
+    })
+    await page.waitForTimeout(1_500)
+    expect(dialogs).toEqual([])
+    expect(nav.loads()).toBe(1)
+    expect(nav.docs()).toEqual(['/you'])
+    expect(new URL(page.url()).pathname).toBe('/you')
+    expect(await storedAccount(page)).toBeNull()
+    expect(held.authAfterSignOut.filter((t) => t !== null)).toEqual([])
+    const writesAfterClear = await watcher.evaluate(
+      () =>
+        (window as { __sessionWrites?: (string | null)[] }).__sessionWrites ??
+        []
+    )
+    expect(writesAfterClear.filter((v) => v !== null)).toEqual([])
+
+    // The page reloaded from retirement before the 4,000 ms fallback, so
+    // /signin does not say "Signed out on this device."
+    await page.goto('/signin')
+    await expect(page.getByText(SIGNED_OUT_THIS_DEVICE)).toHaveCount(0)
+    await watcher.close()
+  })
+
+  test('held sign-out answer on /you still lets an unsaved draft on /write ask "Leave page?"', async ({
+    page,
+    context,
+  }) => {
+    test.setTimeout(90_000)
+    const writer = await newAccount()
+    const wire = await watchWire(page)
+    await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
+    await signInWithForm(page, writer)
+    await page.waitForURL(
+      (url) =>
+        /^\/write\/[^/]+$/.test(url.pathname) && !url.pathname.endsWith('/new'),
+      { timeout: 20_000 }
+    )
+    const title = `Slow sign-out draft ${randomBytes(4).toString('hex')}`
+    await page.getByLabel('Title').fill(title)
+    await page.getByRole('textbox', { name: 'Article' }).click()
+    await page.keyboard.type('Saved words before sign-out.')
+    await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+      timeout: 15_000,
+    })
+
+    // Take /write offline so the next edit stays saved only on this device
+    // (deterministically unsynced to the account when /you checks on press).
+    await wire.offline(true)
+    // Guard the draft with beforeunload (as while latest words are unsent).
+    await page.evaluate(() => {
+      window.addEventListener('beforeunload', (event) => {
+        event.preventDefault()
+        event.returnValue = ''
+      })
+    })
+    const writeDialogs: string[] = []
+    page.on('dialog', (dialog) => {
+      writeDialogs.push(dialog.type())
+      void dialog.accept()
+    })
+    await page.getByRole('textbox', { name: 'Article' }).click()
+    await page.keyboard.type(' Unsaved ending.')
+    await expect(page.locator('.qt-write__status-text')).not.toHaveText(
+      'Saved',
+      { timeout: 10_000 }
+    )
+    await waitForUnsyncedDraftStored(page, 'Unsaved ending.')
+    await markPage(page)
+
+    const you = await context.newPage()
+    const held = await interceptSignOut(you, 'hold-response')
+    const refresh = await holdFirstRefresh(you)
+    await you.goto('/you')
+    const signOut = you.getByRole('button', { name: 'Sign out', exact: true })
+    await expect(signOut).toBeVisible({ timeout: 15_000 })
+    await refresh.reached
+    await markPage(you)
+    await watchSignOutQuestions(you)
+
+    const youDialogs: string[] = []
+    you.on('dialog', (dialog) => {
+      youDialogs.push(dialog.type())
+      void dialog.accept()
+    })
+    const youNav = watchWholeLoads(you)
+
+    await signOut.click()
+    const opened = await confirmUnsavedDraftSignOut(you)
+    expect(opened).toBe(1)
+    await held.asked
+    await held.serverDone
+    await wire.offline(false)
+    refresh.release()
+
+    await expect
+      .poll(() => sameLoad(you).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
+    await expect.poll(() => youNav.loads(), { timeout: 15_000 }).toBe(1)
+    await expect(you.getByText('Sign in to see your account.')).toBeVisible({
+      timeout: 15_000,
+    })
+    await you.waitForTimeout(1_500)
+    expect(youDialogs).toEqual([])
+    expect(youNav.loads()).toBe(1)
+    expect(youNav.docs()).toEqual(['/you'])
+    expect(new URL(you.url()).pathname).toBe('/you')
+    await expect
+      .poll(() => writeDialogs, { timeout: 15_000 })
+      .toEqual(['beforeunload'])
+    await expect
+      .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
+    expect(await storedAccount(page)).toBeNull()
+    await you.close()
+  })
+
+  test('Cancel in the unsaved draft’s "Leave page?" prompt during a held sign-out leaves /write covered with no session', async ({
+    page,
+    context,
+  }) => {
+    test.setTimeout(90_000)
+    const writer = await newAccount()
+    const wire = await watchWire(page)
+    await page.goto('/signin?returnTo=%2Fwrite%2Fnew')
+    await signInWithForm(page, writer)
+    await page.waitForURL(
+      (url) =>
+        /^\/write\/[^/]+$/.test(url.pathname) && !url.pathname.endsWith('/new'),
+      { timeout: 20_000 }
+    )
+    const title = `Cancel sign-out draft ${randomBytes(4).toString('hex')}`
+    await page.getByLabel('Title').fill(title)
+    await page.getByRole('textbox', { name: 'Article' }).click()
+    await page.keyboard.type('Private words that must stay covered.')
+    await expect(page.locator('.qt-write__status-text')).toHaveText('Saved', {
+      timeout: 15_000,
+    })
+
+    await wire.offline(true)
+    await page.evaluate(() => {
+      window.addEventListener('beforeunload', (event) => {
+        event.preventDefault()
+        event.returnValue = ''
+      })
+    })
+    const writeDialogs: string[] = []
+    page.on('dialog', (dialog) => {
+      writeDialogs.push(dialog.type())
+      void dialog.dismiss()
+    })
+    await page.getByRole('textbox', { name: 'Article' }).click()
+    await page.keyboard.type(' Unsaved draft line.')
+    await expect(page.locator('.qt-write__status-text')).not.toHaveText(
+      'Saved',
+      { timeout: 10_000 }
+    )
+    await waitForUnsyncedDraftStored(page, 'Unsaved draft line.')
+    await markPage(page)
+
+    const you = await context.newPage()
+    const held = await interceptSignOut(you, 'hold-response')
+    const refresh = await holdFirstRefresh(you)
+    await you.goto('/you')
+    const signOut = you.getByRole('button', { name: 'Sign out', exact: true })
+    await expect(signOut).toBeVisible({ timeout: 15_000 })
+    await refresh.reached
+    await markPage(you)
+    await watchSignOutQuestions(you)
+
+    const youDialogs: string[] = []
+    you.on('dialog', (dialog) => {
+      youDialogs.push(dialog.type())
+      void dialog.accept()
+    })
+    const youNav = watchWholeLoads(you)
+
+    await signOut.click()
+    const opened = await confirmUnsavedDraftSignOut(you)
+    expect(opened).toBe(1)
+    await held.asked
+    await held.serverDone
+    refresh.release()
+
+    await expect
+      .poll(() => sameLoad(you).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
+    await expect.poll(() => youNav.loads(), { timeout: 15_000 }).toBe(1)
+    await expect(you.getByText('Sign in to see your account.')).toBeVisible({
+      timeout: 15_000,
+    })
+    await you.waitForTimeout(1_500)
+    expect(youDialogs).toEqual([])
+    expect(youNav.loads()).toBe(1)
+    expect(youNav.docs()).toEqual(['/you'])
+    expect(new URL(you.url()).pathname).toBe('/you')
+    await expect
+      .poll(() => writeDialogs, { timeout: 15_000 })
+      .toEqual(['beforeunload'])
+    expect(await sameLoad(page)).toBe(true)
+
+    // After Cancel on /write: the draft is covered/replaced by the signed-out
+    // notice, no draft words remain visible, and no session is left.
+    await expect(
+      page.getByRole('main').getByText('You are signed out')
+    ).toBeVisible({ timeout: 15_000 })
+    await expect(
+      page.getByRole('button', { name: 'Load the page again' })
+    ).toBeVisible()
+    await expect(page.getByRole('main').getByText(title)).toHaveCount(0)
+    expect(await storedAccount(page)).toBeNull()
+
+    await wire.offline(false)
+    const mark = wire.log.length
+    await page.waitForTimeout(1_500)
+    expect(writeDialogs).toEqual(['beforeunload'])
+    expect(await sameLoad(page)).toBe(true)
+    const sent = wire.log.slice(mark)
+    expect(
+      sent.filter(
+        (entry) =>
+          entry.startsWith('authenticate') && entry !== 'authenticate none'
+      ),
+      told(sent)
+    ).toEqual([])
+    await you.close()
+  })
+
+  test('sign-out answer that never comes when the server never heard the sign-out leaves at 4,000 ms with no prompt and shows "Signed out on this device."', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000)
+    const reader = await newAccount()
+    await page.goto('/signin?returnTo=%2Fpocket')
+    await signInWithForm(page, reader)
+    await page.waitForURL((url) => url.pathname === '/pocket', {
+      timeout: 20_000,
+    })
+
+    const actionUrl = new URL('/api/action', CONVEX_URL!).href
+    let completedRefreshes = 0
+    page.on('requestfinished', (req) => {
+      if (
+        req.method() === 'POST' &&
+        req.url() === actionUrl &&
+        (req.postData() ?? '').includes('"path":"auth:signIn"') &&
+        (req.postData() ?? '').includes('"refreshToken"')
+      ) {
+        completedRefreshes += 1
+      }
+    })
+
+    const dropped = await interceptSignOut(page, 'drop-request')
+    await page.goto('/you')
+    const signOut = page.getByRole('button', { name: 'Sign out', exact: true })
+    await expect(signOut).toBeVisible({ timeout: 15_000 })
+    await expect
+      .poll(() => completedRefreshes, { timeout: 15_000 })
+      .toBeGreaterThan(0)
+    // Wait until Convex Auth releases its refresh mutex and clears its
+    // isRefreshingToken beforeunload guard before pressing Sign out.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            if (navigator.locks) {
+              await navigator.locks.request(
+                '__convexAuthRefreshToken',
+                () => {}
+              )
+            }
+            return window.dispatchEvent(
+              new Event('beforeunload', { cancelable: true })
+            )
+          }),
+        { timeout: 15_000 }
+      )
+      .toBe(true)
+    await markPage(page)
+
+    const dialogs: string[] = []
+    page.on('dialog', (dialog) => {
+      dialogs.push(dialog.type())
+      void dialog.accept()
+    })
+    const nav = watchWholeLoads(page)
+
+    await signOut.click()
+    await dropped.asked
+
+    // Server end is genuinely unknown: leaves at 4,000 ms with zero prompts
+    // to /signin and shows "Signed out on this device."
+    await page.waitForURL((url) => url.pathname === '/signin', {
+      timeout: 15_000,
+    })
+    await expect.poll(() => nav.loads(), { timeout: 15_000 }).toBe(1)
+    await expect
+      .poll(() => sameLoad(page).catch(() => true), { timeout: 15_000 })
+      .toBe(false)
+    await expect(
+      page.getByText(SIGNED_OUT_THIS_DEVICE, { exact: true })
+    ).toBeVisible({ timeout: 10_000 })
+    await page.waitForTimeout(1_500)
+    expect(dialogs).toEqual([])
+    expect(nav.loads()).toBe(1)
+    expect(nav.docs()).toEqual(['/signin'])
+    expect(new URL(page.url()).pathname).toBe('/signin')
+    expect(await storedAccount(page)).toBeNull()
   })
 })

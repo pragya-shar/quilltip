@@ -315,7 +315,7 @@ the page and not announced.
 ### Wallet gate
 
 The gate wraps the content that needs a wallet and renders it only when the
-state is `ready`. It belongs inside the tip dialog or the tab page, after the
+state is `ready`. It belongs inside the page that takes the payment, after the
 reader chooses to pay, never around the tip button on the article page. Its
 action button keeps the same DOM node from one blocked state to the next, so
 focus stays on it. When the gate opens after the user acted in it, focus
@@ -381,7 +381,7 @@ Set `resultPlace` to where the result shows later, for example "your tab".
 | Failed                                | Not completed (or the client's failure title)       | Quilltip recorded no payment for this request. (or the client's failure detail)                                                                                          | Try again           | danger  | assertive |
 | Declined                              | Request declined in your wallet                     | Nothing was signed or sent.                                                                                                                                              | Try again           | warning | assertive |
 | Expired                               | This request timed out                              | Stellar testnet did not include it in time, so nothing was paid. Try again to start a new request.                                                                       | Try again           | warning | assertive |
-| Tab tip accepted                      | Tip sent from your tab                              | Quilltip settles it on Stellar testnet, usually within a minute. Your tab balance already counts it.                                                                     | none                | info    | polite    |
+| Tab tip accepted                      | Tip sent from your tab                              | Quilltip recorded it, and your tab balance already counts it. It is paid out only after it settles on Stellar testnet.                                                   | none                | info    | polite    |
 | Tab tip shortfall                     | Waiting for the tab balance                         | This tip is recorded, but the tab ran short. It settles after the next top-up.                                                                                           | none                | warning | polite    |
 | Tab tip unpaid, reader                | Not paid in full                                    | This tip was not settled in full before its quick-tip key ran out. Your tab shows its current balance.                                                                   | none                | danger  | polite    |
 | Tab tip unpaid, writer                | Not paid in full                                    | This tip was not settled in full in time. The rest will not be paid.                                                                                                     | none                | danger  | polite    |
@@ -511,8 +511,8 @@ condition there when the page loads) it is not announced.
 | Insufficient balance, tab    | Not enough in your tab                                                                    | Your tab has {available} free after tips still settling. Top up or choose a smaller tip. Without an amount: Top up your tab or choose a smaller tip.                                                                                                             | Top up                             | primary   | warning |
 | Tab short                    | Your tab is short                                                                         | Tips you already sent need {short} more than your tab holds. They settle after you top up, and quick tips work again then. Without an amount: Tips you already sent need more than your tab holds. They settle after you top up, and quick tips work again then. | Top up (quick tip and dialog only) | primary   | warning |
 | Quick tips not set up here   | Quick tips aren’t set up on this device                                                   | Your tab is open. Set up quick tips here to tip without a wallet prompt. It takes one wallet approval.                                                                                                                                                           | Set up quick tips                  | primary   | info    |
-| Session key missing          | This device’s quick-tip key is gone                                                       | Your browser cleared it. Your balance is safe, and tips you already sent still settle. Set up quick tips again to keep tipping from your tab.                                                                                                                    | Set up quick tips                  | primary   | info    |
-| Session key expired          | Quick tips on this device have expired                                                    | Your balance is safe, and tips you already sent still settle. Renewing takes one wallet approval.                                                                                                                                                                | Renew quick tips                   | primary   | info    |
+| Session key missing          | This device’s quick-tip key is gone                                                       | Your browser cleared it. Your balance is safe. Set up quick tips again to keep tipping from your tab.                                                                                                                                                            | Set up quick tips                  | primary   | info    |
+| Session key expired          | Quick tips on this device have expired                                                    | Your balance is safe. Renewing takes one wallet approval.                                                                                                                                                                                                        | Renew quick tips                   | primary   | info    |
 | Key limit                    | This device reached its quick-tip limit                                                   | Set up quick tips again to raise it, or tip from your wallet.                                                                                                                                                                                                    | Set up quick tips                  | secondary | info    |
 | Daily limit                  | Daily quick-tip limit reached                                                             | Tip from your wallet, or try again tomorrow.                                                                                                                                                                                                                     | Tip from wallet                    | secondary | info    |
 | No open tab                  | You don’t have an open tab                                                                | Open a tab to tip without a wallet prompt, or tip from your wallet.                                                                                                                                                                                              | Open a tab                         | secondary | info    |
@@ -730,8 +730,7 @@ Notes:
   A `refused` notice whose copy states an XLM amount (the tab's daily and
   device limits) passes `showsAmount`, so it carries the label too (#676).
   `TestnetLabel detail` adds "Practice funds only" where a reader first meets
-  an amount: the first tip dialog step, and every estimate in
-  `AmountSummary` (the dialog and the basket once an amount is chosen).
+  an amount: every estimate in `AmountSummary`.
 - Step sentences do not repeat the network ("Sending…"); result details name
   it where a payment is recorded.
 - Amounts read "XLM", not "test XLM": the label beside them carries the
@@ -751,7 +750,7 @@ Notes:
 
 There is one authored moment, the confirmation. Nothing animates on page load,
 and nothing animates layout properties. The kit's own reduced-motion rules
-apply on every surface, not only inside the tip dialog.
+apply on every surface.
 
 ## Accessibility
 
@@ -773,9 +772,7 @@ apply on every surface, not only inside the tip dialog.
   tab. The one next step on a notice is a primary button.
 - Icons are decorative (`aria-hidden`); the title always says the state in
   words. Colour never carries meaning alone.
-- Inside the tip dialog, which is always light, the kit pins the light status
-  colours so dark mode does not lower contrast.
-- The dashboard surface and its dialogs are also always light.
+- The dashboard surface and its dialogs are always light.
   `app/shared-ui.css` and `app/globals.css` list `.account-surface` and
   `.account-dialog` with the light `--ui-*` tokens and the aliases built on
   them, so the kit and everything else on the dashboard look the same in
@@ -785,8 +782,8 @@ apply on every surface, not only inside the tip dialog.
 - `e2e/payment-states.spec.ts` checks every state at 375, 768 and 1440 px
   with axe (WCAG 2.2 AA tags), no horizontal overflow, the testnet label on
   every amount and link, keyboard order, focus while running and after a
-  result, empty live regions on load, live-region text, reduced motion on the
-  dialog and on a page surface, long amounts and errors, reflow at 640 px
+  result, empty live regions on load, live-region text, reduced motion,
+  long amounts and errors, reflow at 640 px
   (200 % zoom of 1280) and 320 px, text-spacing overrides, and dark mode.
   On the dashboard surface, every state must render with the same colours in
   dark appearance as in light, and pass the contrast scan in both; a contrast

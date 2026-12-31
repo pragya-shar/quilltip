@@ -435,6 +435,24 @@ describe('once somebody else is here', () => {
   })
 })
 
+describe('several tips in line as the balance closes, and then somebody else is here', () => {
+  it('none of them ends in the name of the last reader, and none is asked for or closed', async () => {
+    held.add('prepare')
+    queue.enqueue(entry('a'))
+    queue.enqueue(entry('b'))
+    await passes(0)
+    closings += 1
+    now('gone')
+    answers.prepare[0]!()
+    await queue.idle()
+    expect({ calls, reports, stored: stored() }).toEqual({
+      calls: ['lock', 'prepare a'],
+      reports: [],
+      stored: ['a', 'b'],
+    })
+  })
+})
+
 describe('once the balance takes no tips', () => {
   it('a signed tip from before stays, for the server to say how it ended', async () => {
     now('closed')
@@ -467,6 +485,41 @@ describe('once the balance takes no tips', () => {
     expect({ calls, reports, stored: stored() }).toEqual({
       calls: ['lock', 'release a'],
       reports: [['a', { status: 'failed', code: 'NOT_SENT' }]],
+      stored: [],
+    })
+  })
+
+  it('it closes as this browser reads its key: nothing is prepared any more, and what an earlier step prepared is closed', async () => {
+    read = () => void (closings += 1)
+    queue.enqueue(entry('a'))
+    await queue.idle()
+    expect({ calls, reports, stored: stored() }).toEqual({
+      calls: ['lock', 'release a'],
+      reports: [['a', { status: 'failed', code: 'NOT_SENT' }]],
+      stored: [],
+    })
+  })
+
+  it('a tip that goes under a new id is still the same press: it ends, also when the closing came between two of its steps', async () => {
+    vi.spyOn(signer, 'send').mockImplementationOnce(
+      async ({ requestId }, _key, deps) => {
+        deps.renameRequest!(requestId, 'b')
+        now('gone')
+        return refused('NOT_THIS_READER')
+      }
+    )
+    queue.enqueue(entry('a'))
+    await queue.idle()
+    expect({ calls, stored: stored() }).toEqual({
+      calls: ['lock'],
+      stored: ['b'],
+    })
+    closings += 1
+    now('yes')
+    await resumes()
+    expect({ calls, reports, stored: stored() }).toEqual({
+      calls: ['lock', 'release b'],
+      reports: [['b', { status: 'failed', code: 'NOT_SENT' }]],
       stored: [],
     })
   })

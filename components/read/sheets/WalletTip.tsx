@@ -9,6 +9,7 @@ import { TESTNET, amountLine } from '@/lib/walletTip/words'
 import type { WalletTipProps } from '../walletTip'
 import { walletTip } from '../walletTipStore'
 import { WalletChooseStep } from './WalletChooseStep'
+import { useNoSecondTap } from './secondTap'
 
 /**
  * Which wallet pays: Tip from wallet's one sheet, opened by a press on the
@@ -27,8 +28,13 @@ export default function WalletTip({
     walletTip.get
   )
   const choice = now?.phase.phase === 'choose' ? now.phase : null
+  const noSecondTap = useNoSecondTap('[data-wallet-tip-action]')
   return (
-    <div className="qt-add" data-wallet-tip="choose">
+    <div
+      className="qt-add"
+      data-wallet-tip="choose"
+      onClickCapture={noSecondTap}
+    >
       {props.line ? (
         <Prose variant="line" className="qt-wallet-tip__line">
           <p>

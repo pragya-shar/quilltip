@@ -62,7 +62,8 @@ export function OpsSignalItems({
                 : `${formatAge(settler.ageMs)} ago`}
             </dd>
             <dd className="ops-chain-note">
-              {LEVEL_TEXT[settler.level]}{' '}
+              {LEVEL_TEXT[settler.level]} Primary contract only. Check fee
+              reserves and other contracts separately.{' '}
               {settler.settlementEnabled ? null : 'Settlement is off. '}
               Warns after {formatAge(settler.warnMs)}, alerts after{' '}
               {formatAge(settler.alertMs)}.{' '}

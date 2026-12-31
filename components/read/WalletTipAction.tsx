@@ -143,9 +143,14 @@ export function WalletTipAction({
   useEffect(() => {
     if (!open || receipt === undefined) return
     // Deleted by the server once no ledger could take it: nothing was sent.
+    // One the network took can also be missing from an older copy of the
+    // server's database: that proves nothing.
     if (receipt === null) {
       if (!walletTip.get())
-        setEnded({ phase: 'not-sent', message: WORDS.notSent })
+        setEnded({
+          phase: 'not-sent',
+          message: open.txHash ? WORDS.unconfirmed : WORDS.notSent,
+        })
       clearPending(open.requestId)
       return
     }

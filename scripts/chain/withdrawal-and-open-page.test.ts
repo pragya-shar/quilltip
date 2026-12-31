@@ -6,18 +6,27 @@
  * while nobody looked. That tip is never sent, the page says so, nothing goes
  * by itself after it, and the next press is one tip. A tip that was accepted
  * before is still told as sent. The same for a server where an operator holds
- * back new tips (`TAB_NEW_TIPS_PAUSED`).
+ * back new tips (`TAB_NEW_TIPS_PAUSED`). And for a page that told of a saved
+ * first tip, where the server was not told so (`untoldSavedTip`).
  *
  * The real bar, engine, queue and tip flow in a page, against the real public
  * functions (`noteClosingEnd` in convex/lib/chain/tabLedger.ts): each answer
  * is the server's own. Only the network between the two, the browser's key and
  * the way a page subscribes to a query are stand-ins.
  */
-import { act, createElement as h, useState } from 'react'
+import { act as reactAct, createElement as h, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { convexTest } from 'convex-test'
 import { getFunctionName } from 'convex/server'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
@@ -45,9 +54,11 @@ import {
 } from '../../lib/payments/firstTipRequest'
 import { leftTips } from '../../lib/payments/leftTips'
 import { pageLoad } from '../../lib/payments/pageLoad'
+import { noteResult } from '../../lib/payments/pressAfterResult'
 import type { QueueSigner } from '../../lib/payments/send-queue'
 import { paymentsStore } from '../../lib/payments/store'
 import { paymentsActions } from '../../lib/payments/storeActions'
+import { saidSavedTips } from '../../lib/payments/saidSavedTips'
 import { OUTBOX_KEY } from '../../lib/payments/storedTips'
 import { sendBalanceTip } from '../../lib/payments/tip'
 import { publicKeyOf } from '../../lib/stellar/v2/tab/encoding'
@@ -255,6 +266,23 @@ let pair: string
 let view: Visibility
 /** The phone sleeps: no answer to a subscription reaches the page. */
 let asleep: boolean
+/** Whether the case that runs now has run out of time, and its word that it
+ * has stopped. */
+let over: AbortSignal
+let stops: () => void
+let stopped: Promise<void>
+
+/** Everything a case draws goes through here. A case that runs out of time
+ * goes on by itself: it stops here, at its next step, and the next one waits
+ * for that. Two that draw at once leave React's count of open `act` calls
+ * wrong for good, and nothing in this file would be drawn any more. */
+const act = async (work: () => Promise<unknown>) => {
+  if (over.aborted) {
+    stops()
+    throw over.reason
+  }
+  await reactAct(work)
+}
 
 const draw = async () => {
   const shell = () =>
@@ -289,7 +317,8 @@ const draw = async () => {
   }
   if (news) await shell()
 }
-/** Time passes in small steps, and the server answers in each. */
+/** Time passes in small steps, and the server answers in each. A step costs
+ * the same however long it is: where a case only waits, it takes larger ones. */
 async function runs(ms: number, step = 100) {
   for (let gone = 0; gone < ms; gone += step) {
     await act(async () => {
@@ -326,6 +355,13 @@ const words = () => {
   return shown.textContent!.replace(/\s+/g, ' ')
 }
 const NOT_CHARGED = /You were not charged/
+/** Time passes, and after no step is the reader told "not charged". */
+async function neverNotCharged(ms: number) {
+  for (let gone = 0; gone < ms; gone += 250) {
+    await runs(250, 250)
+    expect(words()).not.toMatch(NOT_CHARGED)
+  }
+}
 const count = (call: string) => page.calls.filter((c) => c === call).length
 const asks = () =>
   ['tabs:prepareTip', 'sign', 'tabs:submitTip'].map((call) => count(call))
@@ -388,7 +424,7 @@ async function withdrawalUnseen() {
 /** The page is drawn, with its button ready. */
 async function opens() {
   await draw()
-  await runs(3_000)
+  await runs(3_000, 250)
   expect(tipButton()?.textContent).toMatch(/\$1/)
 }
 /** The same reader opens the page again. */
@@ -410,11 +446,12 @@ function leavesPage() {
   page.asked.clear()
   page.told.clear()
   page.unread.clear()
+  saidSavedTips.clear()
 }
 /** The next press is one tip, and the only one. */
 async function nextIsOneTip() {
   const before = await accepted()
-  await runs(2_000)
+  await runs(2_000, 250)
   await tap()
   await runs(3_000)
   expect(await accepted()).toBe(before + 1)
@@ -424,20 +461,22 @@ async function nextIsOneTip() {
  * session, and as it is shown again after a sleep. */
 async function nothingGoesByItself() {
   const before = { asks: asks(), accepted: await accepted() }
-  await runs(60_000, 1_000)
+  await runs(60_000, 2_000)
   view = 'checking'
-  await runs(1_000)
+  await runs(1_000, 250)
   view = 'current'
-  await runs(1_000)
+  await runs(1_000, 250)
   await act(async () => {
     document.dispatchEvent(new Event('visibilitychange'))
     window.dispatchEvent(new Event('pageshow'))
   })
-  await runs(15_000, 500)
+  await runs(15_000, 1_000)
   expect({ asks: asks(), accepted: await accepted() }).toEqual(before)
 }
 
-beforeEach(async () => {
+beforeEach(async ({ signal }) => {
+  over = signal
+  stopped = new Promise((done) => (stops = done))
   freshWebLocks()
   localStorage.clear()
   view = 'current'
@@ -463,7 +502,10 @@ beforeEach(async () => {
   root = createRoot(host)
 })
 afterEach(async () => {
-  await act(async () => root.unmount())
+  // One that ended by itself meanwhile does not say so.
+  if (over.aborted)
+    await Promise.race([stopped, new Promise((go) => realTimeout(go, 3_000))])
+  await reactAct(async () => root.unmount())
   leavesPage()
   localStorage.clear()
 })
@@ -521,7 +563,7 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
       t.run(async ({ db }) => (await db.get(own._id as Id<'tips'>))!.status)
     await withdrawalUnseen()
     expect(await status()).toBe('PREPARED')
-    await runs(5_000)
+    await runs(5_000, 250)
     expect(await accepted()).toBe(0)
     expect(words()).toMatch(NOT_CHARGED)
     // The page released it.
@@ -845,7 +887,7 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
     await read(2, CANCELLED)
     page.lost.call.clear()
     page.late.sign = 0
-    await runs(60_000, 500)
+    await runs(60_000, 1_000)
     expect(await accepted()).toBe(0)
     expect(stored()).toEqual([])
     await nothingGoesByItself()
@@ -869,21 +911,16 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
       expect(await accepted()).toBe(1)
       expect(words()).toMatch(/Sending/)
       // A call that fails is made again, until the page says it is checking.
-      for (let n = 0; how === 'fails' && n < 20; n++) {
-        await runs(500)
-        expect(words()).not.toMatch(NOT_CHARGED)
-      }
-      if (how === 'fails')
+      if (how === 'fails') {
+        await neverNotCharged(10_000)
         expect(count('tabs:submitTip')).toBeGreaterThanOrEqual(4)
+      }
       expect(await accepted()).toBe(1)
       await withdrawalUnseen()
       page.lost.answer.clear()
       page.lost.call.clear()
       if (where !== 'the same page') await loadsAgain()
-      for (let n = 0; n < 40; n++) {
-        await runs(500)
-        expect(words()).not.toMatch(NOT_CHARGED)
-      }
+      await neverNotCharged(20_000)
       expect(await accepted()).toBe(1)
       expect(stored()).toEqual([])
       await nothingGoesByItself()
@@ -900,13 +937,6 @@ describe.each(Object.keys(TARGETS) as Target[])(
       'Your tip did not reach Quilltip. You were not charged.'
     const holdBack = (on = true) =>
       vi.stubEnv('TAB_NEW_TIPS_PAUSED', String(on))
-    /** Time passes, and at no moment is the reader told "not charged". */
-    const neverNotCharged = async (ms: number) => {
-      for (let gone = 0; gone < ms; gone += 500) {
-        await runs(500, 250)
-        expect(words()).not.toMatch(NOT_CHARGED)
-      }
-    }
     /** What a tab of this session asked the server for, outside this page. */
     const elsewhere = async (o: { accepted?: boolean } = {}) => {
       const { api } = await import('../../convex/_generated/api')
@@ -947,7 +977,7 @@ describe.each(Object.keys(TARGETS) as Target[])(
       await opens()
       for (const presses of [1, 2, 3]) {
         await tap()
-        await runs(3_000)
+        await runs(3_000, 250)
         expect(asks()).toEqual([presses, 0, 0])
         expect(words()).toMatch(/Tipping is busy right now/)
         expect(words()).toMatch(NOT_CHARGED)
@@ -1170,5 +1200,197 @@ describe.each(Object.keys(TARGETS) as Target[])(
         expect(await accepted()).toBe(1)
       }
     )
+  }
+)
+
+describe.each(Object.keys(TARGETS) as Target[])(
+  'a press on the %s for the same tip as a saved first tip that was sent, where the server knows of nobody who was told',
+  (of) => {
+    // The page asks this part of the server here for the first time. It loads
+    // on the real clock, and the steps of a case do not wait for that.
+    beforeAll(async () => void (await modules['../../convex/savedTips.ts']!()))
+    beforeEach(() => void (target = of))
+    const SENT = /Your earlier tip was sent\./
+    const CHECKING = /Checking your earlier tip for this\./
+    const leave = () =>
+      buttons().find((b) => b.textContent!.trim() === 'Keep reading')
+    const savedRow = () =>
+      t.run(async ({ db }) => (await db.query('savedTips').first())!)
+    /** One tip was accepted, and it is the reader's saved first tip. */
+    async function opensAfterIt({ said }: { said: boolean }) {
+      await opens()
+      await tap()
+      await runs(3_000)
+      expect(await accepted()).toBe(1)
+      const requestId = await t.run(async ({ db }) => {
+        const tip = (await db
+          .query(of === 'line' ? 'highlightTips' : 'tips')
+          .first())!
+        const session = (await db.query('authSessions').first())!
+        const now = Date.now()
+        await db.insert('savedTips', {
+          ...{ userId: tip.tipperId!, requestId: tip.requestId! },
+          ...{ articleId: tip.articleId, amountCents: tip.amountCents },
+          ...(TARGETS[of] ? { highlight: HIGHLIGHT } : {}),
+          ...{ articleTitle: '', writerName: '', writerAddress: READER },
+          ...{ reader: READER, network: 'TESTNET', chainEpoch: 'one' },
+          ...{ tabContractId: TAB, sessionId: session._id },
+          ...{ devicePublicKey: '', credentialId: '', highlightId: null },
+          ...{ amount: '1', priceUsd: 0.1, priceSource: 'test' },
+          ...{ priceFetchedAt: now, articleUpdatedAt: now, textHash: '' },
+          ...{ clientRef: '', contentHash: '', articleKey: '', tries: 0 },
+          ...{ expiresAt: now, nextTryAt: now, createdAt: now },
+          ...{ updatedAt: now, status: 'sent', signedAt: now, sentAt: now },
+          ...{ tipRowId: tip._id, receiptId: tip.tabReceiptId as never },
+        })
+        return tip.requestId!
+      })
+      await runs(10_000, 500)
+      if (said) saidSavedTips.add(requestId)
+    }
+    /** A press that is refused: until the bar says so. One after another that
+     * was refused asks first under the id that this one had, which is closed. */
+    async function refused(said: RegExp, prepares = 1) {
+      const before = asks()
+      await tap()
+      for (let i = 0; i < 100 && !said.test(words()); i++) await runs(20, 20)
+      expect(words()).toMatch(said)
+      expect(words()).not.toMatch(NOT_CHARGED)
+      expect(asks()).toEqual([before[0]! + prepares, before[1], before[2]])
+      expect(leave()).toBeDefined()
+      expect(tipButton()).toBeUndefined()
+    }
+    /** Presses whatever stands in the button's place. */
+    const pressThere = () => press(leave() ?? tipButton())
+
+    it('the page has told of it: the press says so again, the server is told, and after "Keep reading" the next press is one tip', async () => {
+      await opensAfterIt({ said: true })
+      await refused(SENT)
+      expect(words()).not.toMatch(CHECKING)
+      await runs(2_000)
+      expect(count('savedTips:seen')).toBe(1)
+      expect((await savedRow()).seenAt).toBeTypeOf('number')
+      await press(leave())
+      await nextIsOneTip()
+      expect(await accepted()).toBe(2)
+    })
+
+    it('the page has not told of it: the earlier words, nothing is written, and the next press is refused so too', async () => {
+      await opensAfterIt({ said: false })
+      for (const prepares of [1, 2]) {
+        await refused(CHECKING, prepares)
+        expect(words()).not.toMatch(SENT)
+        await runs(2_000)
+        await press(leave())
+        await runs(2_000)
+      }
+      expect(count('savedTips:seen')).toBe(0)
+      expect((await savedRow()).seenAt).toBeUndefined()
+      expect(await accepted()).toBe(1)
+    })
+
+    it.each([120, 300])(
+      'two quick presses, %s ms after the refusal and as long after each other: no tip, and one press after them is one',
+      async (gap) => {
+        await opensAfterIt({ said: true })
+        await refused(SENT)
+        for (let i = 0; i < 2; i++) {
+          await runs(gap, 20)
+          await pressThere()
+        }
+        await runs(5_000)
+        expect(await accepted()).toBe(1)
+        if (leave()) await press(leave())
+        await nextIsOneTip()
+        expect(await accepted()).toBe(2)
+      }
+    )
+
+    it.each([120, 300])(
+      'a second press %s ms after the one on "Keep reading": no tip, and one press after them is one',
+      async (gap) => {
+        await opensAfterIt({ said: true })
+        await refused(SENT)
+        await runs(2_000)
+        await press(leave())
+        await runs(gap, 20)
+        // The button that sends stands there again.
+        expect(tipButton()).toBeDefined()
+        await press(tipButton())
+        await runs(5_000)
+        expect(await accepted()).toBe(1)
+        await nextIsOneTip()
+        expect(await accepted()).toBe(2)
+      }
+    )
+
+    /** The server hears that the reader has read of it. */
+    const serverHears = async () => {
+      const { api } = await import('../../convex/_generated/api')
+      const { requestId } = await savedRow()
+      await page.send!.mutation(
+        api.savedTips.seen as never,
+        { requestId } as never
+      )
+      expect((await savedRow()).seenAt).toBeTypeOf('number')
+      return requestId
+    }
+    /** The press that is on its way ends with no tip: it was asked for once,
+     * nothing was signed, and the reader is told so. */
+    const isNoTip = async (before: number[], ms: number) => {
+      await runs(ms)
+      expect(asks()).toEqual([before[0]! + 1, before[1], before[2]])
+      expect(words()).toContain(
+        'Your tip did not reach Quilltip. You were not charged.'
+      )
+      expect(await accepted()).toBe(1)
+    }
+
+    it.each(['another page', 'this page'])(
+      '%s says it while a press is on its way: that press is no tip and says so, and the next one is one tip',
+      async (who) => {
+        await opensAfterIt({ said: false })
+        page.late['tabs:prepareTip'] = 2_000
+        const before = asks()
+        await tap()
+        await runs(1_000)
+        const requestId = await serverHears()
+        if (who === 'this page') {
+          noteResult(pair.split('|')[0]!, [requestId])
+          saidSavedTips.add(requestId)
+        }
+        await isNoTip(before, 3_000)
+        page.late['tabs:prepareTip'] = 100
+        await nextIsOneTip()
+        expect(await accepted()).toBe(2)
+      }
+    )
+
+    it('a press after the page has said it, before its new number is here: refused once, and the next one is one tip, also without that number', async () => {
+      await opensAfterIt({ said: true })
+      page.unread.add('balance:tipRevision')
+      await serverHears()
+      const before = asks()
+      await tap()
+      await isNoTip(before, 3_000)
+      // The refusal brought the number.
+      await nextIsOneTip()
+      expect(await accepted()).toBe(2)
+    })
+
+    it('a press that the server has before that word, and a new number that takes longer than the button rests: refused once more, and then one tip', async () => {
+      await opensAfterIt({ said: true })
+      page.unread.add('balance:tipRevision')
+      await refused(SENT)
+      await runs(2_000)
+      expect((await savedRow()).seenAt).toBeTypeOf('number')
+      await press(leave())
+      await runs(2_000)
+      const before = asks()
+      await tap()
+      await isNoTip(before, 3_000)
+      await nextIsOneTip()
+      expect(await accepted()).toBe(2)
+    })
   }
 )

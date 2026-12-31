@@ -4,9 +4,9 @@
 // shell, rendered to HTML on the server and hydrated in the browser (as
 // Next.js does), with next/link and next/navigation replaced by plain
 // stand-ins and a fake account. No backend, no secrets.
-import os from 'node:os'
 import path from 'node:path'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
+import { serverModule } from '../serverModule.mjs'
 
 const PORT = Number(process.env.SHELF_FIXTURE_PORT ?? 4240)
 const here = import.meta.dirname
@@ -45,18 +45,11 @@ const define = { 'process.env.NODE_ENV': '"production"' }
 // it marks a held session on <html>.
 const { PRE_PAINT_SCRIPT } = await import(path.join(root, 'shell/prePaint.ts'))
 
-const out = await mkdtemp(path.join(os.tmpdir(), 'shelf-fixture-'))
-const server = await Bun.build({
+const { render } = await serverModule({
   entrypoints: [path.join(here, 'render.tsx')],
-  target: 'bun',
-  outdir: path.join(out, 'server'),
   define,
   plugins,
 })
-if (!server.success) throw new AggregateError(server.logs)
-const { render } = await import(
-  server.outputs.find((o) => o.path.endsWith('.js')).path
-)
 
 const client = await Bun.build({
   entrypoints: [path.join(here, 'client.tsx')],

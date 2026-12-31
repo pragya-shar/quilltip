@@ -45,8 +45,7 @@ export function EarningsScreen({
           role="status"
           data-testid="earnings-unavailable"
         >
-          Your earnings are unavailable right now. They come back on their own;
-          nothing is lost.
+          Your earnings are unavailable right now. They come back on their own.
         </p>
       ) : null}
       {earnings.exact && earnings.exact.available !== '0' ? (
@@ -91,7 +90,8 @@ export function EarningsScreen({
           data-testid="earnings-lagging"
         >
           <Clock aria-hidden size={16} />
-          Some tips are taking longer than usual and are not paid out yet.
+          Some tips are taking longer than usual. Quilltip has recorded them,
+          but they have not arrived in your earnings yet.
         </p>
       ) : null}
       {earnings.counts && earnings.counts.onHold > 0 ? (

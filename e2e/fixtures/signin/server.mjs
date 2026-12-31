@@ -8,7 +8,7 @@
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
-import { tmpdir } from 'node:os'
+import { serverModule } from '../serverModule.mjs'
 
 const PORT = Number(process.env.SIGNIN_FIXTURE_PORT ?? 4250)
 const here = import.meta.dirname
@@ -64,10 +64,8 @@ const outputs = new Map(
 const jsName = [...outputs.keys()].find((n) => n.endsWith('.js'))
 const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
 
-const ssr = await Bun.build({
+const { renderSignIn } = await serverModule({
   entrypoints: [path.join(here, 'static.tsx')],
-  target: 'bun',
-  outdir: path.join(tmpdir(), 'quilltip-signin-fixture-ssr'),
   define: {
     'process.env.NODE_ENV': '"production"',
     // As next.config.ts sets it once app/(app) has a sign-in page.
@@ -99,8 +97,6 @@ const ssr = await Bun.build({
     stand(path.join(here, 'ssr-auth.ts'), path.join(here, 'ssr-navigation.ts')),
   ],
 })
-if (!ssr.success) throw new AggregateError(ssr.logs)
-const { renderSignIn } = await import(ssr.outputs[0].path)
 // The icon sprite, as the app serves it (app/icons.svg/route.ts).
 const sprite = buildIconSprite()
 

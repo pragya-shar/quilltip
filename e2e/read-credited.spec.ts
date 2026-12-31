@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { ARTICLE_PATH, TITLE } from './fixtures/read/article'
 import { LIBRARY_TEXTS } from '../lib/library/texts'
+import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
 
 // A text Quilltip put up itself (`?credit=`, e2e/fixtures/read/page.tsx):
@@ -327,6 +328,9 @@ for (const { width, height, text, wide } of [
           ).__leavesToSpend(100)
         )
       await expect(amounts).toHaveText(picks)
+      // Amounts that came by themselves take no press for a second.
+      if (picks[0] === '$0.25')
+        await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 100)
       for (const chosen of picks) {
         await amounts.filter({ hasText: chosen }).tap()
         await expect(tipButton(page)).toHaveAccessibleName(

@@ -9,7 +9,6 @@ import {
   installVarialEmulator,
   type VarialMode,
 } from './helpers/varialEmulator'
-import { SEND_TIP } from './helpers/sendButton'
 
 /**
  * Restoring the reader's last wallet after a page load (#562), through the
@@ -164,17 +163,19 @@ test('account changed since the last visit: stays disconnected with the remember
 test('wrong network: restored with the network shown, and refused before any signature', async ({
   page,
 }) => {
-  await open(page)
+  await open(page, `/?secret=${secret}&view=signing`)
   await connectVarial(page)
   await setMode(page, 'wrong-network')
   await page.reload()
   await expect(account(page)).toContainText(/public/i)
 
-  await page.getByRole('button', { name: 'Tip article', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'Tip this article' })
-  // The dialog blocks the send: no signing request can be made.
-  await expect(dialog.getByText('Switch your wallet to Testnet')).toBeVisible()
-  await expect(dialog.getByRole('button', { name: SEND_TIP })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Sign a payment' }).click()
+  // The words come with no request to the wallet.
+  await expect(
+    page.getByRole('region', { name: 'Signing' }).getByRole('status')
+  ).toHaveText(
+    'Your wallet is on another network. Switch it to Testnet, then try again. Nothing was sent.'
+  )
   expect(
     (await requests(page)).filter((type) => PROMPTS.includes(type))
   ).toEqual([])

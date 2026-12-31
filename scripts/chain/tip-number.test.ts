@@ -50,6 +50,7 @@ import {
   PREPARE_KEY,
   type RequestAnswer,
 } from '../../lib/payments/reconcile'
+import { crossed as stopsPress } from '../../lib/payments/crossedPress'
 import { publicKeyOf, signEd25519 } from '../../lib/stellar/v2/tab/encoding'
 import { TIP_OUTCOMES } from '../../system/money/tipOutcome'
 import { pageOf } from './fixtures/pageCaller'
@@ -3087,6 +3088,216 @@ describe('a withdrawal', () => {
   )
 })
 
+describe('the word that a saved first tip was sent', () => {
+  /** The reader's saved first tip, which Quilltip sent by itself a minute ago:
+   * this accepted one. Its reader has not read that yet. */
+  const sentByItself = async (w: World, kind: (typeof KINDS)[number]) => {
+    const p = await w.make({ kind })
+    await w.send(p)
+    const savedId = await w.t.run(async ({ db }) => {
+      const now = Date.now()
+      const tip = (await db.get(p.prepareId))!
+      const receipt = (await db.query('tabReceipts').first())!
+      const { network, chainEpoch, writerAddress, amount } = receipt
+      const { articleKey, clientRef, contentHash } = receipt
+      return db.insert('savedTips', {
+        ...{ userId: w.s.readerId, requestId: p.id, status: 'sent' },
+        ...{ articleId: tip.articleId, amountCents: tip.amountCents },
+        ...(kind === 'line' ? { highlight: HIGHLIGHT } : {}),
+        ...{ network, chainEpoch, writerAddress, amount },
+        ...{ articleKey, clientRef, contentHash },
+        ...{ highlightId: receipt.highlightId ?? null, textHash: '' },
+        ...{ articleTitle: '', writerName: '', articleUpdatedAt: now },
+        ...{ reader: READER, tabContractId: p.tabContractId },
+        ...{ devicePublicKey: SESSION_PUBLIC, credentialId: 'key' },
+        ...{ sessionId: w.sessionId, tries: 0, nextTryAt: now },
+        ...{ priceUsd: 0.1, priceSource: 'test', priceFetchedAt: now },
+        ...{ createdAt: now, signedAt: now, expiresAt: now + 7 * DAY },
+        ...{ sentAt: now, updatedAt: now },
+        ...{ tipRowId: tip._id, receiptId: receipt._id },
+      })
+    })
+    await w.pass(MINUTE)
+    return { id: p.id, savedId }
+  }
+  type Saved = Awaited<ReturnType<typeof sentByItself>>
+  const savedRow = (w: World, { savedId }: Saved) =>
+    w.t.run(async ({ db }) => (await db.get(savedId))!)
+  /** Any page of this reader says so. */
+  const told = (w: World, { id }: Saved) =>
+    w.page.mutation(api.savedTips.seen, { requestId: id })
+  /** The same, while a press is on its way. */
+  const toldMeanwhile = async (w: World, saved: Saved) => {
+    await w.pass(3 * SECOND)
+    await told(w, saved)
+    // It is written now. After several commits in one millisecond the kit gives
+    // a function the next whole one, so it can be 1 ms ahead of the clock here.
+    const { seenAt } = await savedRow(w, saved)
+    expect([0, 1]).toContain(seenAt! - Date.now())
+    await w.pass(3 * SECOND)
+  }
+  /** One more tip than the saved one, with the next press. */
+  const nextIsOneTip = async (w: World, kind: Kind) => {
+    const next = await w.make({ kind })
+    expect(next.sameSavedTip).toBeUndefined()
+    await w.send(next)
+    expect(await w.tips()).toEqual(['ACCEPTED', 'ACCEPTED'])
+  }
+
+  const PRESSED = [
+    ['the same article', 'article', 'article'],
+    ['the same line', 'line', 'line'],
+    ['another article', 'article', 'other'],
+    ['a line of that article', 'article', 'line'],
+  ] as const
+  it.each(PRESSED)(
+    'comes before the prepare of a press for %s that went down before it: no tip, and the next press is one',
+    async (_what, kind, pressed) => {
+      const w = await world()
+      const saved = await sentByItself(w, kind)
+      const seen = await w.number()
+      await toldMeanwhile(w, saved)
+      await w.crossed(() => w.ask({ seen, kind: pressed }))
+      await nextIsOneTip(w, pressed)
+    }
+  )
+
+  it.each(KINDS)(
+    'the same for the prepare that a gift makes for its press: %s',
+    async (kind) => {
+      const w = await world()
+      const saved = await sentByItself(w, kind)
+      const seen = await w.number()
+      const requestId = await w.newId()
+      await toldMeanwhile(w, saved)
+      await w.crossed(() =>
+        w.page.mutation(internal.practiceStore.prepareFirstTip, {
+          ...{ userId: w.s.readerId, keyId: 0, requestId, amountCents: 10 },
+          ...{ ...w.target(kind), pressId: newPress(), seenRevision: seen },
+        })
+      )
+      await nextIsOneTip(w, kind)
+    }
+  )
+
+  it.each([
+    ['that was ready', false],
+    ['that waited', true],
+  ])(
+    'the same for a press %s on a page that knew no number: its page hears of it and signs nothing, and the next press is a tip',
+    async (_how, waited) => {
+      const w = await world()
+      const saved = await sentByItself(w, 'article')
+      const clocks = (wall: number) => ({ steady: null, wall })
+      const isTip = (down: number, answer: Answer) =>
+        !stopsPress(
+          { seen: null, waited, down: clocks(down), step: null },
+          answer,
+          clocks(Date.now())
+        )
+      const down = Date.now()
+      await toldMeanwhile(w, saved)
+      const late = await w.make({ seen: null })
+      expect(isTip(down, late)).toBe(false)
+      expect(late.otherChangeAgoMs).toBe(3 * SECOND)
+      expect(late.otherOpen).toEqual([])
+      expect(await w.release(late.id, late.press)).toBe(true)
+
+      await w.pass(SECOND)
+      const after = Date.now()
+      await w.pass(SECOND)
+      const next = await w.make({ seen: null })
+      expect(isTip(after, next)).toBe(true)
+      await w.send(next)
+      expect(await w.tips()).toEqual(['ACCEPTED', 'ACCEPTED'])
+    }
+  )
+
+  it.each(KINDS)(
+    'the same for a second press for a tip that was stopped, under its id: %s',
+    async (kind) => {
+      const w = await world()
+      const saved = await sentByItself(w, kind)
+      const first = await w.make({ kind })
+      expect(first.sameSavedTip).toBe(saved.id)
+      expect(await w.release(first.id, first.press)).toBe(true)
+      const seen = await w.number()
+      await toldMeanwhile(w, saved)
+      const goesOn = { left: [first.press!], first: first.press! }
+      await w.crossed(() => w.ask({ id: first.id, seen, kind, ...goesOn }))
+      await nextIsOneTip(w, kind)
+    }
+  )
+
+  it('a press that was stopped before it hears the same again after it, also under a new id; once its prepare is closed it is no tip either', async () => {
+    const w = await world()
+    const saved = await sentByItself(w, 'article')
+    const seen = await w.number()
+    const { id, press } = await w.make({ seen })
+    await toldMeanwhile(w, saved)
+    expect((await w.make({ id, press, seen })).sameSavedTip).toBe(saved.id)
+    const renewed = await w.make({ press, seen, replaces: id })
+    expect(renewed.sameSavedTip).toBe(saved.id)
+    expect(await w.release(renewed.id, press)).toBe(true)
+    await w.crossed(() => w.ask({ press, seen, replaces: renewed.id }))
+    await nextIsOneTip(w, 'article')
+  })
+
+  it('stops no tip that was prepared before it: that one is accepted, once', async () => {
+    const w = await world()
+    const saved = await sentByItself(w, 'article')
+    const p = await w.make({ kind: 'other' })
+    expect(p.otherOpen).toEqual([saved.id])
+    await toldMeanwhile(w, saved)
+    expect(await w.send(p)).toMatchObject({ alreadyAccepted: false })
+    expect(await w.send(p)).toMatchObject({ alreadyAccepted: true })
+    expect(await w.tips()).toEqual(['ACCEPTED', 'ACCEPTED'])
+  })
+
+  it('counts once: said again it changes no number, and a press between the two is a tip', async () => {
+    const w = await world()
+    const saved = await sentByItself(w, 'article')
+    await toldMeanwhile(w, saved)
+    const seen = await w.number()
+    const row = await savedRow(w, saved)
+    await told(w, saved)
+    expect(await w.number()).toBe(seen)
+    expect(await savedRow(w, saved)).toEqual(row)
+    await w.send(await w.make({ seen }))
+    expect(await w.tips()).toEqual(['ACCEPTED', 'ACCEPTED'])
+  })
+
+  const ENDS: Record<string, (w: World, saved: Saved) => Promise<unknown>> = {
+    'has ended unsent': (w, { savedId }) =>
+      w.t.run(({ db }) =>
+        db.patch(savedId, { status: 'ended', reason: 'expired' })
+      ),
+    'ends unsent with this very call': (w, { savedId }) =>
+      w.t.run(({ db }) =>
+        db.patch(savedId, { status: 'saved', expiresAt: Date.now() })
+      ),
+    'was sent and closed unpaid since': (w) =>
+      w.t.run(async ({ db }) => {
+        const receipt = (await db.query('tabReceipts').first())!
+        await db.patch(receipt._id, { status: 'UNPAID' })
+        await db.patch(receipt.tipRowId, { status: 'UNPAID' })
+        const voucher = (await db.query('tabVouchers').first())!
+        await db.patch(voucher._id, { state: 'UNPAID' })
+      }),
+  }
+  it.each(Object.entries(ENDS))(
+    'is none for a tip that %s: read, and the number stays',
+    async (_what, end) => {
+      const w = await world()
+      const saved = await sentByItself(w, 'article')
+      await end(w, saved)
+      const seen = await w.number()
+      await toldMeanwhile(w, saved)
+      expect(await w.number()).toBe(seen)
+    }
+  )
+})
+
 describe('a request id', () => {
   const PAGE_OLD = { reason: 'page_old' }
 
@@ -4957,7 +5168,7 @@ describe('tips in a few minutes', () => {
 
 describe('an account that is being removed', () => {
   // Waits for the table that the removal writes: `mayHaveRevision` then asks
-  // it, at all three places that change a number.
+  // it, at each of the places that change a number.
   it.skip('gets no number, also from a withdrawal that ends while it is suspended', async () => {
     const w = await world()
     await w.pass(MINUTE)

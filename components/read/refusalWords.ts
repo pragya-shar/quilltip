@@ -7,9 +7,10 @@ import {
 } from '@/system/money/tipNote'
 
 /** What the bar does when the reader leaves a refusal: nothing more (the
- * usual bar returns), the add-money sheet, this device's set-up, or this page
- * loaded again. */
-export type RefusalWay = 'add-money' | 'set-up' | 'reload'
+ * usual bar returns), the add-money sheet, this page loaded again, or this
+ * device's approval: set up, renewed after it ended, or renewed since the tip
+ * is more than it has left (`limit`). */
+export type RefusalWay = 'add-money' | 'set-up' | 'renew' | 'limit' | 'reload'
 
 export type ReadRefusal = TipRefusal & { way?: RefusalWay }
 
@@ -49,6 +50,7 @@ export const EARLIER_FAILED = NOT_COMPLETED.earlier
  * words for it had gone. No claim about a charge either. */
 export const OWN_FAILED = NOT_COMPLETED.own
 const ANOTHER = 'Choose another amount'
+const SET_UP = 'Set it up'
 
 /**
  * Why a tip was refused, by its code, and the one thing that helps. Only
@@ -57,8 +59,8 @@ const ANOTHER = 'Choose another amount'
  * again gives the button other words (`leave`); every other one keeps Try
  * again. A code with no row here says the tip did not go through.
  *
- * Not those of an earlier tip with no outcome yet (`HELD_CODES`): it can
- * still be accepted, so its words say only that it is on its way. Nor a
+ * Not those of an earlier tip that can still be accepted, or was
+ * (`HELD_CODES`): its words say only that it is on its way, or sent. Nor a
  * code that makes no promise about a charge (`CHARGE_NOT_CLAIMED`).
  */
 export function refusalWords(code: string, facts: Facts): ReadRefusal {
@@ -68,13 +70,14 @@ export function refusalWords(code: string, facts: Facts): ReadRefusal {
   return { words: `${words} You were not charged.`, ...rest }
 }
 
-/** Refusals while an earlier tip of the reader's has no outcome yet (their
- * first tip, held, or the same choice sent before): never "not charged",
- * since the earlier one can still be accepted. */
+/** Refusals for an earlier tip of the reader's (their first tip, held, or the
+ * same choice sent before): never "not charged", since the earlier one can
+ * still be accepted, or was. */
 const HELD_CODES = new Set([
   'TAB_FIRST_TIP_HELD',
   'HOLD_LIVE',
   'TAB_TIP_PENDING',
+  'EARLIER_TIP_SENT',
 ])
 
 function reasonFor(
@@ -104,10 +107,17 @@ function reasonFor(
         leave: KEEP_READING,
       }
     case 'TAB_ABOVE_TIP_MAX':
-    case 'TAB_OVER_KEY_LIMIT':
       return { words: `${amount} is above your limit.`, leave: ANOTHER }
+    // Above what is left of this device's approval, and not above what a tip
+    // may be: a new approval sends this same amount.
+    case 'TAB_OVER_KEY_LIMIT':
+      return {
+        words: `${amount} is above your limit.`,
+        ...(canSetUp
+          ? { leave: SET_UP, way: 'limit' as const }
+          : { leave: ANOTHER }),
+      }
     case 'TAB_BELOW_MINIMUM':
-    case 'TAB_INVALID_AMOUNT':
       return { words: `${amount} is too small to send.`, leave: ANOTHER }
     case 'TAB_RECEIPT_CAP':
     case 'TAB_KEY_EXPIRED':
@@ -121,7 +131,13 @@ function reasonFor(
       return {
         words: 'This device needs to be set up to tip again.',
         ...(canSetUp
-          ? { leave: 'Set it up', way: 'set-up' as const }
+          ? {
+              leave: SET_UP,
+              way:
+                code === 'TAB_KEY_EXPIRED'
+                  ? ('renew' as const)
+                  : ('set-up' as const),
+            }
           : { leave: KEEP_READING }),
       }
     // The server takes no tip from a page of this release any more.
@@ -182,6 +198,9 @@ function reasonFor(
     // the one being checked.
     case 'TAB_TIP_PENDING':
       return { words: EARLIER_CHECKING, leave: KEEP_READING }
+    // The same, and this page has already told how that one ended.
+    case 'EARLIER_TIP_SENT':
+      return { words: EARLIER_SENT, leave: KEEP_READING }
     // A replay refused for a receipt accepted earlier that closed unpaid,
     // rejected or reset: final for the replay, and no charge claim.
     case 'TAB_NOT_ACCEPTED':

@@ -36,18 +36,26 @@ function openAddMoney(need: Money | null) {
   else sheetStack.open('pocket')
 }
 
-function openQuickTips(amount: Money | null, verb: string | undefined) {
+function openQuickTips(
+  amount: Money | null,
+  verb: string | undefined,
+  /** The tip is more than this device's approval has left. */
+  limitReached = false
+) {
   sheetStack.open(QUICK_TIPS_SHEET, {
     ...(amount ? { need: amount } : {}),
     verb,
+    ...(limitReached ? { limitReached } : {}),
   })
 }
 
-/** After a refusal's one way on was pressed. */
+/** After a refusal's one way on was pressed: the sheet with the tip that was
+ * refused. The sheet sends no tip: the reader presses the tip button again. */
 function followWay(way: ReadRefusal['way'] | undefined, need: Money | null) {
   if (way === 'reload') window.location.reload()
   else if (way === 'add-money') openAddMoney(need)
-  else if (way) sheetStack.open(QUICK_TIPS_SHEET, {})
+  else if (way)
+    openQuickTips(need, way === 'set-up' ? 'set-up' : 'renew', way === 'limit')
 }
 
 /** Why tipping is off here for now: a refusal no retry can change, or the

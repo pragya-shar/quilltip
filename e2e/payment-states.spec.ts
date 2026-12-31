@@ -673,17 +673,14 @@ test.describe('motion', () => {
     ).toBe('none')
   })
 
-  // The tab, writer and NFT surfaces are not inside the tip dialog, whose own
-  // stylesheet also stops animation; this checks the kit's own rules.
   for (const reduce of [false, true]) {
-    test(`on a page surface, ${reduce ? 'reduced motion stops' : 'normal motion plays'} the entrance, tick and spinner`, async ({
+    test(`${reduce ? 'reduced motion stops' : 'normal motion plays'} the entrance, tick and spinner`, async ({
       page,
     }) => {
       await page.emulateMedia({
         reducedMotion: reduce ? 'reduce' : 'no-preference',
       })
-      await open(page, 'live-progress', '&surface=page')
-      await expect(page.locator('.tip-dialog')).toHaveCount(0)
+      await open(page, 'live-progress')
       await page.getByRole('button', { name: 'Send tip' }).click()
       const spinner = page.locator('.pay-steps .pay-spinner')
       expect(
@@ -964,7 +961,8 @@ test.describe('dashboard surface', () => {
 })
 
 test.describe('dark theme', () => {
-  for (const id of [
+  /** Shown in the dark screenshots; the scan runs on every state. */
+  const shown = [
     'gate-wrong-network',
     'result-failed',
     'result-under-review',
@@ -976,11 +974,12 @@ test.describe('dark theme', () => {
     'label-status',
     'amount-tip',
     'amount-basket',
-  ]) {
+  ]
+  for (const { id } of STATES) {
     test(`${id} passes the scan in dark mode`, async ({ page }) => {
       await open(page, id, '&theme=dark')
       expect(await axe(page)).toEqual([])
-      if (SHOTS) {
+      if (SHOTS && shown.includes(id)) {
         await page.screenshot({
           path: path.join(SHOTS, `dark-${id}-768.png`),
           fullPage: true,

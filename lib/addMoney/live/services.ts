@@ -49,7 +49,7 @@ import {
   ownershipErrorMessage,
   WalletOwnershipError,
 } from '@/lib/stellar/v2/wallet-ownership'
-import type { SessionKeyStore } from '@/lib/stellar/v2/tab'
+import { isTabClientError, type SessionKeyStore } from '@/lib/stellar/v2/tab'
 import { noteSeenKeyIds, seenKeyIds } from '@/lib/tab-ui/device-memory'
 import { deviceKeyView, keyPlan, localKeyIds } from '@/lib/tab-ui/key-plan'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
@@ -59,6 +59,7 @@ import {
   readWalletFunds,
   tabContractCall,
 } from '@/lib/tab-ui/tab-calls'
+import { FUNDS_READ_MS } from '@/lib/tab-ui/walletFunds'
 import type { TabCall } from '@/lib/tab-ui/types'
 import { OPERATION_TTL_SECONDS } from '@/lib/tab-ui/operation-flow'
 import {
@@ -82,7 +83,11 @@ import type { DeviceKind } from '../plan'
 import { stepFailureFromWallet } from '../walletFailure'
 import { readApproval } from './approval'
 import { FEE_CEILING_STROOPS } from '../fee'
-import { deviceKeyFor, deviceKeyStore } from '../deviceKey'
+import {
+  NoCrossTabLocksError,
+  deviceKeyFor,
+  deviceKeyStore,
+} from '../deviceKey'
 import { readingFromSession } from '../operation'
 import { retiredKeyIds } from '../forgetKeys'
 import { keysThatCount, sentKeyRequests } from '../keyRequests'
@@ -463,10 +468,6 @@ const FEE_LIMIT: Record<Operation['kind'], FeeLimit> = {
 }
 
 export type FeeLimit = 'ceiling' | 'any'
-
-/** How long the read of what the wallet holds may take: past it, a
- * withdrawal goes on without it. */
-export const FUNDS_READ_MS = 5_000
 
 /**
  * Builds the envelope and checks its fee, before any review. A fee that is
@@ -942,12 +943,31 @@ async function prepareOnServer(
     }
   }
   // Never a key a request was already sent for, from any path.
-  const device = await deviceKeyFor(
-    scope,
-    deps.keys(),
-    keysNotToReuse(deps, c.tabContractId, address),
-    deps.locks()
-  )
+  // Catch key-making and key-store refusals right here (before anything is
+  // prepared or sent), never by guessing error names in `asStep`: only calls
+  // inside `deviceKeyFor` belong to this browser's crypto and key store.
+  let device: { publicKey: string; extractable: boolean }
+  try {
+    device = await deviceKeyFor(
+      scope,
+      deps.keys(),
+      keysNotToReuse(deps, c.tabContractId, address),
+      deps.locks()
+    )
+  } catch (error) {
+    if (error instanceof StepError) throw error
+    if (error instanceof NoCrossTabLocksError) throw refusal('cannot-keep')
+    if (isTabClientError(error)) {
+      if (error.code === 'PROTECTED_KEY_UNSUPPORTED')
+        throw new StepError({ kind: 'no-key', cause: 'engine' })
+      if (error.code === 'CRYPTO_UNAVAILABLE')
+        throw new StepError({ kind: 'no-key', cause: 'failed' })
+      if (error.code === 'STORAGE_UNAVAILABLE')
+        throw new StepError({ kind: 'no-key', cause: 'no-storage' })
+      if (error.code === 'INVALID_INPUT') throw error
+    }
+    throw new StepError({ kind: 'no-key', cause: 'no-storage' })
+  }
   const plan = keyPlan({
     latestLedger: clock.sequence,
     tabBalanceAfter: op.kind === 'add' ? op.balanceAfter : op.balance,

@@ -5,6 +5,7 @@ import {
   auditTextContrast,
   pastTheEdge,
 } from './helpers/systemAudit'
+import { drawnFrame } from './helpers/drawnFrame'
 import { everySentence } from './helpers/everySentence'
 import { pressAsItChanges } from './helpers/heldPress'
 import { goesWithItsReader } from './helpers/signInOfASheet'
@@ -76,26 +77,6 @@ async function saysSignedOut(sheet: Locator, words: string) {
   await expect(content.getByRole('button')).toHaveText(['Close'])
   await expect(content).not.toContainText(/GABC|XLM|\$/)
 }
-
-/**
- * Until the page has drawn what it holds now. A button that asks a wallet or
- * sends money takes no press, by a key too, before the frame that draws it,
- * and a pointer's only `SETTLE_MS` after that frame (`useFreshAction`). A
- * slow machine draws it long after the button is in the page, so a time
- * counted from the button is over too early. An observer's first answer comes
- * with a drawn frame, also where a case holds the page's clock.
- */
-const drawnFrame = (page: Page) =>
-  page.evaluate(
-    () =>
-      new Promise<void>((done) => {
-        const frame = new IntersectionObserver(() => {
-          frame.disconnect()
-          done()
-        })
-        frame.observe(document.documentElement)
-      })
-  )
 
 /** Enter on a money button that has the focus, once it is drawn. */
 async function enterOnceDrawn(page: Page) {
@@ -325,7 +306,7 @@ const SCENARIOS: Record<string, Expect> = {
     texts: [
       'Held in Lumens. The dollar figure moves with the price.',
       'Money comes from a Stellar testnet wallet.',
-      'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.',
+      'Quilltip records a new tip first and shows it as on its way. Your share arrives in your earnings only after Stellar testnet confirms it.',
       // Quilltip's withdrawal off, a wallet account: its own wallet.
       'Withdraw what has arrived with your own wallet. Your wallet pays a Stellar testnet network fee.',
       'These are your share. You keep 97.5% of every tip.',
@@ -338,6 +319,8 @@ const SCENARIOS: Record<string, Expect> = {
       /≈.*≈/,
       /Figures move with the price/,
       /Ready to withdraw/,
+      // No sentence promises when a tip arrives.
+      /within a minute/,
     ],
   },
   available: {
@@ -373,7 +356,11 @@ const SCENARIOS: Record<string, Expect> = {
   lagging: {
     earnings: { withdraw: null, onWay: '$0.0975' },
     rows: 2,
-    texts: ['On its way, slower than usual'],
+    texts: [
+      'On its way, slower than usual',
+      'Some tips are taking longer than usual. Quilltip has recorded them, but they have not arrived in your earnings yet.',
+    ],
+    absent: [/within a minute/],
   },
   failed: {
     spend: '≈$2.54',
@@ -416,6 +403,8 @@ const SCENARIOS: Record<string, Expect> = {
       'Payments are not answering right now',
       'Your activity cannot be shown right now.',
     ],
+    // Nothing could be read, so nothing is promised about the money.
+    absent: [/\bsafe\b/, /\blost\b/],
   },
   // Practice money is counted in cents: exact dollars, never "≈", and no
   // token amount or wallet words.
@@ -666,7 +655,7 @@ test.describe('a writer with earnings and nothing to tip with', () => {
       await expect(root).not.toContainText('Stellar testnet wallet.')
       await expect(digits(root, 'Arrived')).toHaveText('$0.6825')
       await expect(root).toContainText(
-        'A tip shows here the moment a reader sends it, and usually arrives within a minute on Stellar testnet.'
+        'Quilltip records a new tip first and shows it as on its way. Your share arrives in your earnings only after Stellar testnet confirms it.'
       )
       await expect(root).toContainText(
         kind === 'wallet'
@@ -8076,7 +8065,7 @@ test.describe('receipts and money sheets', () => {
 
   for (const [mode, message] of [
     ['reopen', 'Sending…'],
-    ['slow-reply', 'Still checking. Your earnings are safe either way.'],
+    ['slow-reply', 'Still checking.'],
   ] as const) {
     test(`a ${mode} request can be followed after closing the sheet`, async ({
       page,
@@ -8163,7 +8152,7 @@ test.describe('receipts and money sheets', () => {
     await page.clock.fastForward(61_000)
     await expect(
       sheet.getByRole('status', { name: 'Withdrawal update' })
-    ).toHaveText('Still checking. Your earnings are safe either way.')
+    ).toHaveText('Still checking.')
     await expect(
       sheet.getByRole('status', { name: 'Withdrawal update' })
     ).toHaveCount(1)
@@ -10677,9 +10666,8 @@ test.describe('review cases', () => {
     await expect(
       earn.getByRole('heading', { name: 'Your earnings' })
     ).toBeVisible()
-    await expect(earn).toContainText(
-      'Your earnings cannot be shown right now. Nothing you earned is lost.'
-    )
+    await expect(earn).toContainText('Your earnings cannot be shown right now.')
+    await expect(earn).not.toContainText(/safe|lost/)
     await expect(
       earn.getByRole('heading', { name: 'Your earnings' })
     ).toBeVisible()
@@ -10726,9 +10714,8 @@ test.describe('review cases', () => {
     await expect(
       root.getByRole('heading', { name: 'Your earnings' })
     ).toHaveCount(0)
-    await expect(root).toContainText(
-      'This build does not show them yet. They are safe.'
-    )
+    await expect(root).toContainText('This build does not show them yet.')
+    await expect(root).not.toContainText(/safe/)
     await expect(root.locator('a[href^="/dashboard"]')).toHaveCount(0)
   })
 })
@@ -10937,7 +10924,7 @@ test.describe('the earnings wallet', () => {
     expect((await log(page)).signed).toEqual(['link'])
   })
 
-  test('a change says what pauses and what stays safe before any wallet is asked, and confirms the new wallet', async ({
+  test('a change says what pauses and what stays held before any wallet is asked, and confirms the new wallet', async ({
     page,
   }) => {
     await page.goto(CONFIRMED)
@@ -10963,7 +10950,7 @@ test.describe('the earnings wallet', () => {
       '/support'
     )
     await expect(sheet).toContainText(
-      'Earnings already held for GABC…WXYZ, and tips on their way to it, stay held for it. They are safe.'
+      'Earnings already held for GABC…WXYZ, and tips on their way to it, stay held for it.'
     )
     // The account has one wallet: its balance stays with the old one.
     await expect(sheet).toContainText(
