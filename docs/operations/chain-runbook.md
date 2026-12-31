@@ -265,6 +265,7 @@ the dashboard for the daily reconciliation dry run.
 | `chain/tabPairOwners:count`                   | none                                                       | Verify the writer on each voucher after a wallet moves                  |
 | `earnings:movedWalletsCount`                  | none                                                       | Check "Arrived" after a wallet moves between accounts                   |
 | `tipEarnings:unlistedTipsCount`               | none                                                       | Find wallet tips that earnings count and a writer's list lacks          |
+| `tipEarnings:sharedTipsCount`                 | none                                                       | Find direct tips that paid co-authors                                   |
 | `chain/tabReconcile:countAccountContracts`    | none                                                       | Before a change of the balance contracts                                |
 
 `unpublishedRows:countUnpublishedArticleRows` reports `rows` and `notPublished`
@@ -340,6 +341,25 @@ It fails without a count above 2,000 list rows, 2,000 accounts with earnings,
 2,000 credited tips or 7 MiB read. All seven counts must be there. The money
 of these tips reached the writers' wallets, and their earnings are right. Write
 no row by hand because of the count.
+
+`tipEarnings:sharedTipsCount` finds direct tips that paid co-authors. An
+earlier release added them to the earnings with the split of that moment, which
+can differ from the one that the contract paid. The count reports, in one
+snapshot of the current chain epoch:
+
+- `paid`: stored tips, those made outside Quilltip included.
+- `withCoAuthors`: of those, with more than one recipient. While it is zero, no
+  writer has a wrong figure from a changed split, as far as the stored events
+  go.
+- `credited`: of those with co-authors, the ones in the writers' earnings.
+- `splitUnknown`: paid tips that are in nobody's earnings, because the stored
+  events do not say how they were divided. The chain paid them, and only the
+  figures in Quilltip lack them. No command adds such a tip to the earnings
+  afterwards. The log has a line `TIP_SPLIT_UNKNOWN` for each.
+
+It fails without a count above 2,000 stored tips, 2,000 credited tips or 7 MiB
+read. The contract paid each writer in the tip's own transaction, whatever the
+count says. Change no row by hand because of it.
 
 `chain/tabReconcile:countAccountContracts` counts the Tab accounts of the
 current chain epoch: `tabContract` in `TAB_CONTRACT_ID`, `otherContract` in

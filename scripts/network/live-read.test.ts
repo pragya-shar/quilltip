@@ -375,6 +375,8 @@ describe('read-only path: every runbook command', () => {
     [['earnings:movedWalletsCount', '{}'], '{}'],
     [['tipEarnings:unlistedTipsCount'], '{}'],
     [['tipEarnings:unlistedTipsCount', '{}'], '{}'],
+    [['tipEarnings:sharedTipsCount'], '{}'],
+    [['tipEarnings:sharedTipsCount', '{}'], '{}'],
     [['chain/tabReconcile:countAccountContracts'], '{}'],
     [['chain/tabReconcile:countAccountContracts', '{}'], '{}'],
     // Email lookup keys: the dry run, page by page.
@@ -414,6 +416,7 @@ describe('read-only path: every runbook command', () => {
       'chain/tabPairOwners:count',
       'earnings:movedWalletsCount',
       'tipEarnings:unlistedTipsCount',
+      'tipEarnings:sharedTipsCount',
       'chain/tabReconcile:countAccountContracts',
     ])
   })
@@ -478,6 +481,7 @@ describe('read-only path: near misses', () => {
     ['chain/tabPairOwners:page', '{"cursor":null}'],
     ['earnings:movedWalletsCount', '{"cursor":null}'],
     ['tipEarnings:unlistedTipsCount', '{"apply":true}'],
+    ['tipEarnings:sharedTipsCount', '{"cursor":null}'],
     ['tipEarnings:syncV2TipEarnings'],
     ['earnings:mine'],
     ['earnings:registrationRequestsCount'],
@@ -1116,31 +1120,40 @@ describe('read-only CLI', () => {
         tipsWithoutRow: 2,
       },
     ],
-  ])('shows the counts of %s only when all are there, and nothing else', async (fn, counts) => {
-    const run = (response: unknown) =>
-      cli(['run', fn], {
-        capture: {
-          status: 0,
-          stdout: JSON.stringify(response),
-          stderr: 'private-diagnostic',
-        },
+    [
+      'tipEarnings:sharedTipsCount',
+      { paid: 12, withCoAuthors: 2, credited: 1, splitUnknown: 1 },
+    ],
+  ])(
+    'shows the counts of %s only when all are there, and nothing else',
+    async (fn, counts) => {
+      const run = (response: unknown) =>
+        cli(['run', fn], {
+          capture: {
+            status: 0,
+            stdout: JSON.stringify(response),
+            stderr: 'private-diagnostic',
+          },
+        })
+      const result = await run({
+        ...counts,
+        address: 'private-address',
+        other: 3,
       })
-    const result = await run({
-      ...counts,
-      address: 'private-address',
-      other: 3,
-    })
-    expect(result.code).toBe(0)
-    expect(result.spawned).toEqual([['run', fn, '{}']])
-    expect(result.logged.at(-1)?.counts).toEqual(counts)
-    expect(result.out + JSON.stringify(result.logged)).not.toContain('private-')
-    for (const name of Object.keys(counts)) {
-      const part = await run({ ...counts, [name]: undefined })
-      expect(part.code).toBe(1)
-      expect(part.logged.at(-1)?.errorClass).toBe('incomplete-count')
-      expect(part.logged.at(-1)?.counts).toBeUndefined()
+      expect(result.code).toBe(0)
+      expect(result.spawned).toEqual([['run', fn, '{}']])
+      expect(result.logged.at(-1)?.counts).toEqual(counts)
+      expect(result.out + JSON.stringify(result.logged)).not.toContain(
+        'private-'
+      )
+      for (const name of Object.keys(counts)) {
+        const part = await run({ ...counts, [name]: undefined })
+        expect(part.code).toBe(1)
+        expect(part.logged.at(-1)?.errorClass).toBe('incomplete-count')
+        expect(part.logged.at(-1)?.counts).toBeUndefined()
+      }
     }
-  })
+  )
 
   it('shows the accounts by balance contract as three numbers and nothing else', async () => {
     const fn = 'chain/tabReconcile:countAccountContracts'

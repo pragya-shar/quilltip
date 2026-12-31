@@ -435,6 +435,41 @@ describe('authorEarnings for v2 direct and batch tips', () => {
     })
   })
 
+  it('the operator’s count finds the tips that paid co-authors, and says which are credited', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    await registerArticle(t, s, {
+      splits: [
+        { recipient: AUTHOR, bps: 7_000 },
+        { recipient: OTHER_AUTHOR, bps: 3_000 },
+      ],
+    })
+    const pay = async (splitCount: number) => {
+      const item = articleItem(s, '1000001', 40)
+      const { clientRefs } = await prepare(t, s, [item])
+      await applyEvent(t, clientRefs[0]!, BigInt(1_000_001), { splitCount })
+    }
+    const count = () => t.query(internal.tipEarnings.sharedTipsCount, {})
+    await pay(0)
+    await pay(2)
+    const none = { paid: 2, withCoAuthors: 1, credited: 0, splitUnknown: 0 }
+    expect(await count()).toEqual(none)
+    await sync(t)
+    expect(await count()).toEqual({ ...none, credited: 1 })
+    // The stored split has two recipients, and this tip had three.
+    await pay(3)
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await sync(t)
+    expect(await count()).toEqual({
+      paid: 3,
+      withCoAuthors: 2,
+      credited: 1,
+      splitUnknown: 1,
+    })
+    expect(said.mock.calls.flat().join()).toContain('TIP_SPLIT_UNKNOWN')
+    said.mockRestore()
+  })
+
   it('unverified and failed v2 rows earn nothing', async () => {
     const t = newTest()
     const s = await seed(t)

@@ -1,7 +1,11 @@
 import { v } from 'convex/values'
 import { internal } from './_generated/api'
 import type { Id } from './_generated/dataModel'
-import { internalMutation, internalQuery } from './_generated/server'
+import {
+  internalMutation,
+  internalQuery,
+  type QueryCtx,
+} from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
 import { SYNC_SOURCES, syncV2TipEarningsBatch } from './lib/v2Earnings'
 
@@ -27,9 +31,25 @@ export const syncV2TipEarnings = internalMutation({
   },
 })
 
-/** The most rows `unlistedTipsCount` reads: of the list, of `authorEarnings`
- * and of credited tips each. */
+/** The most rows an operator's count reads of each kind: of the list, of
+ * `authorEarnings`, of credited tips and of stored events. */
 export const UNLISTED_ROW_LIMIT = 2_000
+
+/** Ends a count that cannot read everything: a part of an answer would look
+ * like the whole one. */
+function countLimits(ctx: QueryCtx) {
+  const incomplete = () => new Error('Incomplete tip count. No count.')
+  /** After each table too: its last rows can be fewer than 32, and long. */
+  const budget = async () => {
+    const { bytesRead } = await ctx.meta.getTransactionMetrics()
+    if (bytesRead.used > 7 * 1024 * 1024) throw incomplete()
+  }
+  const within = async (rows: number) => {
+    if (rows > UNLISTED_ROW_LIMIT) throw incomplete()
+    if (rows % 32 === 0) await budget()
+  }
+  return { budget, within }
+}
 
 /**
  * For an operator (internal, counts only): direct tips that a writer's
@@ -72,16 +92,7 @@ export const unlistedTipsCount = internalQuery({
       writersOver: 0,
       tipsWithoutRow: 0,
     }
-    const incomplete = () => new Error('Incomplete tip count. No count.')
-    /** After each table too: its last rows can be fewer than 32, and long. */
-    const budget = async () => {
-      const { bytesRead } = await ctx.meta.getTransactionMetrics()
-      if (bytesRead.used > 7 * 1024 * 1024) throw incomplete()
-    }
-    const within = async (rows: number) => {
-      if (rows > UNLISTED_ROW_LIMIT) throw incomplete()
-      if (rows % 32 === 0) await budget()
-    }
+    const { budget, within } = countLimits(ctx)
 
     const rowsOf = new Map<Id<'users'>, number>()
     const listed = new Set<string>()
@@ -127,6 +138,79 @@ export const unlistedTipsCount = internalQuery({
           !listed.has(tip._id)
         )
           counts.tipsWithoutRow++
+      }
+    await budget()
+    return counts
+  },
+})
+
+/**
+ * For an operator (internal, counts only): direct tips of this epoch that paid
+ * co-authors. Before `lib/chain/tipSplit.ts` they were credited with the split
+ * of the moment of the credit, which can differ from the one they were paid
+ * with.
+ *
+ * - `paid`: stored `tipped` events, tips made outside the app included.
+ * - `withCoAuthors`: of those, with more than one recipient.
+ * - `credited`: of those with co-authors, whose tip is in the earnings.
+ * - `splitUnknown`: paid tips that credited nobody, because the stored events
+ *   do not say how they were divided. Nothing credits them later.
+ *
+ * It throws, with no count, past the limits of `unlistedTipsCount`.
+ */
+export const sharedTipsCount = internalQuery({
+  args: {},
+  returns: v.object({
+    paid: v.number(),
+    withCoAuthors: v.number(),
+    credited: v.number(),
+    splitUnknown: v.number(),
+  }),
+  handler: async (ctx) => {
+    const { chainEpoch } = readChainEnv()
+    const { budget, within } = countLimits(ctx)
+    const counts = { paid: 0, withCoAuthors: 0, credited: 0, splitUnknown: 0 }
+
+    let events = 0
+    for await (const event of ctx.db
+      .query('chainEvents')
+      .withIndex('by_type_ledger', (q) => q.eq('type', 'tipped'))) {
+      await within(++events)
+      if (event.chainEpoch !== chainEpoch) continue
+      counts.paid++
+      if (!(event.data?.split_count > 0)) continue
+      counts.withCoAuthors++
+      for (const table of ['tips', 'highlightTips'] as const) {
+        const tip = await ctx.db
+          .query(table)
+          .withIndex('by_client_ref', (q) => q.eq('clientRef', event.clientRef))
+          .first()
+        if (
+          tip?.stellarTxId === event.txHash &&
+          tip.earningsAppliedAt !== undefined &&
+          tip.earningsSkipReason === undefined
+        )
+          counts.credited++
+      }
+    }
+    await budget()
+
+    let tips = 0
+    for (const { table, paidStatus } of SYNC_SOURCES)
+      for await (const tip of ctx.db
+        .query(table)
+        .withIndex('by_version_status_earnings', (q) =>
+          q
+            .eq('contractVersion', 'v2')
+            .eq('status', paidStatus)
+            .gt('earningsAppliedAt', 0)
+        )) {
+        await within(++tips)
+        if (
+          tip.chainEpoch === chainEpoch &&
+          tip.earningsSkipReason === 'split_unknown'
+        )
+          counts.splitUnknown++
       }
     await budget()
     return counts
