@@ -21,8 +21,11 @@ import { notSentTip, scenario } from './scenarios'
  *                         the balance), `none` (no balance), `off` (tips are
  *                         off). `setStop()` changes it, null for an open one.
  *   window.__sends()      the tips a press asked to send, in order
+ *   ?place=               where it stands at first (`moveWaiting`)
  *   window.moveWaiting()  what the list does with it: `waits`, `sending`,
- *                         `gone` (not in the list) or `refused`
+ *                         `asked` (made by another page load, so only its
+ *                         outcome is asked), `gone` (not in the list) or
+ *                         `refused`
  */
 declare global {
   interface Window {
@@ -33,12 +36,12 @@ declare global {
   }
 }
 type Stop = 'closing' | 'none' | 'off'
-type Place = 'waits' | 'sending' | 'gone' | 'refused'
+type Place = 'waits' | 'sending' | 'asked' | 'gone' | 'refused'
 
 export function waitingTipFixture(params: URLSearchParams, now: number) {
   const answer = params.get('waiting-tip')
   let stop = params.get('stop') as Stop | null
-  let place: Place = 'waits'
+  let place = (params.get('place') ?? 'waits') as Place
   const listeners = new Set<() => void>()
   const changed = () => listeners.forEach((listener) => listener())
   const subscribe = (listener: () => void) => {
@@ -91,6 +94,7 @@ export function waitingTipFixture(params: URLSearchParams, now: number) {
     const tip = { ...item, requestId, amount: money(100) }
     if (place === 'gone') return []
     if (place === 'refused') return [{ ...notSentTip(now), requestId }]
+    if (place === 'asked') return [{ ...tip, checking: true as const }]
     return [place === 'waits' ? { ...tip, waiting: true as const } : tip]
   }
 

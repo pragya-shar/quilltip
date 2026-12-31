@@ -77,11 +77,11 @@ export const CREDIT_WORDS = {
   sample: 'Tips go to Quilltip.',
 } as const
 
-const SENDING: RowWords = {
+const checks = (long: string): RowWords => ({
   status: 'sending',
-  short: 'Sending',
-  long: 'Sending. Nothing is final until it is accepted.',
-}
+  short: 'Checking your tip',
+  long,
+})
 const waits = (long: string): RowWords => ({
   status: 'pending',
   short: 'Waiting for you',
@@ -92,36 +92,34 @@ const neverSent = (long: string): RowWords => ({
   short: 'Not sent',
   long,
 })
-const WAITS = waits(
-  'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.'
-)
 
 /**
  * A tip kept unsent (another sign-in, the same reader signed in again, or a
  * voucher stopped before it left), by what stands for it now
- * (`lib/pocket/waitingTip.ts`). All of its words are here. It goes only on a
- * press, so where none can be taken they say that it never goes out by
- * itself, and why. Nothing is said about later: not that it can still be
- * paid, and not that it was cancelled.
+ * (`lib/pocket/waitingTip.ts`). All of its words are here. While something of
+ * it is not known, they invite no press. "Not sent" stands only where no press
+ * can have sent it, and says that it does not go out by itself. Nothing is
+ * said about later: not that it can still be paid, and not that it was
+ * cancelled.
  */
 export const WAITING_TIP: Record<WaitingState, RowWords> = {
-  send: WAITS,
-  reading: WAITS,
-  asked: WAITS,
-  again: waits(
-    'Nothing was sent. Tap Send to try again, or leave it and it is cancelled within a few minutes.'
-  ),
-  sending: SENDING,
+  send: waits('This tip only goes through if you press Send.'),
+  again: waits('That press didn’t send your tip. Press Send to try again.'),
+  asked: checks('You pressed Send. Wait for the result before trying again.'),
+  reading: checks('We’re checking whether you can send this tip.'),
   closing: neverSent(
-    'This tip was not sent. Your Stellar testnet balance is being withdrawn, so no tip can go out now. This one never goes out by itself.'
+    'You’re withdrawing your testnet balance. This tip won’t be sent automatically.'
   ),
   none: neverSent(
-    'This tip was not sent. You have no tipping balance on Stellar testnet now, so no tip can go out. This one never goes out by itself.'
+    'You have no testnet balance for tips. This tip won’t be sent automatically.'
   ),
-  over: neverSent('This tip was not sent. It never goes out by itself.'),
+  over: neverSent(
+    'You can’t send this tip now. It won’t be sent automatically.'
+  ),
 }
 
-/** `waiting`: what stands for a tip kept unsent. Not given: it can go out. */
+/** `waiting`: what stands for a tip kept unsent. Not given: it waits for its
+ * reader's press, and no more is known here. */
 export function rowWords(
   item: ActivityItem,
   waiting: WaitingState | null = null
@@ -132,12 +130,12 @@ export function rowWords(
       if (item.waiting) return WAITING_TIP[waiting ?? 'send']
       // Signed and sent, its answer lost: no promise about money either way.
       if (item.checking)
-        return {
-          status: 'sending',
-          short: 'Checking your tip',
-          long: 'Checking your tip. Nothing new is sent for it.',
-        }
-      return SENDING
+        return checks('Checking your tip. Nothing new is sent for it.')
+      return {
+        status: 'sending',
+        short: 'Sending',
+        long: 'Sending. Nothing is final until it is accepted.',
+      }
     case 'sent':
       return item.lagging
         ? {

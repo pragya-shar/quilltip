@@ -12,8 +12,8 @@ import { KEPT_TITLE, rowWords, whenShort } from './copy'
 import { rowAmount, rowSpoken, shareReadsZero } from './rowAmount'
 import { RECEIPT_SHEET } from './sheetIds'
 import { ThankAction } from './ThankAction'
-import type { ActivityItem } from '@/lib/pocket/types'
-import type { WaitingState } from '@/lib/pocket/waitingTip'
+import { useWaitingState } from './useWaitingState'
+import type { ActivityItem, BalanceView } from '@/lib/pocket/types'
 
 /**
  * One money movement; the whole row opens its receipt as a sheet. A tip you
@@ -29,7 +29,7 @@ export function PocketActivityRow({
   now,
   thanks = null,
   underWords,
-  waiting = null,
+  balance,
 }: {
   item: ActivityItem
   now: number
@@ -37,10 +37,10 @@ export function PocketActivityRow({
   /** It stands under the words it was given for, so it does not repeat
    * them. One that arrived says this: where its money is now. */
   underWords?: string
-  /** For a tip kept unsent: whether it can still go out. */
-  waiting?: WaitingState | null
+  /** What the reader can tip from, for a tip kept unsent. */
+  balance?: BalanceView
 }) {
-  const words = rowWords(item, waiting)
+  const words = rowWords(item, useWaitingState(item, { balance }).state)
   const short = words.short || (underWords ?? '')
   const reader = item.role === 'reader'
   // A tip kept through a sign-out has no writer or line: its title alone.

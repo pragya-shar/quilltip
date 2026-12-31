@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 /**
  * The receipt of a tip kept unsent ("Waiting for you"). Send stands only while
- * a tip can go out. Where none can, the receipt says that this one was not
- * sent, and why; and it closes only once a press on Send was taken. So no
- * press ends without a word, and none is said to have failed that may have
- * been sent.
+ * a tip can go out and no press on it is without an answer. Where none can,
+ * the receipt says that this one was not sent, and why; and it closes only
+ * once a press on Send was taken. So no press ends without a word, and none is
+ * said to have failed, or is offered again, that may have been sent. Its row
+ * says the same at every moment.
  */
 import { act, createElement as h, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -35,16 +36,16 @@ vi.mock('@/lib/pocket/liveSource', () => ({ liveSource: {} }))
 
 const NOW = 1_800_000_000_000
 const SEND = 'Send $1'
-const WAITS =
-  'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.'
-const AGAIN =
-  'Nothing was sent. Tap Send to try again, or leave it and it is cancelled within a few minutes.'
+const CHECKS = 'Checking your tip'
+const WAITS = 'This tip only goes through if you press Send.'
+const AGAIN = 'That press didn’t send your tip. Press Send to try again.'
+const ASKED = 'You pressed Send. Wait for the result before trying again.'
+const READING = 'We’re checking whether you can send this tip.'
 const CLOSING =
-  'This tip was not sent. Your Stellar testnet balance is being withdrawn, so no tip can go out now. This one never goes out by itself.'
+  'You’re withdrawing your testnet balance. This tip won’t be sent automatically.'
 const NONE =
-  'This tip was not sent. You have no tipping balance on Stellar testnet now, so no tip can go out. This one never goes out by itself.'
-const OVER = 'This tip was not sent. It never goes out by itself.'
-const SENDING = 'Sending. Nothing is final until it is accepted.'
+  'You have no testnet balance for tips. This tip won’t be sent automatically.'
+const OVER = 'You can’t send this tip now. It won’t be sent automatically.'
 
 /** A balance that a tip can go out from. */
 const OPEN: BalanceView = {
@@ -269,10 +270,9 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     await tap(button()!)
     expect(sends).toHaveBeenCalledTimes(1)
     expect(closed).toBe(0)
-    // Until somebody has taken it the button is busy, and takes no other.
-    expect(button()!.getAttribute('aria-busy')).toBe('true')
-    await tap(button()!, 700)
-    expect(sends).toHaveBeenCalledTimes(1)
+    // Until its answer it is asked about, and there is no other press.
+    expect(button()).toBeUndefined()
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
     await later(100, { items: [onItsWay()] })
     expect(closed).toBe(1)
     expect(sends).toHaveBeenCalledTimes(1)
@@ -296,14 +296,12 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     expect(sends).not.toHaveBeenCalled()
   })
 
-  it('the withdrawal comes between a press and its taking: the receipt stays, with the reason', async () => {
+  it('the withdrawal comes between a press and its answer: "not sent" only once that is known', async () => {
     await opened()
     await tap(button()!)
-    await later(20, () => {
-      world = { ...world, balance: WITHDRAWN }
-      listeners.forEach((changed) => changed())
-      notTaken()
-    })
+    await later(20, { balance: WITHDRAWN })
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+    await later(20, notTaken)
     expect(closed).toBe(0)
     expect(button()).toBeUndefined()
     expect([status(), said()]).toEqual(['Not sent', [CLOSING]])
@@ -315,7 +313,6 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     await later(20, notTaken)
     expect(closed).toBe(0)
     expect([status(), said()]).toEqual(['Waiting for you', [AGAIN]])
-    expect(button()!.getAttribute('aria-busy')).toBeNull()
     // The second tap of a double tap, and one on its way as Send came back.
     await tap(button()!, 100)
     await tap(button()!, 180)
@@ -324,7 +321,8 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     expect(sends).toHaveBeenCalledTimes(2)
     // The last press speaks: the mark of the one before it is gone.
     expect(paymentsStore.get().missedSends).toEqual({})
-    expect(button()!.getAttribute('aria-busy')).toBe('true')
+    expect(button()).toBeUndefined()
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
     await later(20, { items: [onItsWay()] })
     expect(closed).toBe(1)
   })
@@ -353,29 +351,45 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     expect([status(), said()]).toEqual(['Not sent', [OVER]])
   })
 
-  it('taken, and for a moment in no list: on its way all the time, never "not sent"', async () => {
-    await opened()
-    await tap(button()!)
-    const words: unknown[] = []
-    await later(20, { items: [] })
-    words.push(status(), said())
-    // Also while the balance is being withdrawn by then.
-    await later(20, { balance: WITHDRAWN })
-    words.push(status(), said())
-    expect(words).toEqual(['Sending', [SENDING], 'Sending', [SENDING]])
-    expect(closed).toBe(0)
-    await later(20, { items: [accepted()] })
-    expect(closed).toBe(1)
-  })
+  it.each<[string, Partial<World>]>([
+    ['the list does not hold it', { items: [] }],
+    ['the list is read again', { list: 'loading', items: [] }],
+    ['the list cannot be read', { list: 'unavailable', items: [] }],
+    ['the balance is being withdrawn', { balance: WITHDRAWN }],
+    ['there is no balance', { balance: { ...OPEN, status: 'none' } }],
+    ['the balance is read again', { balance: { ...OPEN, status: 'loading' } }],
+    [
+      'the balance cannot be read',
+      { balance: { ...OPEN, status: 'unavailable' } },
+    ],
+    [
+      'it is withdrawn, and the list does not hold it',
+      { balance: WITHDRAWN, items: [] },
+    ],
+  ])(
+    'pressed, no answer yet, and %s: asked about, for as long as it takes',
+    async (_when, patch) => {
+      await opened()
+      await tap(button()!)
+      await later(20, patch)
+      for (const wait of [1_000, 60_000, 600_000]) {
+        expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+        expect(button()).toBeUndefined()
+        await later(wait, {})
+      }
+      expect(closed).toBe(0)
+      await later(20, { items: [accepted()] })
+      expect(closed).toBe(1)
+    }
+  )
 
   it('opened again while a press on it is still under way: no second Send', async () => {
     await opened()
     await tap(button()!)
     await act(() => root.render(null))
     await open()
-    expect(button()!.getAttribute('aria-busy')).toBe('true')
-    await tap(button()!, 5_000)
-    expect(sends).toHaveBeenCalledTimes(1)
+    expect(button()).toBeUndefined()
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
     // It goes on its way: this receipt sent nothing, so it stays.
     await later(20, { items: [onItsWay()] })
     expect(status()).toBe('Sending')
@@ -388,7 +402,45 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     await later(5_000, { items: [asked()] })
     expect(closed).toBe(0)
     expect(button()).toBeUndefined()
-    expect(status()).toBe('Checking your tip')
+    expect(status()).toBe(CHECKS)
+  })
+
+  it('taken, then kept unsent again as it could not leave: Send stands again, and one press sends it', async () => {
+    await opened()
+    await tap(button()!)
+    await act(() => root.render(null))
+    await open()
+    await later(1_000, { items: [onItsWay()] })
+    expect(button()).toBeUndefined()
+    await later(3_000, { items: [waits()] })
+    expect([status(), said()]).toEqual(['Waiting for you', [WAITS]])
+    await tap(button()!, 1_000)
+    expect(sends).toHaveBeenCalledTimes(2)
+  })
+
+  it('the press goes and leaves the focus on the words, which say what comes of it', async () => {
+    await opened()
+    const words = () => host.querySelector('.qt-pocket__add .qt-pocket__fine')!
+    expect(words().getAttribute('aria-live')).toBeNull()
+    act(() => button()!.focus())
+    await act(async () => {
+      key(button()!, 'keydown', 'Enter')
+      dispatch(button()!, 'click')
+    })
+    expect(document.activeElement).toBe(words())
+    expect(words().getAttribute('aria-live')).toBe('polite')
+    await later(20, notTaken)
+    expect(document.activeElement).toBe(words())
+    expect(words().textContent).toBe(AGAIN)
+  })
+
+  it('a second tap on what stands where Send was presses nothing', async () => {
+    await opened()
+    await tap(button()!)
+    await tap(readMore(), 200)
+    expect(closed).toBe(0)
+    await tap(readMore(), 1_000)
+    expect(closed).toBe(1)
   })
 })
 
@@ -430,14 +482,13 @@ describe('Send stands only where a tip button would tip', () => {
     ],
     ['the list', { list: 'loading', items: [] }],
   ])(
-    '%s is being read: Send is busy, and held as it comes back',
+    '%s is being read: no Send, and held as it comes back',
     async (_name, reading) => {
       await opened()
       const before = world
       await later(5_000, reading)
-      expect(status()).toBe('Waiting for you')
-      expect(button()!.getAttribute('aria-busy')).toBe('true')
-      await tap(button()!)
+      expect([status(), said()]).toEqual([CHECKS, [READING]])
+      expect(button()).toBeUndefined()
       await later(5_000, before)
       await tap(button()!, 900)
       expect(sends).not.toHaveBeenCalled()
@@ -544,50 +595,136 @@ it('a tip of which nobody can tell whether it was sent says that once', async ()
   expect(status()).toBe(words)
 })
 
-describe('its row in the balance', () => {
-  const row = async (balance: BalanceView) => {
-    const reader: ActivityView = {
-      status: 'ready',
-      items: [waits()],
-      canLoadMore: false,
-      loadMore: () => {},
-    }
-    await act(() =>
+describe('its row and its receipt, side by side', () => {
+  /** The balance's own list and the open receipt, from one source. */
+  const Both = ({ item }: { item: ActivityItem }) => {
+    const reader = useWorld(viewOf)
+    return h(
+      'div',
+      null,
+      h(ActivitySection, {
+        activity: activityLists(reader, { ...reader, items: [] }),
+        balance: useWorld((now) => now.balance),
+        thanks: { reader: NO_THANKS, writer: NO_THANKS },
+        headingLevel: 2,
+      }),
+      h(Receipt, { props: { item }, close: () => void (closed += 1) })
+    )
+  }
+  const both = async (patch: Partial<World> = {}) => {
+    world = { balance: OPEN, list: 'ready', items: [waits()], ...patch }
+    await act(async () => {
       root.render(
         h(
           PocketSourceContext.Provider,
           { value: source as never },
-          h(ActivitySection, {
-            activity: activityLists(reader, { ...reader, items: [] }),
-            balance,
-            thanks: { reader: NO_THANKS, writer: NO_THANKS },
-            headingLevel: 2,
-          })
+          h(Both, { item: world.items[0]! })
         )
       )
-    )
-    return {
-      status: host.querySelector('.qt-activity__status')?.textContent,
-      name: host
-        .querySelector('.qt-activity__link')
-        ?.getAttribute('aria-label'),
-    }
-  }
-
-  it('says that it waits while it can go out, and that it was not sent while none can', async () => {
-    world = { balance: OPEN, list: 'ready', items: [] }
-    expect(await row(OPEN)).toEqual({
-      status: 'Waiting for you',
-      name: 'Theo Park, Waiting for you, minus 1 dollar, open receipt',
+      await frame()
     })
-    for (const balance of [
-      WITHDRAWN,
-      { ...OPEN, status: 'none' as const },
-      { ...OPEN, deviceReady: false, device: 'needs-setup' as const },
-    ])
-      expect(await row(balance)).toEqual({
-        status: 'Not sent',
-        name: 'Theo Park, Not sent, 1 dollar, open receipt',
-      })
+    clock += 5_000
+  }
+  const figure = (within: string) =>
+    host.querySelector(`${within} .qt-money [aria-hidden="true"]`)?.textContent
+  /** What each of the two says, and the sign and the name of the row. */
+  const looks = () => ({
+    row: host.querySelector('.qt-activity__status')?.textContent,
+    receipt: status(),
+    name: host.querySelector('.qt-activity__link')?.getAttribute('aria-label'),
+    amount: [figure('.qt-activity'), figure('.qt-pocket__slip')],
+    from: labels().includes('From'),
+    send: button() !== undefined,
+  })
+  /** Both say `short`. A tip that may go, or may have gone, has its minus and
+   * where it comes from; one that was not sent has neither. */
+  const same = (short: string, send = false) => ({
+    row: short,
+    receipt: short,
+    name:
+      short === 'Not sent'
+        ? `Theo Park, ${short}, 1 dollar, open receipt`
+        : `Theo Park, ${short}, minus 1 dollar, open receipt`,
+    amount: [short === 'Not sent' ? '$1.00' : '−$1.00', '$1.00'],
+    from: short !== 'Not sent',
+    send,
+  })
+
+  it.each<[string, Partial<BalanceView>, string]>([
+    ['it can go out', {}, 'Waiting for you'],
+    ['the balance is read', { status: 'loading' }, CHECKS],
+    ['the device is read', { deviceReady: false, device: 'loading' }, CHECKS],
+    ['a withdrawal', { status: 'closing' }, 'Not sent'],
+    ['no balance', { status: 'none' }, 'Not sent'],
+    ['not to be read', { status: 'unavailable' }, 'Not sent'],
+    [
+      'the device is not set up',
+      { deviceReady: false, device: 'needs-setup' },
+      'Not sent',
+    ],
+  ])('never pressed, %s', async (_name, over, short) => {
+    await both({ balance: { ...OPEN, ...over } })
+    expect(looks()).toEqual(same(short, short === 'Waiting for you'))
+  })
+
+  it('a press, no answer, its miss, the next press, taken, accepted: the same words in both at every step', async () => {
+    await both()
+    expect(looks()).toEqual(same('Waiting for you', true))
+    await tap(button()!)
+    expect(looks()).toEqual(same(CHECKS))
+    // Whatever the balance does meanwhile.
+    await later(1_000, { balance: WITHDRAWN })
+    expect(looks()).toEqual(same(CHECKS))
+    await later(1_000, { balance: OPEN })
+    expect(looks()).toEqual(same(CHECKS))
+    await later(1_000, notTaken)
+    expect(looks()).toEqual(same('Waiting for you', true))
+    await tap(button()!, 1_100)
+    expect(looks()).toEqual(same(CHECKS))
+    await later(1_000, { items: [onItsWay()] })
+    expect(looks()).toEqual(same('Sending'))
+    await later(1_000, { items: [accepted()] })
+    expect(looks()).toEqual(same('On its way'))
+    expect(sends).toHaveBeenCalledTimes(2)
+  })
+
+  it('a press in a receipt that was closed: the row says it is asked about, and so does the next receipt', async () => {
+    await both()
+    await tap(button()!)
+    await act(() => root.render(null))
+    await both()
+    expect(looks()).toEqual(same(CHECKS))
+    await later(1_000, notTaken)
+    expect(looks()).toEqual(same('Waiting for you', true))
+  })
+
+  // Only the page load that made a tip can send it. A reload, and another tab
+  // while the first one asks, waits or is pressed, have it as a tip that is
+  // only asked about (`entryFor`, lib/payments/outbox).
+  it.each<[string, Partial<BalanceView>]>([
+    ['it could go out', {}],
+    ['a withdrawal', { status: 'closing' }],
+    ['no balance', { status: 'none' }],
+    ['the balance is read', { status: 'loading' }],
+  ])(
+    'after a reload, or in another tab, and %s: asked about, with no Send',
+    async (_name, over) => {
+      await both({ balance: { ...OPEN, ...over }, items: [asked()] })
+      expect(looks()).toEqual(same(CHECKS))
+      expect(said()).toEqual([`${CHECKS}. Nothing new is sent for it.`])
+      // Its late answer: it did go out.
+      await later(60_000, { items: [accepted()] })
+      expect(looks()).toEqual(same('On its way'))
+      expect(closed).toBe(0)
+    }
+  )
+
+  it('an answer that would come late, after a miss, is told as it is in both', async () => {
+    await both()
+    await tap(button()!)
+    await later(1_000, notTaken)
+    await later(60_000, { items: [accepted()] })
+    expect(looks()).toEqual(same('On its way'))
+    expect(sends).toHaveBeenCalledTimes(1)
   })
 })

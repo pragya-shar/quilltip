@@ -2,21 +2,20 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { watchPresses } from '@/components/newcomer/watchPresses'
-import { useMissedSend } from '@/hooks/payments/useMissedSend'
 import { paymentsActions } from '@/lib/payments/storeActions'
 import type { RequestClocks } from '@/lib/payments/types'
 import type { ActivityView, BalanceView } from '@/lib/pocket/types'
 import {
   sendPresses,
-  waitingState,
   wentOut,
   type WaitingState,
 } from '@/lib/pocket/waitingTip'
 import type { ItemNow } from './itemNow'
+import { useWaitingState } from './useWaitingState'
 
 /**
  * A tip kept unsent, in its open receipt: what stands for it now
- * (`waitingState`), and its one press on Send. The press asks for this tip
+ * (`useWaitingState`), and its one press on Send. The press asks for this tip
  * alone, with the time the finger or the key went down. `taken` is called
  * once that press was taken, and not before: a press that nobody took leaves
  * the receipt open, with what stands for the tip then.
@@ -39,18 +38,8 @@ export function useWaitingTip({
   send: () => void
 } {
   const { requestId } = item
-  const missed = useMissedSend(requestId)
   const [presses, setPresses] = useState(0)
-  const waits = item.role === 'reader' && !!item.waiting && requestId !== null
-  const state = waits
-    ? waitingState({
-        balance,
-        list,
-        listed,
-        pressed: sendPresses.has(requestId) && !missed,
-        missed,
-      })
-    : null
+  const { state, missed } = useWaitingState(item, { balance, list, listed })
 
   // How the press began whose click comes next; null where nobody saw it.
   const down = useRef<RequestClocks | null>(null)

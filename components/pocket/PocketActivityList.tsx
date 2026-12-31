@@ -7,7 +7,6 @@ import { noteThanksSeen } from '@/components/today/thanksSeen'
 import { noteTipsSeen } from '@/components/today/tipsSeen'
 import type { ThanksView } from '@/lib/payments/thanks'
 import type { ActivityItem, BalanceView } from '@/lib/pocket/types'
-import { waitingByBalance } from '@/lib/pocket/waitingTip'
 import { warmSheet } from '@/shell/sheets/preload'
 import type { ActivityList } from './activityModel'
 import { PocketActivityRow } from './PocketActivityRow'
@@ -92,7 +91,7 @@ export function PocketActivityList({
                 item={item}
                 now={now}
                 thanks={thanks.of(item.id)}
-                waiting={item.waiting ? waitingByBalance(balance) : null}
+                balance={balance}
               />
             </li>
           ))}

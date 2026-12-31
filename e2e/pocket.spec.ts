@@ -7083,9 +7083,7 @@ test.describe('receipts and money sheets', () => {
     await expect(row).toHaveCount(1)
     await press(row.getByRole('button').first())
     const receipt = page.getByRole('dialog', { name: 'Receipt' })
-    await expect(receipt).toContainText(
-      'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.'
-    )
+    await expect(receipt.getByText(WAITING_TIP.send.long)).toHaveCount(1)
     // "$1", as the tip button names a dollar tip: never "$1.00" on a button.
     await expect(
       receipt.getByRole('button', { name: 'Send $1', exact: true })
@@ -7220,8 +7218,16 @@ test.describe('receipts and money sheets', () => {
   const WAITS = '/pocket?scenario=sending&role=reader&waiting-tip'
   const waitingRow = (page: Page) =>
     page.locator('.qt-pocket:visible').locator('.qt-activity', {
-      hasText: /Waiting for you|Not sent/,
+      hasText: /Waiting for you|Checking your tip|Not sent/,
     })
+  /** What stands in the receipt in the place of Send. */
+  const says = async (page: Page, words: { short: string; long: string }) => {
+    const receipt = page.getByRole('dialog', { name: 'Receipt' })
+    await expect(receipt.getByText(words.long, { exact: true })).toBeVisible()
+    await expect(
+      receipt.locator('dt', { hasText: 'Status' }).locator('+ dd')
+    ).toHaveText(words.short)
+  }
   const sendOf = (page: Page) =>
     page
       .getByRole('dialog', { name: 'Receipt' })
@@ -7369,16 +7375,14 @@ test.describe('receipts and money sheets', () => {
     const receipt = await openWaiting(page, '=held')
     const send = sendOf(page)
     await settledDoublePress(send)
-    // Open and busy until it is known, and only one press.
-    await expect(send).toHaveAttribute('aria-busy', 'true')
-    await expect(receipt).toBeVisible()
+    // Open until it is known, with no other press on offer.
+    await says(page, WAITING_TIP.asked)
+    await expect(send).toHaveCount(0)
     expect(await sends(page)).toHaveLength(1)
     await page.evaluate(() => window.answerSend('missed'))
-    await expect(receipt.getByText(WAITING_TIP.again.long)).toBeVisible()
-    await expect(
-      receipt.getByText('Waiting for you', { exact: true })
-    ).toBeVisible()
+    await says(page, WAITING_TIP.again)
     await pressAfterCheck(send)
+    await says(page, WAITING_TIP.asked)
     expect(await sends(page)).toHaveLength(2)
     await expect(receipt).toBeVisible()
     await page.evaluate(() => window.answerSend('taken'))
@@ -7391,13 +7395,13 @@ test.describe('receipts and money sheets', () => {
   }) => {
     const receipt = await openWaiting(page, '=held')
     await settledPress(sendOf(page))
-    await expect(sendOf(page)).toHaveAttribute('aria-busy', 'true')
+    await says(page, WAITING_TIP.asked)
     await page.evaluate(() => window.setStop('closing'))
     await settled(page)
     await expect(receipt.getByText('Not sent', { exact: true })).toHaveCount(0)
-    await expect(receipt.getByText(WAITING_TIP.closing.long)).toHaveCount(0)
+    await says(page, WAITING_TIP.asked)
     await page.evaluate(() => window.answerSend('missed'))
-    await expect(receipt.getByText(WAITING_TIP.closing.long)).toBeVisible()
+    await says(page, WAITING_TIP.closing)
     await expect(sendOf(page)).toHaveCount(0)
     expect(await sends(page)).toHaveLength(1)
   })
@@ -7407,21 +7411,111 @@ test.describe('receipts and money sheets', () => {
   }) => {
     const receipt = await openWaiting(page, '=held')
     await settledPress(sendOf(page))
-    await expect(sendOf(page)).toHaveAttribute('aria-busy', 'true')
+    await says(page, WAITING_TIP.asked)
     await page.keyboard.press('Escape')
     await expect(receipt).toHaveCount(0)
     await press(waitingRow(page).getByRole('button').first())
-    await expect(sendOf(page)).toHaveAttribute('aria-busy', 'true')
-    await settled(page)
-    await page.waitForTimeout(SELF_CLOSE_HOLD_MS)
-    await sendOf(page).click({ force: true })
-    expect(await sends(page)).toHaveLength(1)
+    await says(page, WAITING_TIP.asked)
+    await expect(sendOf(page)).toHaveCount(0)
     // Taken: this receipt had no press of its own, so it stays and says so.
     await page.evaluate(() => window.answerSend('taken'))
     await expect(receipt.getByText('Sending', { exact: true })).toBeVisible()
     await expect(sendOf(page)).toHaveCount(0)
     expect(await sends(page)).toHaveLength(1)
   })
+
+  // The row stays drawn under the receipt: both have one answer, whatever
+  // becomes of the press.
+  test('a waiting tip’s row and its receipt say the same at every step of a press on Send', async ({
+    page,
+  }) => {
+    await openWaiting(page, '=held')
+    const row = page.locator('.qt-pocket:visible').locator('.qt-activity')
+    const receipt = page.locator('.qt-pocket__receipt')
+    const same = async (short: string, sign: string) => {
+      await expect(
+        receipt.locator('dt', { hasText: 'Status' }).locator('+ dd')
+      ).toHaveText(short)
+      await expect(row.locator('.qt-activity__status')).toHaveText(short)
+      await expect(row.locator('.qt-money__figure')).toContainText(`${sign}$1`)
+      await expect(receipt.locator('.qt-pocket__slip')).toContainText('$1.00')
+      // One that was not sent took nothing from anywhere.
+      await expect(receipt.locator('dt', { hasText: 'From' })).toHaveCount(
+        sign ? 1 : 0
+      )
+    }
+    await same('Waiting for you', '−')
+    await settledPress(sendOf(page))
+    await same('Checking your tip', '−')
+    await page.evaluate(() => window.setStop('closing'))
+    await same('Checking your tip', '−')
+    await page.evaluate(() => window.answerSend('missed'))
+    await same('Not sent', '')
+    await page.evaluate(() => window.setStop(null))
+    await same('Waiting for you', '−')
+    await pressAfterCheck(sendOf(page))
+    await same('Checking your tip', '−')
+    await page.evaluate(() => window.answerSend('taken'))
+    await expect(receipt).toHaveCount(0)
+    await expect(row.locator('.qt-activity__status')).toHaveText('Sending')
+    expect(await sends(page)).toHaveLength(2)
+  })
+
+  // A reload, or another tab: this page did not make the tip, so it can only
+  // ask what came of it.
+  test('a waiting tip of another page load is asked about, with no Send', async ({
+    page,
+  }) => {
+    const receipt = await openWaiting(page, '&place=asked')
+    await expect(
+      receipt.getByText('Checking your tip', { exact: true })
+    ).toBeVisible()
+    await expect(
+      receipt.getByText('Checking your tip. Nothing new is sent for it.')
+    ).toBeVisible()
+    await expect(
+      receipt.getByRole('button', { name: /send|tip/i })
+    ).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(receipt).toHaveCount(0)
+    await expect(waitingRow(page)).toContainText('Checking your tip')
+    expect(await sends(page)).toEqual([])
+  })
+
+  for (const [font, setFonts] of FONTS_WITH_AMOUNTS)
+    test(`at 200% text in ${font} a press on Send and its answers stay whole at 320`, async ({
+      page,
+    }) => {
+      test.skip(
+        !test.info().project.name.endsWith('-390'),
+        'one project per browser'
+      )
+      await page.addInitScript(() => {
+        document.addEventListener('DOMContentLoaded', () => {
+          document.documentElement.style.fontSize = '200%'
+        })
+      })
+      await page.setViewportSize({ width: 320, height: 844 })
+      await openWaiting(page, '=held')
+      await setFonts(page)
+      const whole = async (words: { short: string; long: string }) => {
+        await says(page, words)
+        await settled(page)
+        const receipt = page.locator('.qt-pocket__receipt')
+        expect.soft(await unreadableWords(receipt)).toEqual([])
+        expect.soft(await pastTheEdge(page)).toEqual([])
+        await receipt.getByText(words.long).scrollIntoViewIfNeeded()
+        await expect(receipt.getByText(words.long)).toBeInViewport()
+      }
+      await whole(WAITING_TIP.send)
+      await sendOf(page).scrollIntoViewIfNeeded()
+      await settledPress(sendOf(page))
+      await whole(WAITING_TIP.asked)
+      await page.evaluate(() => window.answerSend('missed'))
+      await whole(WAITING_TIP.again)
+      await sendOf(page).scrollIntoViewIfNeeded()
+      await expect(sendOf(page)).toBeInViewport()
+    })
 
   test('a tip that was not sent says so in its row and its receipt, and shows nothing a tip that was taken has', async ({
     page,

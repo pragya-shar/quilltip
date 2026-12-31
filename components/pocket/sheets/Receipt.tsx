@@ -81,7 +81,7 @@ export default function ReceiptBody({
     balance,
     taken: close,
   })
-  const busy = state === 'asked' || state === 'reading'
+  const checking = state === 'asked' || state === 'reading'
   const sendable = state === 'send' || state === 'again'
   // "Send" sends on the press, with no later question. So a receipt that
   // offers it holds the second tap of the double tap that opened it; and
@@ -91,7 +91,7 @@ export default function ReceiptBody({
   // opens. Send can also go at any moment: a tap on its way to it presses
   // nothing of what stands there then.
   const body = useSettlingPresses<HTMLDivElement>(
-    sendable ? `send|${presses}` : busy ? `busy|${presses}` : 'read',
+    sendable ? `send|${presses}` : checking ? `check|${presses}` : 'read',
     sendable ? SETTLE_MS : 0,
     !sendable,
     sendable
@@ -267,15 +267,21 @@ export default function ReceiptBody({
       <TestnetNote />
       {state ? (
         <div className="qt-pocket__add">
-          <p className="qt-pocket__fine" ref={why} tabIndex={-1}>
+          {/* It has the focus from the press on, so its next words are said
+              as they come. */}
+          <p
+            className="qt-pocket__fine"
+            ref={why}
+            tabIndex={-1}
+            aria-live={presses > 0 ? 'polite' : undefined}
+          >
             {words.long}
           </p>
-          {sendable || busy ? (
+          {sendable ? (
             // Sent only by this press, once, for the reader it belongs to.
             // The request holds one tip: its amount and whom it pays.
             <SendPress
               asks={`${item.requestId}|${presses}`}
-              busy={busy}
               to={why}
               onPress={send}
             >
