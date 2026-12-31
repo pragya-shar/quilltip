@@ -1584,7 +1584,7 @@ test('"No wallet on this phone?" helps and never closes the sheet: a wallet that
   await expect(help(page)).toHaveCount(0)
   await expect(phoneNote(page)).toBeVisible()
 
-  await tapWallet(
+  await tap(
     page,
     sheet(page).getByRole('button', { name: 'No wallet on this phone?' })
   )
@@ -1675,7 +1675,7 @@ async function openHelp(
   })
   // Under the rows: on a short screen the sheet scrolls to it.
   await ask.scrollIntoViewIfNeeded()
-  await tapWallet(page, ask)
+  await tap(page, ask)
   await expect(help(page)).toBeVisible()
 }
 
@@ -1968,7 +1968,7 @@ async function helpOnLine(page: Page, line: string) {
     name: 'No wallet on this phone?',
   })
   await ask.scrollIntoViewIfNeeded()
-  await tapWallet(page, ask)
+  await tap(page, ask)
   await expect(help(page)).toBeVisible()
 }
 
