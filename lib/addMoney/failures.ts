@@ -13,6 +13,7 @@ import {
   APPROVED_NOT_SENT,
   OTHER_REQUEST_ENDING,
   heldElsewhereWords,
+  noKeyHere,
 } from './words'
 
 export type FailureAction =
@@ -127,6 +128,14 @@ export function failureView(
           ? `${APPROVED_NOT_SENT} ${failure.message}`
           : `${failure.message} Nothing was sent.`,
         action: 'try-again',
+      }
+    case 'no-key':
+      return {
+        body:
+          context.verb === 'approve'
+            ? noKeyHere(failure.cause)
+            : `${noKeyHere(failure.cause)} No money was sent.`,
+        action: failure.cause === 'failed' ? 'try-again' : 'none',
       }
     case 'held-elsewhere':
       return {
