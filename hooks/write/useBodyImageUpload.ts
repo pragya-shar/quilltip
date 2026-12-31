@@ -15,8 +15,8 @@ import type { Editor } from '@tiptap/core'
 import { showToast } from '@/system/toast'
 import {
   clearPicturePlace,
+  landPicture,
   markPicturePlace,
-  picturePlace,
 } from '@/lib/editor/extensions/PicturePlace'
 import { checkedImageAttrs } from '@/lib/editor/extensions/ResizableImage'
 import { deploymentSources } from '@/lib/tiptap/sanitizeReadingDoc'
@@ -116,17 +116,7 @@ export function useBodyImageUpload(editor: Editor | null) {
           { src: result.url, width: size?.width, height: size?.height },
           deploymentSources()
         )
-        // Its place now, after the writer's typing; where the caret is when
-        // the text around that place was deleted.
-        const at = picturePlace(editor.state, place)
-        const pos = at ?? editor.state.selection.from
-        const placed =
-          attrs !== null &&
-          editor.commands.insertContentAt(
-            pos,
-            { type: 'resizableImage', attrs },
-            { updateSelection: false }
-          )
+        const placed = attrs !== null && landPicture(editor, place, attrs)
         setState(
           placed
             ? { kind: 'idle' }
