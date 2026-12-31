@@ -255,6 +255,12 @@ export function AddMoneyFlow({
   // the request was not theirs. It ends as after a Cancel, also with the
   // wallet open, and the sheet checks again for whoever is signed in now.
   const [practiceNow, setPracticeNow] = useState(practice)
+  // Remembered only while this sheet stays open for this account: when the
+  // key step fails with `no-key`, this open sheet stays on the money-only
+  // path (no choice of quick tips) and drops it on `restart()`.
+  const [noKeyCause, setNoKeyCause] = useState<
+    'engine' | 'no-storage' | 'failed' | null
+  >(null)
   const restart = useCallback(() => {
     attempt.current++
     linkAttempt.current++
@@ -262,6 +268,7 @@ export function AddMoneyFlow({
     linkStop.current?.abort()
     lastReview.current = null
     setPracticeNow(undefined)
+    setNoKeyCause(null)
     setFacts(null)
     setLinkedHere(false)
     setStep({ at: 'checking' })
@@ -416,13 +423,15 @@ export function AddMoneyFlow({
   const maxStroops = offer?.kind === 'amounts' ? offer.maxStroops : null
 
   // While a withdrawal is under way tipping is paused, and adding money
-  // cancels the withdrawal: money only, said on the button itself.
-  const plan = withdrawing
-    ? ({ quickTipsByDefault: false, verb: 'set-up', choice: 'none' } as const)
-    : addMoneyPlan({ entry, device: reading?.device ?? null })
+  // cancels the withdrawal: money only, said on the button itself. The same
+  // holds once this open sheet has learned that this browser kept no key.
+  const plan =
+    withdrawing || noKeyCause !== null
+      ? ({ quickTipsByDefault: false, verb: 'set-up', choice: 'none' } as const)
+      : addMoneyPlan({ entry, device: reading?.device ?? null })
 
   const prepare = useCallback(
-    (request: Request) => {
+    function run(request: Request) {
       if (!reading?.address) return
       const op = addOperation(
         reading,
@@ -441,7 +450,13 @@ export function AddMoneyFlow({
         return
       }
       const n = ++attempt.current
-      setStep({ at: 'preparing', request, slow: false })
+      // The second try below is the same wait to the reader: once it said
+      // that it takes long, it goes on saying so, and its Close stays.
+      setStep((s) => ({
+        at: 'preparing',
+        request,
+        slow: s.at === 'preparing' && s.slow,
+      }))
       prepareFor(services, op, {
         userId: reading.userId,
         address: reading.address,
@@ -457,19 +472,30 @@ export function AddMoneyFlow({
             sawWithdrawal: withdrawingNow.current,
           })
         })
-        .catch(
-          (error) =>
-            isCurrent(n) &&
-            fail(
-              error instanceof StepError
-                ? error.failure
-                : {
-                    kind: 'refused',
-                    message: 'Quilltip could not prepare this.',
-                  },
-              request
-            )
-        )
+        .catch((error) => {
+          if (!isCurrent(n)) return
+          // Prepare again once, money only, when quick tips could not make
+          // or keep a key. With `withQuickTips: false` no key is made, so a
+          // second `no-key` never loops and is shown as an ordinary failure.
+          if (
+            error instanceof StepError &&
+            error.failure.kind === 'no-key' &&
+            request.withQuickTips
+          ) {
+            setNoKeyCause(error.failure.cause)
+            run({ ...request, withQuickTips: false })
+            return
+          }
+          fail(
+            error instanceof StepError
+              ? error.failure
+              : {
+                  kind: 'refused',
+                  message: 'Quilltip could not prepare this.',
+                },
+            request
+          )
+        })
     },
     [reading, services, fail, maxStroops]
   )
@@ -1151,8 +1177,9 @@ export function AddMoneyFlow({
         consent={consent}
         replaces={replaces}
         unavailableLine={
-          !withdrawing && reading.device === 'storage-unavailable'
-            ? noKeyReviewLine(reading.deviceCause ?? 'no-storage')
+          !withdrawing &&
+          (noKeyCause !== null || reading.device === 'storage-unavailable')
+            ? noKeyReviewLine(noKeyCause ?? reading.deviceCause ?? 'no-storage')
             : null
         }
         timeNote={services.signer === 'wallet'}

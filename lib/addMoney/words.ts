@@ -404,6 +404,16 @@ export function quickTipsSigningLine(network: string): string {
 export const QUICK_TIPS_NOT_HERE =
   'This browser cannot use quick tips. An updated browser can.'
 
+/** When this browser's crypto or key storage cannot keep a protected key
+ * (WebCrypto Ed25519 unsupported or CryptoKey cloning refused twice): never
+ * promises an updated browser can, because some embedders cannot. */
+export const QUICK_TIPS_ENGINE = 'This browser cannot use quick tips.'
+
+/** When key-making failed transiently (`CRYPTO_UNAVAILABLE`): may work on a
+ * later try, so never says this browser cannot use quick tips. */
+export const QUICK_TIPS_FAILED =
+  'Quick tips could not be set up on this device.'
+
 export const QUICK_TIPS_KEY_REFUSED =
   'Quick tips need a protected key. This key wasn’t accepted.'
 
@@ -411,13 +421,24 @@ export const QUICK_TIPS_KEY_REFUSED =
 export const QUICK_TIPS_PRIVATE =
   'This browser cannot save what quick tips need on this device. Allowing site data for Quilltip, or another browser, may fix this.'
 
+export type NoKeyCause = 'no-lock' | 'no-storage' | 'engine' | 'failed'
+
 /** The sentence for why this browser keeps no key. */
-export function noKeyHere(cause: 'no-lock' | 'no-storage'): string {
-  return cause === 'no-lock' ? QUICK_TIPS_NOT_HERE : QUICK_TIPS_PRIVATE
+export function noKeyHere(cause: NoKeyCause): string {
+  switch (cause) {
+    case 'no-lock':
+      return QUICK_TIPS_NOT_HERE
+    case 'engine':
+      return QUICK_TIPS_ENGINE
+    case 'failed':
+      return QUICK_TIPS_FAILED
+    case 'no-storage':
+      return QUICK_TIPS_PRIVATE
+  }
 }
 
 /** The review, in place of the consent, where this browser keeps no key. */
-export function noKeyReviewLine(cause: 'no-lock' | 'no-storage'): string {
+export function noKeyReviewLine(cause: NoKeyCause): string {
   return `${noKeyHere(cause)} Adding money works as usual.`
 }
 
