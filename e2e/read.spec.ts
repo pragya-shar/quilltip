@@ -6272,9 +6272,10 @@ test('a press made in that second sends no tip when a busy page handles it later
   expect((await server(page)).accepted).toHaveLength(1)
 })
 
-test('while the tip button that came by itself takes no press, the line and the amounts do', async ({
+test('the tip button and the amounts that came by themselves take no press for a second; the line takes one at once', async ({
   page,
 }) => {
+  const amount = page.locator('.qt-read__dock').getByText('$2', { exact: true })
   await page.clock.install()
   await open(page, '&pay=no-balance')
   await expect(
@@ -6282,22 +6283,32 @@ test('while the tip button that came by itself takes no press, the line and the 
       .locator('.qt-read__dock')
       .getByRole('button', { name: 'Add money to tip $1' })
   ).toBeVisible()
+  // The page's clock stands, and with it the time of each press: the second
+  // goes on only by `runFor`, on any machine.
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000)
   await moneyArrives(page)
   await expect(tipButton(page)).toHaveAccessibleName('Tip Tomás $1')
+  // A line is the reader's own choice.
   await tapLine(page, 'person next to')
   await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
-  await press(
-    page,
-    page.locator('.qt-read__dock').getByText('$2', { exact: true })
-  )
-  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $2')
+  // The amounts came with the money, beside a button that had none.
+  await press(page, amount)
   // A press that sends nothing draws no ink over the line.
   const ink = page.locator('#read-body .qt-line-motion')
   await press(page, tipButton(page))
   await page.waitForTimeout(400)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
   await expect(ink).toHaveCount(0)
-  await page.clock.runFor(SELF_CLOSE_HOLD_MS)
+  // 100 ms before the end of the second, and 100 ms after it.
+  await page.clock.runFor(SELF_CLOSE_HOLD_MS - 100)
+  await press(page, amount)
+  await page.waitForTimeout(400)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $1')
+  await page.clock.runFor(200)
+  await press(page, amount)
+  await expect(tipButton(page)).toHaveAccessibleName('Tip this line $2')
+  await page.waitForTimeout(400)
+  await expect(ink).toHaveCount(0)
   expect((await server(page)).requests).toBe(0)
   // One that sends draws it.
   await page.request.post(`/api/hold?run=${run}`)
