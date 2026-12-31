@@ -32,7 +32,6 @@ const ROWS: [string[], string, object][] = [
   [['TAB_BELOW_MINIMUM'], '$1 is too small to send.', ANOTHER],
   [
     [
-      'TAB_KEY_EXPIRED',
       'TAB_KEY_UNKNOWN',
       'TAB_KEY_REVOKED',
       'TAB_KEY_UNPROTECTED',
@@ -47,6 +46,16 @@ const ROWS: [string[], string, object][] = [
     ['TAB_PAGE_OLD'],
     'This page is out of date. Load it again to tip.',
     { leave: 'Reload', way: 'reload' },
+  ],
+  [
+    ['TAB_KEY_EXPIRED'],
+    'This device needs to be set up to tip again.',
+    { leave: 'Set it up', way: 'renew' },
+  ],
+  [
+    ['TAB_OVER_KEY_LIMIT'],
+    '$1 is above your limit.',
+    { leave: 'Set it up', way: 'limit' },
   ],
   [['TAB_CLOSING'], 'Your balance is closing.', KEEP],
   [['TAB_READER_UNVERIFIED'], 'Your account is not ready to tip yet.', KEEP],
@@ -110,6 +119,7 @@ const NO_CLAIM: [string[], string, object][] = [
 
 /** Refused, with no reason a reader could act on. */
 const GENERAL = [
+  'TAB_INVALID_AMOUNT',
   'TAB_KEY_ALREADY_REGISTERED',
   'TAB_WRITER_REQUIRED',
   'TAB_VOUCHER_INCOMPLETE',
@@ -140,8 +150,6 @@ const GENERAL = [
 const OPEN = [
   'TAB_OVER_BALANCE',
   'TAB_OVER_GIFT',
-  'TAB_OVER_KEY_LIMIT',
-  'TAB_INVALID_AMOUNT',
   'TAB_RECEIPT_CAP',
   'TAB_PAIR_CLOSED',
   'TAB_NO_ACCOUNT',
@@ -177,12 +185,19 @@ describe('the words of each refusal', () => {
   })
 
   it('a device whose set-up is no sheet here offers none', () => {
-    const [codes, reason] = ROWS.find(([, , b]) => 'way' in b)!
-    for (const code of codes)
-      expect(refusalWords(code, { ...facts, canSetUp: false })).toEqual({
-        words: reason + NO_CHARGE,
-        ...KEEP,
-      })
+    const rows = ROWS.filter(
+      ([, , b]) => 'leave' in b && b.leave === 'Set it up'
+    )
+    expect(codesOf(rows)).toHaveLength(8)
+    for (const [codes, reason] of rows)
+      for (const code of codes)
+        expect(refusalWords(code, { ...facts, canSetUp: false }), code).toEqual(
+          {
+            words: reason + NO_CHARGE,
+            // A smaller tip can still go under the approval as it is.
+            ...(code === 'TAB_OVER_KEY_LIMIT' ? ANOTHER : KEEP),
+          }
+        )
   })
 })
 
@@ -213,7 +228,8 @@ describe('every refusal', () => {
           if (CHARGE_NOT_CLAIMED.has(code)) expect(silent, code).toBe(true)
           // A button opens a sheet only where this reader has one.
           if (!canAdd) expect(said.way, code).not.toBe('add-money')
-          if (!canSetUp) expect(said.way, code).not.toBe('set-up')
+          if (!canSetUp)
+            expect(['set-up', 'renew', 'limit'], code).not.toContain(said.way)
           // It leaves the refusal or tries again, never both.
           expect(!!said.leave && !!said.again, code).toBe(false)
           expect(said.words, code).not.toMatch(
