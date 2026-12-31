@@ -40,7 +40,8 @@ import { ACCOUNT, session } from './session'
 //   ?openMs= ?giftMs=   waits, in ms
 //
 // Counted for the tests: `window.__giftAsks`, how often the gift was asked
-// for, and `window.__keyAsks`, how often its key was.
+// for, `window.__keyAsks`, how often its key was, and `window.__accountAsks`,
+// how often the account was asked to open.
 //
 // As the live services do, a page that holds a session at the press makes
 // no passkey (`signedInHere`). See session.ts for the test's sign-ins.
@@ -242,6 +243,9 @@ export const fixtureServices: NewcomerServices = {
   },
 
   async openAccount() {
+    // Counted, for the tests: each ask is one call to the server.
+    const w = window as unknown as { __accountAsks?: number }
+    w.__accountAsks = (w.__accountAsks ?? 0) + 1
     await wait(ms('openMs', 1200))
     if (params.get('account') === 'fail' || accountFailures > 0) {
       accountFailures -= 1

@@ -3792,8 +3792,11 @@ for (const [reason, said, tries] of [
     // no press.
     await seenFirst(page, button(GIFT))
     await button(GIFT).click()
-    // Its one "Try again", where it has one.
-    if (tries.length) await button('Try again').click()
+    // Its one "Try again", where it has one. It came by itself too.
+    if (tries.length) {
+      await seenFirst(page, button('Try again'))
+      await button('Try again').click()
+    }
     await expect(start(page)).toContainText(said)
     await expect(button('Try again')).toHaveCount(0)
     await expect.poll(asked).toEqual([...ask, ...tries])

@@ -142,6 +142,11 @@ const giftAsks = (page: Page) =>
 /** A signed-in start's button: it names the gift, and its press sends with
  * no prompt. */
 const GIFT = 'Get $5 and tip $1'
+/** How often the account was asked to open: each ask is one call. */
+const accountAsks = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __accountAsks?: number }).__accountAsks ?? 0
+  )
 
 /** A control's box once it has stopped moving (two equal reads), so a slow
  * machine's entering animation or press release is not read as a move. */
@@ -698,9 +703,65 @@ test.describe('when it stops', () => {
       sheet(page).getByRole('button', { name: 'Keep reading' })
     ).toBeVisible()
     await expect(caption(page)).toHaveText('132 tips')
-    // Sent once more, with no prompt.
-    await sheet(page).getByRole('button', { name: 'Try again' }).tap()
+    // Sent once more, with no prompt. So "Try again", which came by itself,
+    // takes no press in its first second.
+    const again = sheet(page).getByRole('button', { name: 'Try again' })
+    await seenFirst(page, again)
+    await again.tap()
     await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect(await prompts(page)).toEqual(['create'])
+  })
+
+  test('the account did not open: taps 120 and 300 ms after "Try again" came ask for nothing, and one press after its first second sends once', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await authenticator(page, context, browserName)
+    await open(page, '?account=fail-once&openMs=300')
+    await watchPrimary(page, 'Try again')
+    // Each click that a button was given, by the button's words.
+    await page.evaluate(() => {
+      const given: string[] = []
+      Object.assign(window, { __given: given })
+      addEventListener(
+        'click',
+        (event) =>
+          given.push(
+            (event.target as Element).closest('button')?.innerText ?? ''
+          ),
+        { capture: true }
+      )
+    })
+    const given = () =>
+      page.evaluate(() => (window as unknown as { __given: string[] }).__given)
+    await pressTip(page)
+    await createPasskey(page)
+    const again = sheet(page).getByRole('button', { name: 'Try again' })
+    await untilAfterItCame(page, 0)
+    const before = (await given()).length
+    for (const after of [120, 300]) {
+      await untilAfterItCame(page, after)
+      await (
+        await pointAt(page, again)
+      )()
+    }
+    const held = (await sinceItCame(page)).presses
+    // Only taps inside the second count as a proof.
+    expect(held).toHaveLength(2)
+    expect(held[1]).toBeLessThan(1_000)
+    // And only taps that the button was given.
+    expect((await given()).slice(before)).toEqual(['Try again', 'Try again'])
+    // A held tap is not kept: its second over, nothing was asked for.
+    await untilAfterItCame(page, 1_400)
+    expect(await accountAsks(page)).toBe(1)
+    await expect(again).toBeVisible()
+    await (
+      await pointAt(page, again)
+    )()
+    await expect(tipButton(page)).toContainText('Sent', { timeout: 15_000 })
+    expect((await sinceItCame(page)).presses[2]).toBeGreaterThanOrEqual(1_000)
+    expect(await accountAsks(page)).toBe(2)
     expect(await prompts(page)).toEqual(['create'])
   })
 
@@ -725,8 +786,9 @@ test.describe('when it stops', () => {
     expect(made.at(-1)).toContain('Waiting for your passkey')
 
     const again = sheet(page).getByRole('button', { name: /^Try again/ })
-    await expect(again).toBeVisible()
-    await page.waitForTimeout(400)
+    // It came by itself, in the sheet that the failure opened: its first
+    // second takes no press.
+    await seenFirst(page, again)
     const second = sheetUntilGone(page)
     await again.tap()
     expect((await second).join(' | ')).not.toContain('Create a passkey')
@@ -790,6 +852,8 @@ test.describe('when it stops', () => {
     await pressTip(page)
     await createPasskey(page)
     const dialog = sheet(page)
+    // "Try again" came by itself: its first second takes no press.
+    await seenFirst(page, dialog.getByRole('button', { name: 'Try again' }))
     await dialog.getByRole('button', { name: 'Try again' }).tap()
     await expect(
       dialog.locator('.qt-newcomer__actions').getByRole('button')

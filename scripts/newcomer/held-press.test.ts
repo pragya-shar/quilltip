@@ -111,9 +111,9 @@ beforeAll(async () => {
  * same clock, so a press is judged by it as in a browser. */
 const machine = performance.now.bind(performance)
 let ahead = 0
-/** The reader saw the gift's button for a second before the press. That
- * button comes by itself, and takes no press in its first second
- * (components/newcomer/sheets/StartPress.tsx). */
+/** The reader saw the button for a second before the press. The gift's
+ * button, and one that sends the tip again, come by themselves, and take no
+ * press in their first second (components/newcomer/sheets/StartPress.tsx). */
 const seenForASecond = () => {
   ahead += SELF_CLOSE_HOLD_MS
 }
@@ -573,6 +573,8 @@ describe('Try again, and a tip made in another tab', () => {
     expect(firstTip.get().phase).toBe('refused')
     elsewhere.gift()
     const closes = closing()
+    // "Try again" came by itself in the sheet the reader was looking at.
+    seenForASecond()
     await presses(AGAIN)
     dropped(closes, 1)
   })

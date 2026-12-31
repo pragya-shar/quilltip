@@ -22,6 +22,7 @@ import type { pageFlow } from '../pageFlow'
 import { practiceHereAfterSignIn } from '../practiceHere'
 import { InAppBrowser } from '../InAppBrowser'
 import { AccountWait } from './AccountWait'
+import { AgainPress } from './AgainPress'
 import { StartPress } from './StartPress'
 import { words, type Refusal } from '../words'
 
@@ -529,9 +530,14 @@ export function FirstTip({
                     {words.signInAndTip(tip)}
                   </Button>
                 ) : (
-                  <Button variant="primary" size="l" block onClick={flow.retry}>
+                  // Sent again with no prompt between: held when it comes.
+                  <AgainPress
+                    key="account-failed"
+                    sheetDrawn={sheetDrawn}
+                    onPress={flow.retry}
+                  >
                     {words.tryAgain}
-                  </Button>
+                  </AgainPress>
                 )}
                 <Button variant="quiet" size="l" block onClick={close}>
                   {words.keepReading}
@@ -646,20 +652,27 @@ export function FirstTip({
                       : words.refused[view.reason]}
               </p>
               <div className="qt-newcomer__actions">
-                {unknown || confirms || cheaper ? (
+                {confirms ? (
+                  // The system's prompt is the reader's own second step.
                   <Button
                     variant="primary"
                     size="l"
                     block
-                    icon={confirms ? FingerprintIcon : undefined}
+                    icon={FingerprintIcon}
                     onClick={flow.retry}
                   >
-                    {confirms
-                      ? words.confirmPasskey
-                      : cheaper && gift
-                        ? words.getGift(gift, tip)
-                        : words.tryAgain}
+                    {words.confirmPasskey}
                   </Button>
+                ) : unknown || cheaper ? (
+                  <AgainPress
+                    key={`saved-${view.reason}`}
+                    sheetDrawn={sheetDrawn}
+                    onPress={flow.retry}
+                  >
+                    {cheaper && gift
+                      ? words.getGift(gift, tip)
+                      : words.tryAgain}
+                  </AgainPress>
                 ) : null}
                 <Button
                   variant={unknown || confirms || cheaper ? 'quiet' : 'primary'}
@@ -697,9 +710,13 @@ export function FirstTip({
               {notice[2]}
             </p>
             <div className="qt-newcomer__actions">
-              <Button variant="primary" size="l" block onClick={flow.retry}>
+              <AgainPress
+                key="save-now"
+                sheetDrawn={sheetDrawn}
+                onPress={flow.retry}
+              >
                 {savedWords.save(tip)}
-              </Button>
+              </AgainPress>
               <Button variant="quiet" size="l" block onClick={close}>
                 {words.notNow}
               </Button>
@@ -722,9 +739,13 @@ export function FirstTip({
             <p className="qt-newcomer__notice">{words.refused[view.reason]}</p>
             <div className="qt-newcomer__actions">
               {flow.accountRetried() ? null : (
-                <Button variant="primary" size="l" block onClick={flow.retry}>
+                <AgainPress
+                  key={`account-${view.reason}`}
+                  sheetDrawn={sheetDrawn}
+                  onPress={flow.retry}
+                >
                   {words.tryAgain}
-                </Button>
+                </AgainPress>
               )}
               <Button
                 variant={flow.accountRetried() ? 'primary' : 'quiet'}
@@ -891,9 +912,13 @@ export function FirstTip({
               </>
             ) : network ? (
               <>
-                <Button variant="primary" size="l" block onClick={flow.retry}>
+                <AgainPress
+                  key={`again-${view.reason}`}
+                  sheetDrawn={sheetDrawn}
+                  onPress={flow.retry}
+                >
                   {words.tryTip(tip)}
-                </Button>
+                </AgainPress>
                 <Button variant="quiet" size="l" block onClick={close}>
                   {later ? words.keepReading : words.notNow}
                 </Button>
