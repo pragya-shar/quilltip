@@ -455,7 +455,12 @@ export function AddMoneyFlow({
         return
       }
       const n = ++attempt.current
-      setStep({ at: 'preparing', request, slow: false })
+      // Prepared again within the same wait: still slow once it was.
+      setStep((s) => ({
+        at: 'preparing',
+        request,
+        slow: s.at === 'preparing' && s.slow,
+      }))
       prepareFor(services, op, {
         userId: reading.userId,
         address: reading.address,

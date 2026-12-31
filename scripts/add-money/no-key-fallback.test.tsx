@@ -28,6 +28,7 @@ vi.mock('@/components/pocket/money/addMoney.css', () => ({}))
 import { AddMoneyFlow } from '@/components/pocket/money/AddMoneyFlow'
 import { QuickTipsFlow } from '@/components/pocket/money/QuickTipsFlow'
 import { SETTLE_MS } from '@/hooks/addMoney/useSettlingPresses'
+import { SLOW_MS } from '@/hooks/addMoney/useSlow'
 import { resetPresses } from '@/system/pressGuard'
 import { failureView } from '@/lib/addMoney/failures'
 import { noteSentKey, sentKeyRequests } from '@/lib/addMoney/keyRequests'
@@ -48,6 +49,8 @@ import {
   QUICK_TIPS_ENGINE,
   QUICK_TIPS_FAILED,
   QUICK_TIPS_PRIVATE,
+  GETTING_REQUEST_READY,
+  STILL_GETTING_REQUEST_READY,
   noKeyHere,
   noKeyReviewLine,
 } from '@/lib/addMoney/words'
@@ -821,6 +824,37 @@ describe('AddMoneyFlow & QuickTipsFlow no-key recovery', () => {
     })
     expect(h.signedRequests).toHaveLength(0)
     expect(h.submittedRequests).toHaveLength(0)
+  })
+
+  it('one wait to the reader: said to be slow once, and still so, with its Close, through the second prepare', async () => {
+    let refuse!: (error: StepError) => void
+    const h = mountAddMoney({
+      need: ONE_DOLLAR,
+      onPrepare: (op) =>
+        new Promise<PreparedRequest>((_, no) => {
+          if (op.kind === 'add' && op.withQuickTips) refuse = no
+        }),
+    })
+    await h.mount()
+    await h.flush()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await h.clickKeyboard(/^Review \$/)
+      expect(h.text()).toContain(GETTING_REQUEST_READY)
+      const wait = (ms: number) =>
+        act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+      await wait(SLOW_MS)
+      expect(h.text()).toContain(STILL_GETTING_REQUEST_READY)
+
+      await act(async () =>
+        refuse(new StepError({ kind: 'no-key', cause: 'engine' }))
+      )
+      expect(h.preparedOps).toHaveLength(2)
+      expect(h.text()).toContain(STILL_GETTING_REQUEST_READY)
+      expect(h.findButton('Close')).not.toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('amount changed after no-key stays money-only without asking for a key again while sheet is open', async () => {
