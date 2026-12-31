@@ -1,0 +1,232 @@
+// @vitest-environment happy-dom
+/**
+ * A picture that lands never takes the writer's next letter: the letter goes
+ * to a line of its own, and the picture stays. A selection the writer
+ * made stays as it is.
+ */
+import { Editor, type JSONContent } from '@tiptap/core'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import { afterEach, describe, expect, it } from 'vitest'
+import { caretNear } from '@/lib/editor/caretPlace'
+import {
+  clearPicturePlace,
+  landPicture,
+  markPicturePlace,
+} from '@/lib/editor/extensions/PicturePlace'
+import { storedDoc } from '@/lib/editor/storedDoc'
+import { writingExtensions } from '@/lib/editor/writingExtensions'
+
+const OWN = 'https://quiet-river-123.convex.cloud'
+const editors: Editor[] = []
+afterEach(() => {
+  while (editors.length) editors.pop()!.destroy()
+})
+
+const picture = (name: string): JSONContent => ({
+  type: 'resizableImage',
+  attrs: { src: `${OWN}/api/storage/${name}`, width: 900, height: 600 },
+})
+/** One block: words, an empty line, or a picture by its name in brackets. */
+const block = (text: string): JSONContent =>
+  /^\[.*\]$/.test(text)
+    ? picture(text.slice(1, -1))
+    : text
+      ? { type: 'paragraph', content: [{ type: 'text', text }] }
+      : { type: 'paragraph' }
+
+function open(...content: (string | JSONContent)[]): Editor {
+  const element = document.createElement('div')
+  document.body.appendChild(element)
+  const made = new Editor({
+    element,
+    extensions: writingExtensions({ sources: { storageOrigin: OWN } }),
+    content: {
+      type: 'doc',
+      content: content.map((c) => (typeof c === 'string' ? block(c) : c)),
+    },
+  })
+  editors.push(made)
+  return made
+}
+
+const say = (node: JSONContent): string =>
+  node.type === 'resizableImage'
+    ? `[${String(node.attrs?.src).split('/').pop()}]`
+    : node.type === 'text'
+      ? (node.text ?? '')
+      : (node.content ?? []).map(say).join('|')
+/** The draft as it is stored, a block to a place. */
+const stored = (e: Editor) => (storedDoc(e.getJSON()).content ?? []).map(say)
+
+/** The caret into block `n`, `at` letters in (its end by default). */
+function caretIn(e: Editor, n: number, at?: number) {
+  let start = 0
+  for (let i = 0; i < n; i++) start += e.state.doc.child(i).nodeSize
+  const child = e.state.doc.child(n)
+  e.commands.setTextSelection(start + 1 + (at ?? child.content.size))
+}
+const choose = (e: Editor, id = 'a') =>
+  e.view.dispatch(markPicturePlace(e.state, id, e.state.selection.from))
+const land = (e: Editor, name: string, id = 'a') => {
+  expect(landPicture(e, id, picture(name).attrs!)).toBe(true)
+  e.view.dispatch(clearPicturePlace(e.state, id))
+}
+/** One letter, as a key gives it to the editor. */
+function letter(e: Editor, ch = 'x') {
+  const event = new KeyboardEvent('keypress', {
+    key: ch,
+    bubbles: true,
+    cancelable: true,
+  })
+  for (const name of ['charCode', 'keyCode'])
+    Object.defineProperty(event, name, { value: ch.charCodeAt(0) })
+  e.view.dom.dispatchEvent(event)
+  // Among words the browser writes the letter itself.
+  if (!event.defaultPrevented) e.view.dispatch(e.state.tr.insertText(ch))
+}
+
+describe('a picture lands on the empty line the caret is on', () => {
+  const places: [string, string[], number, string[], string[]][] = [
+    ['the last line', ['One.', ''], 1, ['One.', '[p]'], ['One.', '[p]', 'x']],
+    ['an empty draft', [''], 0, ['[p]'], ['[p]', 'x']],
+    [
+      'another picture is next, and no words',
+      ['One.', '', '[old]'],
+      1,
+      ['One.', '[p]', '[old]'],
+      ['One.', '[p]', 'x', '[old]'],
+    ],
+    [
+      'another picture is next, and words after it',
+      ['One.', '', '[old]', 'Four.'],
+      1,
+      ['One.', '[p]', '[old]', 'Four.'],
+      ['One.', '[p]', 'x', '[old]', 'Four.'],
+    ],
+    [
+      'words are next',
+      ['One.', '', 'Three.'],
+      1,
+      ['One.', '[p]', 'Three.'],
+      ['One.', '[p]', 'xThree.'],
+    ],
+  ]
+  it.each(places)(
+    '%s: the draft has no line more, and the next letter leaves the pictures',
+    (_name, texts, n, landed, typed) => {
+      const e = open(...texts)
+      caretIn(e, n)
+      choose(e)
+      land(e, 'p')
+      expect(stored(e)).toEqual(landed)
+      letter(e)
+      expect(stored(e)).toEqual(typed)
+    }
+  )
+
+  it.each([[['One.', '']], [['']]])(
+    'two in a row stand in the order they were chosen: %j',
+    (texts) => {
+      const e = open(...texts)
+      caretIn(e, texts.length - 1)
+      choose(e)
+      land(e, 'first')
+      choose(e, 'b')
+      land(e, 'second', 'b')
+      const before = texts.filter(Boolean)
+      expect(stored(e)).toEqual([...before, '[first]', '[second]'])
+      letter(e)
+      expect(stored(e)).toEqual([...before, '[first]', '[second]', 'x'])
+    }
+  )
+
+  it.each(['insertText', 'insertReplacementText', 'insertFromDictation'])(
+    'a word that comes whole (%s) begins the line below',
+    (inputType) => {
+      const e = open('One.', '')
+      caretIn(e, 1)
+      choose(e)
+      land(e, 'p')
+      const give = () => {
+        const event = new InputEvent('beforeinput', {
+          inputType,
+          bubbles: true,
+          cancelable: true,
+        })
+        // A replacement brings its words as a paste does.
+        const whole = inputType === 'insertReplacementText'
+        Object.defineProperty(event, 'data', { value: whole ? null : 'Two' })
+        Object.defineProperty(event, 'dataTransfer', {
+          value: whole ? { getData: () => 'Two' } : null,
+        })
+        e.view.dom.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+      expect(give()).toBe(true)
+      expect(stored(e)).toEqual(['One.', '[p]', 'Two'])
+      // Among words the browser writes it itself.
+      expect(give()).toBe(false)
+      expect(stored(e)).toEqual(['One.', '[p]', 'Two'])
+    }
+  )
+
+  it('in a quote: the letter leaves the picture', () => {
+    const e = open('One.', {
+      type: 'blockquote',
+      content: [block('Two.'), block('')],
+    })
+    e.commands.setTextSelection(e.state.doc.content.size - 2)
+    choose(e)
+    land(e, 'p')
+    letter(e)
+    expect(JSON.stringify(stored(e))).toContain('[p]')
+    expect(JSON.stringify(stored(e))).toContain('x')
+  })
+
+  it('Undo gives the empty line back, with the caret on it', () => {
+    const e = open('One.', '')
+    caretIn(e, 1)
+    choose(e)
+    land(e, 'p')
+    e.commands.undo()
+    expect(stored(e)).toEqual(stored(open('One.', '')))
+    letter(e)
+    expect(stored(e)).toEqual(['One.', 'x'])
+  })
+})
+
+describe('a selection the writer made stays', () => {
+  it('a picture they selected while the other one was on its way', () => {
+    const e = open('[old]', 'Two.', '')
+    caretIn(e, 2)
+    choose(e)
+    e.commands.setNodeSelection(0)
+    land(e, 'p')
+    const { selection } = e.state
+    expect(selection).toBeInstanceOf(NodeSelection)
+    expect(say((selection as NodeSelection).node.toJSON())).toBe('[old]')
+    expect(stored(e)).toEqual(['[old]', 'Two.', '[p]'])
+  })
+
+  it('a caret they moved, and words they selected', () => {
+    for (const to of [3, 6]) {
+      const e = open('One two.', '')
+      caretIn(e, 1)
+      choose(e)
+      e.commands.setTextSelection({ from: 3, to })
+      land(e, 'p')
+      const { selection } = e.state
+      expect(selection).toBeInstanceOf(TextSelection)
+      expect([selection.from, selection.to]).toEqual([3, to])
+    }
+  })
+})
+
+describe('the caret nearest a place', () => {
+  it('between words and a picture, the caret is at the end of the words', () => {
+    const e = open('One.', '[p]')
+    const near = caretNear(e.state.doc.resolve(6))
+    expect(near).toBeInstanceOf(TextSelection)
+    expect(near.head).toBe(5)
+  })
+})

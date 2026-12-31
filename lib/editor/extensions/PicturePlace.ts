@@ -1,7 +1,9 @@
-import { Extension } from '@tiptap/core'
+import { Extension, type Editor } from '@tiptap/core'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
-import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { GapCursor } from '@tiptap/pm/gapcursor'
+import { NodeSelection, Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { caretNear } from '@/lib/editor/caretPlace'
 
 /**
  * Where a picture being added will go. The place is marked where the caret
@@ -13,6 +15,12 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view'
 export const picturePlaceKey = new PluginKey<DecorationSet>('picturePlace')
 
 type Meta = { add: { id: string; pos: number } } | { remove: { id: string } }
+
+const WHOLE_WORDS = new Set([
+  'insertText',
+  'insertReplacementText',
+  'insertFromDictation',
+])
 
 function marker(): HTMLElement {
   const el = document.createElement('span')
@@ -57,6 +65,25 @@ export const PicturePlace = Extension.create({
         },
         props: {
           decorations: (state) => picturePlaceKey.getState(state),
+          handleDOMEvents: {
+            // A word that comes whole, with no key: the phone's keyboard
+            // suggests it, or it is dictated. Under a picture there is no
+            // line yet to write it in, and WebKit drops it: it begins one,
+            // as a letter does.
+            beforeinput: (view, event) => {
+              if (
+                !(view.state.selection instanceof GapCursor) ||
+                !WHOLE_WORDS.has(event.inputType)
+              )
+                return false
+              const text =
+                event.data ?? event.dataTransfer?.getData('text/plain')
+              if (!text) return false
+              event.preventDefault()
+              view.dispatch(view.state.tr.insertText(text).scrollIntoView())
+              return true
+            },
+          },
         },
       }),
     ]
@@ -82,4 +109,38 @@ export function picturePlace(state: EditorState, id: string): number | null {
   const set = picturePlaceKey.getState(state)
   const found = set?.find(undefined, undefined, (spec) => spec.id === id)[0]
   return found ? found.from : null
+}
+
+/**
+ * Puts the picture in its place now, after the writer's typing; where the
+ * caret is when the text around that place was deleted. The selection stays
+ * the writer's own. Only where the picture takes the empty line the caret was
+ * on, and no words follow, the caret goes under the picture: the editor would
+ * select a picture there, and the next letter would replace it. Returns
+ * whether it was placed.
+ */
+export function landPicture(
+  editor: Editor,
+  id: string,
+  attrs: Record<string, unknown>
+): boolean {
+  const { selection } = editor.state
+  return editor
+    .chain()
+    .insertContentAt(
+      picturePlace(editor.state, id) ?? selection.from,
+      { type: 'resizableImage', attrs },
+      { updateSelection: false }
+    )
+    .command(({ tr }) => {
+      if (
+        !(selection instanceof NodeSelection) &&
+        tr.selection instanceof NodeSelection
+      )
+        tr.setSelection(
+          caretNear(tr.doc.resolve(tr.mapping.map(selection.head)))
+        )
+      return true
+    })
+    .run()
 }

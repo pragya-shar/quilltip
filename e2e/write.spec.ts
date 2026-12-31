@@ -33,7 +33,12 @@ import {
 // The fixture's port: WRITE_FIXTURE_PORT, as the server reads it.
 const BASE = `http://127.0.0.1:${process.env.WRITE_FIXTURE_PORT ?? 4300}`
 
-type Node = { type?: string; text?: string; content?: Node[] }
+type Node = {
+  type?: string
+  text?: string
+  attrs?: Record<string, unknown>
+  content?: Node[]
+}
 type Article = {
   _id: string
   title: string
@@ -9664,5 +9669,240 @@ test.describe('the desk and the Publish sheet, laid out', () => {
     await copy.scrollIntoViewIfNeeded()
     await expect(copy).toBeInViewport()
     await copy.click({ trial: true })
+  })
+})
+
+test.describe('a picture that lands on the empty line the caret is on', () => {
+  /** A picture of some height, as a file's bytes. Each colour is a file of
+   * its own. */
+  const drawnPicture = (page: Page, colour = 'black') =>
+    page.evaluate((fill) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 900
+      canvas.height = 600
+      const context = canvas.getContext('2d')!
+      context.fillStyle = fill
+      context.fillRect(0, 0, 900, 600)
+      return canvas.toDataURL('image/png').split(',')[1]!
+    }, colour)
+  const pictures = (page: Page) => body(page).locator('figure img')
+  const add = async (page: Page, how: string, colour?: string) => {
+    const had = await pictures(page).count()
+    const b64 = await drawnPicture(page, colour)
+    if (how === 'chosen')
+      await page.locator('input[type=file]').setInputFiles({
+        name: 'wall.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(b64, 'base64'),
+      })
+    else
+      await page.evaluate((data) => {
+        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+        const clipboardData = new DataTransfer()
+        clipboardData.items.add(
+          new File([bytes], 'wall.png', { type: 'image/png' })
+        )
+        document.querySelector('.ProseMirror')!.dispatchEvent(
+          new ClipboardEvent('paste', {
+            clipboardData,
+            bubbles: true,
+            cancelable: true,
+          })
+        )
+      }, b64)
+    await expect(pictures(page)).toHaveCount(had + 1)
+    await expect
+      .poll(() =>
+        pictures(page)
+          .last()
+          .evaluate((img) => img.clientHeight)
+      )
+      .toBeGreaterThan(100)
+    await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
+  }
+  /** The blocks on the screen, in order: words, or a picture's address. */
+  const blocks = (page: Page) =>
+    body(page).evaluate((el) =>
+      [...el.children]
+        .filter((c) => !c.classList.contains('ProseMirror-gapcursor'))
+        .map((c) => c.querySelector('img')?.src ?? c.textContent ?? '')
+    )
+  /** The draft in the account, in the same form. */
+  const saved = async () =>
+    ((await account()).articles[0]?.content.content ?? []).map((block) =>
+      block.type === 'resizableImage'
+        ? String(block.attrs?.src)
+        : words({ type: 'doc', content: [block] })
+    )
+  const signedIn = async (page: Page) => {
+    await signIn(page.context(), 'u1')
+    await startDraft(page)
+    await title(page).fill('Walls')
+    await body(page).click()
+  }
+
+  for (const how of ['chosen', 'pasted'])
+    for (const first of ['A line.', ''])
+      test(`${how}, ${first ? 'under a line' : 'in an empty draft'}: the next letter goes to a line below it, and no empty line is saved`, async ({
+        page,
+      }) => {
+        await signedIn(page)
+        if (first) {
+          await page.keyboard.type(first)
+          await page.keyboard.press('Enter')
+        }
+        await add(page, how)
+        const src = (await pictures(page).getAttribute('src'))!
+        const before = first ? [first] : []
+        await expect.poll(saved).toEqual([...before, src])
+        // The caret under it has the colour of the caret in the words.
+        const caret = body(page).locator('.ProseMirror-gapcursor')
+        await expect(caret).toHaveCount(1)
+        expect(
+          await caret.evaluate((el) => [
+            getComputedStyle(el, '::after').borderTopColor,
+            getComputedStyle(el).display,
+          ])
+        ).toEqual([
+          await body(page).evaluate((el) => getComputedStyle(el).caretColor),
+          'block',
+        ])
+        await page.keyboard.type('x')
+        expect(await blocks(page)).toEqual([...before, src, 'x'])
+        await expect.poll(saved).toEqual([...before, src, 'x'])
+      })
+
+  test('a word given whole, as a phone’s keyboard suggests it: it goes to a line below the picture', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const src = (await pictures(page).getAttribute('src'))!
+    await page.keyboard.insertText('Below')
+    await expect.poll(() => blocks(page)).toEqual(['A line.', src, 'Below'])
+    await page.keyboard.type(' it.')
+    await expect.poll(saved).toEqual(['A line.', src, 'Below it.'])
+  })
+
+  test('two in a row stand in the order they were chosen, and the next letter leaves both', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const one = (await pictures(page).getAttribute('src'))!
+    await add(page, 'chosen', 'white')
+    const both = await blocks(page)
+    expect(both).toHaveLength(3)
+    expect(both.slice(0, 2)).toEqual(['A line.', one])
+    expect(both[2]).not.toBe(one)
+    await page.keyboard.type('x')
+    expect(await blocks(page)).toEqual([...both, 'x'])
+    await expect.poll(saved).toEqual([...both, 'x'])
+  })
+
+  test('above a picture that was there before: the next letter leaves that one too', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const old = (await pictures(page).getAttribute('src'))!
+    // An empty line between the words and the picture: a click past the end
+    // of the words, then Enter.
+    const line = body(page).getByText('A line.')
+    const { width } = (await line.boundingBox())!
+    await line.click({ position: { x: width - 4, y: 8 } })
+    await page.keyboard.press('Enter')
+    expect(await blocks(page)).toEqual(['A line.', '', old])
+    await add(page, 'chosen', 'white')
+    const now = await blocks(page)
+    expect(now).toHaveLength(3)
+    expect(now[1]).not.toBe(old)
+    expect(now[2]).toBe(old)
+    await page.keyboard.type('x')
+    expect(await blocks(page)).toEqual(['A line.', now[1], 'x', old])
+    await expect.poll(saved).toEqual(['A line.', now[1], 'x', old])
+  })
+
+  test('Undo takes the letter back, then the picture, and gives the empty line', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    // Changes within half a second are one step.
+    await page.waitForTimeout(600)
+    await add(page, 'chosen')
+    const src = (await pictures(page).getAttribute('src'))!
+    await page.waitForTimeout(600)
+    await page.keyboard.type('x')
+    expect(await blocks(page)).toEqual(['A line.', src, 'x'])
+    await pressMod(page, 'z')
+    expect(await blocks(page)).toEqual(['A line.', src])
+    await pressMod(page, 'z')
+    expect(await blocks(page)).toEqual(['A line.', ''])
+    await page.keyboard.type('y')
+    expect(await blocks(page)).toEqual(['A line.', 'y'])
+  })
+
+  test('at the end of a long draft: the page stays there, and the letter’s line is between the bars', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type(
+      Array.from({ length: 40 }, (_, i) => `Row ${i + 1} is here.`).join('\n')
+    )
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    await page.waitForTimeout(400)
+    const between = async (at: number) =>
+      at >= (await span(page.locator('.qt-write__top'))).bottom &&
+      at <= (await span(page.locator('.qt-write__toolbar'))).top
+    expect(await between((await span(pictures(page))).bottom)).toBe(true)
+    await page.keyboard.type('x')
+    const line = body(page).locator('p').last()
+    await expect(line).toHaveText('x')
+    await expect.poll(async () => between((await span(line)).bottom)).toBe(true)
+  })
+
+  test('scrolled away while it was on its way: the page stays there, and the next letter brings its line between the bars', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type(
+      Array.from({ length: 40 }, (_, i) => `Row ${i + 1} is here.`).join('\n')
+    )
+    await page.keyboard.press('Enter')
+    const file = Buffer.from(await drawnPicture(page), 'base64')
+    await control('/__hold?name=uploadIngress:issueTicket&on=1')
+    await page
+      .locator('input[type=file]')
+      .setInputFiles({ name: 'wall.png', mimeType: 'image/png', buffer: file })
+    await expect(page.getByText(/Adding the picture/)).toHaveCount(1)
+    await drawn(page)
+    await page.evaluate(() => window.scrollBy(0, -900))
+    await page.waitForTimeout(200)
+    await control('/__hold?name=uploadIngress:issueTicket&on=0')
+    await expect(pictures(page)).toHaveCount(1)
+    await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
+    await page.waitForTimeout(400)
+    const top = async () => (await span(page.locator('.qt-write__top'))).bottom
+    const tools = async () =>
+      (await span(page.locator('.qt-write__toolbar'))).top
+    expect((await span(pictures(page))).top).toBeGreaterThan(await tools())
+    await page.keyboard.type('x')
+    const line = body(page).locator('p').last()
+    await expect(line).toHaveText('x')
+    await expect
+      .poll(async () => {
+        const at = (await span(line)).bottom
+        return at >= (await top()) && at <= (await tools())
+      })
+      .toBe(true)
   })
 })

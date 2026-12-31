@@ -238,8 +238,18 @@ export function focusBox(): Band | null {
     if (selection && selection.rangeCount > 0) {
       const line = selection.getRangeAt(0).getClientRects()[0]
       if (line && line.height > 0) return { top: line.top, bottom: line.bottom }
-      // A caret in an empty line has no box: its block's.
       const node = selection.focusNode
+      // A caret between blocks, as under a picture: the foot of the block
+      // before it, not the box of the whole text.
+      if (node === active) {
+        const before = active.childNodes[selection.focusOffset - 1]
+        const at =
+          before instanceof Element
+            ? before.getBoundingClientRect().bottom
+            : active.getBoundingClientRect().top
+        return { top: at, bottom: at }
+      }
+      // A caret in an empty line has no box: its block's.
       const block = node instanceof Element ? node : node?.parentElement
       if (block) {
         const { top, bottom } = block.getBoundingClientRect()

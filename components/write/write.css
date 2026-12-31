@@ -640,6 +640,11 @@
     text-underline-offset: 0.2em;
     cursor: pointer;
   }
+  /* The caret between blocks, as under a picture. The editor's own rule is
+     black in both schemes, and stands outside the layers. */
+  .qt-write__body .ProseMirror-gapcursor::after {
+    border-top-color: var(--qt-marker-ink) !important;
+  }
   .qt-write__body .ProseMirror-selectednode {
     outline: 2px solid var(--qt-focus);
     outline-offset: 2px;
