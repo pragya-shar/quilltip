@@ -74,6 +74,22 @@ async function account(): Promise<{
   return (await fetch(`${BASE}/__state?run=${encodeURIComponent(run)}`)).json()
 }
 
+/**
+ * Waits until a sign-out from the page's own control has ended: this device
+ * is cleaned up, and then the page loads the front page by itself. The
+ * session goes first, so a test that waits only for that and moves on cuts
+ * the clean-up off, and the next page still holds the drafts it takes away.
+ */
+async function signedOut(page: Page) {
+  await page.waitForURL(`${BASE}/`)
+  expect(
+    await page.evaluate(() => ({
+      user: document.cookie.includes('qt_user='),
+      marker: localStorage.getItem('quilltip:shell:signed-in'),
+    }))
+  ).toEqual({ user: false, marker: null })
+}
+
 const body = (page: Page) => page.getByRole('textbox', { name: 'Article' })
 
 /** A client navigation under the open sheets: the shell closes them. */
@@ -755,14 +771,8 @@ test.describe('fault journeys', () => {
     await signIn(context, 'u2')
     await page.goto('/you')
     await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect
-      .poll(() =>
-        context
-          .cookies(BASE)
-          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
-      )
-      .toBe(false)
-    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    // Nothing is asked: a question would hold the sign-out.
+    await signedOut(page)
   })
 
   test('9d. an older article of the same draft never takes the place of words whose first save failed', async ({
@@ -778,13 +788,7 @@ test.describe('fault journeys', () => {
     // The sign-out clears this device; the account keeps the article.
     await page.goto('/you')
     await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect
-      .poll(() =>
-        context
-          .cookies(BASE)
-          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
-      )
-      .toBe(false)
+    await signedOut(page)
     await signIn(context, 'u1')
     const saves = async () =>
       (await account()).calls.filter((c) => c.name === 'write:saveDraft').length
@@ -843,14 +847,8 @@ test.describe('fault journeys', () => {
     }
     await page.goto('/you')
     await page.getByRole('button', { name: 'Sign out' }).click()
-    await expect
-      .poll(() =>
-        context
-          .cookies(BASE)
-          .then((all) => all.some((c) => c.name === 'qt_user' && c.value))
-      )
-      .toBe(false)
-    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+    // Nothing is asked: a question would hold the sign-out.
+    await signedOut(page)
   })
 
   test('10. an old draft with a node outside the schema: notice, nothing changed', async ({
