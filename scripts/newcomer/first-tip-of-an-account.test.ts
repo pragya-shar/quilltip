@@ -77,6 +77,8 @@ const LINE_OF_IT = tipIntent({
   amount: money(1000),
   writer: 'Tomás Reyes',
 })!
+/** That line, for the first one's amount. */
+const LINE_FOR_THE_SAME = tipIntent({ ...LINE_OF_IT, amount: money(100) })!
 /** The first one's own line, for another amount. */
 const MORE_FOR_IT = tipIntent({ ...FIRST, amount: money(1000) })!
 /** Whatever would tell of the first press. */
@@ -331,6 +333,24 @@ describe('the account that the first tip makes', () => {
     expect(close).not.toHaveBeenCalled()
   })
 
+  it('is not known yet, and the same tip was pressed again: nothing of it beside a sign-in of nobody knows whom, then the sheet goes on', async () => {
+    let made!: (account: OpenedAccount) => void
+    answer.openAccount = () => new Promise((done) => (made = done))
+    answer.grantGift = never
+    await firstTip()
+    await opens('again', FIRST)
+    expect(view()).toBe('still-opening')
+    expect(said()).toMatch(TELLS)
+    inOneCommit(as('reader-1'))
+    expect(said()).not.toMatch(TELLS)
+    await settle()
+    expect(close).not.toHaveBeenCalled()
+    await act(async () => made({ account: 'a', user: 'reader-1' }))
+    await settle()
+    expect(said()).toMatch(TELLS)
+    expect(close).not.toHaveBeenCalled()
+  })
+
   it('is another one than the one the page has by then: nothing of the tip, and the sheet closes', async () => {
     let made!: (account: OpenedAccount) => void
     answer.openAccount = () => new Promise((done) => (made = done))
@@ -374,11 +394,15 @@ describe('a new press after the account has left', () => {
   })
 
   it.each([
-    ['another line', LINE_OF_IT, 'And more.'],
-    ['another amount on its line', MORE_FOR_IT, 'It is the line.'],
+    ['another line', LINE_OF_IT, 'And more.', /It is the line|\$1\b/],
+    ['another amount on its line', MORE_FOR_IT, 'It is the line.', /\$1\b/],
+    [
+      'another line, for the same amount',
+      ...([LINE_FOR_THE_SAME, 'And more.', /It is the line/] as const),
+    ],
   ])(
     'on the article of a first tip that was not sent, with %s: its own start, never that tip',
-    async (_, next, line) => {
+    async (_, next, line, earlier) => {
       await opensLater('once it was not sent')
       sheet = null
       await become(NOBODY)
@@ -386,9 +410,10 @@ describe('a new press after the account has left', () => {
       await opens('newest', next)
       expect(close).not.toHaveBeenCalled()
       expect(view()).toBe('start')
-      expect(button('Create a passkey and tip $10')).toBeDefined()
+      const amount = next.amount.short
+      expect(button(`Create a passkey and tip ${amount}`)).toBeDefined()
       expect(words()).toContain(line)
-      expect(said()).not.toMatch(/\$1\b/)
+      expect(said()).not.toMatch(earlier)
       await act(async () => pageFlow(services).create())
       expect(pageFlow(services).intent()).toEqual(next)
     }

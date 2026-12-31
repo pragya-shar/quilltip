@@ -185,7 +185,7 @@ const NOTES: Note[] = [
     query: '&pay=failed&code=OUTCOME_LOST',
     reach: press,
     says: TIP_LOST_WORDS,
-    ways: [/^Tip$/, WALLET],
+    ways: [/^Tip \$1$/, WALLET],
   },
   {
     when: 'the page is out of date, at a press',
