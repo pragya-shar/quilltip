@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
   type ComponentType,
 } from 'react'
+import type { ConvexReactClient } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import {
   Account,
@@ -25,22 +26,30 @@ import {
   checkWalletProof,
   type WalletChallengeFields,
 } from '../../../convex/lib/walletChallenge'
+import { bytesToHex } from '../../../lib/stellar/bytes'
 
 /**
  * Records what reached the backend stand-ins, for assertions. `signedXdr` is
- * the tip envelope the wallet signed, as it reached the RPC send.
+ * the tip envelope the wallet signed, as it reached the RPC send. `ended`:
+ * what the page told the server of a prepared tip from a wallet.
  */
 type FixtureLog = {
   prepared: number
   signedXdr: string | null
   proofs: string[]
+  ended: string[]
 }
 declare global {
   interface Window {
     __walletFixture: FixtureLog
   }
 }
-window.__walletFixture = { prepared: 0, signedXdr: null, proofs: [] }
+window.__walletFixture = {
+  prepared: 0,
+  signedXdr: null,
+  proofs: [],
+  ended: [],
+}
 
 const params = new URLSearchParams(location.search)
 
@@ -133,17 +142,31 @@ const hold = () => new Promise<never>(() => {})
 
 // One client for the page, as the provider gives it: a read is never held
 // failed here, and its answers come through `useQuery`, so following a
-// query adds nothing.
+// query adds nothing. Its mutations are those of the two live services that
+// `?view=signing` calls (SigningButtons.tsx).
 const client = {
   query: async () => null,
-  mutation: async () => null,
+  mutation: async (ref: unknown, args: never): Promise<unknown> => {
+    const name = String(ref)
+    if (name === 'walletTips.prepare') return prepareWalletTip(args)
+    if (name === 'walletTips.recordSendFailed') {
+      const { reason } = args as { reason: string }
+      window.__walletFixture.ended.push(reason)
+      return { status: 'FAILED' }
+    }
+    if (name === 'walletLink.createWalletChallenge')
+      return createChallenge(args)
+    if (name === 'walletLink.verifyWalletChallenge')
+      return verifyChallenge(args)
+    return null
+  },
   watchQuery: () => ({
     onUpdate: () => () => {},
     localQueryResult: () => undefined,
   }),
 }
 export function useConvex() {
-  return client
+  return client as unknown as ConvexReactClient
 }
 
 // --- v2 tip stand-ins ---------------------------------------------------------
@@ -229,6 +252,20 @@ function prepareDirectTip(args: { articleId: string; amountCents: number }) {
   }
 }
 
+/** `walletTips.prepare`: the same tip, bound to the wallet that will pay. */
+function prepareWalletTip(args: {
+  articleId: string
+  amountCents: number
+  payerAddress: string
+}) {
+  return {
+    ...prepareDirectTip(args),
+    tipperAddress: args.payerAddress,
+    boundContentVersion: null,
+    serverNow: Date.now(),
+  }
+}
+
 function tipStatus(id: string) {
   if (!submission || submission.id !== id) return null
   const failed = submission.status === 'FAILED'
@@ -249,6 +286,57 @@ function tipStatus(id: string) {
   }
 }
 
+async function createChallenge(args: { address: string; origin: string }) {
+  if (params.get('server') === 'rate-limited') {
+    throw new ConvexError('RATE_LIMITED')
+  }
+  const now = Date.now()
+  const fields: WalletChallengeFields = {
+    address: args.address,
+    userId: 'qa-writer',
+    networkPassphrase: Networks.TESTNET,
+    origin: args.origin,
+    nonce: crypto.randomUUID().replaceAll('-', ''),
+    issuedAt: now,
+    expiresAt: now + WALLET_CHALLENGE_TTL_MS,
+  }
+  const challengeId = `challenge-${challenges.size + 1}`
+  challenges.set(challengeId, fields)
+  return {
+    challengeId,
+    message: challengeMessage(fields),
+    transactionXdr: challengeTransaction(fields).toXDR(),
+    networkPassphrase: fields.networkPassphrase,
+    expiresAt: fields.expiresAt,
+  }
+}
+
+async function verifyChallenge(args: {
+  challengeId: string
+  origin: string
+  proof:
+    | { kind: 'message'; signature: string }
+    | { kind: 'transaction'; signedXdr: string }
+}) {
+  const fields = challenges.get(args.challengeId)
+  challenges.delete(args.challengeId)
+  if (!fields) return { ok: false, reason: 'CHALLENGE_USED' }
+  window.__walletFixture.proofs.push(args.proof.kind)
+  if (params.get('server') === 'address-in-use') {
+    return { ok: false, reason: 'ADDRESS_IN_USE' }
+  }
+  const check = checkWalletProof(fields, args.proof)
+  if (!check.ok) return { ok: false, reason: check.reason }
+  link = {
+    address: fields.address,
+    state: 'verified',
+    verifiedAt: Date.now(),
+    networkPassphrase: Networks.TESTNET,
+  }
+  linkListeners.forEach((listener) => listener())
+  return { ok: true, address: fields.address, verifiedAt: link.verifiedAt }
+}
+
 export function useMutation(ref: unknown) {
   const name = String(ref)
   if (name === 'tipsV2.prepareDirectTip') {
@@ -264,59 +352,8 @@ export function useMutation(ref: unknown) {
       return { submissionId: args.submissionId, status: 'FAILED' }
     }
   }
-  if (name === 'walletLink.createWalletChallenge') {
-    return async (args: { address: string; origin: string }) => {
-      if (params.get('server') === 'rate-limited') {
-        throw new ConvexError('RATE_LIMITED')
-      }
-      const now = Date.now()
-      const fields: WalletChallengeFields = {
-        address: args.address,
-        userId: 'qa-writer',
-        networkPassphrase: Networks.TESTNET,
-        origin: args.origin,
-        nonce: crypto.randomUUID().replaceAll('-', ''),
-        issuedAt: now,
-        expiresAt: now + WALLET_CHALLENGE_TTL_MS,
-      }
-      const challengeId = `challenge-${challenges.size + 1}`
-      challenges.set(challengeId, fields)
-      return {
-        challengeId,
-        message: challengeMessage(fields),
-        transactionXdr: challengeTransaction(fields).toXDR(),
-        networkPassphrase: fields.networkPassphrase,
-        expiresAt: fields.expiresAt,
-      }
-    }
-  }
-  if (name === 'walletLink.verifyWalletChallenge') {
-    return async (args: {
-      challengeId: string
-      origin: string
-      proof:
-        | { kind: 'message'; signature: string }
-        | { kind: 'transaction'; signedXdr: string }
-    }) => {
-      const fields = challenges.get(args.challengeId)
-      challenges.delete(args.challengeId)
-      if (!fields) return { ok: false, reason: 'CHALLENGE_USED' }
-      window.__walletFixture.proofs.push(args.proof.kind)
-      if (params.get('server') === 'address-in-use') {
-        return { ok: false, reason: 'ADDRESS_IN_USE' }
-      }
-      const check = checkWalletProof(fields, args.proof)
-      if (!check.ok) return { ok: false, reason: check.reason }
-      link = {
-        address: fields.address,
-        state: 'verified',
-        verifiedAt: Date.now(),
-        networkPassphrase: Networks.TESTNET,
-      }
-      linkListeners.forEach((listener) => listener())
-      return { ok: true, address: fields.address, verifiedAt: link.verifiedAt }
-    }
-  }
+  if (name === 'walletLink.createWalletChallenge') return createChallenge
+  if (name === 'walletLink.verifyWalletChallenge') return verifyChallenge
   return async () => {
     // `?server=remove-fails`: saving the profile fails, for the error state
     // of the address removal dialog.
@@ -492,14 +529,16 @@ export function useConvexAuth() {
 
 /**
  * lib/stellar/v2/chain-runtime stand-in: simulation succeeds, and the send
- * records the signed envelope, then holds. Nothing is submitted.
+ * records the signed envelope, then holds; the signing page is told that it was
+ * accepted. Nothing is submitted.
  */
 export function v2Runtime() {
   return {
     config: {
       network: 'TESTNET',
       passphrase: Networks.TESTNET,
-      rpcUrl: 'http://127.0.0.1:4177/rpc',
+      // No node answers here, so what the wallet holds is not known.
+      rpcUrl: `${location.origin}/rpc`,
       allowHttp: true,
       coreContractId: CORE,
       tabContractId: null,
@@ -525,7 +564,9 @@ export function v2Runtime() {
       }),
       sendTransaction: async (tx: Transaction) => {
         window.__walletFixture.signedXdr = tx.toXDR()
-        return hold()
+        return params.get('view') === 'signing'
+          ? { status: 'PENDING', hash: bytesToHex(tx.hash()) }
+          : hold()
       },
       getTransaction: async () => ({ status: 'NOT_FOUND' }),
     },
