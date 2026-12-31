@@ -76,6 +76,13 @@ export function savedTipsOf(ctx: QueryCtx, userId: Id<'users'>) {
     .take(SAVES_PER_DAY * 2)
 }
 
+/** The one of these, from the newest on, whose end the reader is told
+ * (`savedTips.mine`): the newest that was signed. A tip that was never signed
+ * is nothing the reader was told of. */
+export function toldTipOf(rows: readonly SavedRow[]): SavedRow | undefined {
+  return rows.find((row) => row.signedAt !== undefined)
+}
+
 /** Whether a saved tip is for this article, amount and line. */
 export function isSavedChoice(
   row: Pick<SavedRow, 'articleId' | 'amountCents' | 'highlight'>,

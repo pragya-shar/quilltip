@@ -44,7 +44,7 @@ import {
   type QueryCtx,
 } from './_generated/server'
 import { currentAnchor } from './chain/articles'
-import { holdReceiptState, notFirstTip } from './firstTips'
+import { notFirstTip } from './firstTips'
 import { creditOf } from './lib/articleCredit'
 import { requireProtectedKey } from './lib/chain/keyProtection'
 import { isHexOfLength, newClientRefHex } from './lib/chain/ids'
@@ -58,6 +58,7 @@ import { requestSettlement } from './lib/chain/settleSchedule'
 import {
   centsToStroops,
   checkTipArticle,
+  isToldAsSent,
   newTipsPaused,
   otherTipsOf,
   prepareTabTip,
@@ -92,6 +93,7 @@ import {
   retryDelayMs,
   savedTipsEnabled,
   savedTipsOf,
+  toldTipOf,
   type SavedEndReason,
   type SavedRow,
 } from './lib/chain/savedTip'
@@ -668,9 +670,8 @@ export const mine = query({
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx)
     if (!userId) return null
-    // A tip that was never signed is nothing the reader was told of.
     const rows = await savedTipsOf(ctx, userId)
-    const row = rows.find((r) => r.signedAt !== undefined)
+    const row = toldTipOf(rows)
     const now = Date.now()
     if (!row || row.seenAt !== undefined)
       return startsAgain(ctx, userId, rows, now)
@@ -739,8 +740,7 @@ function outcomeOf(row: SavedRow): Outcome {
 /** The same as the reader is told it: a tip that was sent and closed unpaid
  * since is not told as sent any more. */
 async function toldOutcome(ctx: QueryCtx, row: SavedRow): Promise<Outcome> {
-  return row.status === 'sent' &&
-    (await holdReceiptState(ctx, row)) === 'failed'
+  return row.status === 'sent' && !(await isToldAsSent(ctx, row))
     ? { status: 'ended', reason: 'other' }
     : outcomeOf(row)
 }
