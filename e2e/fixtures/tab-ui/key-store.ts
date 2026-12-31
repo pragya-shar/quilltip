@@ -11,6 +11,7 @@
  * The `real` plan keeps the library's IndexedDB store and only counts calls:
  * the one test that runs the real key step end to end.
  */
+import { ed25519 } from '@noble/curves/ed25519'
 import {
   TabClientError,
   sessionKeyStatus,
@@ -57,17 +58,50 @@ export type ReadyKey = {
   privateKey: CryptoKey
 }
 
-/** Makes `count` Ed25519 keys as the library's `generate` does, without storing them. */
+/**
+ * Fixed 32-byte Ed25519 seeds for the #700 fixture's prebuilt keys only.
+ * Test-only values, never used outside this fixture and never printed:
+ * importing them via `crypto.subtle.importKey` avoids calling
+ * `crypto.subtle.generateKey` during page setup (which Linux WebKit
+ * occasionally rejects with OperationError, #658) while still producing
+ * distinct, non-extractable WebCrypto Ed25519 keys that sign and verify.
+ */
+const FIXTURE_TEST_ONLY_SEEDS: readonly Uint8Array[] = [
+  new Uint8Array(32).map((_, i) => (0xa1 + i * 7) & 0xff),
+  new Uint8Array(32).map((_, i) => (0x5c + i * 11) & 0xff),
+]
+
+const b64u = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+
+/** Makes `count` distinct non-extractable WebCrypto Ed25519 keys from fixed
+ * test-only seeds, without calling `generateKey` or storing them. */
 export async function makeReadyKeys(count: number): Promise<ReadyKey[]> {
+  if (
+    !Number.isInteger(count) ||
+    count < 0 ||
+    count > FIXTURE_TEST_ONLY_SEEDS.length
+  ) {
+    throw new RangeError(
+      `makeReadyKeys supports 0..${FIXTURE_TEST_ONLY_SEEDS.length} test keys, got ${count}.`
+    )
+  }
   const subtle = globalThis.crypto.subtle
   const keys: ReadyKey[] = []
   for (let i = 0; i < count; i++) {
-    const pair = (await subtle.generateKey({ name: 'Ed25519' }, false, [
-      'sign',
-      'verify',
-    ])) as CryptoKeyPair
-    const raw = new Uint8Array(await subtle.exportKey('raw', pair.publicKey))
-    keys.push({ publicKey: bytesToHex(raw), raw, privateKey: pair.privateKey })
+    const seed = FIXTURE_TEST_ONLY_SEEDS[i]!
+    const raw = ed25519.getPublicKey(seed)
+    const privateKey = await subtle.importKey(
+      'jwk',
+      { kty: 'OKP', crv: 'Ed25519', d: b64u(seed), x: b64u(raw) },
+      'Ed25519',
+      false,
+      ['sign']
+    )
+    keys.push({ publicKey: bytesToHex(raw), raw, privateKey })
   }
   return keys
 }

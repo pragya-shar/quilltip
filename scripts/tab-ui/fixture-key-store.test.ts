@@ -110,4 +110,38 @@ describe('the #700 fixture key store', () => {
       else delete (subtle as unknown as Record<string, unknown>).generateKey
     }
   })
+
+  it('makeReadyKeys builds two distinct non-extractable signing keys even when generateKey throws OperationError', async () => {
+    const subtle = globalThis.crypto.subtle
+    const generateSpy = vi
+      .spyOn(subtle, 'generateKey')
+      .mockRejectedValue(
+        new DOMException('simulated Linux WebKit failure', 'OperationError')
+      )
+    try {
+      const ready = await makeReadyKeys(2)
+      expect(generateSpy).not.toHaveBeenCalled()
+      expect(ready).toHaveLength(2)
+      expect(ready[0]!.publicKey).not.toBe(ready[1]!.publicKey)
+      const message = new Uint8Array([9, 8, 7, 6])
+      for (const key of ready) {
+        expect(key.privateKey.extractable).toBe(false)
+        const signature = new Uint8Array(
+          await subtle.sign('Ed25519', key.privateKey, message)
+        )
+        const pub = await subtle.importKey(
+          'raw',
+          new Uint8Array(key.raw),
+          { name: 'Ed25519' },
+          false,
+          ['verify']
+        )
+        expect(await subtle.verify('Ed25519', pub, signature, message)).toBe(
+          true
+        )
+      }
+    } finally {
+      generateSpy.mockRestore()
+    }
+  })
 })
