@@ -1,7 +1,7 @@
 'use client'
 
 import '../newcomer.css'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo } from 'react'
 import { parseIntent } from '@/lib/auth/intent'
 import { registerAfterSignIn } from '@/lib/auth/afterSignIn'
 import { supersededMessage } from '@/lib/auth/supersededCopy'
@@ -102,7 +102,10 @@ export function FirstTip({
   const articleTitle =
     typeof props?.articleTitle === 'string' ? props.articleTitle : null
   const payTo = typeof props?.payTo === 'string' ? props.payTo : null
-  useEffect(() => {
+  // Before the first paint: the sheet is never seen in a view the flow has
+  // not opened. Drawn first and opened after, its primary stood ready for a
+  // moment, and a press in that moment was dropped with no word.
+  useLayoutEffect(() => {
     if (!pressed) return
     if (refusedHere) flow.refusedHere(pressed, refusedHere, pressedBy)
     else
@@ -129,7 +132,10 @@ export function FirstTip({
   // learns it; closed by the flow itself, this does nothing.
   // Only this sheet's own close: an old sheet unmounting after this one
   // opened closes nothing here.
-  useEffect(() => {
+  // In the same step as the opening above, and after it: a body that goes
+  // as another comes in one commit is dismissed before that one opens.
+  // Later, its dismiss would close the new opening and let its lock go.
+  useLayoutEffect(() => {
     const sheet = {}
     flow.sheetShown(sheet)
     return () => flow.dismiss(sheet)
