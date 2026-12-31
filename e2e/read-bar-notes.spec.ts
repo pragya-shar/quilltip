@@ -1410,7 +1410,7 @@ const BALANCE_FIGURE = [
   // Undecided, not too weak: the scan does not judge a text of symbols only.
   // By the colours in system/tokens.css, "≈" has 7.5 to 1 in light and 9.9 to
   // 1 in dark, where 4.5 is needed.
-  'color-contrast: .qt-balance-caption__open > .qt-money[data-size="s"][data-tone="default"] > .qt-money__figure > .qt-money__digits[aria-hidden="true"] > .qt-money__approx',
+  'color-contrast, not decided (nonBmp): .qt-balance-caption__open > .qt-money[data-size="s"][data-tone="default"] > .qt-money__figure > .qt-money__digits[aria-hidden="true"] > .qt-money__approx',
 ]
 const SCANNED: {
   state: string
@@ -1494,6 +1494,22 @@ const SCANNED: {
     has: /97\.5% goes to Tomás\./,
   },
 ]
+
+test('the scan reports a text that is too weak and one it cannot decide, each with its reason', async ({
+  page,
+}) => {
+  await page.setContent(`<!doctype html><html lang="en"><title>Scan</title>
+    <main style="background: #ffffff">
+      <p id="weak" style="color: #999999">Weak words</p>
+      <p id="shaded" style="color: #111111; background-image:
+        linear-gradient(#ffffff, #eeeeee)">Words on a gradient</p>
+      <p style="color: #111111">Strong words</p>
+    </main></html>`)
+  expect(await contrastScan(page, 'main')).toEqual([
+    'color-contrast, too weak (#999999 on #ffffff; 2.84 of 4.5:1; with main): #weak',
+    'color-contrast, not decided (bgGradient; #111111 on unknown; with #shaded): #shaded',
+  ])
+})
 
 for (const { state, query, reach, part = BAR, has, known = [] } of SCANNED)
   for (const colorScheme of ['light', 'dark'] as const)
