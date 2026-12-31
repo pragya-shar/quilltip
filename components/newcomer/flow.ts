@@ -1574,7 +1574,11 @@ export function createFlow(deps: Deps) {
         })
         // Before it leaves: from now a page after this one asks the server
         // whether the tip is saved.
-        firstTipWriter.saveAsked?.(tipId(), request.requestId)
+        firstTipWriter.saveAsked?.(
+          tipId(),
+          request.requestId,
+          request.madeAt.wall
+        )
         return services.saveFirstTip({
           tip: request,
           devicePublicKey: key.publicKey,

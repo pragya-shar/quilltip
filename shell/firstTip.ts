@@ -207,6 +207,8 @@ type Started = {
    * only its own word says whether it did (`restoreSaving`). `true`: noted
    * by a page of an earlier build, with no id. */
   saving?: string | true
+  /** When that request id was made, on the wall clock. */
+  savingSince?: number
   /** The page stopped waiting and said so: a reloaded page says nothing more
    * of it, and offers the tip again. */
   again?: true
@@ -273,6 +275,9 @@ function readStarted(): Started | null {
                 ? parsed.saving
                 : (true as const),
           }
+        : {}),
+      ...(typeof parsed.savingSince === 'number'
+        ? { savingSince: parsed.savingSince }
         : {}),
       ...(parsed.again ? { again: true as const } : {}),
       ...(parsed.about ? { about: parsed.about } : {}),
@@ -466,9 +471,9 @@ function noteHeld(
 }
 
 /** The ask to save this tip leaves now: it may be saved with no answer. */
-function noteSaveAsked(id: string, requestId: string) {
+function noteSaveAsked(id: string, requestId: string, savingSince: number) {
   const kept = ownRecord(id)
-  if (kept) writeStarted({ ...kept, saving: requestId })
+  if (kept) writeStarted({ ...kept, saving: requestId, savingSince })
 }
 
 /** The flow sent this tip's grant: from now its practice money may land,
@@ -849,22 +854,44 @@ const showsAsked = (started: Started) => {
   return state.phase === 'opening' && state.id === started.id
 }
 
-/** What the server says of a tip that was being saved, once it takes no
- * signature of it any more (convex `savedTips.release`): undefined with no
- * answer. */
-async function releaseSaved(requestId: string, user: string): Promise<unknown> {
+/** One answer of the server for this reader: undefined with none. */
+async function answerFor(
+  user: string,
+  fn: Parameters<typeof convexHttp>[2],
+  args: Parameters<typeof convexHttp>[3]
+): Promise<unknown> {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL
   const token = sessionToken()
   if (!url || !token || tokenReader(token) !== user) return undefined
-  return convexHttp(
-    url,
-    'mutation',
-    api.savedTips.release,
-    { requestId },
-    token,
-    fetch,
-    { timeoutMs: HELD_READ_LIMIT_MS }
-  ).catch(() => undefined)
+  return convexHttp(url, 'mutation', fn, args, token, fetch, {
+    timeoutMs: HELD_READ_LIMIT_MS,
+  }).catch(() => undefined)
+}
+
+/** What the server says of a tip that was being saved, once it takes no
+ * signature of it any more (convex `savedTips.release`). */
+const releaseSaved = (requestId: string, user: string) =>
+  answerFor(user, api.savedTips.release, { requestId })
+
+/**
+ * The server's data was put back to a copy, and it has no word of this tip.
+ * Whether that proves that it is not saved: only for an id that was made
+ * after that, since no copy can lack it. The server says how long ago it was
+ * for an id that a page made before it knew a number (`none-`), and knows
+ * the others by themselves. Undefined with no answer.
+ */
+async function madeSince(
+  requestId: string,
+  { user, started: { savingSince } }: AskingSaved
+): Promise<boolean | undefined> {
+  if (savingSince === undefined || !requestId.startsWith('none-')) return false
+  const found = await answerFor(user, api.tabs.checkTipRequests, {
+    requestIds: [requestId],
+  })
+  if (!Array.isArray(found)) return undefined
+  const [answer] = found as { restoredAgoMs?: unknown }[]
+  const age = Date.now() - savingSince
+  return age >= 0 && age < Number(answer?.restoredAgoMs)
 }
 
 /** Asks until the tip is not saved for certain, or its end was told. Signed
@@ -873,11 +900,14 @@ async function releaseSaved(requestId: string, user: string): Promise<unknown> {
 async function askReleased(asked: AskingSaved, requestId: string) {
   while (askingSaved === asked) {
     const answer = await releaseSaved(requestId, asked.user)
+    const unsaved =
+      answer === 'none' ||
+      (answer === 'not-here' ? await madeSince(requestId, asked) : undefined)
     if (askingSaved !== asked) return
-    if (answer === 'none' || answer === 'told') {
+    if (unsaved !== undefined || answer === 'told') {
       endAsking()
-      if (answer === 'none') sayNotSent(asked.started, asked.user, true)
-      else forgetStarted(asked.started.id)
+      if (answer === 'told') forgetStarted(asked.started.id)
+      else sayNotSent(asked.started, asked.user, unsaved ? 'unsaved' : 'lost')
       return
     }
     await new Promise((resolve) => setTimeout(resolve, HELD_READ_MS))
@@ -927,15 +957,20 @@ function endAsking() {
 /** The reloaded page's end of a first tip that was not sent: said once,
  * with "on its way" for practice money that may still land, or the press
  * that starts the first tip signed in when no grant was asked. `unsaved`:
- * it was to be saved, and the server says that it is not. */
-function sayNotSent(started: Started, now: string | null, unsaved = false) {
+ * it was to be saved, and the server says that it is not. `lost`: the server
+ * cannot tell any more, and the words say that. */
+function sayNotSent(
+  started: Started,
+  now: string | null,
+  end?: 'unsaved' | 'lost'
+) {
   set({
     phase: 'refused',
     id: started.id,
     articleId: started.articleId,
     notSent: true,
     unconfirmed: true,
-    ...(unsaved ? { unsaved: true as const } : {}),
+    ...(end ? { [end]: true } : {}),
     ...(started.about ? { about: started.about } : {}),
   })
   // The next article bar says it once.
@@ -1482,9 +1517,10 @@ export const firstTipWriter = {
         leftTips.leave(session, leftOfFirst(request))
     }
   },
-  /** The ask to save the run's tip leaves now, under this request id. */
-  saveAsked(id: string, requestId: string) {
-    noteSaveAsked(id, requestId)
+  /** The ask to save the run's tip leaves now, under this request id, made
+   * at this time. */
+  saveAsked(id: string, requestId: string, madeAt: number) {
+    noteSaveAsked(id, requestId, madeAt)
   },
   /** The server tells of this reader's saved tip: that ends the wait of a
    * page that was reloaded while a tip was being saved. */

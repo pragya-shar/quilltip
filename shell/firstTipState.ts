@@ -129,6 +129,9 @@ export type FirstTipState =
        * says that it is not saved: said so, never as "not sent", which a
        * saved tip is too. */
       unsaved?: true
+      /** The same, and the server's data may lack the tip: nobody can tell
+       * whether it was sent, and the words say only that. */
+      lost?: true
       /** A saved tip that ended: why, in one sentence. */
       why?: string
       about?: FirstTipAbout

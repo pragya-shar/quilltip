@@ -702,13 +702,18 @@ describe(
       const RELEASE = 'savedTips:release'
       const end = () =>
         document.documentElement.hasAttribute('data-first-tip-end')
-      const saving = async (released?: unknown) => {
+      /** `madeAgo`: how long ago the id of this save was made. */
+      const saving = async (
+        released?: unknown,
+        id = 'request-9',
+        madeAgo = 2_000
+      ) => {
         calls.answers[RELEASE] = released
         const before = await page(null)
         before.writer.set(opening())
         writeToken('reader-1|s1')
         before.writer.accountOpened('press-2', 'reader-1', 'pass-2', true)
-        before.writer.saveAsked('press-2', 'request-9')
+        before.writer.saveAsked('press-2', id, Date.now() - madeAgo)
         // Safari fails the open request as the reload begins, and this page
         // still runs.
         before.writer.set({
@@ -857,6 +862,88 @@ describe(
         } finally {
           vi.unstubAllGlobals()
         }
+      })
+
+      const ASK = 'tabs:checkTipRequests'
+      const lost = {
+        phase: 'refused',
+        id: 'press-2',
+        notSent: true,
+        lost: true,
+      }
+      const agoIs = (restoredAgoMs?: number) => [
+        {
+          ...{ requestId: 'none-p', state: 'unknown', why: 'not-here' },
+          ...(restoredAgoMs === undefined ? {} : { restoredAgoMs }),
+        },
+      ]
+
+      it('the server’s data may lack it: nobody can tell, said once, and one press is free', async () => {
+        const after = await saving('not-here')
+        expect(after.store.get()).toMatchObject(lost)
+        expect(after.store.get()).not.toHaveProperty('unsaved')
+        expect(marks()).toEqual({ marked: false, offered: true, end: true })
+        await vi.advanceTimersByTimeAsync(60_000)
+        // Its id names a number, so the server knew by itself.
+        expect(names()).toEqual([RELEASE])
+      })
+
+      it('while tips are held back it asks on', async () => {
+        const after = await saving('not-yet', 'none-p')
+        await vi.advanceTimersByTimeAsync(6_000)
+        expect(after.store.get()).toMatchObject(asks)
+        expect(names()).toEqual([RELEASE, RELEASE, RELEASE])
+      })
+
+      it.each([
+        [
+          'after the data was put back: it is not saved',
+          2_000,
+          2_001,
+          notSaved,
+        ],
+        ['at the same moment: nobody can tell', 2_000, 2_000, lost],
+        ['ahead of this clock: nobody can tell', -1, 2_000, lost],
+        ['and the server names no time', 2_000, undefined, lost],
+      ])(
+        'an id that a page made with no number yet, %s',
+        async (_, madeAgo, ago, ended) => {
+          calls.answers[ASK] = agoIs(ago)
+          const after = await saving('not-here', 'none-p', madeAgo)
+          expect(calls.made).toEqual([
+            { name: RELEASE, args: { requestId: 'none-p' } },
+            { name: ASK, args: { requestIds: ['none-p'] } },
+          ])
+          expect(after.store.get()).toMatchObject(ended)
+        }
+      )
+
+      it('noted by a page of the release before, with no time of the id: nobody can tell', async () => {
+        calls.answers[ASK] = agoIs(60_000)
+        const before = await page(null)
+        before.writer.set(opening())
+        writeToken('reader-1|s1')
+        before.writer.accountOpened('press-2', 'reader-1', 'pass-2', true)
+        localStorage.setItem(
+          'qt:first-tip:started',
+          JSON.stringify({ ...record(), saving: 'none-p' })
+        )
+        calls.answers[RELEASE] = 'not-here'
+        const after = await page()
+        await settle()
+        expect(after.store.get()).toMatchObject(lost)
+      })
+
+      it('the second question has no answer: both are asked again, and nothing is said before', async () => {
+        calls.answers[ASK] = new Error('network')
+        const after = await saving('not-here', 'none-p')
+        expect(after.store.get()).toMatchObject(asks)
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(names()).toEqual([RELEASE, ASK, RELEASE, ASK])
+        expect(after.store.get()).toMatchObject(asks)
+        calls.answers[ASK] = agoIs(60_000)
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(after.store.get()).toMatchObject(notSaved)
       })
 
       it('no answer: it is asked again under the same request, until there is one', async () => {

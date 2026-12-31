@@ -2459,6 +2459,25 @@ describe('the unsent note says only what is known', () => {
     ])
   })
 
+  it('a save that nobody can tell the end of: only that, here; on another article, nothing', async () => {
+    const end = { unconfirmed: true, lost: true }
+    const here = await drawNote({ ...end, articleId: 'a1' })
+    act(() => root.unmount())
+    root = createRoot(host)
+    status.said = []
+    const elsewhere = await drawNote({
+      ...end,
+      id: 'y',
+      articleId: 'a2',
+      about: { amount: '$1', writer: 'Mara Ito', title: 'Field Notes' },
+    })
+    const note = 'We can’t tell whether this tip was sent.'
+    expect([here, elsewhere]).toEqual([
+      { text: note, said: [note] },
+      { text: undefined, said: [] },
+    ])
+  })
+
   it('a press let go for an earlier tip: no new one, here; on another article, nothing', async () => {
     const here = await drawNote({ articleId: 'a1', earlier: true })
     act(() => root.unmount())

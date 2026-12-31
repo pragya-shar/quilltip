@@ -389,8 +389,9 @@ describe('an answer to the ask to save', () => {
         user: 'reader-1',
         credentialId: 'cred-1',
         unopened: true,
-        // Under the request the server was asked with.
+        // Under the request the server was asked with, and its own age.
         saving: s.asks[0]!.tip.requestId,
+        savingSince: expect.any(Number),
       })
       expect(firstTip.get()).toMatchObject({
         phase: 'refused',
@@ -406,11 +407,20 @@ describe('an answer to the ask to save', () => {
   })
 
   it('a failure on the way counts as none', async () => {
-    const s = await saving(new Error('chunk'), { ok: true, endsAt: ENDS })
+    const s = await saving(new Error('chunk'), new Error('chunk'))
     expect(s.flow.get()).toEqual({ name: 'refused', reason: 'network' })
+    const { savingSince } = record()
+    expect(Math.abs(savingSince - s.asks[0]!.pressedAt)).toBeLessThan(1_000)
+    vi.setSystemTime(Date.now() + 5_000)
     s.flow.retry()
     await settle()
-    expect(s.asks[1]!.tip.requestId).toBe(s.asks[0]!.tip.requestId)
+    const [one, two] = s.asks
+    expect(two!.tip.requestId).toBe(one!.tip.requestId)
+    // The note says when that request was made, not when it was asked again.
+    expect(record()).toMatchObject({
+      saving: one!.tip.requestId,
+      savingSince,
+    })
   })
 
   it.each([
