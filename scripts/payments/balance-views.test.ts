@@ -860,6 +860,54 @@ describe('the tip ladder', () => {
   })
 })
 
+describe('the limit of the day ends by the clock, with no new answer', () => {
+  // $19.50 of the $20 went on 27 November. The page keeps the one answer it
+  // has, and only the time moves.
+  const spent = session({
+    limits: { ...session().limits!, acceptedTodayCents: 1950 },
+  })
+  const at = (now: number) => {
+    const v = balanceViewOf({
+      authLoading: false,
+      signedIn: true,
+      session: spent,
+      outbox: [],
+      device: 'ready',
+      online: true,
+      now,
+    })
+    return [v.limits?.dailyLeft.cents, v.amounts.map((a) => a.cents)]
+  }
+  const MIDNIGHT = Date.UTC(2026, 10, 28)
+
+  it('until 00:00 UTC only the rest of the day is offered', () => {
+    expect(at(NOW)).toEqual([50, [10, 25, 50]])
+    expect(at(MIDNIGHT - 1)).toEqual([50, [10, 25, 50]])
+  })
+
+  it('from 00:00 UTC the whole day is there again', () => {
+    expect(at(MIDNIGHT)).toEqual([2000, [100, 200, 300, 500]])
+  })
+
+  it('a day whose money is all spent says so, and is over at 00:00 UTC', () => {
+    const all = session({
+      limits: { ...session().limits!, acceptedTodayCents: 2000 },
+    })
+    const of = (now: number) =>
+      balanceViewOf({
+        authLoading: false,
+        signedIn: true,
+        session: all,
+        outbox: [],
+        device: 'ready',
+        online: true,
+        now,
+      }).noAmountReason
+    expect(of(MIDNIGHT - 1)).toBe('daily')
+    expect(of(MIDNIGHT)).toBeNull()
+  })
+})
+
 describe('the figure while tips are paused by the price', () => {
   it('is drawn at the remembered price, never at one this device refuses to sign at', () => {
     const tripled = session({
