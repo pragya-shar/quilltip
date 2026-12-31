@@ -43,7 +43,15 @@ import {
 import { createRoot, type Root } from 'react-dom/client'
 import { ConvexProvider } from 'convex/react'
 import type { JSONContent } from '@tiptap/core'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest'
 import { isPrivateId, newLocalId, type DraftRecord } from '@/lib/drafts/record'
 import { emergencyCopies } from '@/lib/drafts/deviceStore'
 import { DraftSession } from '@/lib/drafts/session'
@@ -1532,6 +1540,107 @@ describe('R75 editor cover during sign-in re-check', () => {
     expect(covered(main())).toBe(false)
     expect(sheetStack.isOpen('write-publish')).toBe(true)
     expect(hoisted.account!.creates).toBe(1)
+  })
+
+  /** The writer presses Publish on a guest's draft, and the account takes its
+   * time to add it. `openings`: the sheets that opened since. */
+  async function publishWaits() {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words.')
+    hoisted.auth = { ...as(WRITER), holds: WRITER._id }
+    const render = await open(localId)
+    const account = hoisted.account!
+    account.mode = 'hang'
+    const openings = new Set<number>()
+    onTestFinished(
+      sheetStack.subscribe(() => {
+        for (const entry of sheetStack.get())
+          if (entry.id === 'write-publish' && entry.open)
+            openings.add(entry.key)
+      })
+    )
+    const press = async () => {
+      const button = Array.from(main().querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Publish'
+      )!
+      await act(async () => button.click())
+      await flush(200)
+    }
+    await press()
+    expect(account.calls).toHaveLength(1)
+    expect(openings.size).toBe(0)
+    const answer = async () => {
+      account.mode = 'ok'
+      await act(async () => account.release())
+      await flush(500)
+    }
+    /** No answer at all: the save is given up in its own time. */
+    const silence = () => flush(35_000)
+    return { render, press, openings, answer, silence }
+  }
+
+  it('a Publish that waits for the account opens its sheet once it has answered', async () => {
+    const { openings, answer } = await publishWaits()
+    await answer()
+    expect(openings.size).toBe(1)
+    expect(sheetStack.isOpen('write-publish')).toBe(true)
+    expect(covered(sheets())).toBe(false)
+  })
+
+  it.each([
+    ['signs out', 'answer', null],
+    ['signs out', 'silence', null],
+    ['gives way to another account', 'answer', OTHER],
+    ['gives way to another account', 'silence', OTHER],
+  ] as const)(
+    'a Publish that waits opens nothing once its account %s, then %s',
+    async (_name, then, viewer) => {
+      const waiting = await publishWaits()
+      if (viewer) hoisted.account = new FakeAccount(viewer._id, 100)
+      hoisted.auth = { ...as(viewer), holds: viewer?._id ?? null }
+      await waiting.render()
+      await waiting[then]()
+      expect(waiting.openings.size).toBe(0)
+      expect(sheets().firstChild).toBeNull()
+      expect(held()).not.toContain('Guest')
+      // The press made the draft the writer's: its words wait here for them.
+      expect(await kept()).toEqual([
+        { private: false, ownerId: 'user-b', words: 'Guest words.' },
+      ])
+    }
+  )
+
+  it.each([
+    ['the same writer', WRITER, true],
+    ['another account', OTHER, false],
+    ['no one', null, false],
+  ])(
+    'a Publish that waits while the sign-in is checked opens under the cover, and the check ends on %s',
+    async (_name, viewer, shown) => {
+      const { render, openings, silence } = await publishWaits()
+      hoisted.auth = { ...CHECKING, ended: true, holds: 'user-b' }
+      await render()
+      await silence()
+      expect(openings.size).toBe(1)
+      expect(covered(sheets())).toBe(true)
+      hoisted.auth = { ...as(viewer), holds: viewer?._id ?? null }
+      await render()
+      expect(covered(sheets())).toBe(!shown)
+      await flush(SHEET_LEAVES_MS)
+      expect(sheetStack.isOpen('write-publish')).toBe(shown)
+      expect(sheets().firstChild === null).toBe(!shown)
+    }
+  )
+
+  it('two presses in the wait open one sheet, and it stays closed once the writer closed it', async () => {
+    const { press, openings, answer } = await publishWaits()
+    await press()
+    expect(openings.size).toBe(1)
+    await act(async () => sheetStack.close('write-publish'))
+    await flush(SHEET_LEAVES_MS)
+    await answer()
+    expect(openings.size).toBe(1)
+    expect(sheetStack.isOpen('write-publish')).toBe(false)
   })
 
   it('gives the words their full time after a slow name and link', async () => {
