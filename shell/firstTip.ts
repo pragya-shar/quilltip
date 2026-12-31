@@ -7,7 +7,7 @@ import {
   type FirstTipState,
 } from './firstTipState'
 import { figureHold } from './figureHold'
-import { leftTips, type LeftChoice } from '@/lib/payments/leftTips'
+import { leftOfFirst, leftTips } from '@/lib/payments/leftTips'
 import { pressTooOld } from '@/lib/payments/firstTipRequest'
 import { pageLoad } from '@/lib/payments/pageLoad'
 import { paymentsStore } from '@/lib/payments/store'
@@ -179,9 +179,12 @@ type Started = {
   user: string | null
   /** When the grant was first sent; absent while it was not. */
   askedAt?: number
-  /** The request that grant named the tip by, when it was made, and the
-   * session that asked: the server may prepare the tip for it. */
-  asked?: { requestId: string; at: number; session: string }
+  /** The request that grant named the tip by, when it was made, the session
+   * that asked, and its press: the server may prepare the tip for it. */
+  asked?: { requestId: string; at: number; session: string } & Pick<
+    FirstTipRequest,
+    'press' | 'replaces'
+  >
   /** The passkey that made the account, once it opened: a signed-in start
    * from a reloaded page signs in with this passkey only. */
   credentialId?: string
@@ -217,6 +220,16 @@ const localStore = (): Storage | null => {
   }
 }
 
+/** The press in a record; none in one of an earlier release. */
+function namesOf({ press, replaces }: Partial<NonNullable<Started['asked']>>) {
+  return {
+    ...(typeof press?.id === 'string' && Array.isArray(press.names)
+      ? { press }
+      : {}),
+    ...(typeof replaces === 'string' ? { replaces } : {}),
+  }
+}
+
 function readStarted(): Started | null {
   try {
     const raw = localStore()?.getItem(STARTED_KEY)
@@ -245,6 +258,7 @@ function readStarted(): Started | null {
               requestId: parsed.asked.requestId,
               at: parsed.asked.at,
               session: parsed.asked.session,
+              ...namesOf(parsed.asked),
             },
           }
         : {}),
@@ -472,6 +486,7 @@ function noteGrantAsked(id: string, request: FirstTipRequest) {
             requestId: request.requestId,
             at: request.madeAt.wall,
             session,
+            ...namesOf(request),
           },
         }
       : {}),
@@ -489,13 +504,16 @@ function sessionOf(user: string | null): string | null {
  * press of the same tip goes under that request. */
 function leaveAsked({ asked, articleId, amount, passage }: Started) {
   if (!asked || !amount) return
-  leftTips.leave(asked.session, {
-    requestId: asked.requestId,
-    articleId,
-    amountCents: amount.cents,
-    highlight: passage ?? null,
-    madeAt: { steady: null, wall: asked.at },
-  })
+  const { session, requestId, at, press, replaces } = asked
+  leftTips.leave(
+    session,
+    leftOfFirst({
+      ...{ requestId, articleId, amountCents: amount.cents },
+      highlight: passage ?? null,
+      madeAt: { steady: null, wall: at },
+      ...{ press, replaces },
+    })
+  )
 }
 
 let giftTimer: ReturnType<typeof setTimeout> | null = null
@@ -1460,7 +1478,8 @@ export const firstTipWriter = {
     noteGrantAsked(id, request)
     const session = sessionOf(user)
     return () => {
-      if (sessionOf(user) === session) leftTips.leave(session, request)
+      if (sessionOf(user) === session)
+        leftTips.leave(session, leftOfFirst(request))
     }
   },
   /** The ask to save the run's tip leaves now, under this request id. */
@@ -1472,12 +1491,8 @@ export const firstTipWriter = {
   savedWord(user: string) {
     if (askingSaved?.user === user) forgetStarted(endAsking()!.started.id)
   },
-  /** The request a run of this reader left for this same tip: the new run
-   * goes on under it, so the server never holds two. It stays left until the
-   * tip is sent: a run that ends early loses nothing. */
-  leftAsk(user: string | null, choice: LeftChoice): FirstTipRequest | null {
-    return leftTips.find(sessionOf(user), choice)
-  },
+  /** This reader's session, as the requests that a run leaves are kept for. */
+  sessionOf,
   /** The run's account signed in here (its own passkey step or sign-in):
    * the record is its reader's, with the passkey that made it. `unopened`:
    * the press only saves its tip, or the page stopped waiting for the

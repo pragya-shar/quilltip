@@ -205,7 +205,7 @@ describe('a press while a first gift costs too much', () => {
     expect(s.calls).toEqual(['createPasskey', 'openAccount', 'save'])
     expect(s.asks[0]).toMatchObject({
       tip: {
-        requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        requestId: expect.stringMatching(/^none-[0-9a-f-]{36}$/),
         articleId: 'a1',
         amountCents: 100,
         highlight: { startOffset: 10, endOffset: 27 },
@@ -457,7 +457,14 @@ describe('an answer to the ask to save', () => {
   it('its minutes were over: asked for once more as a new tip, and only once', async () => {
     const s = await saving({ ok: 'lapsed' }, { ok: true, endsAt: ENDS })
     expect(s.asks).toHaveLength(2)
-    expect(s.asks[1]!.tip.requestId).not.toBe(s.asks[0]!.tip.requestId)
+    const [one, two] = s.asks.map(({ tip }) => tip)
+    expect(two!.requestId).not.toBe(one!.requestId)
+    // It names the one that nobody signed: that one can never be saved too.
+    expect(two).toMatchObject({
+      press: { first: one!.press!.id },
+      replaces: one!.requestId,
+    })
+    expect(two!.press!.id).not.toBe(one!.press!.id)
     expect(firstTip.get()).toMatchObject({
       phase: 'saved',
       id: s.asks[1]!.tip.requestId,
@@ -465,6 +472,25 @@ describe('an answer to the ask to save', () => {
     const t = await saving({ ok: 'lapsed' })
     expect(t.asks).toHaveLength(2)
     expect(t.flow.get()).toEqual({ name: 'refused', reason: 'save-closed' })
+  })
+
+  it('its id is an old one: the same press asks once more under the present number, and only once', async () => {
+    const old = { ok: 'old-id', tipRevision: `${'h'.repeat(16)}:4` } as const
+    const s = await saving(old, { ok: true, endsAt: ENDS })
+    expect(s.asks).toHaveLength(2)
+    const [one, two] = s.asks.map(({ tip }) => tip)
+    expect(two!.requestId).toMatch(/^h{16}-[0-9a-f-]{36}$/)
+    expect(two!.press).toEqual(one!.press)
+    expect(two!.replaces).toBe(one!.requestId)
+    expect(firstTip.get()).toMatchObject({
+      phase: 'saved',
+      id: two!.requestId,
+    })
+    const t = await saving(old)
+    expect(t.asks).toHaveLength(2)
+    expect(t.flow.get()).toEqual({ name: 'refused', reason: 'save-closed' })
+    // Nothing of it is saved: a reload has nothing to ask for.
+    expect(record()).toBeNull()
   })
 
   it('refused as closed: said, with the account kept; nothing asks again by itself, and the next press is a new request', async () => {

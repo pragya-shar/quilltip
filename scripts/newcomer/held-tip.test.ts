@@ -205,6 +205,23 @@ describe('holdFirstTip', () => {
     })
   })
 
+  it('names the press, and nothing else of it', async () => {
+    const press = { id: 'press-2', names: ['press-1'], first: 'press-1' }
+    const asked = async (more: object) => {
+      const r = rig({
+        'firstTips:hold': HOLD,
+        'firstTips:sign': { status: 'held' },
+      })
+      const { tip } = input()
+      await holdFirstTip(r.deps, input({ tip: { ...tip, ...more } }))
+      return r.calls[0]!.args
+    }
+    expect(await asked({ press, replaces: 'req-0' })).toEqual({
+      ...(await asked({})),
+      pressId: 'press-2',
+    })
+  })
+
   it('asks for nothing with no price, payee or token, or once the run ended', async () => {
     for (const over of [
       { priceUsd: null },

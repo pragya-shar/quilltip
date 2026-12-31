@@ -4,7 +4,7 @@ import { canSaveSignInStorage } from '@/lib/auth/storageProbe'
 import { FIRST_TIP_FOR_MS, pressTooOld } from '@/lib/payments/firstTipRequest'
 import { mayBecomeTip } from '@/lib/payments/pressAfterResult'
 import { readerOf } from '@/lib/payments/store'
-import type { FirstTipRequest } from '@/lib/payments/types'
+import type { FirstTipRequest, RequestClocks } from '@/lib/payments/types'
 import {
   SLOW_AFTER_MS,
   firstTip,
@@ -26,6 +26,13 @@ import {
 } from './services'
 import type { HeldFirstTip } from './live/heldTip'
 import { watchSleep } from './asleep'
+import {
+  firstPress,
+  savePress,
+  underNumber,
+  wasAccepted,
+  type FirstPress,
+} from './firstPress'
 import { giftMark } from './giftMark'
 import { pressMoment, type PressMoment } from './pressMoment'
 import { FLOW_LIMIT_MS, HELD_PRESS_MS } from './flowLimit'
@@ -325,7 +332,7 @@ export function createFlow(deps: Deps) {
   let run: Offer | null = null
   /** A tip being saved, and the request it is saved under: the same one
    * until its outcome is known, so it is never saved twice. */
-  let saving: { tip: TipIntent; requestId: string } | null = null
+  let saving: { tip: TipIntent; request: FirstPress } | null = null
   /** A tip of this account was to be saved, and the network is cheap again:
    * the account's deploy, which its fee stopped, is asked for once more. */
   let cheaper = false
@@ -551,8 +558,10 @@ export function createFlow(deps: Deps) {
     })
   }
   /** The last press that can lead to a handed tip: when it was made, by the
-   * clock that runs on while the phone sleeps, and XLM's price then. */
+   * clock that runs on while the phone sleeps, when its finger went down, and
+   * XLM's price then. */
   let runPress = 0
+  let runDown: RequestClocks = { steady: null, wall: 0 }
   let runPrice: Promise<number | null> = Promise.resolve(null)
   /** That press at its two ends, and the beginning of the click the page
    * handles now, where it saw one (`pressBegan`): taken once. */
@@ -563,6 +572,7 @@ export function createFlow(deps: Deps) {
     press = repeatedTap?.press ?? { down: began ?? up, up }
     began = null
     runPress = repeatedTap?.at ?? now()
+    runDown = { steady: press.down.steady, wall: press.down.at }
     runPrice = services.notePress().catch(() => null)
   }
   /** Whose gift this browser knew of (`giftMark`) as this start opened, or as
@@ -1530,6 +1540,7 @@ export function createFlow(deps: Deps) {
   const runSave = async (id: number) => {
     // The press that started this run: its time, and the price noted then.
     const madeAt = runPress
+    const down = runDown
     const pressPrice = runPrice
     const ended = startCalls()
     // Nothing was asked for: not saved, for certain. After an ask it may be.
@@ -1539,6 +1550,15 @@ export function createFlow(deps: Deps) {
       if (!began || id !== runId || began.readerGone()) return
       const { reader, key } = began
       const tip = intent!
+      const session = firstTipWriter.sessionOf(reader)
+      const choice = {
+        articleId: tip.articleId,
+        amountCents: tip.amount.cents,
+        highlight: tip.passage ?? null,
+      }
+      /** What this press asks for once the server said that nothing is saved
+       * under the id it had. */
+      let next: FirstPress | null = null
       // The same tip, asked again: the same request, so it is never saved
       // twice.
       const ask = async (): Promise<SaveResult> => {
@@ -1547,20 +1567,15 @@ export function createFlow(deps: Deps) {
         // An old press asks for nothing. An ask before it may have saved the
         // tip: only the server knows of that one.
         if (pressTooOld(madeAt, now())) return { ok: asked ? 'unknown' : 'old' }
-        const { requestId } = (saving = asked ?? {
+        const { request } = (saving = asked ?? {
           tip,
-          requestId: crypto.randomUUID(),
+          request: next ?? savePress(session, choice, down),
         })
         // Before it leaves: from now a page after this one asks the server
         // whether the tip is saved.
-        firstTipWriter.saveAsked?.(tipId(), requestId)
+        firstTipWriter.saveAsked?.(tipId(), request.requestId)
         return services.saveFirstTip({
-          tip: {
-            requestId,
-            articleId: tip.articleId,
-            amountCents: tip.amount.cents,
-            highlight: tip.passage ?? null,
-          },
+          tip: request,
           devicePublicKey: key.publicKey,
           extractable: key.extractable,
           priceUsd: pressPrice,
@@ -1573,11 +1588,19 @@ export function createFlow(deps: Deps) {
       let answer = await ask()
       if (id !== runId) return
       if (answer.ok === 'lapsed') {
+        next = savePress(session, choice, down, saving!.request)
         saving = null
         answer = await ask()
         if (id !== runId) return
       }
-      const requestId = saving?.requestId ?? tipId()
+      // Once: a second old id ends as not saved.
+      if (answer.ok === 'old-id') {
+        next = underNumber(session, saving!.request, answer.tipRevision)
+        saving = null
+        answer = await ask()
+        if (id !== runId) return
+      }
+      const requestId = saving?.request.requestId ?? tipId()
       const about = {
         amount: tip.amount.short ?? tip.amount.display,
         writer: tip.writer,
@@ -1676,6 +1699,7 @@ export function createFlow(deps: Deps) {
     const startedAt = now()
     // The press that started this run: its time, and the price noted then.
     const madeAt = runPress
+    const down = runDown
     const pressPrice = runPrice
     // Ended with the run, whichever way it ends: a key step or an ask
     // still waiting then sends and writes nothing afterwards.
@@ -1737,14 +1761,8 @@ export function createFlow(deps: Deps) {
         amountCents: intent!.amount.cents,
         highlight: intent!.passage ?? null,
       }
-      const firstRequest: FirstTipRequest = firstTipWriter.leftAsk?.(
-        runReader,
-        choice
-      ) ?? {
-        requestId: crypto.randomUUID(),
-        ...choice,
-        madeAt: { steady: performance.now(), wall: Date.now() },
-      }
+      const session = firstTipWriter.sessionOf(runReader)
+      const firstRequest = firstPress(session, choice, down)
       pressedAt = Math.min(madeAt, firstRequest.madeAt.wall)
       // The bar knows its own tip by it before the ask leaves: the server
       // may list the tip before it answers.
@@ -2034,6 +2052,13 @@ export function createFlow(deps: Deps) {
         lock.release()
         lock.drop?.()
         return
+      }
+      if (gift.ok === true && gift.accepted) {
+        // An earlier press of this same tip was sent, and nobody heard of it:
+        // nothing is signed again, and it is said as sent.
+        wasAccepted(session, firstRequest, gift.accepted)
+        const { requestId } = gift.accepted
+        return follow({ requestId, endsAt: Date.now() }, true)
       }
       // Said before the bar hears how this run ended, so its button is never
       // held for this request; a bar that sends the tip takes it back. (A

@@ -413,10 +413,9 @@ describe('ages at the edge, and a clock that jumps', () => {
 
 describe('after a refused old press', () => {
   it.each([
-    ['ten minutes: the next press of it goes under the same request', 10, true],
-    // Past LEFT_LIFE_MS nothing the server prepared for it is left.
-    ['twenty minutes: the next press of it is a new request', 20, false],
-  ])('nothing is open after %s', async (_n, minutes, kept) => {
+    ['ten minutes', 10],
+    ['twenty minutes', 20],
+  ])('nothing is open after %s', async (_n, minutes) => {
     const m = manual()
     const r = rig({ grantGift: m.fn })
     r.flow.open(one)
@@ -431,20 +430,25 @@ describe('after a refused old press', () => {
     sleeps(minutes * MIN)
     m.calls[0]!.resolve({ ok: true, prepared })
     await flush()
-    const left = leftTips.find('acct|s1', {
-      articleId: 'a1',
-      amountCents: 100,
-      highlight: one.passage!,
-    })
+    const left = () =>
+      leftTips.find('acct|s1', {
+        articleId: 'a1',
+        amountCents: 100,
+        highlight: one.passage!,
+      })?.requestId
     expect({
       end: firstTip.get(),
-      left: left?.requestId === ask.tip.requestId,
+      left: left(),
       view: r.flow.get(),
     }).toMatchObject({
       end: { phase: 'refused', notSent: true, unconfirmed: true },
-      left: kept,
+      // The reader hears it now: the next press is one of the same tip.
+      left: ask.tip.requestId,
     })
     expect(readies()).toBe(0)
+    // And long after that, it is a new one.
+    sleeps(20 * MIN)
+    expect(left()).toBeUndefined()
   })
 })
 

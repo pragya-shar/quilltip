@@ -128,6 +128,10 @@ const KEY = 'ab'.repeat(32)
 let balanceSession: unknown = null
 /** The server's cached XLM price, USD. */
 let cachedUsd = 0.123271
+/** When a prepare came with the gift's answer, by both clocks of the page. */
+const CAME = {
+  receivedAt: { steady: expect.any(Number), wall: expect.any(Number) },
+}
 const refusal = (code: string) =>
   Object.assign(new Error(code), { data: { code, message: code } })
 
@@ -955,7 +959,7 @@ describe('the grant, when its answer is late', () => {
     const live = m.liveServices()
     expect(
       await live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
-    ).toEqual({ ok: true, prepared: made })
+    ).toEqual({ ok: true, prepared: { ...made, ...CAME } })
     // The tip's fields alone: its page clock is never sent.
     expect(c.convex.action.mock.calls[0]![1]).toEqual({
       devicePublicKey: KEY,
@@ -977,6 +981,76 @@ describe('the grant, when its answer is late', () => {
         await live.grantGift({ extractable: false, devicePublicKey: KEY, tip })
       ).toEqual({ ok: true })
     }
+  })
+
+  describe('the press that the gift ask names', () => {
+    const FIELDS = {
+      requestId: 'first-tip-2',
+      articleId: 'a1',
+      amountCents: 100,
+      highlight: null,
+    }
+    const MADE_AT = { madeAt: { steady: 1, wall: 1 } }
+    /** What the server is asked, and what the run hears. */
+    const asked = async (more: object, answer: unknown) => {
+      const m = await load()
+      const c = convexWith({ grantFirst: async () => answer })
+      m.joinLiveServices({ convex: c.convex as never, signIn: vi.fn() })
+      const heard = await m.liveServices().grantGift({
+        extractable: false,
+        devicePublicKey: KEY,
+        tip: { ...FIELDS, ...MADE_AT, ...more },
+      })
+      const [call] = c.convex.action.mock.calls
+      return { heard, tip: (call![1] as { tip: unknown }).tip }
+    }
+    const GRANTED = { txHash: 'h', ready: true }
+
+    it('is sent with no number, for it waited, and with both ids of its tip', async () => {
+      const press = { id: 'press-2', names: ['press-1'], first: 'press-1' }
+      const { tip } = await asked({ press, replaces: 'first-tip-1' }, GRANTED)
+      // The names it could take over are for the bar's own ask: this one may
+      // take over no other press's tip.
+      expect(tip).toEqual({
+        ...FIELDS,
+        seenRevision: null,
+        pressId: 'press-2',
+        firstPressId: 'press-1',
+        replacesRequestId: 'first-tip-1',
+      })
+    })
+
+    it('the first of its tip names itself alone, and a request of an earlier release nothing', async () => {
+      const first = await asked(
+        { press: { id: 'press-1', names: [] } },
+        GRANTED
+      )
+      expect(first.tip).toEqual({
+        ...FIELDS,
+        seenRevision: null,
+        pressId: 'press-1',
+      })
+      expect((await asked({}, GRANTED)).tip).toEqual(FIELDS)
+    })
+
+    it('hears that its tip was sent before, only with the receipt of it', async () => {
+      const accepted = {
+        accepted: true,
+        requestId: 'first-tip-1',
+        receipt: { receiptId: 'r1' },
+        revision: null,
+      }
+      const heard = async (more: unknown) =>
+        (await asked({}, { ...GRANTED, accepted: more })).heard
+      expect(await heard(accepted)).toEqual({ ok: true, accepted })
+      for (const none of [
+        null,
+        { ...accepted, accepted: 'yes' },
+        { ...accepted, requestId: 1 },
+        { ...accepted, receipt: {} },
+      ])
+        expect(await heard(none)).toEqual({ ok: true })
+    })
   })
 
   it('asked again beside an ask with no answer: the same key and the same tip, and each has its answer', async () => {
@@ -1026,8 +1100,8 @@ describe('the grant, when its answer is late', () => {
       forgotten: reservation.notSent,
     }).toEqual({
       answers: [
-        { ok: true, prepared: made },
-        { ok: true, prepared: made },
+        { ok: true, prepared: { ...made, ...CAME } },
+        { ok: true, prepared: { ...made, ...CAME } },
       ],
       sameAsk: true,
       left: [1, 1],
@@ -1064,11 +1138,11 @@ describe('the grant, when its answer is late', () => {
       ],
       [
         { txHash: 'h', ready: true, hold: 'accepted', prepared: made },
-        { ok: true, hold: 'accepted', prepared: made },
+        { ok: true, hold: 'accepted', prepared: { ...made, ...CAME } },
       ],
       [
         { txHash: 'h', ready: true, hold: 'failed', prepared: made },
-        { ok: true, hold: 'failed', prepared: made },
+        { ok: true, hold: 'failed', prepared: { ...made, ...CAME } },
       ],
       [{ txHash: 'h', ready: true, hold: 'held' }, { ok: true }],
       [{ txHash: 'h', ready: true, hold: 1 }, { ok: true }],

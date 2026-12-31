@@ -332,6 +332,58 @@ describe('the same press asked again', () => {
   })
 })
 
+describe('the press that a save names', () => {
+  const press = { id: 'press-2', names: ['press-1'], first: 'press-1' }
+
+  it('is sent with the tip: its own name, its first press and the other id, and no number', async () => {
+    const r = rig()
+    await saveFirstTip(
+      r.deps,
+      input({ tip: { ...TIP, press, replaces: 'req-0' } })
+    )
+    expect(r.calls[0]![1].tip).toEqual({
+      ...TIP,
+      pressId: 'press-2',
+      firstPressId: 'press-1',
+      replacesRequestId: 'req-0',
+    })
+  })
+
+  it('its id is an old one: nothing was saved, and the present number is passed on', async () => {
+    const old = Object.assign(refused('TAB_OLD_ID'), {
+      data: { code: 'TAB_OLD_ID', tipRevision: 'present:4' },
+    })
+    const r = rig({ save: [LOST, old] })
+    expect(await saveFirstTip(r.deps, input())).toEqual({
+      ok: 'old-id',
+      tipRevision: 'present:4',
+    })
+    expect(r.names()).toEqual(['save', 'save'])
+    expect(sign.calls).toEqual([])
+  })
+
+  it.each([
+    ['an old id with no number beside it', refused('TAB_OLD_ID')],
+    [
+      'the site of an earlier release, which does not know the names',
+      Object.assign(new Error('Bad request'), { status: 400 }),
+    ],
+  ])('%s: cannot be saved now, asked once', async (_name, answer) => {
+    const r = rig({ save: [answer] })
+    expect(await saveFirstTip(r.deps, input())).toEqual({
+      ok: false,
+      reason: 'save-closed',
+    })
+    expect(r.calls.filter(([name]) => name === 'sign')).toEqual([])
+  })
+
+  it('a site that could not reach the server is no answer', async () => {
+    const r = rig({ save: [Object.assign(new Error('x'), { status: 502 })] })
+    expect(await saveFirstTip(r.deps, input())).toEqual({ ok: 'unknown' })
+    expect(r.names()).toEqual(['save', 'save'])
+  })
+})
+
 describe('a refusal, as the sheet names it', () => {
   it.each([
     ['SAVED_TIP_LIMIT', 'save-limit'],

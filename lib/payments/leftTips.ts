@@ -228,6 +228,20 @@ function tipOf(left: Left): LeftTip {
   }
 }
 
+/** What a first tip leaves that its gift ask named and no bar ever took. One of
+ * an earlier release names no press. */
+export const leftOfFirst = ({
+  press,
+  ...asked
+}: FirstTipRequest): LeftRequest =>
+  press
+    ? {
+        ...asked,
+        names: [press.id, ...press.names],
+        first: press.first ?? press.id,
+      }
+    : asked
+
 export const leftTips = {
   /** This session asked for the tip and stopped before it signed it. A press
    * writes it as it ends, before its release is answered. An entry that a later

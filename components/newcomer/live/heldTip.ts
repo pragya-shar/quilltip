@@ -176,6 +176,7 @@ export async function holdFirstTip(
       articleId: tip.articleId,
       amountCents: tip.amountCents,
       highlight: tip.highlight,
+      ...(tip.press ? { pressId: tip.press.id } : {}),
       forAccount: deps.reader,
     })) as HoldAnswer
   } catch (error) {

@@ -366,6 +366,13 @@ import {
   saveFirstTip,
   type SavedTipDeps,
 } from '../../components/newcomer/live/savedTip'
+import {
+  firstPress,
+  savePress,
+  underNumber,
+} from '../../components/newcomer/firstPress'
+import { leftOfFirst, leftTips } from '../../lib/payments/leftTips'
+import { tipNumber } from '../../lib/payments/tipNumber'
 import { savedWords } from '../../shell/savedTipWords'
 import { addMoneyWay, dockAddMoney } from '../../lib/pocket/addMoneyWay'
 import { balanceViewOf } from '../../lib/payments/views'
@@ -3732,6 +3739,132 @@ describe('the page’s own part, against these functions', () => {
       { seq: 1, prepareId: b.tip.requestId, signature: row.signature },
     ])
     expect(await b.press()).toEqual({ ok: 'over' })
+  })
+
+  describe('with the press that it names', () => {
+    const choice = (w: World) => ({
+      articleId: w.articleId as string,
+      amountCents: 100,
+      highlight: HIGHLIGHT,
+    })
+    /** The finger goes down now. The page's clock moves in the kit alone. */
+    const down = () => {
+      vi.advanceTimersByTime(5)
+      return { steady: performance.now(), wall: Date.now() }
+    }
+    const pairOf = (r: Reader) => `${r.id}|${r.sessionId}`
+    /** The page reads the reader's number. */
+    const reads = async (w: World, r: Reader) => {
+      const seen = await as(w, r).query(api.balance.tipRevision, {})
+      tipNumber.took(pairOf(r), seen!.revision)
+    }
+    /** An operator renews every number. */
+    const renewed = async (w: World) => {
+      vi.stubEnv('TAB_NEW_TIPS_PAUSED', 'true')
+      expect(
+        await w.t.mutation(internal.tabs.renewNumbers, { apply: true })
+      ).toMatchObject({ complete: true, renewed: true })
+      vi.stubEnv('TAB_NEW_TIPS_PAUSED', '')
+    }
+    /** The first press that each saved tip stands for, and the ids that lead
+     * to it. */
+    const known = (w: World) =>
+      w.t.run(async ({ db }) => ({
+        saved: (await db.query('savedTipPresses').collect()).map(
+          (row) => row.firstPressId
+        ),
+        joined: (await db.query('joinedPresses').collect()).map((row) => [
+          row.firstPressId,
+          row.otherPressId,
+        ]),
+      }))
+    /** Everything that was saved goes out, once. */
+    const oneTip = async (w: World, requestId: string) => {
+      await feesLow(w)
+      await pass(w)
+      const { receipts, tips, saved } = await all(w)
+      expect([receipts.length, tips.length]).toEqual([1, 1])
+      expect(saved.filter((row) => row.status === 'sent')).toMatchObject([
+        { requestId },
+      ])
+    }
+    const clear = () => {
+      leftTips.clear()
+      tipNumber.keepOnly(null)
+    }
+    beforeEach(() => {
+      clear()
+      return clear
+    })
+
+    it('on a page that knows no number: saved, and one tip goes out', async () => {
+      const { w, r } = await highWorld()
+      const b = await browser(w, r)
+      const tip = savePress(pairOf(r), choice(w), down())
+      expect(tip.requestId).toBe(`none-${tip.press.id}`)
+      expect(await b.press({ tip })).toMatchObject({ ok: true })
+      expect(await b.press({ tip })).toMatchObject({ ok: true })
+      await oneTip(w, tip.requestId)
+    })
+
+    it('its number was renewed since: the server says the present one, and the same press is saved under it', async () => {
+      const { w, r } = await highWorld()
+      const b = await browser(w, r)
+      await reads(w, r)
+      const old = savePress(pairOf(r), choice(w), down())
+      vi.advanceTimersByTime(1_000)
+      await renewed(w)
+      const answer = await b.press({ tip: old })
+      if (answer.ok !== 'old-id') throw new Error(JSON.stringify(answer))
+      // Nothing is saved, so nothing can go out for it.
+      expect(await mine(w, r)).toBeNull()
+      const tip = underNumber(pairOf(r), old, answer.tipRevision)
+      expect(await b.press({ tip })).toMatchObject({ ok: true })
+      expect(b.calls).toEqual(['save', 'save', 'sign'])
+      await oneTip(w, tip.requestId)
+    })
+
+    it('its minutes went by unsigned: the next one names it, and only that one is saved', async () => {
+      const { w, r } = await highWorld()
+      const b = await browser(w, r)
+      const one = savePress(pairOf(r), choice(w), down())
+      // Fixed by the server, and the page got no further.
+      await as(w, r).mutation(api.savedTips.save, {
+        ...{ devicePublicKey: b.key, extractable: false },
+        ...{ requestId: one.requestId, pressId: one.press.id },
+        ...{ ...choice(w), articleId: w.articleId },
+      })
+      vi.advanceTimersByTime(11 * MINUTE)
+      await checks(w)
+      expect(await b.press({ tip: one })).toEqual({ ok: 'lapsed' })
+      // The reader confirms once more, as the sheet asks for by then.
+      r.sessionId = await signedInAgain(w, r)
+      const two = savePress(pairOf(r), choice(w), down(), one)
+      expect(await b.press({ tip: two })).toMatchObject({ ok: true })
+      const first = one.press.id
+      expect((await known(w)).saved).toEqual([first, first])
+      await oneTip(w, two.requestId)
+    })
+
+    it('beside a gift ask that never landed: saved under an id of its own, and joined to that press', async () => {
+      const { w, r } = await highWorld()
+      const b = await browser(w, r)
+      await reads(w, r)
+      const asked = firstPress(pairOf(r), choice(w), down())
+      leftTips.leave(pairOf(r), leftOfFirst(asked))
+      const tip = savePress(pairOf(r), choice(w), down())
+      expect(tip.requestId).not.toBe(asked.requestId)
+      expect(await b.press({ tip })).toMatchObject({ ok: true })
+      const first = asked.press.id
+      expect(await known(w)).toEqual({
+        saved: [first],
+        joined: [
+          [first, asked.requestId],
+          [first, tip.requestId],
+        ],
+      })
+      await oneTip(w, tip.requestId)
+    })
   })
 
   it('new tips are held back: one ask, not saved, and the first practice money still comes', async () => {

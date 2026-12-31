@@ -126,6 +126,49 @@ export type Begun = Pick<OutboxEntry, 'requestId' | 'replacesRequestId'> & {
   madeAt: RequestClocks | null
 }
 
+/**
+ * A press on a button: the ids it asks under, and what it carries. `down`: both
+ * clocks as the finger went down; `seen`: the number that the page knew then.
+ * `id`: of a press that was given one before this code was here. With no
+ * session (`pair` null) nothing is known of an earlier one.
+ */
+export function beginPress(
+  pair: string | null,
+  choice: LeftChoice,
+  {
+    down,
+    seen,
+    waited,
+    id = crypto.randomUUID(),
+  }: Pick<Press, 'down' | 'seen' | 'waited'> & { id?: string }
+): Begun {
+  const offered = tipOffers.at(pair, choice, down.steady ?? -Infinity)
+  const left = leftTips.find(pair, choice, down)
+  const goesOn = offered ?? left
+  const under = pressUnder({
+    press: id,
+    goesOn,
+    more: left?.names,
+    text: tipNumber.text(pair),
+    uuid: crypto.randomUUID(),
+  })
+  return {
+    requestId: under.requestId,
+    ...(under.replacesRequestId === undefined
+      ? {}
+      : { replacesRequestId: under.replacesRequestId }),
+    madeAt: goesOn?.madeAt ?? null,
+    press: {
+      ...{ id, seen, waited, down },
+      names: under.leftPressId,
+      ...(under.firstPressId === undefined
+        ? {}
+        : { first: under.firstPressId }),
+      madeAt: goesOn?.madeAt ?? clocksNow(),
+    },
+  }
+}
+
 export function createPressRule(o: {
   /** `<userId>|<sessionId>`. */
   pair: string
@@ -152,46 +195,11 @@ export function createPressRule(o: {
   }
 
   const rule = {
-    /**
-     * A press on a button: the ids it asks under, and what it carries. `down`:
-     * both clocks as the finger went down; `seen`: the number that the page knew
-     * then. `id`: of a press that was given one before this code was here.
-     */
-    begin(
+    /** A press of this session on a button (`beginPress`). */
+    begin: (
       choice: LeftChoice,
-      {
-        down,
-        seen,
-        waited,
-        id = crypto.randomUUID(),
-      }: Pick<Press, 'down' | 'seen' | 'waited'> & { id?: string }
-    ): Begun {
-      const offered = tipOffers.at(pair, choice, down.steady ?? -Infinity)
-      const left = leftTips.find(pair, choice, down)
-      const goesOn = offered ?? left
-      const under = pressUnder({
-        press: id,
-        goesOn,
-        more: left?.names,
-        text: tipNumber.text(pair),
-        uuid: crypto.randomUUID(),
-      })
-      return {
-        requestId: under.requestId,
-        ...(under.replacesRequestId === undefined
-          ? {}
-          : { replacesRequestId: under.replacesRequestId }),
-        madeAt: goesOn?.madeAt ?? null,
-        press: {
-          ...{ id, seen, waited, down },
-          names: under.leftPressId,
-          ...(under.firstPressId === undefined
-            ? {}
-            : { first: under.firstPressId }),
-          madeAt: goesOn?.madeAt ?? clocksNow(),
-        },
-      }
-    },
+      press: Parameters<typeof beginPress>[2]
+    ): Begun => beginPress(pair, choice, press),
 
     /** The press of a first tip: its gift ask went out before, under these ids
      * and in this name. */

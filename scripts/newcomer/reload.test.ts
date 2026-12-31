@@ -739,9 +739,34 @@ describe('a reload while the first tip opens', { timeout: 30_000 }, () => {
         amountCents: 100,
         highlight: null,
         madeAt: { steady: null, wall: made },
+        // One that names no press: its id stands for the first one.
+        names: [],
+        first: 'request-1',
       })
       expect(await nextPress('reader-1|s1', { amountCents: 200 })).toBeNull()
       expect(await nextPress('reader-1|s2')).toBeNull()
+    })
+
+    it('its press, the ones before it and the other id come with it', async () => {
+      const [user, request] = ASKED
+      const press = { id: 'press-2', names: ['press-1'], first: 'press-1' }
+      const before = await page()
+      before.firstTipWriter.set(opening())
+      await signIn(before, 'reader-1')
+      before.firstTipWriter.accountOpened('run-1', 'reader-1')
+      before.firstTipWriter.grantAsked('run-1', user, {
+        ...request,
+        madeAt: { steady: 0, wall: Date.now() },
+        press,
+        replaces: 'request-0',
+      })
+      await page('reader-1')
+      expect(await nextPress('reader-1|s1')).toMatchObject({
+        requestId: 'request-1',
+        replaces: 'request-0',
+        names: ['press-2', 'press-1'],
+        first: 'press-1',
+      })
     })
 
     it('a line keeps its place', async () => {

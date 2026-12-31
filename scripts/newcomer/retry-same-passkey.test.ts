@@ -58,6 +58,7 @@ async function setupNewcomer() {
   vi.stubGlobal('navigator', { onLine: true, userAgent: 'Mozilla/5.0' })
   vi.stubGlobal('document', {
     visibilityState: 'visible',
+    addEventListener: vi.fn(),
     documentElement: {
       toggleAttribute: vi.fn(),
       setAttribute: vi.fn(),
