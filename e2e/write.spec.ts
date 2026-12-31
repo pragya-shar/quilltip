@@ -9850,6 +9850,101 @@ test.describe('a picture that lands on the empty line the caret is on', () => {
     expect(await blocks(page)).toEqual(['A line.', 'y'])
   })
 
+  test('the draft opens again with the picture at its end: the next letter leaves it', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const src = (await pictures(page).getAttribute('src'))!
+    await expect.poll(saved).toEqual(['A line.', src])
+    // The caret's place is kept a moment after it rests.
+    await page.waitForTimeout(1_500)
+    const saves = async () =>
+      (await account()).calls.filter((c) => c.name === 'write:saveDraft').length
+    const revision = () =>
+      page.evaluate(
+        (id) =>
+          new Promise<string>((done) => {
+            const open = indexedDB.open('quilltip-drafts')
+            open.onsuccess = () => {
+              const all = open.result
+                .transaction('drafts')
+                .objectStore('drafts')
+                .getAll()
+              all.onsuccess = () => {
+                const own = all.result.find(
+                  (d) => d.localId === id || d.serverId === id
+                )
+                done(`${own?.rev} ${own?.syncedRev}`)
+              }
+            }
+          }),
+        new URL(page.url()).pathname.split('/').pop()!
+      )
+    const was = await revision()
+    const calls = await saves()
+    expect(calls).toBeGreaterThan(0)
+    expect(was).toMatch(/^\d+ \d+$/)
+    await page.reload()
+    await expect(pictures(page)).toHaveCount(1)
+    if (!(await body(page).evaluate((el) => el === document.activeElement)))
+      await body(page).focus()
+    await afterFocusCheck(page)
+    // Longer than a save waits after a change.
+    await page.waitForTimeout(3_000)
+    expect(await revision()).toBe(was)
+    expect(await saves()).toBe(calls)
+    await expect(status(page)).toHaveText('Saved')
+    await page.keyboard.type('x')
+    await expect.poll(() => blocks(page)).toEqual(['A line.', src, 'x'])
+  })
+
+  test('Upload where a pasted picture was not added, directly under another picture: both stay, in their order', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type('A line.')
+    await page.keyboard.press('Enter')
+    await add(page, 'chosen')
+    const own = (await pictures(page).getAttribute('src'))!
+    await page.evaluate((src) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData(
+        'text/html',
+        `<p>Before.</p><img src="${src}"><img src="https://example.com/2.jpg">`
+      )
+      clipboardData.setData('text/plain', 'Before.')
+      document.querySelector('.ProseMirror')!.dispatchEvent(
+        new ClipboardEvent('paste', {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    }, own)
+    const missing = body(page).getByRole('note')
+    await expect(missing).toHaveCount(1)
+    await expect(pictures(page)).toHaveCount(2)
+    const file = Buffer.from(await drawnPicture(page, 'white'), 'base64')
+    const chooser = page.waitForEvent('filechooser')
+    await missing.getByRole('button', { name: 'Upload' }).click()
+    await (
+      await chooser
+    ).setFiles({ name: 'wall.png', mimeType: 'image/png', buffer: file })
+    await expect(pictures(page)).toHaveCount(3)
+    await expect(page.getByText(/Adding the picture/)).toHaveCount(0)
+    const now = await blocks(page)
+    expect(now).toHaveLength(5)
+    expect(now.slice(0, 4)).toEqual(['A line.', own, 'Before.', own])
+    expect(now[4]).not.toBe(own)
+    await body(page).focus()
+    await afterFocusCheck(page)
+    await page.keyboard.type('x')
+    expect(await blocks(page)).toEqual([...now, 'x'])
+  })
+
   test('at the end of a long draft: the page stays there, and the letter’s line is between the bars', async ({
     page,
   }) => {

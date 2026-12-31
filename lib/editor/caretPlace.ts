@@ -45,9 +45,9 @@ export function placeCaret(
     caret.size === doc.content.size &&
     caret.pos <= doc.content.size
   )
-    return Selection.near(doc.resolve(caret.pos))
+    return caretNear(doc.resolve(caret.pos))
   const index = Math.min(caret.block, doc.childCount - 1)
   let after = 0
   for (let i = 0; i <= index; i++) after += doc.child(i).nodeSize
-  return Selection.near(doc.resolve(after - 1), -1)
+  return caretNear(doc.resolve(after - 1), -1)
 }

@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 /**
  * A picture that lands never takes the writer's next letter: the letter goes
- * to a line of its own, and the picture stays. A selection the writer
- * made stays as it is.
+ * to a line of its own, and the picture stays. So too where a draft that ends
+ * with a picture opens again. A selection the writer made stays as it is.
  */
 import { Editor, type JSONContent } from '@tiptap/core'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { afterEach, describe, expect, it } from 'vitest'
-import { caretNear } from '@/lib/editor/caretPlace'
+import { caretNear, caretOf, placeCaret } from '@/lib/editor/caretPlace'
 import {
   clearPicturePlace,
   landPicture,
@@ -222,11 +222,55 @@ describe('a selection the writer made stays', () => {
   })
 })
 
-describe('the caret nearest a place', () => {
+describe('the caret put back beside a picture', () => {
+  it('a draft that ends with the picture opens again: the next letter leaves it', () => {
+    const e = open('One.', '')
+    caretIn(e, 1)
+    choose(e)
+    land(e, 'p')
+    const caret = caretOf(e.state.doc, e.state.selection.head, 4)
+    const again = open('One.', '[p]')
+    const place = placeCaret(again.state.doc, caret, 4)!
+    again.view.dispatch(again.state.tr.setSelection(place))
+    letter(again)
+    expect(stored(again)).toEqual(['One.', '[p]', 'x'])
+  })
+
+  it('a caret kept inside words is there again', () => {
+    const e = open('One two.', '[p]', 'Three.')
+    for (const at of [1, 4, 9, 13]) {
+      const place = placeCaret(e.state.doc, caretOf(e.state.doc, at, 4), 4)!
+      expect(place).toBeInstanceOf(TextSelection)
+      expect(place.head).toBe(at)
+    }
+  })
+
   it('between words and a picture, the caret is at the end of the words', () => {
     const e = open('One.', '[p]')
     const near = caretNear(e.state.doc.resolve(6))
     expect(near).toBeInstanceOf(TextSelection)
     expect(near.head).toBe(5)
+  })
+
+  it('the words changed elsewhere, and only pictures are left: they stay', () => {
+    const caret = caretOf(open('One.', 'Two.').state.doc, 9, 4)
+    const again = open('[p]', '[q]')
+    const place = placeCaret(again.state.doc, caret, 5)!
+    again.view.dispatch(again.state.tr.setSelection(place))
+    letter(again)
+    expect(stored(again).filter((b) => b !== 'x')).toEqual(['[p]', '[q]'])
+    expect(stored(again)).toHaveLength(3)
+  })
+
+  it('Upload under a picture: the new one lands after it, and both stay', () => {
+    const e = open('One.', '[first]')
+    const end = e.state.doc.content.size
+    e.view.dispatch(
+      e.state.tr.setSelection(caretNear(e.state.doc.resolve(end)))
+    )
+    choose(e)
+    land(e, 'second')
+    letter(e)
+    expect(stored(e)).toEqual(['One.', '[first]', '[second]', 'x'])
   })
 })

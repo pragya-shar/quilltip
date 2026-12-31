@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import type { Editor, JSONContent } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
+import { caretNear } from '@/lib/editor/caretPlace'
 import { editableDoc } from '@/lib/editor/storedDoc'
 import { clearMissingPicture } from '@/lib/editor/extensions/MissingPictures'
 import { Button } from '@/system/components/Button'
@@ -296,7 +297,7 @@ export default function EditorApp({ address }: { address: DraftAddress }) {
     current.view.dispatch(
       clearMissingPicture(
         current.state.tr.setSelection(
-          TextSelection.near(current.state.doc.resolve(pos))
+          caretNear(current.state.doc.resolve(pos))
         ),
         id
       )
