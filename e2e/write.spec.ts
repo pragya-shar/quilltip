@@ -10485,6 +10485,55 @@ test.describe('a picture that lands on the empty line the caret is on', () => {
       await expect.poll(async () => between(await letter())).toBe(true)
     })
 
+  // A slow browser tells of the page's own scroll under the notice only when
+  // the picture is in, and that the caret has moved two frames later. The order
+  // is played here: how fast this machine draws does not decide it.
+  test('at the end of a long draft on a slow machine: the caret under the picture is seen', async ({
+    page,
+  }) => {
+    await signedIn(page)
+    await page.keyboard.type(
+      Array.from({ length: 40 }, (_, i) => `Row ${i + 1} is here.`).join('\n')
+    )
+    await page.keyboard.press('Enter')
+    await page.evaluate(() => {
+      const seen = window as unknown as { __late: string[] }
+      seen.__late = []
+      let kept = false
+      const keep = (event: Event) => {
+        if (kept && event.isTrusted) event.stopImmediatePropagation()
+      }
+      window.addEventListener('selectionchange', keep, { capture: true })
+      const text = document.querySelector('.ProseMirror')!
+      const watch = new MutationObserver(() => {
+        if (!text.querySelector('figure')) return
+        watch.disconnect()
+        kept = true
+        seen.__late.push('scroll')
+        document.dispatchEvent(new Event('scroll', { bubbles: true }))
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            kept = false
+            seen.__late.push('caret')
+            document.dispatchEvent(new Event('selectionchange'))
+          })
+        )
+      })
+      watch.observe(text, { childList: true })
+    })
+    await add(page, 'chosen')
+    await page.waitForTimeout(400)
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __late: string[] }).__late
+      )
+    ).toEqual(['scroll', 'caret'])
+    const picture = await span(pictures(page))
+    expect(picture.bottom).toBeLessThanOrEqual(
+      (await span(page.locator('.qt-write__toolbar'))).top
+    )
+  })
+
   // The first case scrolls with no wheel or finger, as a scrollbar does, and
   // waits for a page at rest: in the moment of the choice the page follows the
   // caret once under the new notice, and undoes such a scroll. The second case
