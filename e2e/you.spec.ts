@@ -688,6 +688,11 @@ test('delete account says what it means, deletes nothing, and its one action is 
     'Articles you published. They stay published, and a permanent copy can never be removed.'
   )
   await expect(sheet).toContainText('Your name, line and photo.')
+  await expect(
+    sheet.getByRole('listitem').filter({ hasText: /^The lines you kept\.$/ })
+  ).toHaveCount(1)
+  // A sign-in can stay for a while, so the sheet promises nothing about it.
+  await expect(sheet).not.toContainText(/your sign-in/i)
   await expect(sheet).toContainText(
     'Your handle is retired. No one else can ever take it.'
   )

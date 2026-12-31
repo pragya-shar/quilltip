@@ -8,8 +8,9 @@
  * The one Core call goes through `runTip`, the same client path as every
  * direct tip: the prepared values are checked against this site's network,
  * Core and token and the reader's own request, the call is simulated with
- * the payer as source, the wallet signs exactly that envelope, and only a
- * sent envelope's hash is recorded. The server alone says it was paid.
+ * the payer as source, a payer who cannot spend the tip and its fee is not
+ * asked, the wallet signs exactly that envelope, and only a sent envelope's
+ * hash is recorded. The server alone says it was paid.
  */
 import type { ConvexReactClient } from 'convex/react'
 import { api } from '@/convex/_generated/api'
@@ -18,8 +19,10 @@ import { bytesToHex } from '@/lib/stellar/bytes'
 import { v2Runtime } from '@/lib/stellar/v2/chain-runtime'
 import { highFeeWords } from '@/lib/payments/highFee'
 import { runTip } from '@/lib/stellar/v2/tip-actions'
+import { isWalletError } from '@/lib/stellar/v2/wallet-errors'
 import { wallet } from '@/lib/stellar/v2/wallet-kit'
 import { convexErrorCode } from '@/lib/tab-ui/tip-flow'
+import { payerOnNetwork } from './payerOnNetwork'
 import { tabStore } from './pending'
 import { walletRowsOf } from './rows'
 import type {
@@ -27,6 +30,7 @@ import type {
   WalletTipReceiptView,
   WalletTipServices,
 } from './services'
+import { STOPPED, stoppedWords } from './stopped'
 import { WORDS } from './words'
 
 export function createLiveWalletTipServices(
@@ -60,9 +64,14 @@ export function createLiveWalletTipServices(
       let serverNow = Date.now()
       // The prepared payee must be the address the page was given.
       let payeeDiffers = false
+      const payer = payerOnNetwork(runtime)
+      // The wallet this tip is asked of, and whether it was found on another
+      // account before it signed.
+      let asked = wallet.getConnection()
+      let moved = false
       const result = await runTip({
         config: runtime.config,
-        server: runtime.server,
+        server: payer.server,
         request: [
           {
             articleId: request.articleId,
@@ -86,10 +95,20 @@ export function createLiveWalletTipServices(
         },
         connect: async () => {
           if (payeeDiffers) return null
-          return wallet.getConnection()?.address ?? null
+          asked = wallet.getConnection()
+          return asked?.address ?? null
         },
-        sign: async (xdr, address) =>
-          (await wallet.signTransaction(xdr, { address })).signedTxXdr,
+        sign: async (xdr, address) => {
+          try {
+            return (await wallet.signTransaction(xdr, { address })).signedTxXdr
+          } catch (error) {
+            // Only an error from before the signature names that account.
+            moved =
+              isWalletError(error, 'wrong-account') && !!error.walletAddress
+            throw error
+          }
+        },
+        canSpend: payer.canSpend,
         recordSubmitted: async (id, txHash) => {
           await convex.mutation(api.walletTips.recordSubmitted, {
             submissionId: id as Id<'chainSubmissions'>,
@@ -131,8 +150,7 @@ export function createLiveWalletTipServices(
           return {
             kind: 'not-sent',
             submissionId,
-            message:
-              'Your wallet changed account before signing. Nothing was sent.',
+            message: STOPPED.moved,
           }
         case 'tracking':
           return {
@@ -164,7 +182,18 @@ export function createLiveWalletTipServices(
           const show = result.view.show
           if (show.kind === 'cancelled' || show.kind === 'declined')
             return { kind: 'cancelled', submissionId }
-          return { kind: 'not-sent', submissionId, message: WORDS.failed }
+          const missing = await payer.missing()
+          // Read after that wait, with none before the words: the reader can
+          // change account, or wallet, until then. None by now counts too: no
+          // failure of a wallet ends the connection, only a disconnect does.
+          const now = wallet.getConnection()
+          const changed =
+            now?.address !== asked?.address || now?.walletId !== asked?.walletId
+          return {
+            kind: 'not-sent',
+            submissionId,
+            ...stoppedWords(result.view, { moved, changed, missing }),
+          }
         }
       }
     },

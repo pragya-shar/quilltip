@@ -1,9 +1,11 @@
 'use client'
 
 /**
- * The passage tip bar (view only; `PassageTip` supplies the state). Docked
- * at the bottom so the chosen passage stays visible above it, and the
- * confirmation is a line inside the bar, never over the article.
+ * The passage tip bar of this test page (view only; `PassageTip` supplies the
+ * state). No page of the product shows it: the bar there is
+ * `components/read/TipBar.tsx`. Docked at the bottom so the chosen passage
+ * stays visible above it, and the confirmation is a line inside the bar,
+ * never over the article.
  *
  *   [x clear] [$ change amount] [ Tip this line $1 ]
  *   amount choices: a radio group, by tap or arrow keys
@@ -14,7 +16,7 @@
 import { CircleDollarSign, Highlighter, X } from 'lucide-react'
 import { formatMoney } from '@/lib/payments/money'
 import type { Money, TipPhase } from '@/lib/payments/types'
-import './balance.css'
+import '../../../components/payments/balance.css'
 
 export type PassageTipBarProps = {
   phase: TipPhase

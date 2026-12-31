@@ -75,12 +75,12 @@ describe('the earnings wallet words', () => {
     expect(intro).toMatch(/no fee/)
   })
 
-  it('a change says what pauses, that only the old wallet resumes it and that held earnings stay safe', () => {
+  it('a change says what pauses, that only the old wallet resumes it and that held earnings stay with it', () => {
     const lines = WALLET_WORDS.changeEffects(G)
     expect(lines).toEqual([
       'Articles you turn tips on for from now pay the wallet you confirm.',
       'Articles that already take tips for GAAA…WXYZ pause. Each one moves to your new wallet from its tips step, which GAAA…WXYZ confirms first. Or confirm GAAA…WXYZ again here.',
-      'Earnings already held for GAAA…WXYZ, and tips on their way to it, stay held for it. They are safe.',
+      'Earnings already held for GAAA…WXYZ, and tips on their way to it, stay held for it.',
     ])
     expect(WALLET_WORDS.lostWallet(G)).toBe(
       'If you no longer have GAAA…WXYZ, those articles cannot take tips again for now.'

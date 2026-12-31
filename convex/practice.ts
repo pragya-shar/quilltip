@@ -61,12 +61,11 @@ import {
 import { Buffer } from 'buffer'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { ConvexError, v } from 'convex/values'
-import {
-  validRequestId,
-  type PreparedTabTip,
-  type PressAnswer,
-} from './lib/chain/tabLedger'
-import type { AcceptedAnswer } from './lib/chain/tipRequestState'
+import { validRequestId } from './lib/chain/tabLedger'
+import type {
+  AcceptedAnswer,
+  PreparedForPage,
+} from './lib/chain/tipRequestState'
 import { parseTipFields } from './lib/chain/tipArgs'
 import { forAccountArg, requireForAccount } from './lib/forAccount'
 import { api, internal } from './_generated/api'
@@ -823,7 +822,7 @@ export type GrantResult = {
    * when it was not asked, the grant is not ready, or the prepare was
    * refused: the page then prepares as before.
    */
-  prepared?: PreparedTabTip & Partial<PressAnswer>
+  prepared?: PreparedForPage
   /** This press's tip was accepted already, and its answer was lost. */
   accepted?: AcceptedAnswer
   /** Why the prepare was refused, for a page that named its press: the next

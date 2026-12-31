@@ -596,14 +596,19 @@ release runs again, and only then let new tips go on:
    long to read to its end; run it again a few minutes later. If `more` stays,
    tips from wallets fill the list: they go on during the pause. Unset
    `WALLET_TIPS_ENABLED`, wait for `complete`, and set it again. Until then a
-   wallet can start no tip, one that was started goes on, and Activity and
-   earnings leave wallet tips out.
+   wallet can start no tip, and one that was started goes on. The writer's
+   list of tips leaves wallet tips out, while the totals count them. A gap
+   stays: a wallet tip that is added to the totals while the switch is off
+   never gets its row in that list, also after the switch is on again. Write
+   down both times: a tip whose `earningsAppliedAt` lies between them has no
+   row.
 3. End the pause.
 
 Without `apply` it gives the same answer and never writes. A run after it is
 complete changes nothing as a rule. It renews once more after a withdrawal
-ended, because nothing says which release read that, and where more tips were
-made since than it reads. Without the pause it is refused with `TIPS_ARE_ON`.
+ended, because nothing says which release read that, where an older release
+prepared or accepted a tip since, and where more tips were made since than it
+reads. Without the pause it is refused with `TIPS_ARE_ON`.
 Afterwards a page that stood open takes its new number by itself; a press from
 before is refused once and not charged. A page of an earlier release sends no
 new tip until it is loaded again. Its reader hears what stands in the next

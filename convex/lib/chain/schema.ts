@@ -127,6 +127,10 @@ export const tipChainFields = {
   /** Null when the event carried no highlight. */
   onChainHighlightKey: v.optional(v.union(v.string(), v.null())),
   onChainClientRef: v.optional(v.string()),
+  /** The number of recipients that the event names. Nothing writes or reads
+   * it yet: the next release does, and a step back from that one to this one
+   * must accept its rows. */
+  onChainSplitCount: v.optional(v.number()),
   // Operator decision on a row flagged for review.
   reviewResolution: v.optional(
     v.union(v.literal('credit_decoded'), v.literal('no_credit'))
@@ -225,8 +229,9 @@ export const tabTables = {
   }).index('by_account', ['tabAccountId']),
   /**
    * A reader's number (`tipRevision.ts`): a new random text with each
-   * prepared tip, each accepted one and each end of a withdrawal. One row for
-   * each reader, not for each balance: a reader can have one in each asset.
+   * prepared tip, each accepted one, each end of a withdrawal and each word
+   * that a saved first tip was sent. One row for each reader, not for each
+   * balance: a reader can have one in each asset.
    */
   tipRevisions: defineTable({
     userId: v.id('users'),
@@ -1142,6 +1147,16 @@ export const chainTables = {
      */
     lastOkAt: v.optional(v.number()),
   }).index('by_name', ['name']),
+
+  // One successful run, separate from the lease schema used by older
+  // releases. Never infer the scope from the current lease holder.
+  settlerRunStatus: defineTable({
+    leaseId: v.id('chainLeases'),
+    at: v.number(),
+    network: chainNetworkValidator,
+    chainEpoch: v.string(),
+    tabContractId: v.string(),
+  }),
 
   /**
    * Where the wallet tip sweep (convex/walletTipSweep.ts) has read Core's

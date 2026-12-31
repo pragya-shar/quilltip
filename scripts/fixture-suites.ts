@@ -42,7 +42,7 @@ const LEGACY_FIXTURES = [
     name: 'wallet',
     server: 'e2e/fixtures/wallet/server.mjs',
     port: 4177,
-    spec: 'e2e/wallet-(states|verification|coverage|connect|restore).spec.ts',
+    spec: 'e2e/wallet-(states|verification|coverage|connect|restore|signing).spec.ts',
     env: {
       WALLET_FIXTURES: '1',
       PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:4177',
@@ -70,13 +70,12 @@ const LEGACY_FIXTURES = [
     env: { ARTICLE_IMAGES_FIXTURES: '1' },
   },
   {
-    // Tab screens (#449) and the tip dialog's tab section (#546): every
-    // state in Chromium, the session-key and voucher paths in Chromium,
-    // Firefox and WebKit (its own config).
+    // Tab screens (#449): every state in Chromium, the device key step in
+    // Chromium, Firefox and WebKit (its own config).
     name: 'tab-ui',
     server: 'e2e/fixtures/tab-ui/server.mjs',
     port: 4183,
-    spec: 'e2e/(tab-ui(-keys|-protected-keys)?|tab-tip-dialog).spec.ts',
+    spec: 'e2e/tab-ui(-keys|-protected-keys)?.spec.ts',
     config: 'e2e/fixtures/tab-ui/playwright.config.ts',
     env: {},
   },

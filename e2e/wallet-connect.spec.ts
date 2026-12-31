@@ -2,11 +2,10 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import QR from 'qrcode'
 import { test, expect, type Page } from './helpers/consoleGuard'
-import { SEND_TIP } from './helpers/sendButton'
 
 /**
  * WalletConnect (mobile wallets) through the real wallet runtime, Wallets
- * Kit, Quilltip's WalletConnect module, picker, tip dialog and address proof.
+ * Kit, Quilltip's WalletConnect module, picker, a payment and address proof.
  * `?wc=1` serves the fixture built with a format-only project ID and a fake
  * sign client that plays the relay and the phone
  * (e2e/fixtures/wallet/fake-sign-client.ts). Nothing reaches a network.
@@ -80,14 +79,6 @@ async function pairAndApprove(page: Page, opts?: unknown) {
   await expect(account(page)).toContainText('Mobile wallet')
 }
 
-/** Sends the default tip ($1, 10 XLM) from the v2 article tip dialog. */
-async function tip(page: Page) {
-  await page.getByRole('button', { name: 'Tip article', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'Tip this article' })
-  await dialog.getByRole('button', { name: SEND_TIP }).click()
-  return dialog
-}
-
 test('not listed without a project ID', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: 'Connect Wallet' }).click()
@@ -103,7 +94,7 @@ test('desktop: pairs by QR code, then signs a testnet tip on the phone', async (
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
-  await page.goto('/?wc=1')
+  await page.goto('/?wc=1&view=signing')
   await choosePhone(page)
   const step = picker(page).getByRole('region', {
     name: 'Connect a mobile wallet',
@@ -127,7 +118,7 @@ test('desktop: pairs by QR code, then signs a testnet tip on the phone', async (
   await expect(account(page)).toContainText('Mobile wallet')
   await expect(account(page)).toContainText(/testnet/i)
 
-  await tip(page)
+  await page.getByRole('button', { name: 'Sign a payment' }).click()
   await expect.poll(() => signedXdr(page)).toBeTruthy()
   expect((await fake.state(page)).requests).toEqual([
     { method: 'stellar_signXDR', chainId: 'stellar:testnet' },
@@ -299,21 +290,6 @@ test('a phone wallet without message signing proves with a transaction', async (
   )
   expect(proofs).toEqual(['transaction'])
 })
-
-for (const [mode, title] of [
-  ['reject', 'Request declined in your wallet'],
-  ['mainnet', 'Switch your wallet to Testnet'],
-  ['switch', 'Switch your wallet to Testnet'],
-] as const) {
-  test(`signing: the phone answers "${mode}"`, async ({ page }) => {
-    await page.goto('/?wc=1')
-    await pairAndApprove(page)
-    await fake.call(page, 'setSignMode', mode)
-    const dialog = await tip(page)
-    await expect(dialog.getByText(title)).toBeVisible()
-    expect(await signedXdr(page)).toBeNull()
-  })
-}
 
 test('the phone ends the session: the app shows the wallet disconnected', async ({
   page,

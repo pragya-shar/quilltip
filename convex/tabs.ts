@@ -140,8 +140,10 @@ async function requireUserId(ctx: QueryCtx): Promise<Id<'users'>> {
  * it may take over. `firstPressId`: the first press of the tip that this one
  * goes on with. The answer then has the press's own step, how long ago the
  * last change by another press was, and the reader's other tips that may still
- * be sent (`prepareTabTip`). Where the tip it goes on with was accepted, under
- * whatever id, the answer is `accepted`, with that receipt.
+ * be sent (`prepareTabTip`). A press stopped for the same saved tip gets
+ * its step as `stoppedRevision` instead of `revision`. It must not sign.
+ * Where the tip it goes on with was accepted, under whatever id, the
+ * answer is `accepted`, with that receipt.
  */
 export const prepareTip = mutation({
   args: {
@@ -510,10 +512,10 @@ export const checkTipRequests = mutation({
  *
  * `complete` is the answer to wait for. It writes nothing while a tip can
  * still be accepted: a page of an earlier release would call that one not
- * charged. A run after it is complete changes nothing, until a withdrawal
- * ends. Without `apply` nothing is written at all. After the database was put
- * back to a copy it is not this one: `renewRevisions` with `restored` then
- * belongs to that step.
+ * charged. A run after it is complete changes nothing while the numbers stand
+ * (`renewalStands`); else it renews once more. Without `apply` nothing is
+ * written at all. After the database was put back to a copy it is not this
+ * one: `renewRevisions` with `restored` then belongs to that step.
  */
 export const renewNumbers = internalMutation({
   args: { apply: v.optional(v.boolean()) },

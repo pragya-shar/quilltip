@@ -398,12 +398,123 @@ describe('a tip this tab had open before the page loaded', () => {
     expect(readPending()).toBeNull()
   })
 
+  it('does not say it of a tip that this browser sent', () => {
+    kept({ txHash: 'hash-1' })
+    h.receipt = view('checking', null)
+    draw(null)
+    h.receipt = null
+    draw(null)
+    expect(note()).toBe(WORDS.unconfirmed)
+    expect(readPending()).toBeNull()
+    // Its end is not known: the button only puts the words away.
+    expect(says()).toBe('Keep reading')
+  })
+
+  it('an end that is not known here: the button sends nothing and asks no wallet', async () => {
+    kept({ txHash: 'hash-1' })
+    h.receipt = view('checking', null)
+    draw(null)
+    h.receipt = null
+    draw(null)
+    expect(note()).toBe(WORDS.unconfirmed)
+    await press()
+    expect(note()).toBeNull()
+    expect(says()).toBe('Tip Tomás $1 from wallet')
+    expect(requests).toBe(0)
+    expect(h.opened).toEqual([])
+    expect(h.load).not.toHaveBeenCalled()
+  })
+
   it('names it as the last tip on another article', () => {
     kept({ articleId: 'article-2' })
     h.receipt = view('checking')
     draw(null)
     expect(says()).toBe('Checking your last tip')
   })
+})
+
+// It may still be paid: no words and no button here lead to a second one.
+describe('a tip that could not be confirmed in time', () => {
+  const MINUTE = 60_000
+  const T0 = Date.UTC(2026, 11, 31, 9)
+  /** The last second a ledger can take the tip, on the server's clock. */
+  const maxTime = (T0 + 5 * MINUTE) / 1000
+  beforeEach(() => {
+    vi.useFakeTimers({ now: T0, shouldAdvanceTime: false })
+  })
+  const runs = (ms: number) =>
+    act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+  /** Says so, with one button, and that button sends nothing. */
+  const onlyKeepsReading = async () => {
+    expect(note()).toBe(
+      'We could not confirm this tip in time. If your wallet sent it, it still arrives.'
+    )
+    expect(host.querySelectorAll('button')).toHaveLength(1)
+    expect(says()).toBe('Keep reading')
+    const before = [requests, h.load.mock.calls.length, h.opened.length]
+    await press()
+    await runs(MINUTE)
+    expect([requests, h.load.mock.calls.length, h.opened.length]).toEqual(
+      before
+    )
+    expect(note()).toBeNull()
+  }
+  /** From the end of the tip's time until it is given up. */
+  const ends = [
+    ['the wallet sent it', 'hash-1', 'On its way $1', 15 * MINUTE],
+    ['no send was seen', null, 'Checking your wallet', MINUTE],
+  ] as const
+
+  it.each(ends)(
+    'on the page it was pressed on: %s',
+    async (_kind, txHash, meanwhile, after) => {
+      pay = async (input) => {
+        input.onPrepared('sub-1', maxTime, Date.now())
+        input.onSigning()
+        // The wallet's window went away without an answer.
+        if (!txHash) throw new Error('closed')
+        input.onSent(txHash)
+        return { kind: 'sent', submissionId: 'sub-1', txHash }
+      }
+      draw()
+      await press()
+      await runs(5 * MINUTE + after - 1)
+      expect(note()).toBeNull()
+      expect(says()).toBe(meanwhile)
+      await press()
+      expect(requests).toBe(1)
+      await runs(1)
+      await onlyKeepsReading()
+    }
+  )
+
+  it.each(ends)(
+    'on a page that loaded again before its time was over: %s',
+    async (_kind, txHash, meanwhile, after) => {
+      writePending({
+        requestId: 'req-kept',
+        observerKey: KEY,
+        articleId: 'article-1',
+        submissionId: 'sub-1',
+        txHash,
+        maxTime,
+        clockOffsetMs: 0,
+        line: null,
+        amountCents: 100,
+        startedAt: T0,
+      })
+      h.receipt = view('checking', txHash)
+      draw()
+      await runs(5 * MINUTE + after - 1)
+      expect(note()).toBeNull()
+      expect(says()).toBe(meanwhile)
+      await press()
+      expect(h.load).not.toHaveBeenCalled()
+      await runs(100)
+      await onlyKeepsReading()
+      expect(h.load).not.toHaveBeenCalled()
+    }
+  )
 })
 
 it('every refusal before signing says nothing was sent and has one way on', () => {

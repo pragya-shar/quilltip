@@ -5,9 +5,9 @@
 // fixture's plain stand-ins, and the money from ./scenarios.ts. No backend,
 // no secrets.
 import path from 'node:path'
-import { mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import { buildIconSprite } from '../../../system/iconSprite.ts'
+import { serverModule } from '../serverModule.mjs'
 
 const PORT = Number(process.env.POCKET_FIXTURE_PORT ?? 4210)
 const here = import.meta.dirname
@@ -60,14 +60,9 @@ const cssName = [...outputs.keys()].find((n) => n.endsWith('.css'))
 
 // /pocket-no-script: the page as the server renders it before any script
 // (React's server renderer over the same components), served with no
-// script at all, for the no-script projects. The folder is this process's
-// own: two suites start this server, and a build writes its file in place,
-// so in a shared folder one of them could load a half-written page.
-const ssrOut = await mkdtemp(path.join(tmpdir(), 'pocket-fixture-'))
-const ssr = await Bun.build({
+// script at all, for the no-script projects.
+const { renderPocket } = await serverModule({
   entrypoints: [path.join(here, 'static.tsx')],
-  target: 'bun',
-  outdir: ssrOut,
   define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
   plugins: [
     {
@@ -91,8 +86,6 @@ const ssr = await Bun.build({
     },
   ],
 })
-if (!ssr.success) throw new AggregateError(ssr.logs)
-const { renderPocket } = await import(ssr.outputs[0].path)
 const noScriptBody = renderPocket()
 const sprite = buildIconSprite()
 

@@ -2,16 +2,15 @@ import { createRoot } from 'react-dom/client'
 import { Toaster } from 'sonner'
 import { WalletActivationProvider } from '../../../components/providers/WalletActivationContext'
 import { WalletProvider } from '../../../components/providers/WalletProvider'
+import { SigningButtons } from './SigningButtons'
 import { WalletConnectButton } from './WalletConnectButton'
-import { ArticleTipV2 } from '../../../components/tipping/v2/ArticleTipV2'
-import type { Id } from '../../../types/convex'
 import { ReceivingWalletVerification } from '../../../components/stellar/ReceivingWalletVerification'
 import { InstallWalletDialog } from '../../../components/stellar/InstallWalletDialog'
 import { WalletAccountContent } from '../../../components/dashboard/WalletAccountContent'
 import type { CurrentUserDoc } from '../../../types/convex'
 import { ForgetWalletWhenSignedOut } from '../../../components/auth/ForgetWalletWhenSignedOut'
 import '../../../components/account/account.css'
-import { ARTICLE, fixtureUser } from './runtime'
+import { fixtureUser } from './runtime'
 
 const params = new URLSearchParams(location.search)
 const view = params.get('view')
@@ -66,14 +65,11 @@ function Fixture() {
       <section aria-label="Wallet" className="mb-8">
         <WalletConnectButton />
       </section>
-      <section aria-label="Tip">
-        <ArticleTipV2
-          articleTitle="The words we keep"
-          articleId={ARTICLE.id as Id<'articles'>}
-          articleSlug={ARTICLE.slug}
-          authorName="Writer"
-        />
-      </section>
+      {view === 'signing' && (
+        <section aria-label="Signing" className="mb-8">
+          <SigningButtons />
+        </section>
+      )}
     </main>
   )
 }

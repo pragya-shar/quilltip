@@ -29,12 +29,9 @@ import {
 } from '../../../lib/payments/failures'
 import { PAYMENT_FLOWS, type ClientStep } from '../../../lib/payments/ui-state'
 
-export type Surface = 'dialog' | 'page'
-
 export type FixtureState = {
   id: string
   group: 'gate' | 'progress' | 'result' | 'amount' | 'notice' | 'label' | 'key'
-  surface: Surface
   render: () => ReactNode
 }
 
@@ -107,7 +104,6 @@ function gate(id: string, state: WalletGateState, busy = false) {
   return {
     id,
     group: 'gate' as const,
-    surface: 'dialog' as const,
     render: () => (
       <WalletGate
         state={state}
@@ -131,14 +127,11 @@ function progress(
   flow: PaymentFlow,
   source: ProgressSource,
   extra: Partial<ProgressProps> = {},
-  options: { running?: boolean; surface?: Surface } = {}
+  options: { running?: boolean } = {}
 ): FixtureState {
-  const pageFlow =
-    flow.startsWith('tab') || flow === 'collect' || flow === 'settle-own'
   return {
     id,
     group: options.running ? 'progress' : 'result',
-    surface: options.surface ?? (pageFlow ? 'page' : 'dialog'),
     render: () => (
       <TransactionProgress
         flow={flow}
@@ -257,7 +250,6 @@ export const STATES: FixtureState[] = [
   {
     id: 'gate-other-account',
     group: 'gate' as const,
-    surface: 'page' as const,
     render: () => (
       <WalletGate
         state={{ kind: 'other-account', linked: LINKED, address: ADDRESS }}
@@ -273,7 +265,6 @@ export const STATES: FixtureState[] = [
   {
     id: 'gate-unverified-link',
     group: 'gate' as const,
-    surface: 'page' as const,
     render: () => (
       <WalletGate
         state={{ kind: 'unverified', address: ADDRESS }}
@@ -553,7 +544,6 @@ export const STATES: FixtureState[] = [
   {
     id: 'amount-tip',
     group: 'amount',
-    surface: 'dialog',
     render: () => (
       <AmountSummary
         total="10000000"
@@ -569,7 +559,6 @@ export const STATES: FixtureState[] = [
     // Before prepare returns: a client conversion from the chosen cents.
     id: 'amount-estimate',
     group: 'amount',
-    surface: 'dialog',
     render: () => (
       <AmountSummary
         total="10000000"
@@ -587,7 +576,6 @@ export const STATES: FixtureState[] = [
     // round to what an estimate can claim (#670).
     id: 'amount-estimate-rounded',
     group: 'amount',
-    surface: 'dialog',
     render: () => (
       <AmountSummary
         total="81052384"
@@ -604,7 +592,6 @@ export const STATES: FixtureState[] = [
     // The basket before a price is known: its total sums to 0 (#670).
     id: 'amount-estimate-none',
     group: 'amount',
-    surface: 'dialog',
     render: () => (
       <AmountSummary
         label="Basket total"
@@ -620,7 +607,6 @@ export const STATES: FixtureState[] = [
   {
     id: 'amount-long',
     group: 'amount',
-    surface: 'dialog',
     render: () => (
       <AmountSummary
         total="100000000001"
@@ -639,7 +625,6 @@ export const STATES: FixtureState[] = [
   {
     id: 'amount-basket',
     group: 'amount',
-    surface: 'dialog',
     render: () => (
       <AmountSummary
         label="Total for 3 tips"
@@ -673,7 +658,6 @@ export const STATES: FixtureState[] = [
     // The basket limit is 10 tips (section 5.4); titles are real-length.
     id: 'amount-basket-full',
     group: 'amount',
-    surface: 'dialog',
     render: () => (
       <AmountSummary
         label="Total for 10 tips"
@@ -698,7 +682,6 @@ export const STATES: FixtureState[] = [
   {
     id: 'amount-top-up',
     group: 'amount',
-    surface: 'page',
     render: () => (
       <AmountSummary label="Top-up" total="100000000" quoteCents={120} />
     ),
@@ -717,8 +700,7 @@ export const STATES: FixtureState[] = [
       needed="50000000"
       available="12500000"
       action={{ onClick: record('smaller') }}
-    />,
-    'dialog'
+    />
   ),
   notice(
     'notice-insufficient-tab',
@@ -727,8 +709,7 @@ export const STATES: FixtureState[] = [
       source="tab"
       available="4000000"
       action={{ onClick: record('top-up') }}
-    />,
-    'dialog'
+    />
   ),
   notice(
     'notice-key-none',
@@ -760,21 +741,18 @@ export const STATES: FixtureState[] = [
     <PaymentNotice
       kind="daily-limit"
       action={{ onClick: record('wallet-tip') }}
-    />,
-    'dialog'
+    />
   ),
   notice(
     'notice-tab-none',
-    <PaymentNotice kind="tab-none" action={{ onClick: record('open-tab') }} />,
-    'dialog'
+    <PaymentNotice kind="tab-none" action={{ onClick: record('open-tab') }} />
   ),
   notice(
     'notice-tab-closing',
     <PaymentNotice
       kind="tab-closing"
       action={{ onClick: record('wallet-tip') }}
-    />,
-    'dialog'
+    />
   ),
   notice(
     'notice-settlement-delayed-reader',
@@ -786,23 +764,19 @@ export const STATES: FixtureState[] = [
   ),
   notice(
     'notice-tips-unregistered',
-    <PaymentNotice kind="tips-unavailable" reason="unregistered" />,
-    'dialog'
+    <PaymentNotice kind="tips-unavailable" reason="unregistered" />
   ),
   notice(
     'notice-tips-pending',
-    <PaymentNotice kind="tips-unavailable" reason="pending" />,
-    'dialog'
+    <PaymentNotice kind="tips-unavailable" reason="pending" />
   ),
   notice(
     'notice-tips-payout-outdated',
-    <PaymentNotice kind="tips-unavailable" reason="payout_outdated" />,
-    'dialog'
+    <PaymentNotice kind="tips-unavailable" reason="payout_outdated" />
   ),
   notice(
     'notice-tips-paused',
-    <PaymentNotice kind="tips-unavailable" reason="paused" />,
-    'dialog'
+    <PaymentNotice kind="tips-unavailable" reason="paused" />
   ),
   notice(
     'notice-tips-splits',
@@ -810,16 +784,14 @@ export const STATES: FixtureState[] = [
       kind="tips-unavailable"
       reason="splits"
       action={{ onClick: record('wallet-tip') }}
-    />,
-    'dialog'
+    />
   ),
   notice(
     'notice-basket-item-unavailable',
     <PaymentNotice
       kind="basket-item-unavailable"
       action={{ onClick: record('remove') }}
-    />,
-    'dialog'
+    />
   ),
   notice(
     'notice-withdrawal-pending',
@@ -883,14 +855,12 @@ export const STATES: FixtureState[] = [
       return refusal.kind === 'refused' ? (
         <PaymentNotice kind="refused" copy={refusal.copy} />
       ) : null
-    })(),
-    'dialog'
+    })()
   ),
 
   {
     id: 'key-rows',
     group: 'key',
-    surface: 'page',
     render: () => (
       <div>
         <SessionKeyRow
@@ -934,7 +904,6 @@ export const STATES: FixtureState[] = [
   {
     id: 'worst-keys',
     group: 'key',
-    surface: 'page',
     render: () => (
       <div>
         <SessionKeyRow
@@ -957,7 +926,6 @@ export const STATES: FixtureState[] = [
   {
     id: 'worst-basket',
     group: 'amount',
-    surface: 'dialog',
     render: () => (
       <AmountSummary
         label="Total for 2 tips"
@@ -978,7 +946,6 @@ export const STATES: FixtureState[] = [
   {
     id: 'label-testnet',
     group: 'label',
-    surface: 'page',
     render: () => (
       <div style={{ display: 'grid', gap: 12 }}>
         <TestnetLabel />
@@ -989,7 +956,6 @@ export const STATES: FixtureState[] = [
   {
     id: 'label-status',
     group: 'label',
-    surface: 'page',
     render: () => (
       <ul style={{ display: 'grid', gap: 8, listStyle: 'none', padding: 0 }}>
         {(Object.keys(STATUS_LABEL) as PaymentPhase[])
@@ -1004,10 +970,6 @@ export const STATES: FixtureState[] = [
   },
 ]
 
-function notice(
-  id: string,
-  node: ReactNode,
-  surface: Surface = 'page'
-): FixtureState {
-  return { id, group: 'notice', surface, render: () => node }
+function notice(id: string, node: ReactNode): FixtureState {
+  return { id, group: 'notice', render: () => node }
 }

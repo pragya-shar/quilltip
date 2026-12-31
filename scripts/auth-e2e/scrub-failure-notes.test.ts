@@ -57,12 +57,14 @@ const JWT =
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup()
+  // The last first: a note's own rights come back before its folder goes.
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup()
 })
 
 /** A Playwright output folder with one note, the clean folder, the secrets file. */
 function setup(note: string, secrets = suiteSecrets()) {
   const root = mkdtempSync(join(tmpdir(), 'auth-e2e-notes-'))
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }))
   const output = join(root, 'output')
   const testDir = join(output, 'auth-return-signs-in-iphone-webkit')
   mkdirSync(testDir, { recursive: true })

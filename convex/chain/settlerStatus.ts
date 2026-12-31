@@ -2,7 +2,7 @@
  * Settler freshness for `app/ops/chain` (#647): the age of the last settler
  * run that did not fail, read outside the settler, so a settler that stops
  * running shows here although it logs nothing. The run records its end on the
- * `settler` lease row (`recordSettlerRun`). What to do is in
+ * lease and the matching `settlerRunStatus` row (`recordSettlerRun`). What to do is in
  * docs/operations/chain-runbook.md, "Settler not running".
  */
 import { getAuthUserId } from '../lib/liveSession'
@@ -13,6 +13,15 @@ import {
   settlerFreshness,
 } from '../lib/chain/settler'
 import { opsUserIds } from './indexer'
+import { readChainEnv } from '../lib/chain/env'
+
+function activeChain() {
+  try {
+    return readChainEnv()
+  } catch {
+    return null
+  }
+}
 
 async function freshness(ctx: QueryCtx) {
   const lease = await ctx.db
@@ -20,7 +29,21 @@ async function freshness(ctx: QueryCtx) {
     .withIndex('by_name', (q) => q.eq('name', 'settler'))
     .unique()
   const settlementEnabled = process.env.SETTLEMENT_ENABLED?.trim() === 'true'
-  const fresh = settlerFreshness(lease?.lastOkAt, Date.now())
+  const chain = activeChain()
+  const rows = await ctx.db.query('settlerRunStatus').take(2)
+  const scope = rows.length === 1 ? rows[0] : undefined
+  const matches =
+    chain &&
+    scope &&
+    lease &&
+    scope.leaseId === lease._id &&
+    scope.at === lease.lastOkAt &&
+    Number.isSafeInteger(scope.at) &&
+    scope.at > 0 &&
+    scope.network === chain.network &&
+    scope.chainEpoch === chain.chainEpoch &&
+    scope.tabContractId === chain.tabContractId
+  const fresh = settlerFreshness(matches ? scope.at : undefined, Date.now())
   return {
     ...fresh,
     // With settlement on, no good run at all is not "unknown" but missing

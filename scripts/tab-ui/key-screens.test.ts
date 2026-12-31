@@ -9,10 +9,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { TabDeviceKeys } from '../../components/tab/TabDeviceKeys'
 import { TabOperationProgress } from '../../components/tab/TabOperationProgress'
-import { TabTipOutcomeNotice } from '../../components/tab/TabTipOutcomeNotice'
 import { FAILURE_COPY } from '../../lib/copy/payment-states'
-import { TAB_KEYS, TAB_KEY_PROTECTION } from '../../lib/copy/tab'
-import { refusalFromTabError } from '../../lib/payments/failures'
+import { TAB_KEYS } from '../../lib/copy/tab'
 import type { MyTab } from '../../lib/tab-ui/types'
 import type { OperationView } from '../../hooks/tab/useTabOperation'
 import { READER, TAB } from '../tab/helpers'
@@ -70,20 +68,6 @@ describe('a key this browser made', () => {
 })
 
 describe('a refusal on the older screens', () => {
-  it('explains the refused key and offers a wallet tip when available', () => {
-    const html = renderToStaticMarkup(
-      createElement(TabTipOutcomeNotice, {
-        refusal: refusalFromTabError('TAB_KEY_UNPROTECTED'),
-        outcome: null,
-        manageHref: '/dashboard',
-        walletAction: { onClick: () => {}, label: 'Tip with wallet' },
-      })
-    )
-    expect(html).toContain(TAB_KEY_PROTECTION.refusedDetail)
-    expect(html).toContain('Tip with wallet')
-    expect(html).not.toContain(TAB_KEY_PROTECTION.offDetail)
-  })
-
   const progress = (retryAllowed: boolean): OperationView => ({
     kind: 'progress',
     flow: 'tab-new-key',

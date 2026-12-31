@@ -48,7 +48,7 @@ const reading = vi.hoisted(() => ({
 vi.mock('@/shell/balance', () => ({ useBalanceReading: () => reading.value }))
 
 import { TipBar, type SentTip } from '@/components/read/TipBar'
-import { noKeep } from './lineActsFirst'
+import { lineActsFirst, noKeep } from './lineActsFirst'
 import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
@@ -56,6 +56,11 @@ import { tipOutcome } from '@/components/read/tipOutcome'
 import { heldWays } from '@/components/read/heldWays'
 import { WITH_PAGE_MS } from '@/components/read/pageShown'
 import type { ChosenLine } from '@/components/read/LineEngine'
+
+// A line's Keep and Share load after the page. Here they are loaded before
+// the first case, with Keep's mutations stubbed: a line is drawn the same
+// way on a fast machine and on a slow one.
+lineActsFirst()
 
 const ARTICLE_ID = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never
 const ARTICLE = {

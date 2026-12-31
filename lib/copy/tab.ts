@@ -233,34 +233,6 @@ export const TAB_SETTLEMENT = {
     'Quilltip is not settling tab tips right now. Tips readers already sent you are recorded and settle once it is back on. What is ready to collect stays yours to collect.',
 } as const
 
-export const TAB_TIP = {
-  heading: 'Tip from your tab',
-  noPrompt:
-    'No wallet prompt. Quilltip records your tip first, then settles it on Stellar testnet.',
-  /** After the amount: "12.5 XLM free in your tab". */
-  freeSuffix: 'free in your tab',
-  amountLabel: 'Tip amount',
-  send: (amount: string) => `Tip ${amount} from tab`,
-  sending: 'Sending…',
-  another: 'Send another',
-  earlier: {
-    accepted: 'Your earlier tip was sent.',
-    closed: 'Your earlier tip did not complete.',
-    unknown:
-      'We could not confirm your earlier tip. Check Activity before sending again.',
-  },
-  unavailable: 'Quick tips are unavailable right now',
-  settlementOff:
-    'Quilltip is not accepting tips from tabs on Stellar testnet right now. Tip from your wallet instead.',
-  unconfirmedTitle: 'We could not confirm this tip',
-  unconfirmedDetail:
-    'The connection dropped after it was sent. It may have been accepted: check your tab before sending it again.',
-  unreachableTitle: 'Quilltip could not be reached',
-  unreachableDetail: 'Check your connection and try again. Nothing was paid.',
-  stoppedTitle: 'This tip was not signed',
-  tipFromWallet: 'Tip from wallet',
-} as const
-
 export const COLLECT = {
   heading: 'Tab earnings',
   intro:
@@ -296,45 +268,4 @@ export const COLLECT = {
     `${amount} of what is waiting is from tabs that ran short. Each of those tips can settle only after its reader adds funds.`,
   feeExplainer:
     'These are settled tips to you, on the current wallet and contract on Stellar testnet.',
-} as const
-
-/**
- * The tab tip section of the tip dialog (issue #546): one amount for the
- * dialog, sent from the tab or from the wallet.
- */
-export const TAB_TIP_DIALOG = {
-  heading: 'From your tab',
-  /** After the amount: "12.5 XLM free". */
-  free: 'free',
-  send: (amount: string) => `Send ${amount} from your tab`,
-  sending: 'Sending from your tab…',
-  /** The wallet button while the tab can send. */
-  sendFromWallet: 'Send from your wallet',
-  /** The same, with the amount as the reader chose it (#645). */
-  sendFromWalletAmount: (amount: string) =>
-    `Send ${amount} tip from your wallet`,
-  walletHeading: 'From your wallet',
-  noTab: 'Tip without a wallet prompt from a prepaid tab.',
-  loading: 'Checking your tab…',
-  /**
-   * Under the amount field while a quick tip is on offer. The limit is set
-   * in XLM (`TAB_TIP_MAX`); the dollar figure is that limit at the cached
-   * price, a hint in the #670 form, never a real market price (#676).
-   */
-  maxHint: (xlm: string, usd: string) =>
-    `Tab tips go up to ${xlm}, worth about ${usd} if this were real XLM.`,
-  aboveMax: (xlm: string, usd: string) => ({
-    title: `Tab tips go up to ${xlm}`,
-    detail: `That is about ${usd} if this were real XLM. Choose ${usd} or less, or send this amount from your wallet.`,
-  }),
-  dailyLimit: (left: string) => ({
-    title: 'This is over today’s tab limit',
-    detail: `You can tip ${left} more from your tab today. Choose a smaller amount, or send this one from your wallet.`,
-  }),
-  keyLimit: (left: string) => ({
-    title: 'This is over this device’s quick-tip limit',
-    detail: `This device can tip ${left} more from your tab. Set up quick tips again to raise it, or send this from your wallet.`,
-  }),
-  chooseAmount: 'Choose an amount first.',
-  done: 'Done',
 } as const

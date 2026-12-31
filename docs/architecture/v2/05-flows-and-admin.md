@@ -116,7 +116,7 @@ Same as 5.2, with these differences:
 
 ## 5.7 Settlement
 
-1. **X** `tabSettler.settleDue` (15 seconds after an acceptance; as the fallback every minute while anything waits; testnet) selects due vouchers ([section 3.8](03-tab-contract.md#38-settlement-policy-convex-settler)), up to 32.
+1. **X** `tabSettler.settleDue` (1 or 15 seconds after an acceptance; as the fallback every minute while anything waits; testnet) selects due vouchers ([section 3.8](03-tab-contract.md#38-settlement-policy-convex-settler)), up to 32.
 2. **X:** The settler action (Node runtime) does the following:
    1. Takes the single-flight lease.
    2. Calls `assertBackendTestnet()` and requires `SETTLEMENT_ENABLED=true`. It does **not** use `assertNonProductionBackend`, which refuses the live deployment by design. Settlement runs wherever tab tips are accepted, the live testnet deployment included.

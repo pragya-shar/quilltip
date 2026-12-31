@@ -184,6 +184,12 @@ export function createPressRule(o: {
   /** The step in the answer that decided each press. For this page load only:
    * no other one sends its tip. */
   const steps = new Map<string, RevisionStep>()
+  const recordStep = (answer: OtherTips) => {
+    const { stoppedRevision, revision, sameSavedTip } = answer
+    if (stoppedRevision) {
+      if (sameSavedTip && !revision) tipNumber.stepped(pair, stoppedRevision)
+    } else if (revision) tipNumber.stepped(pair, revision)
+  }
 
   /** One left tip is closed on the server, under all its names. */
   const closes = async (left: LeftTip, pressId: string, release: Release) => {
@@ -283,7 +289,7 @@ export function createPressRule(o: {
       release: Release
     ): Promise<boolean> {
       const { revision, otherOpen } = answer
-      if (revision) tipNumber.stepped(pair, revision)
+      recordStep(answer)
       const { seen, waited, down } = press
       const step = steps.get(press.id) ?? null
       const stops = (open: OtherTips['otherOpen']) =>
@@ -303,9 +309,7 @@ export function createPressRule(o: {
       return true
     },
     /** A prepare that nobody waits for any more has changed the number too. */
-    late: (answer: OtherTips) => {
-      if (answer.revision) tipNumber.stepped(pair, answer.revision)
-    },
+    late: recordStep,
     /** The server refused a prepare and said the present number. */
     refused(sent: PressFields, present: TipRevision | undefined) {
       if (present !== undefined)

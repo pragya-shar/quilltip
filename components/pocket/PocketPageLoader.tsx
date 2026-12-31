@@ -38,7 +38,7 @@ export function PocketPageLoader() {
             </Button>
           }
         >
-          Your money is safe. Reading works as usual.
+          Reading works as usual.
         </Notice>
       </div>
     )

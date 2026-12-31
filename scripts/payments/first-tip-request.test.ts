@@ -151,6 +151,17 @@ describe('the prepare goes to one prepare of its id, with its key', () => {
     expect(held.take({ requestId: 'r1', keyId: 0 })).toBeNull()
   })
 
+  it('keeps a stopped gift response for its own press only', () => {
+    const held = firstPrepares()
+    const { revision: stoppedRevision, ...rest } = prepared()
+    const reply = { ...rest, sameSavedTip: 'earlier', stoppedRevision }
+    held.offer('r1', reply)
+    expect(held.take({ requestId: 'r1', keyId: 0 })).toEqual(reply)
+    expect(held.take({ requestId: 'r1', keyId: 0 })).toBeNull()
+    held.offer('r1', { ...rest, stoppedRevision })
+    expect(held.take({ requestId: 'r1', keyId: 0 })).toBeNull()
+  })
+
   it('another id gets nothing, and the prepare stays for its own id', () => {
     const held = firstPrepares()
     held.offer('r1', prepared())

@@ -3806,3 +3806,206 @@ describe('a refusal with a button that only leaves it, and the tip button that c
     }
   })
 })
+
+describe('the amounts take no press for a second after they came, went or changed by themselves', () => {
+  /** Inside that second. */
+  const INSIDE = [0, 300, 700]
+  /** A finger's tap on an amount. */
+  const tap = (words: string) =>
+    act(async () => {
+      const on = pick(words)!
+      const finger = { bubbles: true, isPrimary: true }
+      on.dispatchEvent(new PointerEvent('pointerdown', finger))
+      on.dispatchEvent(new PointerEvent('pointerup', finger))
+      on.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+      )
+    })
+  const sent = () => server.sends.map(({ cents }) => cents)
+
+  // 40 cents: "$0.10" and "$0.25" come to stand where the first paint has
+  // "$1", "$2" and "$5".
+  async function othersCame() {
+    server.cents = 40
+    await loads()
+    await liveCodeComes()
+    await tick(500)
+    await answersSame()
+    for (let step = 0; step < 200 && pick('$5'); step++) await tick(10)
+    expect(picks()).toEqual(['$0.10', '$0.25'])
+    expect(chosen()).toBe('$0.10')
+    expect(choosable()).toBe(true)
+  }
+
+  for (const after of INSIDE)
+    it(`other amounts stand there: a tap on "$0.25" ${after} ms after they came chooses nothing, and the button then sends the amount it states`, async () => {
+      await othersCame()
+      await tick(after)
+      await tap('$0.25')
+      await tick(100)
+      expect(chosen()).toBe('$0.10')
+      expect(button().textContent).toBe('Tip this line $0.10')
+      await tick(1_100)
+      await press()
+      await tick(2_000)
+      expect(sent()).toEqual([10])
+    })
+
+  it('other amounts stand there: a tap on "$0.25" 1,500 ms after they came chooses it', async () => {
+    await othersCame()
+    await tick(1_500)
+    await tap('$0.25')
+    await tick(100)
+    expect(chosen()).toBe('$0.25')
+    expect(button().textContent).toBe('Tip this line $0.25')
+    expect(sent()).toEqual([])
+  })
+
+  it('other amounts stand there: two taps on "$0.25", 120 and 300 ms after they came, choose nothing', async () => {
+    await othersCame()
+    await tick(120)
+    await tap('$0.25')
+    await tick(180)
+    await tap('$0.25')
+    await tick(100)
+    expect(chosen()).toBe('$0.10')
+    expect(button().textContent).toBe('Tip this line $0.10')
+  })
+
+  it('other amounts stand there: a finger that goes down on "$0.25" 900 ms after they came and comes up 300 ms later chooses nothing, since it began inside the second', async () => {
+    await othersCame()
+    await tick(900)
+    const on = pick('$0.25')!
+    const finger = { bubbles: true, isPrimary: true }
+    await act(async () =>
+      on.dispatchEvent(new PointerEvent('pointerdown', finger))
+    )
+    await tick(300)
+    await act(async () => {
+      on.dispatchEvent(new PointerEvent('pointerup', finger))
+      on.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+      )
+    })
+    await tick(100)
+    expect(chosen()).toBe('$0.10')
+    expect(button().textContent).toBe('Tip this line $0.10')
+  })
+
+  it('other amounts stand there: a key that chooses "$0.25" 300 ms after they came chooses it, since a key is not aimed at a place', async () => {
+    await othersCame()
+    await tick(300)
+    // An arrow key in the group is a click on the amount's own input, with
+    // no pointer.
+    await act(async () => pick('$0.25')!.querySelector('input')!.click())
+    await tick(100)
+    expect(chosen()).toBe('$0.25')
+    expect(button().textContent).toBe('Tip this line $0.25')
+  })
+
+  // $2.54: "$5" goes, and "$1" and "$2" share its room.
+  for (const after of INSIDE)
+    it(`an amount went: a tap on "$2" ${after} ms after that chooses nothing`, async () => {
+      server.cents = 254
+      await loads()
+      await liveCodeComes()
+      await tick(500)
+      await answersSame()
+      for (let step = 0; step < 200 && pick('$5'); step++) await tick(10)
+      expect(picks()).toEqual(['$1', '$2'])
+      expect(choosable()).toBe(true)
+      await tick(after)
+      await tap('$2')
+      await tick(100)
+      expect(chosen()).toBe('$1')
+      expect(button().textContent).toBe('Tip this line $1')
+    })
+
+  // Ten cents: one amount, so none stands beside the button, which has the
+  // whole row. Then the reader has $20 (money added in another tab), and
+  // the amounts come to stand beside it by themselves.
+  async function cameBeside() {
+    server.cents = 10
+    await loads()
+    await liveCodeComes()
+    await tick(500)
+    await answersSame()
+    for (let step = 0; step < 200 && picks().length; step++) await tick(10)
+    expect(picks()).toEqual([])
+    expect(button().textContent).toBe('Tip this line $0.10')
+    await tick(2_000)
+    server.cents = 2000
+    await draw()
+    for (let step = 0; step < 400 && !pick('$2'); step++) await tick(10)
+    expect(picks()).toEqual(['$1', '$2', '$5'])
+    expect(choosable()).toBe(true)
+  }
+
+  for (const after of INSIDE)
+    it(`the amounts came to stand where the button stood: a tap on "$2" ${after} ms after that chooses nothing`, async () => {
+      await cameBeside()
+      await tick(after)
+      await tap('$2')
+      await tick(100)
+      expect(chosen()).toBe('$1')
+      expect(button().textContent).not.toContain('$2')
+      await tick(PAST_EVERY_WAIT)
+      expect(sent()).toEqual([])
+    })
+
+  it('the amounts came to stand where the button stood: a tap on "$2" 1,500 ms after that chooses it', async () => {
+    await cameBeside()
+    await tick(1_500)
+    await tap('$2')
+    await tick(100)
+    expect(chosen()).toBe('$2')
+  })
+
+  it('the amounts stood through the wait: a tap on "$2" right after the answer chooses it', async () => {
+    await settled()
+    await asksAgain()
+    await tick(1_200)
+    await answersSame()
+    for (let step = 0; step < 200 && !choosable(); step++) await tick(10)
+    expect(choosable()).toBe(true)
+    await tap('$2')
+    await tick(100)
+    expect(chosen()).toBe('$2')
+    expect(button().textContent).toBe('Tip this line $2')
+  })
+
+  it('the bar is drawn anew with its amounts, as when the reader comes back to the article: a tap on "$2" right after chooses it', async () => {
+    await settled()
+    await draw({ bar: 2 })
+    for (let step = 0; step < 200 && !choosable(); step++) await tick(10)
+    expect(picks()).toEqual(['$1', '$2', '$5'])
+    await tap('$2')
+    await tick(100)
+    expect(chosen()).toBe('$2')
+  })
+
+  it('amounts the bar has not seen drawn (the control can draw them by itself): a tap on one chooses nothing, and one 1,100 ms later chooses it', async () => {
+    await settled()
+    // As the control's own draw would leave them: other words at a place.
+    const words = pick('$5')!.lastChild as Text
+    words.data = '$3'
+    await tap('$2')
+    await tick(100)
+    expect(chosen()).toBe('$1')
+    await tick(1_000)
+    await tap('$2')
+    await tick(100)
+    expect(chosen()).toBe('$2')
+    words.data = '$5'
+  })
+
+  it('a choice of the reader holds nothing: "$2", then "$5" 50 ms later, is "$5"', async () => {
+    await settled()
+    await tap('$2')
+    await tick(50)
+    await tap('$5')
+    await tick(100)
+    expect(chosen()).toBe('$5')
+    expect(button().textContent).toBe('Tip this line $5')
+  })
+})

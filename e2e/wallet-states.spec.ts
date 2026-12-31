@@ -4,12 +4,12 @@ import {
   installVarialEmulator,
   type VarialMode,
 } from './helpers/varialEmulator'
-import { SEND_TIP } from './helpers/sendButton'
 
 /**
- * Wallet connect and sign states through the real Wallets Kit 2.x, wallet
- * runtime and v2 article tip dialog, against an emulated Varial extension. The fixture
- * server stubs Convex and Stellar RPC; nothing reaches a network.
+ * Wallet connect states through the real Wallets Kit 2.x and wallet runtime,
+ * against an emulated Varial extension. The fixture server stubs Convex and
+ * Stellar RPC; nothing reaches a network. A payment that Varial refuses or
+ * never answers: e2e/wallet-signing.spec.ts.
  *
  *   bun e2e/fixtures/wallet/server.mjs
  *   WALLET_FIXTURES=1 PLAYWRIGHT_BASE_URL=http://127.0.0.1:4177 bunx playwright test e2e/wallet-states.spec.ts
@@ -22,9 +22,9 @@ test.skip(
 const READER = 'GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI'
 const TESTNET = 'Test SDF Network ; September 2015'
 
-async function open(page: Page, mode: VarialMode) {
+async function open(page: Page, mode: VarialMode, url = '/') {
   await page.addInitScript(installVarialEmulator, { mode, address: READER })
-  await page.goto('/')
+  await page.goto(url)
 }
 
 function picker(page: Page) {
@@ -36,16 +36,6 @@ async function chooseVarial(page: Page) {
   await picker(page)
     .getByRole('button', { name: /^Varial/ })
     .click()
-}
-
-/** Opens the v2 article tip dialog with the default amount ($1, 10 XLM). */
-async function openCheckout(page: Page) {
-  await page.getByRole('button', { name: 'Tip article', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: 'Tip this article' })
-  await expect(
-    dialog.getByRole('button', { name: '$1', exact: true })
-  ).toHaveAttribute('aria-pressed', 'true')
-  return dialog
 }
 
 async function requests(page: Page) {
@@ -62,14 +52,13 @@ async function requests(page: Page) {
 test('connects through the kit picker and signs a testnet tip', async ({
   page,
 }) => {
-  await open(page, 'connected')
+  await open(page, 'connected', '/?view=signing')
   await chooseVarial(page)
   const account = page.getByRole('button', { name: 'Open wallet menu' })
   await expect(account).toContainText('Varial')
   await expect(account).toContainText(/testnet/i)
 
-  const dialog = await openCheckout(page)
-  await dialog.getByRole('button', { name: SEND_TIP }).click()
+  await page.getByRole('button', { name: 'Sign a payment' }).click()
   await expect
     .poll(async () =>
       (await requests(page)).find((r) => r.type === 'SUBMIT_TRANSACTION')
@@ -160,30 +149,6 @@ test('wrong network is refused before any signature', async ({ page }) => {
   expect((await requests(page)).map((r) => r.type)).not.toContain(
     'SUBMIT_TRANSACTION'
   )
-})
-
-test('rejected signature', async ({ page }) => {
-  await open(page, 'reject-sign')
-  await chooseVarial(page)
-  const dialog = await openCheckout(page)
-  await dialog.getByRole('button', { name: SEND_TIP }).click()
-  await expect(
-    dialog.getByText('Request declined in your wallet')
-  ).toBeVisible()
-  await expect(dialog.getByText(/Nothing was signed or sent/)).toBeVisible()
-})
-
-test('wallet that never answers times out', async ({ page }) => {
-  await page.clock.install()
-  await open(page, 'timeout-sign')
-  await chooseVarial(page)
-  const dialog = await openCheckout(page)
-  await dialog.getByRole('button', { name: SEND_TIP }).click()
-  await expect
-    .poll(async () => (await requests(page)).map((r) => r.type))
-    .toContain('SUBMIT_TRANSACTION')
-  await page.clock.fastForward(121_000)
-  await expect(dialog.getByText('Your wallet did not respond')).toBeVisible()
 })
 
 test('closing the picker is not an error and returns focus', async ({

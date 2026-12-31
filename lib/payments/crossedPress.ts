@@ -34,8 +34,10 @@ export type RevisionStep = { from: TipRevision; to: TipRevision }
 
 /** What the answer to a prepare says of the reader's other tips. */
 export type OtherTips = {
-  /** The step this prepare made. Missing: this server knows no such rule. */
+  /** No signature without this step, even on a page from an older release. */
   revision?: RevisionStep
+  /** A saved first tip stopped this press. Advance the page's number only. */
+  stoppedRevision?: RevisionStep
   /** How long ago the last change before this prepare was made. A repeat
    * brings back the same moment, not a later one. Null: there was none. */
   otherChangeAgoMs?: number | null
@@ -100,7 +102,7 @@ export function crossed(
   received: RequestClocks
 ): boolean {
   const { revision } = answer
-  if (!revision || answer.sameSavedTip) return true
+  if (!revision || answer.sameSavedTip || answer.stoppedRevision) return true
   if (press.step)
     return press.step.from !== revision.from || press.step.to !== revision.to
   const waited = press.waited || press.seen === null

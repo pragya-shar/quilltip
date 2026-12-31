@@ -1946,7 +1946,7 @@ describe('settlement soon after acceptance', () => {
     )
   }
 
-  it('schedules one settler run 15 seconds out by default, one per window', async () => {
+  it('schedules one settler run a second after a quiet minute, then 15 seconds out, one per window', async () => {
     vi.stubEnv('TAB_SETTLE_AFTER_ACCEPT_MS', '')
     const t = convexTest(schema, modules)
     const s = await seed(t)
@@ -1955,12 +1955,16 @@ describe('settlement soon after acceptance', () => {
     const runs = await scheduled(t)
     expect(runs).toHaveLength(1)
     expect(runs[0]!.args[0]).toEqual({ requested: true, followUp: 0 })
-    const delay = runs[0]!.scheduledTime - Date.now()
-    expect(delay > 14_000 && delay <= 15_001).toBe(true)
+    const first = runs[0]!.scheduledTime - Date.now()
+    expect(first > 0 && first <= 1_001).toBe(true)
     // After the window another acceptance schedules the next run.
-    vi.advanceTimersByTime(15_001)
+    vi.advanceTimersByTime(1_001)
     await tip(t, s, { cents: 10 })
-    expect(await scheduled(t)).toHaveLength(2)
+    await tip(t, s, { cents: 10 })
+    const later = await scheduled(t)
+    expect(later).toHaveLength(2)
+    const delay = later[1]!.scheduledTime - Date.now()
+    expect(delay > 14_000 && delay <= 15_001).toBe(true)
     const lease = await t.run(async (ctx) =>
       ctx.db
         .query('chainLeases')

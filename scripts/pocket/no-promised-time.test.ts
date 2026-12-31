@@ -14,7 +14,7 @@ const NAMES_A_TIME =
 
 const ALLOWED: Record<string, string[]> = {
   'when a press may be tried again': [
-    'Your money is safe and nothing you sent is lost. Reading works as usual; try again in a moment.',
+    'Reading works as usual; try again in a moment.',
     'Quilltip is catching up with Stellar testnet. Try again in a minute.',
     'Quilltip does not list this approval yet. Try again in a minute.',
     'Dollar amounts are not available right now. Try again in a few minutes.',
@@ -42,9 +42,6 @@ const ALLOWED_IN_SHARED_COPY: Record<string, string[]> = {
     'Stellar testnet did not accept it. Try again in a minute.',
     'Quilltip can’t convert this amount yet. Try again in a minute.',
     'Try again in a minute.',
-    'Wait a moment, then try again. Nothing was paid.',
-    'can’t convert this amount yet. Try again in a minute. Nothing was paid.',
-    'Try again in a minute. Nothing was paid.',
   ],
   'how long a check on this screen can take': [
     'This takes a moment.',

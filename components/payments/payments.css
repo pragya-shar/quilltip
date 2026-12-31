@@ -1,6 +1,6 @@
 /* Shared payment kit (docs/design-system/payment-states.md).
    Every colour comes from the --ui-* tokens, so the kit follows the surface
-   it sits on: the cream tip dialog, the dashboard, and dark mode. */
+   it sits on: a page, the dashboard, and dark mode. */
 
 @font-face {
   font-family: 'Tip Alegreya';
@@ -23,19 +23,6 @@
   font-family: var(--ui-font);
   color: var(--ui-foreground);
   overflow-wrap: anywhere;
-}
-
-/* The tip dialog is always light (its own cream palette in tipping.css), but
-   it does not set the status tokens, so in dark mode it would inherit dark
-   tints under light text. Pin the light values there. */
-.tip-dialog {
-  --ui-success: #e5ebdf;
-  --ui-success-foreground: #35513c;
-  --ui-warning: #f3e6c8;
-  --ui-warning-foreground: #705019;
-  --ui-info: #eee2e8;
-  --ui-info-foreground: #66334c;
-  --ui-danger-foreground: #fff8f1;
 }
 
 /* Panel: gate prompts, notices and results ------------------------------- */
@@ -155,10 +142,6 @@
 .pay-link:focus-visible {
   outline: 2px solid var(--ui-ring);
   outline-offset: 3px;
-}
-/* Inside the tip dialog, actions take its pill shape. */
-.tip-dialog .pay-action {
-  border-radius: 999px;
 }
 .pay-link {
   display: inline-flex;
