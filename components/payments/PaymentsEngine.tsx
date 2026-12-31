@@ -964,11 +964,10 @@ export function PaymentsEngine() {
             // Kept when storage refuses the removal: asked again later.
             if (!outbox.remove(ended.requestId)) continue
             // One that waits in Balance goes from there: it says how it ended.
-            if (
-              waitsForReader(entry, pair) &&
-              paymentsStore.get().watches.reader > 0
-            )
-              endEarlier(entry, idsOf(entry), fromBalanceOutcome(ended.job))
+            if (waitsForReader(entry, pair)) {
+              const outcome = fromBalanceOutcome(ended.job)
+              endEarlier(entry, idsOf(entry), outcome, true)
+            }
             noteResult(forUser, idsOf(entry), entry)
             ruleOf(pair).concluded(entry, idsOf(entry), ended.job)
             // The control waits on the id it was pressed with; after a fresh
@@ -1000,23 +999,47 @@ export function PaymentsEngine() {
   const setJobRef = useRef(setJob)
   setJobRef.current = setJob
   /** A tip of an earlier load ended. A control on this page that was pressed
-   * for it (the page came back) says so itself; else it is told once. One that
-   * was sent from Balance is told there while its reader is there: a control
-   * for it stands behind. */
+   * for it (the page came back) says so itself; else it is told once.
+   *
+   * One that was sent from Balance, or that waited there (`waited`), is told
+   * there while its reader is there: a control for it stands behind. With
+   * Balance closed, a control on the page that names it says it. One that is
+   * not on the page now says it as it comes back, so no bar does: Balance does,
+   * if it opens first. Of a tip that waited, such a control has said already
+   * that it was not sent. */
   const endEarlier = useCallback(
-    (entry: OutboxEntry, ids: string[], outcome: EarlierOutcome | null) => {
+    (
+      entry: OutboxEntry,
+      ids: string[],
+      outcome: EarlierOutcome | null,
+      waited = false
+    ) => {
       if (!pair || !outcome) return
-      const balanceOpen = paymentsStore.get().watches.reader > 0
-      const fromBalance = ids.filter((id) => kept.fromBalance.delete(id))
+      const { watches, registrations: here } = paymentsStore.get()
+      const balanceOpen = watches.reader > 0
+      const sent = ids.filter((id) => kept.fromBalance.delete(id)).length > 0
+      const end = { pair, ids, entry, outcome }
+      if (sent || waited) {
+        const names = (phase: TipPhase | undefined) =>
+          !!phase &&
+          (awaitsJob(phase) || phase.phase === 'failed') &&
+          ids.includes(phase.requestId ?? '')
+        const onPage = Object.keys(here).some((id) => names(phases.current[id]))
+        const held = Object.values(tipStateRef.current).some(({ phase }) =>
+          names(phase)
+        )
+        if (!balanceOpen && (onPage || (held && waited)))
+          return earlierEnds.note(ids)
+        return earlierEnds.add(end, balanceOpen || waited || held)
+      }
       const pressedHere = Object.values(phases.current).some(
         (phase) =>
           awaitsJob(phase) &&
           ids.includes(phase.requestId) &&
           !('earlier' in phase && phase.earlier)
       )
-      if (pressedHere && !(balanceOpen && fromBalance.length > 0))
-        return earlierEnds.note(ids)
-      earlierEnds.add({ pair, ids, entry, outcome }, balanceOpen)
+      if (pressedHere) return earlierEnds.note(ids)
+      earlierEnds.add(end, balanceOpen)
     },
     [pair]
   )
@@ -1177,6 +1200,7 @@ export function PaymentsEngine() {
           outbox,
           now,
           written: (confirmed) => {
+            paymentsActions.wroteWaiting(confirmed)
             kept.fromBalance.set(requestId, confirmed)
             takeUpRef.current(confirmed)
             queue.enqueue(confirmed, closings)
@@ -1201,12 +1225,15 @@ export function PaymentsEngine() {
         kept.fromBalance.delete(id)
         continue
       }
-      const job = jobs[id]
-      if (entry.userId === userId && !ENDED.has(job?.status ?? '')) continue
-      if (entry.userId === userId && job) {
-        const ids = readTipIds(userId, id)?.ids ?? []
-        const all = [...new Set([id, ...ids, ...idsOf(entry)])]
-        endEarlier(entry, all, fromBalanceOutcome(job))
+      if (entry.userId === userId) {
+        // Under any id it had: a later run knows only the one it has now.
+        const more = readTipIds(userId, id)?.ids ?? []
+        const ids = [...new Set([id, ...more, ...idsOf(entry)])]
+        const job = ids
+          .map((id) => jobs[id])
+          .find((job) => ENDED.has(job?.status ?? ''))
+        if (!job) continue
+        endEarlier(entry, ids, fromBalanceOutcome(job))
       }
       kept.fromBalance.delete(id)
     }
@@ -1594,6 +1621,8 @@ export function PaymentsEngine() {
     if (tipStateByPair.pair !== null) kept.tips = tipStateByPair
   }, [tipStateByPair])
   const tipState = tipsFor(tipStateByPair, pair) as TipStates
+  const tipStateRef = useRef(tipState)
+  tipStateRef.current = tipState
   const setTipState = useCallback((update: (all: TipStates) => TipStates) => {
     // The pair is read when the update is asked for: an update asked for
     // under one pair never lands in another's state.
@@ -1896,6 +1925,16 @@ export function PaymentsEngine() {
       return changed ? next : all
     })
   }, [jobs, entries, pair, pricePaused, setTipState])
+  // A control that came back says how its tip ended: Balance, if it opens after
+  // that, does not say it too.
+  useEffect(() => {
+    if (balanceOpen) return
+    for (const id of Object.keys(registrations)) {
+      const phase = tipState[id]?.phase
+      if (phase?.phase === 'failed' && phase.requestId)
+        earlierEnds.told(phase.requestId)
+    }
+  }, [registrations, tipState, balanceOpen])
 
   const sendRef = useRef(send)
   sendRef.current = send
