@@ -14,11 +14,20 @@ import { idsNow, keptTip } from './keptTip'
 
 /**
  * - `undecided`: it waits for the payments engine, or for this load's lock
- *   (lib/payments/publishTip.ts).
+ *   (lib/payments/publishTip.ts). Or its tip is written to be sent, and the
+ *   reader's list, which follows the outbox, does not say so yet.
  * - `missed`: nothing of it was sent, and the tip still waits.
  * - null: no press, or one that was taken, or the tip has ended.
  */
 export type SendPress = 'undecided' | 'missed' | null
+
+/** Only the page load that made the tip takes `waiting` off its entry, as it
+ * writes the tip to be sent. */
+const written = (requestId: string): boolean => {
+  const { session } = paymentsStore.get()
+  const entry = keptTip(requestId)
+  return !!session && !!entry && !waitsForReader(entry, session)
+}
 
 export function sendPressOf(requestId: string | null): SendPress {
   if (requestId === null) return null
@@ -27,7 +36,8 @@ export function sendPressOf(requestId: string | null): SendPress {
   const ids = idsNow(requestId)
   if (
     waitingSends.some((send) => ids.includes(send.requestId)) ||
-    reservedTips().some((tip) => idsOf(tip).some((id) => ids.includes(id)))
+    reservedTips().some((tip) => idsOf(tip).some((id) => ids.includes(id))) ||
+    written(requestId)
   )
     return 'undecided'
   return ids.some((id) => id in missedSends) ? 'missed' : null
@@ -46,13 +56,10 @@ export function onSendPress(listener: () => void): () => void {
   }
 }
 
-/** Calls `taken` as this page writes the tip to be sent: only the page load
- * that made it takes `waiting` off its entry. Heard from the outbox itself,
- * because the tip can end again before a frame shows it on its way. */
+/** Calls `taken` as this page writes the tip to be sent. Heard from the outbox
+ * itself, because the tip can end again before a frame shows it on its way. */
 export function onSendTaken(requestId: string, taken: () => void): () => void {
   return pageOutbox().subscribe(() => {
-    const { session } = paymentsStore.get()
-    const entry = keptTip(requestId)
-    if (session && entry && !waitsForReader(entry, session)) taken()
+    if (written(requestId)) taken()
   })
 }

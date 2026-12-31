@@ -5,6 +5,7 @@ import '../pocket.css'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import { TextLink } from '@/system/components/TextLink'
 import { labelAmount } from '@/system/money/tip'
+import { holdPresses, SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
 import { sheetStack } from '@/shell/sheetStack'
 import { noteThanksSeen } from '@/components/today/thanksSeen'
 import type { SheetBodyProps } from '@/shell/sheets/types'
@@ -79,7 +80,12 @@ export default function ReceiptBody({
     now,
     list: activity.status,
     balance,
-    taken: close,
+    // It closes by itself, up to seconds after the press: a key meant for it
+    // presses nothing of what stood under it (system/pressGuard, rule 6).
+    taken: () => {
+      holdPresses(SELF_CLOSE_HOLD_MS, { keyboard: true })
+      close()
+    },
   })
   const checking = state === 'asked' || state === 'reading'
   const sendable = state === 'send' || state === 'again'
@@ -103,6 +109,8 @@ export default function ReceiptBody({
   // Once the tip has waited here, what comes of it is said in the same
   // sentence: the focus may be on it, or on the Send that goes.
   const inPlace = state !== null || (waited && !words.waitingForBalance)
+  // Words that the status has in full are shown and said there alone.
+  const more = words.long !== words.short
   // What arrived and what did not, in this side's terms: the tip for the
   // reader, the share for the writer. Written by the money layer.
   const paid = reader ? item.paid : item.paidNet
@@ -271,17 +279,12 @@ export default function ReceiptBody({
       {inPlace ? (
         <div className="qt-pocket__add">
           {/* It has the focus from the press on, so its next words are said
-              as they come. Words that the status shows already are not shown
-              twice. */}
+              as they come. */}
           <p
-            className={
-              words.long === words.short
-                ? 'qt-visually-hidden'
-                : 'qt-pocket__fine'
-            }
+            className={more ? 'qt-pocket__fine' : 'qt-visually-hidden'}
             ref={why}
             tabIndex={-1}
-            aria-live={presses > 0 ? 'polite' : undefined}
+            aria-live={presses > 0 && more ? 'polite' : undefined}
           >
             {words.long}
           </p>
@@ -314,9 +317,9 @@ export default function ReceiptBody({
               ? ` ${PRACTICE_ON_ITS_WAY}`
               : null}
         </p>
-      ) : words.long === words.short ? null : (
+      ) : more ? (
         <p className="qt-pocket__fine">{words.long}</p>
-      )}
+      ) : null}
       {item.credit ? (
         <p className="qt-pocket__fine">{CREDIT_WORDS[item.credit.kind]}</p>
       ) : null}

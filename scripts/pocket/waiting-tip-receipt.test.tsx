@@ -426,9 +426,14 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     }
   )
 
-  it('ended by the server while the receipt is open: no Send, and it was not sent', async () => {
+  // Past its age, or closed because another tip had gone out for the press:
+  // Balance has no row for it (`fromBalanceOutcome`, lib/payments).
+  it('ended with no row of its own while the receipt is open: no Send, and it was not sent', async () => {
     await opened()
-    await later(0, { items: [] })
+    await later(0, () => {
+      pageOutbox().remove(requestId)
+      listed()
+    })
     expect(button()).toBeUndefined()
     expect([status(), said()]).toEqual(['Not sent', [OVER]])
   })
@@ -470,11 +475,23 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     await opened()
     await tap(button()!)
     await later(20, engineTakes)
+    await later(20, () => ends())
+    // The press still waits for its lock, and finds no tip to send.
+    expect([status(), said()]).toEqual([NOT_CHARGED, [NOT_SENT]])
+    await later(1_000, letsGo)
+    expect(button()).toBeUndefined()
+    expect([status(), said()]).toEqual([NOT_CHARGED, [NOT_SENT]])
+    expect(closed).toBe(0)
+  })
+
+  it('ended with no row of its own in the moment of the press: "not sent" only once the press has its answer', async () => {
+    await opened()
+    await tap(button()!)
+    await later(20, engineTakes)
     await later(20, () => {
       pageOutbox().remove(requestId)
       listed()
     })
-    // The press still waits for its lock.
     expect([status(), said()]).toEqual([CHECKS, [ASKED]])
     await later(1_000, letsGo)
     expect(button()).toBeUndefined()
@@ -482,13 +499,46 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     expect(closed).toBe(0)
   })
 
+  it('written to be sent, and its list does not say so yet: asked about, with no Send', async () => {
+    await opened()
+    await tap(button()!)
+    // The engine gives the list after the outbox (PaymentsEngine.tsx).
+    await later(20, written)
+    expect(closed).toBe(1)
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+    expect(button()).toBeUndefined()
+    await later(0, { items: [onItsWay()] })
+    expect(status()).toBe('Sending')
+    expect(button()).toBeUndefined()
+    expect(sends).toHaveBeenCalledTimes(1)
+  })
+
+  it('it closes by itself once the press was taken: for a second no key presses what stood under it', async () => {
+    const under = document.body.appendChild(document.createElement('button'))
+    const pressed = vi.fn()
+    under.addEventListener('click', pressed)
+    const enter = (after: number) => {
+      clock += after
+      key(under, 'keydown', 'Enter')
+      dispatch(under, 'click')
+    }
+    await opened()
+    await tap(button()!)
+    await later(2_000, goesOut)
+    expect(closed).toBe(1)
+    for (const after of [0, 500, 499]) enter(after)
+    expect(pressed).not.toHaveBeenCalled()
+    enter(1)
+    expect(pressed).toHaveBeenCalledTimes(1)
+    under.remove()
+  })
+
   it('taken, and ended before a frame showed it on its way: the receipt closes as for every taken press', async () => {
     await opened()
     await tap(button()!)
     await later(20, () => {
       written()
-      pageOutbox().remove(requestId)
-      listed()
+      ends()
     })
     expect(closed).toBe(1)
   })
@@ -620,7 +670,7 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     expect(closed).toBe(0)
   })
 
-  it('put away after the press, and its outcome is never known: every word comes where the focus is, and is shown once', async () => {
+  it('put away after the press, and its outcome is never known: every word comes where the focus is, and is shown and said once', async () => {
     await opened()
     act(() => button()!.focus())
     await tap(button()!)
@@ -630,9 +680,16 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
       listed(asked())
     })
     expect(focused()).toBe(`${CHECKS}. Nothing new is sent for it.`)
+    const live = () =>
+      [
+        ...host.querySelectorAll(
+          '.qt-pocket__facts [aria-live], .qt-pocket__add [aria-live]'
+        ),
+      ].map((part) => part.textContent)
+    expect(live()).toEqual([CHECKS, `${CHECKS}. Nothing new is sent for it.`])
     await later(60_000, () => ends(true))
     expect(focused()).toBe(LOST)
-    expect([status(), said()]).toEqual([LOST, []])
+    expect([status(), said(), live()]).toEqual([LOST, [], [LOST]])
     expect(closed).toBe(0)
   })
 
@@ -853,18 +910,7 @@ describe.each(KINDS)('a tip that gets a new id, %s', (_name, of) => {
     expect([status(), said()]).toEqual(['Waiting for you', [AGAIN]])
   })
 
-  it('and is closed by the server: it was not sent', async () => {
-    await opened()
-    await later(20, renamed)
-    await later(20, () => {
-      pageOutbox().remove(requestId)
-      listed()
-    })
-    expect([status(), said()]).toEqual(['Not sent', [OVER]])
-    expect(button()).toBeUndefined()
-  })
-
-  it('and its end comes in a row of its own: the receipt says it was not sent, and nobody was charged', async () => {
+  it('and is closed by the server: it was not sent, and nobody was charged', async () => {
     await opened()
     await later(20, renamed)
     await later(20, () => ends())
@@ -1163,11 +1209,11 @@ describe('on the way of a real press: the store, the lock of this page load, the
 
   it('the server has closed the tip as the lock comes: nothing is written, and it was not sent', async () => {
     await pressed()
-    await later(400, () => void outbox.remove(requestId))
-    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+    await later(400, () => ends())
+    expect([status(), said()]).toEqual([NOT_CHARGED, [NOT_SENT]])
     await later(400, gives)
     expect(stored()).toEqual([])
-    expect([status(), said()]).toEqual(['Not sent', [OVER]])
+    expect([status(), said()]).toEqual([NOT_CHARGED, [NOT_SENT]])
     expect(closed).toBe(0)
   })
 
