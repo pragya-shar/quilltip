@@ -1004,6 +1004,94 @@ describe('AddMoneyFlow & QuickTipsFlow no-key recovery', () => {
     expect(h.submittedRequests).toHaveLength(1)
   })
 
+  it('late no-key answer after reader changes or sheet closes triggers no second prepare and shows no fallback words', async () => {
+    // 1. Reader changes while the first prepare is still in flight.
+    let rejectFirst!: (err: unknown) => void
+    const h = mountAddMoney({
+      need: ONE_DOLLAR,
+      onPrepare: (op) => {
+        if (op.kind === 'add' && op.withQuickTips) {
+          return new Promise((_resolve, reject) => {
+            rejectFirst = reject
+          })
+        }
+        return Promise.resolve(makePrepared(op))
+      },
+    })
+    await h.mount()
+    await h.flush()
+    await h.clickKeyboard(/^Review \$/)
+    await h.flush()
+    expect(h.preparedOps).toHaveLength(1)
+
+    await h.setReading({ userId: 'user-b', address: OTHER_READER })
+    await h.flush()
+    await act(async () => {
+      rejectFirst(new StepError({ kind: 'no-key', cause: 'engine' }))
+      await new Promise((r) => setTimeout(r, 15))
+    })
+    expect(h.preparedOps).toHaveLength(1)
+    expect(h.text()).not.toContain('This browser cannot use quick tips.')
+    expect(h.text()).not.toContain('Adding money works as usual.')
+    expect(h.signedRequests).toHaveLength(0)
+
+    // 2. Sheet unmounts before the first prepare rejects with no-key.
+    act(() => root!.unmount())
+    root = null
+    let rejectClosed!: (err: unknown) => void
+    const h2 = mountAddMoney({
+      need: ONE_DOLLAR,
+      onPrepare: (op) => {
+        if (op.kind === 'add' && op.withQuickTips) {
+          return new Promise((_resolve, reject) => {
+            rejectClosed = reject
+          })
+        }
+        return Promise.resolve(makePrepared(op))
+      },
+    })
+    await h2.mount()
+    await h2.flush()
+    await h2.clickKeyboard(/^Review \$/)
+    await h2.flush()
+    expect(h2.preparedOps).toHaveLength(1)
+
+    act(() => root!.unmount())
+    root = null
+    await act(async () => {
+      rejectClosed(new StepError({ kind: 'no-key', cause: 'no-storage' }))
+      await new Promise((r) => setTimeout(r, 15))
+    })
+    expect(h2.preparedOps).toHaveLength(1)
+    expect(h2.text()).toBe('')
+  })
+
+  it('ordinary refusal on prepare with quick tips keeps its own words and Try again without falling back to money-only', async () => {
+    const h = mountAddMoney({
+      need: ONE_DOLLAR,
+      onPrepare: async () => {
+        throw new StepError({
+          kind: 'refused',
+          message: 'Quilltip could not reach Stellar testnet.',
+          unreached: true,
+        })
+      },
+    })
+    await h.mount()
+    await h.flush()
+    await h.clickKeyboard(/^Review \$/)
+    await h.flush()
+
+    expect(
+      h.preparedOps.map((o) => (o.kind === 'add' ? o.withQuickTips : o.kind))
+    ).toEqual([true])
+    expect(h.text()).toContain('Quilltip could not reach Stellar testnet.')
+    expect(h.findButton('Try again')).not.toBeNull()
+    expect(h.text()).not.toContain('Adding money works as usual.')
+    expect(h.findButton(/^Add \$/)).toBeNull()
+    expect(h.signedRequests).toHaveLength(0)
+  })
+
   it('QuickTipsFlow alone shows the sentence and Close for engine/no-storage, and keeps Try again for failed', async () => {
     for (const [cause, expected] of [
       ['engine', 'This browser cannot use quick tips.'],
