@@ -372,10 +372,11 @@ describe('a signed-in press on a new phone, practice money covering it', () => {
         const { clock, services } = heardAfter(0)
         const at = clock.now() - ms
         opening('p1')
-        await tipFromPracticeHere(intent, services, { id: 'p1', at, clock })
+        const press = { at, steady: 7, seenRevision: 'a', waited: true }
+        await tipFromPracticeHere(intent, services, { id: 'p1', press, clock })
         expect(firstTip.get()).toMatchObject(
           phase === 'ready'
-            ? { phase, pressedAt: at }
+            ? { phase, pressedAt: at, steady: 7, seenRevision: 'a' }
             : { phase, notSent: true, unconfirmed: true }
         )
         // An old press asks for no key either.

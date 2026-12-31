@@ -1909,7 +1909,7 @@ export function PaymentsEngine() {
           ...all,
           [id]: { phase, chosen: all[id]?.chosen ?? null },
         }))
-      const tip: TipController['tip'] = async (options = {}) => {
+      const tip: TipController['tip'] = async (options) => {
         // The engine's own check, whoever holds this controller.
         if (!paymentsActions.bound(pair)) return
         paymentsActions.clearMissed(id)
@@ -1934,14 +1934,14 @@ export function PaymentsEngine() {
         // goes on with what its button offers, or this browser left, or is a
         // tip of its own (lib/payments/pressRule.ts).
         const clocks = clocksNow()
-        const { at, steady = null, seenRevision = null } = options
         const press = {
-          down: at === undefined ? clocks : clocksAt({ at, steady }, clocks),
-          seen: seenRevision,
-          waited: options.waited === true || waitsBehind(),
+          down: options ? clocksAt(options, clocks) : clocks,
+          seen: options?.seenRevision ?? null,
+          waited: !!options?.waited || waitsBehind(),
         }
         const first =
-          options.first && firstTipFor(options.first, reg.target, cents, clocks)
+          options?.first &&
+          firstTipFor(options.first, reg.target, cents, clocks)
         const rule = ruleOf(pair)
         const begun = first
           ? rule.asked(first, press)
@@ -1963,8 +1963,8 @@ export function PaymentsEngine() {
           cents,
           meta: reg.meta,
           begun,
-          pressPriceUsd: options.pressPriceUsd,
-          pressedAt: at,
+          pressPriceUsd: options?.pressPriceUsd,
+          pressedAt: options?.at,
         })
       }
       out[id] = {
@@ -2068,7 +2068,7 @@ export function PaymentsEngine() {
       // made here, and the one it was given then names the press.
       const begun = ruleOf(pair).begin(leftChoiceOf(tap.target, cents), {
         id: tap.requestId,
-        down: clocksAt({ at: tap.at, steady: null }, clocksNow()),
+        down: clocksAt(tap, clocksNow()),
         seen: null,
         waited: true,
       })

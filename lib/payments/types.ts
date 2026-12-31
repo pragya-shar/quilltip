@@ -498,6 +498,25 @@ export type EarningsView = {
   asOf?: number | null
 }
 
+/** What a press was when it began: its surface gives all of it, or nothing. */
+export type PressFacts = {
+  /** When, on the wall clock. A busy page handles a press late, and one made
+   * before an earlier tip had its result is no tip
+   * (lib/payments/pressAfterResult.ts); a first tip's press can be minutes
+   * old, and an old press signs nothing (`pressTooOld`). */
+  at: number
+  /** That same moment on the page's clock (`performance.now()`), null where
+   * the page has none. The wall clock can be set back and the page's can stand
+   * still while the computer sleeps, so a press is as old as the older of the
+   * two says. */
+  steady: number | null
+  /** The reader's tip number as the page knew it then, null when it was not
+   * read (lib/payments/tipNumber.ts). */
+  seenRevision: string | null
+  /** The surface kept the press and sends it later. */
+  waited: boolean
+}
+
 export type TipController = {
   /**
    * The target this controller sends for, when it sends: computed from the
@@ -527,27 +546,11 @@ export type TipController = {
    * against the price at the send.
    * `first`: the first tip's request from its gift ask, used only when this
    * send is that same tip.
-   * `at`: when the press began, on the wall clock. A busy page handles a
-   * press late, and one made before an earlier tip had its result is no tip
-   * (lib/payments/pressAfterResult.ts); a first tip's press can be minutes
-   * old, and an old press signs nothing (`pressTooOld`).
-   * `steady`: that same moment on the page's clock (`performance.now()`),
-   * null where this page has none. The wall clock can be set back and the
-   * page's can stand still while the computer sleeps, so a press is as old
-   * as the older of the two says.
-   * `seenRevision`: the reader's tip number as the page knew it when the
-   * press began, null when it was not read then.
-   * `waited`: the surface kept the press and sends it later.
-   * The tip bar gives the first three with every press. Left out: a
+   * With `PressFacts`: what the press was when it began. Nothing given: a
    * press of now, with no number. */
-  tip(options?: {
-    pressPriceUsd?: number
-    first?: FirstTipRequest
-    at?: number
-    steady?: number | null
-    seenRevision?: string | null
-    waited?: boolean
-  }): Promise<void>
+  tip(
+    options?: PressFacts & { pressPriceUsd?: number; first?: FirstTipRequest }
+  ): Promise<void>
   /** After a tip that could not be confirmed here, the reader's separate,
    * deliberate choice to tip again: the control leaves that state, and the
    * surface's ordinary press that follows sends a new tip. Does nothing in

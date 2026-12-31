@@ -3,7 +3,6 @@
 import { useEffect, useRef } from 'react'
 import { paymentsStore } from '@/lib/payments/store'
 import type { TipController } from '@/hooks/read/payments'
-import type { FirstTipRequest } from '@/lib/payments/types'
 import { useFirstTip, type FirstTipState } from '@/shell/firstTipState'
 import { firstTip } from '@/shell/firstTip'
 import type { ChosenLine } from './LineEngine'
@@ -34,13 +33,10 @@ type Props = {
   off: boolean
   /** The bar's tip was refused at its press's price: nothing was signed. */
   priceStopped: boolean
-  /** Sends through the bar's controller, as its own press does, judged at
-   * the press's own price when it is known. */
+  /** Sends through the bar's controller, as its own press does. */
   send: (
     line: ChosenLine | null,
-    pressPriceUsd?: number,
-    first?: FirstTipRequest,
-    pressedAt?: number
+    options: Parameters<TipController['tip']>[0]
   ) => void
   onHanded: () => void
   /** The bar's phase, and whether a failure is still being checked. */
@@ -139,6 +135,7 @@ export default function FirstTipHandoff({
     }
     if (!sendable) return
     const { id, note, priceUsd, first, pressedAt } = newcomer
+    const { steady = null, seenRevision = null } = newcomer
     // No press price: never handed, nothing signed; it ends as not sent.
     if (!priceUsd) {
       void store.then((firstTip) => firstTip.endedOff(id))
@@ -154,7 +151,12 @@ export default function FirstTipHandoff({
       // is refused by the signer, never signed at the new price. Under the
       // gift ask's request, only if the bar's tip is that same tip. With the
       // time of the press: the signature is the last to ask how old it is.
-      send(passage, priceUsd, first, pressedAt)
+      // It waited, for its account or its key.
+      send(passage, {
+        pressPriceUsd: priceUsd,
+        ...(first ? { first } : {}),
+        ...{ at: pressedAt, steady, seenRevision, waited: true },
+      })
     })
     // `send` and `setAmount` read the bar's current controller.
     // eslint-disable-next-line react-hooks/exhaustive-deps

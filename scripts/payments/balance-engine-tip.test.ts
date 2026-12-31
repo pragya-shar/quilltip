@@ -26,6 +26,7 @@ import type { TipController, TipTarget } from '../../lib/payments/types'
 import { tokenNames } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
+import { pressNow } from './pressNow'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -407,7 +408,7 @@ describe('PaymentsEngine tip()', () => {
     })
     await mountEngine()
     const tip = await readyTip('control')
-    await act(async () => tip.tip({ pressPriceUsd: pressed }))
+    await act(async () => tip.tip({ pressPriceUsd: pressed, ...pressNow() }))
     await vi.waitFor(() => expect(fake.sends).toHaveLength(1), {
       timeout: 3000,
     })

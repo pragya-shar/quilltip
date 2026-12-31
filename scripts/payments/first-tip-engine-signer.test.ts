@@ -44,6 +44,7 @@ import { tokenNames } from './sessionToken'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
 import { noOtherTips } from './otherTips'
+import { pressNow } from './pressNow'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -313,11 +314,13 @@ async function handFirstTip(
   )
   const tip = paymentsStore.get().tips.control!
   if (early) return tip
+  // What stands before the press, or comes with it.
+  const given = first?.(tip)
   // The hand-off sends with the price of the press that started its run.
   await act(async () =>
     tip.tip({
-      pressPriceUsd: PRESSED,
-      ...(first ? { first: first(tip) } : {}),
+      ...{ pressPriceUsd: PRESSED, ...pressNow({ waited: true }) },
+      ...(given ? { first: given } : {}),
       ...more,
     })
   )
@@ -516,7 +519,7 @@ describe('a handed first tip, through the engine and the real signer', () => {
           meta,
           requestId: 'the-press',
           cents: 100,
-          at: Date.now(),
+          ...{ at: Date.now(), steady: performance.now() },
         })
       })
       await vi.waitFor(() => expect(phaseOf()?.phase).toBe('sent'), {
@@ -672,7 +675,7 @@ describe('a handed first tip, through the engine and the real signer', () => {
               meta,
               requestId: 'the-press',
               cents: 100,
-              at: Date.now() - ago,
+              ...{ at: Date.now() - ago, steady: null },
             })
           )
           await vi.waitFor(() => expect(phaseOf()?.phase).toBe(phase), {

@@ -48,6 +48,7 @@ import { sendBalanceTip } from '../../lib/payments/tip'
 import type { TipTarget } from '../../lib/payments/types'
 import { lineActsFirst, noKeep } from '../read/lineActsFirst'
 import { freshWebLocks } from './freshLocks'
+import { pressNow } from './pressNow'
 import { A, A_AGAIN, B, writeToken } from './sessionToken'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -734,7 +735,7 @@ it('a first tip whose press is older than its open balance is one tip', async ()
   const requestId = crypto.randomUUID()
   await act(async () => {
     void control()!.tip({
-      at,
+      ...pressNow({ at, steady: null, waited: true }),
       first: {
         requestId,
         articleId: ARTICLE,

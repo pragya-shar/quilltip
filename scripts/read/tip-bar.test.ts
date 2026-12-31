@@ -296,6 +296,34 @@ describe('rule 1: one press, one tip, for what the button shows', () => {
     expect(sent[0]?.passage).toEqual(LINE)
   })
 
+  it.each([
+    ['with its id', { requestId: 'r1' }],
+    ['with no id', {}],
+  ])(
+    'a press that ended %s says nothing about a later tip that this bar did not send',
+    (_, id) => {
+      const other = { ...LINE, startOffset: 30, endOffset: 42 }
+      render({ live: live(controller()), passage: LINE })
+      press()
+      const amount = money(100)
+      const failed = { phase: 'failed' as const, code: 'NOT_SENT', amount }
+      render({
+        live: live(controller({ state: { ...failed, ...id } })),
+        passage: LINE,
+      })
+      render({
+        live: live(controller({ target: lineTarget(other) })),
+        passage: other,
+      })
+      const state = { phase: 'sent' as const, requestId: 'r2', amount }
+      render({
+        live: live(controller({ state, target: lineTarget(other) })),
+        passage: other,
+      })
+      expect(sent).toMatchObject([{ requestId: 'r2', passage: other }])
+    }
+  )
+
   it('Sent returns to idle after 3 s', () => {
     const sentTip = controller({
       state: { phase: 'sent', requestId: 'r4', amount: money(100) },

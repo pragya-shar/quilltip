@@ -122,6 +122,7 @@ import { firstTipKit } from '@/components/read/firstTipKit'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import { paymentsStore } from '@/lib/payments/store'
 import { leftTips } from '@/lib/payments/leftTips'
+import { tipNumber } from '@/lib/payments/tipNumber'
 import { FIRST_TIP_NOT_SENT } from '@/components/read/FirstTipView'
 import { firstTip, firstTipWriter, READY_WAIT_MS } from '@/shell/firstTip'
 import { noKeep } from './lineActsFirst'
@@ -186,14 +187,15 @@ const READY = {
   } as never,
 }
 /** What the bar's send gets: the price and the time of the press, and the
- * gift ask's request. The sheet's press has no time on the page's clock
- * and no number of the reader's tips. */
+ * gift ask's request. This one has no time on the page's clock; the sheet's
+ * press never names a number of the reader's tips, and always waited. */
 const SENT = {
   pressPriceUsd: 0.12,
   first: READY.first,
   at: expect.any(Number),
   steady: null,
   seenRevision: null,
+  waited: true,
 }
 /** A tip for the same line and amount, with no outcome yet. */
 const open = (requestId: string, blocksForMs = 360_000) => ({
@@ -207,6 +209,8 @@ const open = (requestId: string, blocksForMs = 360_000) => ({
 
 let root: Root
 let host: HTMLElement
+/** Each tip the bar reported as sent. */
+const reported = vi.fn()
 
 function Island() {
   const [live, setLive] = useState<LiveTipValue | null>(null)
@@ -226,7 +230,7 @@ function Island() {
       keep: noKeep,
       onLockChange: () => {},
       onHoldLine: () => {},
-      onSent: () => {},
+      onSent: reported,
       newcomerKit: firstTipKit,
     } as never)
   )
@@ -266,6 +270,7 @@ beforeEach(async () => {
   backend.recent = undefined
   backend.phase = { phase: 'idle' }
   backend.sends = []
+  reported.mockClear()
   vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
   paymentsStore.setSession(`${ME._id}|s1`)
   const parts = await import('@/components/read/firstTipParts')
@@ -461,4 +466,122 @@ describe('a first tip whose row the server made with the gift', () => {
     expect(button()?.getAttribute('aria-disabled')).not.toBe('true')
     expect(backend.sends).toEqual([])
   })
+})
+
+/** The bar has no first tip: a press on its button is an ordinary one. */
+describe('the bar beside its own tips', () => {
+  const PAIR = `${ME._id}|s1`
+  const AMOUNT = { cents: 100, display: '$1.00', short: '$1' }
+  const listed = (...tips: string[][]) =>
+    act(async () => paymentsStore.set({ pending: { [ARTICLE_ID]: tips } }))
+  const is = (phase: string, requestId?: string) => {
+    backend.phase = { phase, ...(requestId && { requestId, amount: AMOUNT }) }
+    return draw()
+  }
+  const held = () => button()?.getAttribute('aria-disabled') === 'true'
+  const counted = () =>
+    host.querySelector('.qt-read__note-line[data-row="earlier"]')
+      ?.textContent ?? null
+  const down = () =>
+    act(
+      async () =>
+        void button()!.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, isPrimary: true })
+        )
+    )
+  const up = () =>
+    act(async () => {
+      const init = { bubbles: true, cancelable: true }
+      button()!.dispatchEvent(
+        new PointerEvent('pointerup', { ...init, isPrimary: true })
+      )
+      button()!.dispatchEvent(new MouseEvent('click', { ...init, detail: 1 }))
+    })
+  beforeEach(async () => {
+    await write({ phase: 'idle' })
+    // The button came by itself: it takes a press a second later.
+    await wait(1_500)
+    await draw()
+  })
+  afterEach(() => tipNumber.keepOnly(null))
+
+  it.each([
+    ['1 ms before the finger', 1, 'the-number'],
+    ['in the same millisecond', 0, null],
+  ] as const)(
+    'a press goes with the number that this page knew: learned %s',
+    async (_, ms, seenRevision) => {
+      tipNumber.took(PAIR, 'the-number')
+      await wait(ms)
+      const began = { at: Date.now(), steady: performance.now() }
+      await down()
+      await wait(60)
+      tipNumber.took(PAIR, 'a-later-number')
+      await wait(60)
+      await up()
+      expect(backend.sends).toEqual([{ ...began, seenRevision, waited: false }])
+    }
+  )
+
+  it('a number of another reader is none', async () => {
+    tipNumber.took('user-else|s1', 'the-number')
+    await wait(10)
+    await down()
+    await up()
+    expect(backend.sends).toMatchObject([{ seenRevision: null }])
+  })
+
+  it('a tip of this page that went on under a new id is this page’s own under both, never an earlier one', async () => {
+    await is('sending', 'the-first-id')
+    await listed(['the-first-id'])
+    await listed(['the-first-id', 'the-second-id'])
+    await wait(1_000)
+    expect(counted()).toBeNull()
+    // The reader moves on, and the server names the tip by its new id.
+    await is('idle')
+    await read(open('the-second-id'))
+    expect(held()).toBe(true)
+    expect(text()).toContain('Checking your tip for this.')
+    expect(text()).not.toContain('Checking your earlier tip for this.')
+  })
+
+  it('a tip on its way holds the button, also where an older press left the same id for the next one', async () => {
+    const requestId = 'the-left-id'
+    const request = {
+      ...{ requestId, articleId: ARTICLE_ID as never, amountCents: 100 },
+      ...{ highlight: LINE, madeAt: { steady: 0, wall: Date.now() } },
+    }
+    await act(async () => leftTips.leave(PAIR, request))
+    await read(open(requestId))
+    expect(held()).toBe(false)
+    // Another tab's press goes on with it.
+    await listed([requestId])
+    expect(held()).toBe(true)
+    await listed()
+    expect(held()).toBe(false)
+  })
+
+  it.each([
+    [999, 0],
+    [1_000, 1],
+  ])(
+    'told that its tip went out in another tab: reported for the line that stands here, and a press %i ms after Sent ends is %i tips',
+    async (ms, tips) => {
+      await is('sent', 'sent-elsewhere')
+      expect(text()).toContain('Sent')
+      await wait(3_000)
+      expect(reported.mock.calls).toEqual([
+        [
+          expect.objectContaining({
+            ...{ requestId: 'sent-elsewhere', passage: LINE },
+          }),
+        ],
+      ])
+      await is('idle')
+      await wait(ms)
+      await down()
+      await up()
+      expect(backend.sends).toHaveLength(tips)
+    }
+  )
 })

@@ -39,7 +39,7 @@ import { renewQuietly } from '@/components/newcomer/practiceHere'
 import { pageFlow, resetPageFlow } from '@/components/newcomer/pageFlow'
 import { words } from '@/components/newcomer/words'
 import { FIRST_TIP_FOR_MS } from '@/lib/payments/firstTipRequest'
-import { leftTips } from '@/lib/payments/leftTips'
+import { leftOfFirst, leftTips } from '@/lib/payments/leftTips'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import { toastStore } from '@/system/toast'
 import { tokenNames } from '../payments/sessionToken'
@@ -3700,6 +3700,9 @@ describe('the gift comes about when the page stops waiting', () => {
     for (let i = 0; i < 4; i++) await flush()
     const id = r.ask(0).tip.requestId
     r.ask(1).sent()
+    // A press in another tab stopped, and leaves the same tip meanwhile.
+    leftTips.leave(session, { ...leftOfFirst(r.ask(1).tip), names: ['other'] })
+    expect(leftTips.has(session, id)).toBe(true)
     const before = toastStore.get().length
     r.gg.calls[1]!.resolve({
       ok: true,

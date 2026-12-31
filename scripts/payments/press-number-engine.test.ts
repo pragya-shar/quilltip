@@ -27,6 +27,7 @@ import { tipOffers } from '@/lib/payments/tipOffers'
 import type { FirstPrepared, TipTarget } from '@/lib/payments/types'
 import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
+import { pressNow } from './pressNow'
 import { browserGives, createLateLocks } from './lateLocks'
 import { A, tokenNames } from './sessionToken'
 ;(
@@ -227,13 +228,15 @@ const known = () => tipNumber.at(A, performance.now())
 /** A press on a button, as the bar makes it. */
 async function press(
   id = 'whole',
-  options: Parameters<ReturnType<typeof control>['tip']>[0] = {}
+  options: Partial<
+    NonNullable<Parameters<ReturnType<typeof control>['tip']>[0]>
+  > = {}
 ) {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 2))
     const steady = performance.now()
     void control(id).tip({
-      ...{ at: Date.now(), steady, seenRevision: tipNumber.at(A, steady) },
+      ...pressNow({ steady, seenRevision: tipNumber.at(A, steady) }),
       ...options,
     })
   })
@@ -626,6 +629,23 @@ describe('a press that waited', () => {
     ])
     expect(server.calls.submit).toHaveLength(1)
   })
+
+  it.each([
+    ['5 s before', 5_000, 'failed', 0],
+    ['12 s before', 12_000, 'sent', 1],
+  ] as const)(
+    'for this code, 10 s ago by the page’s clock alone (the wall clock was set back): another tab’s tip %s the answer',
+    async (_, otherChangeAgoMs, phase, tips) => {
+      await begin()
+      const steady = performance.now() - 10_000
+      await shellController('whole').tip(pressNow({ steady }))
+      server.prepare = (args: Args) =>
+        prepared(args as never, { otherChangeAgoMs })
+      await mount()
+      await ends('whole', phase)
+      expect(sent()).toHaveLength(tips)
+    }
+  )
 
   it('for this code is no tip beside another open one', async () => {
     await begin()

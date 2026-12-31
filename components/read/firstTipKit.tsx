@@ -10,7 +10,7 @@ import {
   type SetStateAction,
 } from 'react'
 import type { SignInIntent } from '@/lib/auth/intent'
-import type { FirstTipRequest, Money } from '@/lib/payments/types'
+import type { Money, PressFacts } from '@/lib/payments/types'
 import { holdPressedLook } from '@/shell/sheets/pressedOpener'
 import type { FirstTipState } from '@/shell/firstTipState'
 import type { TipController } from '@/hooks/read/payments'
@@ -119,21 +119,12 @@ export type FirstTipBar = {
      * reader at the press (the signed-in pair then); `toSignIn` answers when
      * the code does not load, or another reader is signed in by the time
      * the step would start, or the page is not on the `load` of the tap any
-     * more (lib/payments/pageLoad.ts; none: nothing is sent). `at`: when it
-     * was pressed, by the wall clock: an old press sends nothing. `steady`,
-     * `seenRevision`, `waited`: that press on the page's clock, the reader's
-     * tip number as the page knew it then, and whether the bar kept the
-     * press, as `TipController.tip` takes them. */
+     * more (lib/payments/pageLoad.ts; none: nothing is sent). `press`: what
+     * it was when it began, as `TipController.tip` takes it: an old press
+     * sends nothing. */
     signedIn?:
       | boolean
-      | {
-          pair: string | null
-          load: string | undefined
-          at: number
-          steady?: number | null
-          seenRevision?: string | null
-          waited?: boolean
-        },
+      | { pair: string | null; load: string | undefined; press: PressFacts },
     asked?: Parameters<typeof prepareReadSignIn>[0]
   ) => boolean
   /** What the bar says of a press that has ended, for its line. */
@@ -154,9 +145,7 @@ export type FirstTipBar = {
     sendable: boolean,
     send: (
       line: ChosenLine | null,
-      pressPriceUsd?: number,
-      first?: FirstTipRequest,
-      pressedAt?: number
+      options: Parameters<TipController['tip']>[0]
     ) => void,
     onHanded: () => void,
     onSaid: Dispatch<SetStateAction<string>>,

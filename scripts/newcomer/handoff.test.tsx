@@ -117,8 +117,7 @@ describe('the hand-off', () => {
     await settle()
     await m.render()
     await settle()
-    const [, price, , pressedAt] = (m.props.send as ReturnType<typeof vi.fn>)
-      .mock.calls[0]!
+    const [, sent] = (m.props.send as ReturnType<typeof vi.fn>).mock.calls[0]!
     firstTipWriter.set({ phase: 'idle' })
     const unpriced = { ...ready, id: 'first-tip-2' } as Record<string, unknown>
     delete unpriced.priceUsd
@@ -127,17 +126,51 @@ describe('the hand-off', () => {
     await m.render()
     await settle()
     expect({
-      price,
-      pressedAt,
+      sent,
       sends: (m.props.send as ReturnType<typeof vi.fn>).mock.calls.length,
       store: firstTip.get(),
-    }).toMatchObject({
-      price: 0.12,
-      pressedAt: pressed,
+    }).toEqual({
+      // Its time on the page's clock, where nobody noted it: not known.
+      sent: {
+        ...{ pressPriceUsd: 0.12, at: pressed, steady: null },
+        ...{ seenRevision: null, waited: true },
+      },
       sends: 1,
-      store: { phase: 'refused', notSent: true, unconfirmed: true },
+      store: expect.objectContaining({
+        ...{ phase: 'refused', notSent: true, unconfirmed: true },
+      }),
     })
   })
+
+  it.each([
+    ['of the first-tip sheet, which knows no number', undefined, null],
+    ['of the bar’s own button, with the number of its beginning', 'a', 'a'],
+  ])(
+    'a press %s: sent with both its clocks, as one that waited',
+    async (_, seenRevision, sent) => {
+      const m = mount()
+      await m.render()
+      const down = { at: Date.now() - 3_000, steady: 41.5 }
+      const { pressedAt: __, ...rest } = ready
+      const state = { ...rest, pressedAt: down.at, steady: down.steady }
+      await act(async () =>
+        firstTipWriter.set({
+          ...state,
+          ...(seenRevision ? { seenRevision } : {}),
+        })
+      )
+      await settle()
+      await m.render()
+      await settle()
+      const calls = (m.props.send as ReturnType<typeof vi.fn>).mock.calls
+      expect(calls.map(([, options]) => options)).toEqual([
+        {
+          ...{ pressPriceUsd: 0.12, ...down },
+          ...{ seenRevision: sent, waited: true },
+        },
+      ])
+    }
+  )
 
   it('tipping off on the bar: a taken tip is left to its send, whoever asks', async () => {
     const m = mount()

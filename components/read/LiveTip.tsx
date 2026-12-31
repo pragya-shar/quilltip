@@ -25,6 +25,7 @@ import { pageLoad } from '@/lib/payments/pageLoad'
 import { leftTips } from '@/lib/payments/leftTips'
 import { earlierEnds } from '@/lib/payments/earlierEnds'
 import { targetKey } from '@/lib/payments/target'
+import { tipNumber } from '@/lib/payments/tipNumber'
 import { endedUnderPress, mayBecomeTip } from '@/lib/payments/pressAfterResult'
 import { paymentsStore, readerOf, requestEngine } from '@/lib/payments/store'
 import { useFirstTip } from '@/shell/firstTipState'
@@ -256,6 +257,9 @@ const mayTip = (at: number, stood: string | null) => {
   return reader === null || mayBecomeTip(reader, at, stood)
 }
 
+/** `LiveTipValue.revision`, for the reader this browser holds now. */
+const revision = (at: number) => tipNumber.at(paymentsStore.get().session, at)
+
 /** `LiveTipValue.endedUnder`, for the reader this browser holds now. */
 const endedUnder = (at: number, down: string | null, up: string | null) => {
   const reader = readerOf(paymentsStore.get().session)
@@ -399,7 +403,9 @@ export function LiveTip({
     shown: (id) =>
       (id === firstRequest && !usedByThisPage(id)) ||
       sentByThisPage(id) ||
-      leftTips.has(session, id) ||
+      // Not while a tip under it is on its way in this browser: the entry
+      // speaks for the older press that stopped, not for that one.
+      (leftTips.has(session, id) && !onWay.some((ids) => ids.includes(id))) ||
       earlierEnds.knows(id),
   })
   const held = heldShown(
@@ -516,6 +522,7 @@ export function LiveTip({
       short,
       mayTip,
       endedUnder,
+      revision,
       outcome,
       refusal:
         tip.state.phase === 'failed' && outcome === 'refused'

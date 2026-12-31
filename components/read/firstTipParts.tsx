@@ -646,7 +646,7 @@ export function openPress(
   return typeof signedIn == 'object'
     ? pressHere(
         signedIn.pair,
-        (reader) => bar.tipFromPracticeHere(intent, reader, signedIn.at),
+        (reader) => bar.tipFromPracticeHere(intent, reader, signedIn.press),
         toSignIn,
         signedIn.load
       )

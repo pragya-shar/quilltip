@@ -139,10 +139,13 @@ const LINE: ChosenLine = {
 } as ChosenLine
 const READER = 'reader-1'
 const PRESS_USD = 0.1234
-/** What the bar's send gets after the key step: the price of the press,
- * with no time on the page's clock and no number of the reader's tips
- * (the step's press has neither; its `at` is asked in each case). */
-const KEY_STEP = { pressPriceUsd: PRESS_USD, steady: null, seenRevision: null }
+/** What the bar's send gets after the key step: the price of the press, and
+ * the press as one that waited, with no number of the reader's tips where
+ * the page knew none. Its time is asked in each case. */
+const KEY_STEP = {
+  ...{ pressPriceUsd: PRESS_USD, steady: expect.any(Number) },
+  ...{ seenRevision: null, waited: true },
+}
 
 function controller(over: Partial<TipController> = {}): TipController {
   return {
@@ -2094,6 +2097,17 @@ describe('the key step is handed the press as it began: its two clocks, the read
     })
     await flush()
   }
+  /** The key comes 700 ms later, and another number with it: the bar sends
+   * one tip, with the press as it began. It waited for its key. */
+  const isOneTip = async (tip: TipController, press: object) => {
+    await passes(700)
+    learns('c')
+    await answerKey({ ok: true })
+    await deviceReady(tip)
+    expect(vi.mocked(tip.tip).mock.calls).toEqual([
+      [{ pressPriceUsd: PRESS_USD, ...press, waited: true }],
+    ])
+  }
   beforeEach(() => {
     keyStepPress.given.length = 0
     number.value = 'a'
@@ -2111,10 +2125,11 @@ describe('the key step is handed the press as it began: its two clocks, the read
         at: wentDown.at + 300,
         steady: wentDown.steady + 300,
       })
+      const began = { ...wentDown, seenRevision: 'a' }
       expect(keyStepPress.given).toEqual([
-        expect.objectContaining({ ...wentDown, seenRevision: 'a' }),
+        expect.objectContaining({ press: { ...began, waited: false } }),
       ])
-      expect(keyStepPress.given[0]).not.toHaveProperty('waited')
+      await isOneTip(tip, began)
     })
 
   it('pressed before the money layer loaded: both clocks of that press, not of the hand-over 400 ms later, no number, and marked as one that waited', async () => {
@@ -2123,16 +2138,15 @@ describe('the key step is handed the press as it began: its two clocks, the read
     const pressed = clocks()
     await firstPaintPress()
     await passes(400)
-    render({ live: knows(controller()) })
+    const tip = controller()
+    render({ live: knows(tip) })
     await flush()
     expect(clocks().steady).toBe(pressed.steady + 400)
+    const began = { ...pressed, seenRevision: null }
     expect(keyStepPress.given).toEqual([
-      expect.objectContaining({
-        ...pressed,
-        seenRevision: null,
-        waited: true,
-      }),
+      expect.objectContaining({ press: { ...began, waited: true } }),
     ])
+    await isOneTip(tip, began)
   })
 
   it('the press waits for the key check, and a new number comes meanwhile: both clocks and the number of the press, not of the check’s answer 300 ms later, marked as one that waited', async () => {
@@ -2147,12 +2161,10 @@ describe('the key step is handed the press as it began: its two clocks, the read
     render({ live: knows(tip, RENEWING, 'unknown') })
     await flush()
     expect(clocks().steady).toBe(pressed.steady + 300)
+    const began = { ...pressed, seenRevision: 'a' }
     expect(keyStepPress.given).toEqual([
-      expect.objectContaining({
-        ...pressed,
-        seenRevision: 'a',
-        waited: true,
-      }),
+      expect.objectContaining({ press: { ...began, waited: true } }),
     ])
+    await isOneTip(tip, began)
   })
 })

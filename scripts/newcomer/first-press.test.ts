@@ -224,4 +224,37 @@ describe('a tip that the server had accepted before', () => {
     leaves(two)
     expect(leftTips.has(PAIR, two.requestId)).toBe(false)
   })
+
+  it.each(['requestId', 'replaces'] as const)(
+    'also where another tab left it for a press of its own (%s)',
+    async (field) => {
+      known()
+      const one = firstPress(PAIR, choice, await down())
+      leaves(one)
+      const two = firstPress(PAIR, choice, await down())
+      expect(two.replaces ?? two.requestId).toBe(one.requestId)
+      const press = {
+        ...two,
+        requestId: 'the-newest-id',
+        replaces: 'the-other',
+      }
+      leftTips.clear()
+      const { press: _, ...request } = press
+      leftTips.leave(PAIR, {
+        ...request,
+        requestId: press[field],
+        replaces: undefined,
+        names: ['another-press'],
+        first: 'another-press',
+      })
+      expect(leftTips.has(PAIR, press[field])).toBe(true)
+      wasAccepted(PAIR, press, {
+        accepted: true,
+        requestId: 'the-accepted-id',
+        receipt: { receiptId: 'r1' },
+        revision: null,
+      })
+      expect(leftTips.has(PAIR, press[field])).toBe(false)
+    }
+  )
 })

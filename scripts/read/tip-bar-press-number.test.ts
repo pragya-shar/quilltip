@@ -285,7 +285,9 @@ describe('a press on a ready button goes out with the time and the number of its
       learns('b')
       wait(300)
       comesUp(how)
-      expect(calls(tip)).toEqual([[{ ...down, seenRevision: 'a' }]])
+      expect(calls(tip)).toEqual([
+        [{ ...down, seenRevision: 'a', waited: false }],
+      ])
     })
 
   for (const how of HOWS)
@@ -297,7 +299,9 @@ describe('a press on a ready button goes out with the time and the number of its
       learns('b')
       wait(300)
       comesUp(how)
-      expect(calls(tip)).toEqual([[{ ...down, seenRevision: null }]])
+      expect(calls(tip)).toEqual([
+        [{ ...down, seenRevision: null, waited: false }],
+      ])
     })
 
   it('a click with no finger and no key before it (an assistive press): the number and both clocks of the click', () => {
@@ -307,7 +311,9 @@ describe('a press on a ready button goes out with the time and the number of its
     wait(1)
     const click = clocks()
     act(() => button().click())
-    expect(calls(tip)).toEqual([[{ ...click, seenRevision: 'b' }]])
+    expect(calls(tip)).toEqual([
+      [{ ...click, seenRevision: 'b', waited: false }],
+    ])
   })
 
   it('the next press has the number of its own beginning', () => {
@@ -326,7 +332,7 @@ describe('a press on a ready button goes out with the time and the number of its
     comesUp('finger')
     expect(calls(tip).map(([press]) => press)).toEqual([
       expect.objectContaining({ seenRevision: 'a' }),
-      { ...down, seenRevision: 'b' },
+      { ...down, seenRevision: 'b', waited: false },
     ])
   })
 })
@@ -345,6 +351,7 @@ describe('a press is as old as the older of the two clocks says', () => {
             at: down.at,
             steady: performance.now() - 600_000,
             seenRevision: 'a',
+            waited: false,
           },
         ],
       ])
@@ -359,7 +366,14 @@ describe('a press is as old as the older of the two clocks says', () => {
       wallClock(-7_200_000)
       comesUp(how)
       expect(calls(tip)).toEqual([
-        [{ at: Date.now() - 300, steady: down.steady, seenRevision: 'a' }],
+        [
+          {
+            at: Date.now() - 300,
+            steady: down.steady,
+            seenRevision: 'a',
+            waited: false,
+          },
+        ],
       ])
     })
 
@@ -369,7 +383,9 @@ describe('a press is as old as the older of the two clocks says', () => {
       goesDown(how)
       wait(300)
       comesUp(how)
-      expect(calls(tip)).toEqual([[{ ...down, seenRevision: 'a' }]])
+      expect(calls(tip)).toEqual([
+        [{ ...down, seenRevision: 'a', waited: false }],
+      ])
       expect(clocks()).toEqual({ at: down.at + 300, steady: down.steady + 300 })
     })
   }
@@ -382,7 +398,9 @@ describe('a busy page gets to the down late', () => {
     goesDownLate(200)
     wait(100)
     comesUp('finger')
-    expect(calls(tip)).toEqual([[{ ...down, seenRevision: 'a' }]])
+    expect(calls(tip)).toEqual([
+      [{ ...down, seenRevision: 'a', waited: false }],
+    ])
   })
 
   it('200 ms late, and the wall clock then runs on ten minutes: the press is as old as the down itself on the wall clock too', () => {
@@ -397,6 +415,7 @@ describe('a busy page gets to the down late', () => {
           at: down.at,
           steady: performance.now() - 600_200,
           seenRevision: 'a',
+          waited: false,
         },
       ],
     ])
@@ -411,7 +430,9 @@ describe('a new number comes between the finger and the page’s handling of it'
       goesDownLate(200, how, () => learns('b'))
       wait(100)
       comesUp(how)
-      expect(calls(tip)).toEqual([[{ ...down, seenRevision: null }]])
+      expect(calls(tip)).toEqual([
+        [{ ...down, seenRevision: null, waited: false }],
+      ])
     })
 
     // A named limit: an event time more than 5 s back is not taken for the
@@ -422,7 +443,9 @@ describe('a new number comes between the finger and the page’s handling of it'
       const handled = clocks()
       wait(100)
       comesUp(how)
-      expect(calls(tip)).toEqual([[{ ...handled, seenRevision: 'b' }]])
+      expect(calls(tip)).toEqual([
+        [{ ...handled, seenRevision: 'b', waited: false }],
+      ])
     })
   }
 
@@ -433,7 +456,9 @@ describe('a new number comes between the finger and the page’s handling of it'
     const down = clocks()
     goesDown('finger')
     comesUp('finger')
-    expect(calls(tip)).toEqual([[{ ...down, seenRevision: 'b' }]])
+    expect(calls(tip)).toEqual([
+      [{ ...down, seenRevision: 'b', waited: false }],
+    ])
   })
 
   it('the number came in the same millisecond as the finger: none', () => {
@@ -442,7 +467,9 @@ describe('a new number comes between the finger and the page’s handling of it'
     const down = clocks()
     goesDown('finger')
     comesUp('finger')
-    expect(calls(tip)).toEqual([[{ ...down, seenRevision: null }]])
+    expect(calls(tip)).toEqual([
+      [{ ...down, seenRevision: null, waited: false }],
+    ])
   })
 
   it('a click with no finger and no key before it, handled 200 ms late, the number came in between: both clocks of the click as it was made, and no number', () => {
@@ -453,7 +480,9 @@ describe('a new number comes between the finger and the page’s handling of it'
     learns('b')
     wait(100)
     act(() => void button().dispatchEvent(event))
-    expect(calls(tip)).toEqual([[{ ...made, seenRevision: null }]])
+    expect(calls(tip)).toEqual([
+      [{ ...made, seenRevision: null, waited: false }],
+    ])
   })
 })
 
@@ -575,7 +604,9 @@ describe('a press from before the bar’s code has no number', () => {
       ]
       wait(300)
       comesUp(how)
-      expect(calls(tip)).toEqual([[{ ...down, seenRevision: null }]])
+      expect(calls(tip)).toEqual([
+        [{ ...down, seenRevision: null, waited: false }],
+      ])
       expect(said()).toBe('')
     })
 })

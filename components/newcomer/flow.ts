@@ -860,7 +860,7 @@ export function createFlow(deps: Deps) {
   }
   const barReady = (
     priceUsd: number,
-    pressedAt: number,
+    { wall, steady }: RequestClocks,
     first?: FirstTipRequest
   ) => {
     stopTimer?.()
@@ -882,7 +882,8 @@ export function createFlow(deps: Deps) {
       // pressed: never whoever this page's session is by then.
       account: accountUser,
       priceUsd,
-      pressedAt,
+      pressedAt: wall,
+      steady,
       ...(first ? { first } : {}),
       about: {
         amount: intent.amount.short ?? intent.amount.display,
@@ -2087,7 +2088,7 @@ export function createFlow(deps: Deps) {
         if (id !== runId) return over()
         if (!priceUsd || tooLate) barUnpriced()
         else
-          barReady(priceUsd, madeAt, {
+          barReady(priceUsd, down, {
             ...firstRequest,
             ...(gift.ok === true && gift.prepared
               ? { prepared: gift.prepared }

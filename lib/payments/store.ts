@@ -82,6 +82,8 @@ export type QueuedTap = TipRegistration & {
   cents: number
   requestId: string
   at: number
+  /** That moment on the page's clock, where it was noted (`PressFacts`). */
+  steady: number | null
   pair: string
 }
 
