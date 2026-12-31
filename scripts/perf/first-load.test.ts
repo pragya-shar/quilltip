@@ -243,6 +243,49 @@ describe('forbiddenModules', () => {
     }
   })
 
+  it("refuses Next.js's constants on every measured route, and names the patch that leaves them out", () => {
+    const next = '[project]/node_modules/next/dist'
+    for (const route of FIRST_LOAD_ROUTES) {
+      const found = forbiddenModules(
+        [
+          `${next}/lib/constants.js [app-client] (ecmascript)`,
+          `${next}/shared/lib/constants.js [app-client] (ecmascript)`,
+          `${next}/client/components/segment-cache/cache.js [app-client] (ecmascript)`,
+        ],
+        route
+      )
+      expect(found, route).toHaveLength(1)
+      expect(found[0]).toContain('patches/next@')
+      expect(found[0]).toContain('dist/lib/constants.js')
+    }
+  })
+
+  it("has the header's name from Next.js itself in each file that the patch keeps off those constants", () => {
+    const next = 'node_modules/next/dist'
+    const constants = readFileSync(`${next}/lib/constants.js`, 'utf8')
+    const name = /const NEXT_NAV_DEPLOYMENT_ID_HEADER = '([^']+)'/.exec(
+      constants
+    )?.[1]
+    expect(name, "the name in Next.js's own file").toBeTruthy()
+    for (const file of [
+      'router-reducer/fetch-server-response.js',
+      'router-reducer/reducers/server-action-reducer.js',
+      'segment-cache/cache.js',
+    ]) {
+      const text = readFileSync(`${next}/client/components/${file}`, 'utf8')
+      expect(
+        /const _constants = [^;]+;/.exec(text)?.[0],
+        `${file}: patches/next@<version>.patch is not in the installed next`
+      ).toBe(
+        `const _constants = {\n    NEXT_NAV_DEPLOYMENT_ID_HEADER: '${name}'\n};`
+      )
+      // Nothing else is asked of the name that now holds one string.
+      expect(new Set(text.match(/\b_constants\.\w+/g)), file).toEqual(
+        new Set(['_constants.NEXT_NAV_DEPLOYMENT_ID_HEADER'])
+      )
+    }
+  })
+
   it('forbids analytics UI and helpers on reading routes while allowing helpers on /privacy', () => {
     const ui =
       '[project]/components/analytics/ShellAnalyticsConsent.tsx [app-client] (ecmascript)'

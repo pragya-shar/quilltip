@@ -147,3 +147,54 @@ index 877a9d241bf42971afd4e3702c1da8b922789a69..7db5e6e8c324445426534655fa9482ae
  }
  
  if ((typeof exports.default === 'function' || (typeof exports.default === 'object' && exports.default !== null)) && typeof exports.default.__esModule === 'undefined') {
+diff --git a/dist/client/components/router-reducer/fetch-server-response.js b/dist/client/components/router-reducer/fetch-server-response.js
+index b446c3b019af3eeca1858e68338def3be7689ecd..05d877aa0160eb0069f62300b32bb04143d5f4c3 100644
+--- a/dist/client/components/router-reducer/fetch-server-response.js
++++ b/dist/client/components/router-reducer/fetch-server-response.js
+@@ -52,7 +52,11 @@ const _setcachebustingsearchparam = require("./set-cache-busting-search-param");
+ const _routeparams = require("../../route-params");
+ const _deploymentid = require("../../../shared/lib/deployment-id");
+ const _navigationbuildid = require("../../navigation-build-id");
+-const _constants = require("../../../lib/constants");
++// Quilltip: the one name this file takes from lib/constants.js, which put the
++// whole of that file on every page.
++const _constants = {
++    NEXT_NAV_DEPLOYMENT_ID_HEADER: 'x-nextjs-deployment-id'
++};
+ const _cache = require("../segment-cache/cache");
+ const _bfcache = require("../segment-cache/bfcache");
+ const createFromReadableStream = _client.createFromReadableStream;
+diff --git a/dist/client/components/router-reducer/reducers/server-action-reducer.js b/dist/client/components/router-reducer/reducers/server-action-reducer.js
+index 652f2c0a206336936bf67bc9faa84d80c0f61aa0..90ccde298202acb5b308d059dbd63c8b68714baa 100644
+--- a/dist/client/components/router-reducer/reducers/server-action-reducer.js
++++ b/dist/client/components/router-reducer/reducers/server-action-reducer.js
+@@ -27,7 +27,11 @@ const _cache = require("../../segment-cache/cache");
+ const _scheduler = require("../../segment-cache/scheduler");
+ const _deploymentid = require("../../../../shared/lib/deployment-id");
+ const _navigationbuildid = require("../../../navigation-build-id");
+-const _constants = require("../../../../lib/constants");
++// Quilltip: the one name this file takes from lib/constants.js, which put the
++// whole of that file on every page.
++const _constants = {
++    NEXT_NAV_DEPLOYMENT_ID_HEADER: 'x-nextjs-deployment-id'
++};
+ const _approuterstate = require("../../app-router-state");
+ const _decodeserverresponse = require("../../segment-cache/decode-server-response");
+ const _optimisticroutes = require("../../segment-cache/optimistic-routes");
+diff --git a/dist/client/components/segment-cache/cache.js b/dist/client/components/segment-cache/cache.js
+index 6db98922da5b21db304afcf72ffa0124868701c0..7b78f811b58167eba2400175ec8e8dabb497c408 100644
+--- a/dist/client/components/segment-cache/cache.js
++++ b/dist/client/components/segment-cache/cache.js
+@@ -202,7 +202,11 @@ const _bfcache = require("./bfcache");
+ const _optimisticroutes = require("./optimistic-routes");
+ const _decodeserverresponse = require("./decode-server-response");
+ const _navigationbuildid = require("../../navigation-build-id");
+-const _constants = require("../../../lib/constants");
++// Quilltip: the one name this file takes from lib/constants.js, which put the
++// whole of that file on every page.
++const _constants = {
++    NEXT_NAV_DEPLOYMENT_ID_HEADER: 'x-nextjs-deployment-id'
++};
+ function getStaleTimeMs(staleTimeSeconds) {
+     return Math.max(staleTimeSeconds, 30) * 1000;
+ }
