@@ -969,6 +969,106 @@ for (const { width, height, text, wide } of [
       expect((await wallet(page)).approvals).toBe(reload ? 1 : 2)
     })
 
+/** When the second tap comes, and where: as soon as a wallet is under the
+ * finger; there again when the list itself takes presses, with the first tap
+ * less than a second ago; there after that second; or, inside it, on another
+ * wallet. */
+type Again = 'as drawn' | 'inside the second' | 'after it' | 'another wallet'
+
+/** The list takes no press for 400 ms from its first frame (`useFreshAction`),
+ * and a frame can be late. */
+const LIST_TAKES_MS = 450
+
+/**
+ * The second tap of a double one. The page times it by what it has drawn: on a
+ * slow machine the tap moves with the list, and never meets what is not there
+ * yet. Set before the first tap.
+ */
+const tapsAgain = (
+  page: Page,
+  again: Again,
+  at: { x: number; y: number },
+  other: string
+) =>
+  page.evaluate(
+    ({ again, at, other, takes }) => {
+      let first = NaN
+      let drawn = NaN
+      addEventListener(
+        'pointerdown',
+        (event) => {
+          first = event.timeStamp
+        },
+        { capture: true, once: true }
+      )
+      const tap = (x: number, y: number) => {
+        const under = document.elementFromPoint(x, y)!
+        const finger = {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          clientX: x,
+          clientY: y,
+          pointerId: 7,
+          pointerType: 'touch',
+          isPrimary: true,
+        }
+        const second = performance.now()
+        under.dispatchEvent(new PointerEvent('pointerdown', finger))
+        under.dispatchEvent(new PointerEvent('pointerup', finger))
+        under.dispatchEvent(new PointerEvent('click', { ...finger, detail: 1 }))
+        Object.assign(window, { __again: { first, drawn, second } })
+      }
+      const look = () => {
+        const now = performance.now()
+        const rows = [...document.querySelectorAll('.qt-add__wallet')]
+        if (rows.length > 0 && Number.isNaN(drawn)) drawn = now
+        const { x, y } = at
+        const under = document
+          .elementFromPoint(x, y)
+          ?.closest('.qt-add__wallet')
+        const taken = now - drawn >= takes
+        if (again === 'another wallet') {
+          const row = rows.find((one) => one.textContent!.includes(other))
+          if (row && taken) {
+            const box = row.getBoundingClientRect()
+            return tap(box.left + box.width / 2, box.top + box.height / 2)
+          }
+        } else if (
+          under &&
+          (again === 'as drawn' ||
+            (taken && (again !== 'after it' || now - first >= 1_050)))
+        )
+          return tap(x, y)
+        requestAnimationFrame(look)
+      }
+      requestAnimationFrame(look)
+    },
+    { again, at, other, takes: LIST_TAKES_MS }
+  )
+
+/** The second tap was one the case is about: a machine too slow for that
+ * fails the case with the times, and blames no page. */
+async function cameInTime(page: Page, again: Again) {
+  await page.waitForFunction(() => '__again' in window, null, {
+    timeout: 15_000,
+  })
+  const { first, drawn, second } = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __again: { first: number; drawn: number; second: number }
+        }
+      ).__again
+  )
+  expect(
+    again === 'after it' ||
+      second - first < SELF_CLOSE_HOLD_MS ||
+      (again === 'as drawn' && second - drawn < 400),
+    `This run proves nothing: the second tap (${again}) came ${Math.round(second - first)} ms after the first and ${Math.round(second - drawn)} ms after the list. Run it again on a quieter machine.`
+  ).toBe(true)
+}
+
 // At these sizes a wallet of the list comes right under the finger, after a
 // stop and after the first press alike.
 for (const { width, height } of [
@@ -984,12 +1084,12 @@ for (const { width, height } of [
         'chromium-390 sets the same sizes'
       )
       await page.setViewportSize({ width, height })
-      /** Opens the list with one tap and taps again, `ms` later. */
-      const taps = async (ms: number, row?: string) => {
+      /** Opens the list with one tap; the page taps again. */
+      const taps = async (again: Again, more = '') => {
         run = `${info.project.name}-${info.testId}-${Date.now()}`
         await open(
           page,
-          `&wallets=phone&walletconnect=${'a1'.repeat(16)}${stopped ? '&wallet=connected' : ''}`
+          `&wallets=phone&walletconnect=${'a1'.repeat(16)}${stopped ? '&wallet=connected' : ''}${more}`
         )
         await page.evaluate(() => {
           localStorage.clear()
@@ -1002,42 +1102,31 @@ for (const { width, height } of [
           await expect(reason(page)).toHaveText(LOW_BALANCE)
         }
         const box = await stillBox(page, action(page))
-        const at = [box.x + box.width / 2, box.y + box.height / 2] as const
-        await page.evaluate(() =>
-          addEventListener(
-            'pointerdown',
-            (event) => {
-              document.documentElement.dataset.met = (
-                event.target as Element
-              ).closest('.qt-add__wallet')
-                ? 'a wallet'
-                : 'something else'
-            },
-            true
-          )
-        )
-        await page.touchscreen.tap(...at)
-        await page.waitForTimeout(ms)
-        if (row) await tap(page, sheet(page).getByRole('button', { name: row }))
-        else await page.touchscreen.tap(...at)
-        const met = await page.evaluate(
-          () => document.documentElement.dataset.met
-        )
+        const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        await tapsAgain(page, again, at, 'xBull')
+        await page.touchscreen.tap(at.x, at.y)
+        await cameInTime(page, again)
+      }
+      for (const [again, more] of [
+        ['as drawn', ''],
+        // The list comes when the second is over: its own hold is the only one.
+        ['as drawn', '&walletsMs=1200'],
+        ['inside the second', ''],
+      ] as const) {
+        await taps(again, more)
         await page.waitForTimeout(900)
-        return { ...(await wallet(page)), met }
-      }
-      for (const ms of [120, 300, 600, 800]) {
-        const { met, ...asked } = await taps(ms)
-        expect([ms, asked]).toEqual([ms, { approvals: 0, connects: 0 }])
+        expect([again, more, await wallet(page)]).toEqual([
+          again,
+          more,
+          { approvals: 0, connects: 0 },
+        ])
         expect(await prepared(page)).toBe(stopped ? 1 : 0)
-        // Once the sheet rests, the finger is on a wallet, and the list stays.
-        // While it still rises, the tap can meet the shade above it, which
-        // closes it.
-        if (ms >= 600) expect([ms, met]).toEqual([ms, 'a wallet'])
-        if (met === 'a wallet') await expect(sheet(page)).toBeVisible()
+        await expect(sheet(page)).toBeVisible()
       }
-      expect((await taps(1_100)).connects).toBe(1)
-      expect((await taps(500, 'xBull')).connects).toBe(1)
+      for (const again of ['after it', 'another wallet'] as const) {
+        await taps(again)
+        await expect.poll(async () => (await wallet(page)).connects).toBe(1)
+      }
     })
 
 for (const key of ['Enter', ' '])

@@ -406,6 +406,23 @@ describe('a tip this tab had open before the page loaded', () => {
     draw(null)
     expect(note()).toBe(WORDS.unconfirmed)
     expect(readPending()).toBeNull()
+    // Its end is not known: the button only puts the words away.
+    expect(says()).toBe('Keep reading')
+  })
+
+  it('an end that is not known here: the button sends nothing and asks no wallet', async () => {
+    kept({ txHash: 'hash-1' })
+    h.receipt = view('checking', null)
+    draw(null)
+    h.receipt = null
+    draw(null)
+    expect(note()).toBe(WORDS.unconfirmed)
+    await press()
+    expect(note()).toBeNull()
+    expect(says()).toBe('Tip Tomás $1 from wallet')
+    expect(requests).toBe(0)
+    expect(h.opened).toEqual([])
+    expect(h.load).not.toHaveBeenCalled()
   })
 
   it('names it as the last tip on another article', () => {

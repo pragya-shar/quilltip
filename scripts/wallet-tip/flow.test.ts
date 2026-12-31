@@ -223,6 +223,37 @@ describe('receiptPhase', () => {
     ).toEqual({ phase: 'not-sent', message: WORDS.failed })
   })
 
+  it('speaks of a network fee only where the end is known and it was sent', () => {
+    const states = [
+      'checking',
+      'confirmed',
+      'failed',
+      'expired',
+      'mismatch_author',
+      'mismatch_review',
+    ] as const
+    const said: string[] = []
+    for (const state of states)
+      for (const txHash of ['h', null])
+        for (const seen of [true, false]) {
+          const phase = receiptPhase(receipt(state, { txHash }), seen)
+          if (!('message' in phase) || !/network fee/i.test(phase.message))
+            continue
+          expect(phase.message).toBe(WORDS.failedAfterSend)
+          said.push(`${state} ${txHash} ${seen}`)
+        }
+    // The server ends a tip as failed on the network's own answer, and as
+    // expired once no ledger that could take it has it.
+    expect(said).toEqual([
+      'failed h true',
+      'failed h false',
+      'expired h true',
+      'expired h false',
+      'expired null true',
+    ])
+    expect(WORDS.unconfirmed).not.toMatch(/fee|did not go through/i)
+  })
+
   it('sends a mismatch to review, never to Sent', () => {
     expect(receiptPhase(receipt('mismatch_author'), true)).toEqual({
       phase: 'review',
