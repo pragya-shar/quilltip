@@ -1233,6 +1233,11 @@ export function createFlow(deps: Deps) {
     view.name === 'away' ||
     view.name === 'still-opening'
 
+  /** Once a passkey or a run exists, the tip is the press that made it: the
+   * sheet always names the tip Try again sends. */
+  const ownIntent = () =>
+    inFlight() || passkey || run || repeating ? intent : null
+
   /** The account: one call in flight, shared by every run that needs it. */
   const openTheAccount = (run?: AbortSignal): Promise<OpenedAccount> => {
     if (account) return Promise.resolve(account)
@@ -1278,6 +1283,8 @@ export function createFlow(deps: Deps) {
     accountExpired = false
     if (view.name === 'account-failed')
       set({ name: 'refused', reason: 'network' })
+    // Whose tip this is, for a sheet that tells of it.
+    else listeners.forEach((listener) => listener())
   }
   /** This browser's key; a failure here is the browser's, not the
    * network's (some private windows keep nothing). */
@@ -2221,10 +2228,31 @@ export function createFlow(deps: Deps) {
     intentAnchor: () => intentAnchor,
     /** What the sheet shows for this press: the tip under way, if one
      * is, else this press. The same intent is the one sent. */
-    shown: (next: TipIntent): TipIntent =>
-      // Once a passkey or a run exists, the tip is the press that made it:
-      // the sheet always names the tip Try again sends.
-      (inFlight() || passkey || run || repeating) && intent ? intent : next,
+    shown: (next: TipIntent): TipIntent => ownIntent() ?? next,
+    /** Whether the sheet for a press on this article tells of another press:
+     * the first tip under way, or how it ended. */
+    tellsOfAnother(articleId: unknown): boolean {
+      const own = ownIntent()
+      return (
+        view.name === 'still-opening' ||
+        (own !== null && own.articleId !== articleId)
+      )
+    },
+    /** Whose first tip this is: null until the server has named the account. */
+    owner: () => accountUser,
+    /** The account is being made or signed in to: its name may come. */
+    opening: () => accountOpening,
+    /** Whether this browser holds a sign-in of that account. */
+    ownerStored: () => (deps.sessionUser?.() ?? null) === accountUser,
+    /** A first tip that ended, and whose account is not here, goes as at a
+     * sign-out. One under way stays. True when it went. */
+    forgetEnded(): boolean {
+      if (accountOpening || view.name === 'prompting' || firstTipUnderWay())
+        return false
+      dropRun(accountUser)
+      set({ name: 'preparing' })
+      return true
+    },
     prepared: () => prepared,
     /** What the sheet shows: the run under way, else what was prepared. */
     offer: (): Offer | null => run ?? offered(),

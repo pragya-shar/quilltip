@@ -20,6 +20,7 @@ import {
 } from '@/components/newcomer/services'
 import { pageFlow, resetPageFlow } from '@/components/newcomer/pageFlow'
 import { PREPARED_MAX_MS } from '@/components/newcomer/flow'
+import { ShownFirstTip } from '@/components/newcomer/sheets/ShownFirstTip'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -917,9 +918,10 @@ describe('true words on every view', () => {
   it('a signed-in start, before the flow opens it: no passkey words from its first paint', () => {
     // The render before the flow's open effect (no effects on the server).
     const html = renderToString(
-      h(FirstTip, {
+      h(ShownFirstTip, {
         props: { intent: intentOf(100), signedIn: true },
-        close: vi.fn(),
+        ...{ close: vi.fn(), live: services, flow: pageFlow(services) },
+        view: { name: 'preparing' },
       })
     )
     expect(html).not.toContain('passkey')
