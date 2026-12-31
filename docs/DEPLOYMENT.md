@@ -596,8 +596,12 @@ release runs again, and only then let new tips go on:
    long to read to its end; run it again a few minutes later. If `more` stays,
    tips from wallets fill the list: they go on during the pause. Unset
    `WALLET_TIPS_ENABLED`, wait for `complete`, and set it again. Until then a
-   wallet can start no tip, one that was started goes on, and Activity and
-   earnings leave wallet tips out.
+   wallet can start no tip, and one that was started goes on. The writer's
+   list of tips leaves wallet tips out, while the totals count them. A gap
+   stays: a wallet tip that is added to the totals while the switch is off
+   never gets its row in that list, also after the switch is on again. Write
+   down both times: a tip whose `earningsAppliedAt` lies between them has no
+   row.
 3. End the pause.
 
 Without `apply` it gives the same answer and never writes. A run after it is
