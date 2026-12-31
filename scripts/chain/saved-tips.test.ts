@@ -373,6 +373,7 @@ import {
 } from '../../components/newcomer/firstPress'
 import { crossed, type OtherTips } from '../../lib/payments/crossedPress'
 import { leftOfFirst, leftTips } from '../../lib/payments/leftTips'
+import { createPressRule } from '../../lib/payments/pressRule'
 import { tipNumber } from '../../lib/payments/tipNumber'
 import { savedWords } from '../../shell/savedTipWords'
 import { addMoneyWay, dockAddMoney } from '../../lib/pocket/addMoneyWay'
@@ -5023,6 +5024,67 @@ describe('each step asked by itself', () => {
       await ask(x, p)
       await set(x.w, x.row._id, { sentAt: Date.now() + SECOND })
       expect((await ask(x, p)).others).toEqual([])
+    })
+
+    it('one that was sent, or told, in the very moment of its step is named', async () => {
+      const x = await sent()
+      const p = await down(x)
+      await ask(x, p)
+      const { steppedAt } = await x.w.t.run(
+        async (ctx) =>
+          (await ctx.db.query('tipPresses').collect()).find(
+            (row) => row.pressId === p.press
+          )!
+      )
+      const named = [x.s.requestId]
+      const edges: [Fields, string[]][] = [
+        [{ sentAt: steppedAt }, named],
+        [{ sentAt: steppedAt + 1 }, []],
+        [{ sentAt: steppedAt, seenAt: steppedAt }, named],
+        [{ seenAt: steppedAt + 1 }, named],
+        [{ seenAt: steppedAt - 1 }, []],
+      ]
+      for (const [fields, others] of edges) {
+        await set(x.w, x.row._id, fields)
+        expect([fields, (await ask(x, p)).others]).toEqual([fields, others])
+      }
+    })
+
+    it('a browser that left it closes nothing: the press is none until the reader was told', async () => {
+      const x = await sent()
+      const pair = `${x.r.id}|${x.r.sessionId}`
+      const clocks = () => ({ steady: null, wall: Date.now() })
+      const rule = createPressRule({ pair, comparesTips: () => true })
+      leftTips.leave(pair, {
+        ...{ articleId: x.w.articleId, amountCents: 100, highlight: null },
+        ...{ requestId: x.s.requestId, madeAt: clocks() },
+        ...{ names: [nextPress()], first: nextPress() },
+      })
+      const closed: unknown[] = []
+      const isTip = async () => {
+        const { p, prepared } = await next(x)
+        const { press: id, seen, waited, at } = p
+        const pressed = { steady: null, wall: at }
+        return rule.isTip(
+          { id, seen, waited, down: pressed, names: [], madeAt: pressed },
+          prepared,
+          clocks(),
+          async (args) => {
+            const answer = await as(x.w, x.r).mutation(
+              api.tabs.releasePrepare,
+              args
+            )
+            closed.push([args.requestId, answer])
+            return answer
+          }
+        )
+      }
+      expect(await isTip()).toBe(false)
+      expect(closed).toEqual([[x.s.requestId, false]])
+      await told(x)
+      expect(await isTip()).toBe(true)
+      expect(closed).toHaveLength(1)
+      leftTips.clear()
     })
 
     it('goes by the one that the reader is told of', async () => {

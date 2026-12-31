@@ -41,8 +41,9 @@ export type OtherTips = {
   otherChangeAgoMs?: number | null
   /** The request ids of the other tips that could still be accepted when this
    * press was prepared, and did not end unsent since: one that was accepted
-   * meanwhile stays in the list. None of a session that has ended, which
-   * nobody can send or close. One that this
+   * meanwhile stays in the list. So does a saved first tip that was sent
+   * before this press was prepared, until its reader was told of it. None of a
+   * session that has ended, which nobody can send or close. One that this
    * browser asked for and never signed (lib/payments/leftTips.ts) can be
    * closed on the server first, when nothing else stops the press. It is left
    * out only when the server says that it is closed: another tab may be

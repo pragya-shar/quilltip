@@ -1807,10 +1807,12 @@ async function untoldSavedTip(
   steppedAt: number
 ): Promise<string[]> {
   const row = toldTipOf(await savedTipsOf(ctx, userId))
-  if (!row || !(await isToldAsSent(ctx, row))) return []
+  if (!row) return []
+  // Its own two times first: once its reader was told, no more is read.
   const { sentAt, seenAt } = row
   if (sentAt !== undefined && sentAt > steppedAt) return []
-  return seenAt === undefined || seenAt >= steppedAt ? [row.requestId] : []
+  if (seenAt !== undefined && seenAt < steppedAt) return []
+  return (await isToldAsSent(ctx, row)) ? [row.requestId] : []
 }
 
 /** Only the original reader can reach this row. The other tab needs its exact
