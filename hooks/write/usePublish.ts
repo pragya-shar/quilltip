@@ -427,6 +427,9 @@ export function usePublish(props: PublishProps) {
                 if (gate === 'wrong-account') throw SWITCHED
               }
               await ensureConfirmed()
+              // The wait can be long: a call made with no connection would be
+              // held and sent later, when the writer may be gone.
+              if (!online()) throw OFFLINE
               const seenExtras = shown
               const send = (at: number) =>
                 publishDraft({
