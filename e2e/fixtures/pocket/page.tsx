@@ -69,7 +69,12 @@ import { accountOpeningFixture, withNoBalance } from './accountOpening'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
-import { useTippedWords, useWordsPlace, wordsReceipts } from './tippedWords'
+import {
+  readsAnew,
+  useTippedWords,
+  useWordsPlace,
+  wordsReceipts,
+} from './tippedWords'
 import { moneyMoves, movesWent } from './moves'
 import { passkeysFixture } from '../you/passkeys'
 import { PasskeysSourceContext } from '../../../components/you/passkeys/source'
@@ -826,7 +831,7 @@ createRoot(document.getElementById('root')!).render(
     >
       <PasskeysSourceContext.Provider value={passkeys}>
         <PocketSourceContext.Provider value={source}>
-          <SignInState>
+          <SignInState reader={readsAnew ? 'writer' : undefined}>
             <AppShell
               beside={
                 <>
