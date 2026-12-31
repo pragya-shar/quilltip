@@ -376,10 +376,18 @@ for (const [name, width, height, text] of [
         document.documentElement.style.fontSize = `${text}%`
       }, text)
       await openTheBar(page)
-      // At the foot of a capped bar.
-      await action(page).evaluate((el) =>
-        el.scrollIntoView({ block: 'nearest' })
-      )
+      // At the foot of a capped bar, by the bar's own scroll. Until the button
+      // has its focus, a frame after the press, WebKit would move the page for
+      // it, and that puts the bar to rest. A bar in the page goes with the page.
+      await expect(async () => {
+        await action(page).evaluate((el) => {
+          const bar = el.closest('.qt-read__dock')!
+          if (bar.hasAttribute('data-in-flow'))
+            el.scrollIntoView({ block: 'nearest' })
+          else bar.scrollTop = bar.scrollHeight
+        })
+        expect(await inTheBar(action(page))).toBe(true)
+      }).toPass({ timeout: 5_000 })
       await chooseAWallet(page)
       await stands(page, 'sending')
       const line = dock(page).locator('[data-check-first]')
