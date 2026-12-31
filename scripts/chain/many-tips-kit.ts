@@ -11,7 +11,10 @@
 import { convexTest } from 'convex-test'
 import { Keypair } from '@stellar/stellar-sdk'
 import { TOP_ARTICLE_LIMIT } from '../../convex/lib/authorEarnings'
-import { MAX_WAITING_TIPS } from '../../convex/lib/chain/tabLedger'
+import {
+  MAX_WAITING_TIPS,
+  MOST_PREPARES,
+} from '../../convex/lib/chain/tabLedger'
 import { MAX_HIGHLIGHT_TEXT } from '../../convex/lib/chain/tipPrepare'
 import { TITLE_MAX_LENGTH } from '../../convex/lib/write/document'
 import schema from '../../convex/schema'
@@ -135,6 +138,16 @@ const readAsPaid = (t: T, seq: number, hide: boolean) =>
     await ctx.db.patch(row._id, { cumulativeAfter })
   })
 
+/** No reader makes more than `MOST_PREPARES` tips within a few minutes: the
+ * tips so far were made an hour earlier each time. */
+const HOUR_MS = 3_600_000
+const madeEarlier = (t: T) =>
+  t.run(async ({ db }) => {
+    for (const table of ['tips', 'highlightTips'] as const)
+      for (const row of await db.query(table).collect())
+        await db.patch(row._id, { createdAt: row.createdAt - HOUR_MS })
+  })
+
 export async function manyTips(
   t: T,
   pairs: number,
@@ -151,6 +164,7 @@ export async function manyTips(
       ...(largest ? { highlight: HIGHLIGHT } : {}),
     })
     if (past > 0) await readAsPaid(t, past, false)
+    if (i % (MOST_PREPARES / 2) === 0 || i === tips) await madeEarlier(t)
   }
   const total = BigInt(last!.receipt.cumulativeAfter)
   if (largest) await makeLargest(t, s)
