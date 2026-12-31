@@ -25,7 +25,7 @@ import {
   type WalletTipPhase,
 } from '@/lib/walletTip/flow'
 import {
-  clearPending,
+  clearKnown,
   clearUnconfirmed,
   holdsBrowser,
   leaveUnconfirmed,
@@ -175,10 +175,12 @@ export function WalletTipAction({
     () => null
   )
   const noted = useMemo(() => (stored ? readUnconfirmed() : null), [stored])
-  // Before the first frame, and at each change of who is here.
+  // Before the first frame, at each change of who is here, and as a run here
+  // lets its tip go.
+  const running = !!run && !isFinal(run.phase.phase)
   useLayoutEffect(() => {
     if (!underWay()) settleUnconfirmed(readerNow())
-  }, [reader, stored])
+  }, [reader, stored, running])
 
   useEffect(() => {
     if (!kept?.submissionId) return
@@ -205,29 +207,33 @@ export function WalletTipAction({
   ) as WalletTipReceiptView | null | undefined
   useEffect(() => {
     if (!open || receipt === undefined) return
-    // Deleted by the server once no ledger could take it: nothing was sent.
-    // One the network took can also be missing from an older copy of the
-    // server's database: that proves nothing.
-    if (receipt === null) {
-      const over = open.txHash
-        ? endedUnconfirmed(open, article.id)
-        : endedNow({ phase: 'not-sent', message: WORDS.notSent })
+    // One the network took can be missing from an older copy of the server's
+    // database: that proves nothing.
+    if (receipt === null && open.txHash) {
+      const over = endedUnconfirmed(open, article.id)
       if (over && !walletTip.get()) setEnded(over)
-      // Nothing is left of one that was not sent; a note is not touched.
-      clearPending(open.requestId)
       return
     }
-    const phase = receiptPhase(receipt, open.txHash !== null)
+    // Else it was deleted by the server once no ledger could take it: nothing
+    // was sent.
+    const phase: WalletTipPhase = receipt
+      ? receiptPhase(receipt, open.txHash !== null)
+      : { phase: 'not-sent', message: WORDS.notSent }
     if (!isFinal(phase.phase)) return
-    if (phase.phase === 'sent')
-      announceWalletTipSent({
-        requestId: open.requestId,
-        articleId: open.articleId,
-        amountCents: open.amountCents,
-        line: open.line,
-      })
-    else if (!walletTip.get()) setEnded(endedNow(phase))
-    clearPending(open.requestId)
+    // What this tab knows goes before what it did not: its time can have run
+    // out a moment ago, with a note, and words here.
+    clearKnown(open.requestId)
+    if (phase.phase !== 'sent') {
+      if (!walletTip.get()) setEnded(endedNow(phase))
+      return
+    }
+    setEnded(null)
+    announceWalletTipSent({
+      requestId: open.requestId,
+      articleId: open.articleId,
+      amountCents: open.amountCents,
+      line: open.line,
+    })
   }, [open, receipt, article.id])
   // Sent, and the server has no hash for it (the page went away first): it
   // is told again, once. A run here tells it itself.
@@ -349,8 +355,9 @@ export function WalletTipAction({
   const unconfirmed =
     failure === WORDS.unconfirmed || failure === WORDS.unconfirmedLast
   const whose = mine ? mine.asked.reader : over?.reader
-  /** Then no other tip is offered beside it (read.css). One that is under way
-   * stays in view until it is over. */
+  /** Then no other tip is offered beside it. One from the balance that is
+   * under way stays in view until it is over, and so do the words of one that
+   * is checked or was refused (read.css). */
   const alone = unconfirmed && !off
   useLayoutEffect(() => {
     if (unconfirmed && whose !== reader) clear()

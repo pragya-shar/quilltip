@@ -11,6 +11,7 @@ import {
   tabObserverKey,
   clearPending,
   holdsBrowser,
+  leaveUnconfirmed,
   readPending,
   readUnconfirmed,
   writePending,
@@ -753,7 +754,16 @@ describe('the server clock and the server’s end', () => {
 
   it('so too for a tip that a reload took up with its hash', async () => {
     const store = memoryStore()
-    const first = harness({ address: 'GREADER', pay: sendingPay, store })
+    const first = harness({
+      address: 'GREADER',
+      store,
+      // On the harness clock: the reload still finds a tip that can land.
+      pay: async (input) => {
+        input.onPrepared('sub-1', MAX_TIME, 1_000)
+        input.onSent('hash-1')
+        return { kind: 'sent', submissionId: 'sub-1', txHash: 'hash-1' }
+      },
+    })
     const before = run(first)
     await before.start()
     before.stop()
@@ -764,6 +774,46 @@ describe('the server clock and the server’s end', () => {
     expect(h.last()).toEqual({ phase: 'not-sent', message: WORDS.unconfirmed })
     expect(readUnconfirmed(store)).toEqual({ unconfirmed: true, reader: null })
     expect(h.payCalls).toEqual([])
+  })
+
+  it.each([
+    ['confirmed', 'sent'],
+    ['failed', 'not-sent'],
+  ] as const)(
+    'its page left a note of it, and hears after all that it is %s: the note goes',
+    async (state, phase) => {
+      const h = harness({ address: 'GREADER', pay: sendingPay })
+      await run(h).start()
+      leaveUnconfirmed(readPending(h.store)!, null, h.store)
+      expect(readUnconfirmed(h.store)).not.toBeNull()
+      h.push(receipt(state, { txHash: 'hash-1' }))
+      expect(h.last().phase).toBe(phase)
+      expect(h.store.getItem(PENDING_KEY)).toBeNull()
+    }
+  )
+
+  it('a run that was stopped takes no note away: it can be about a later tip', async () => {
+    let answer = (_: PayResult) => {}
+    const h = harness({
+      address: 'GREADER',
+      pay: (input) => {
+        input.onPrepared('sub-1', MAX_TIME, 1_000)
+        return new Promise((resolve) => (answer = resolve))
+      },
+    })
+    const first = run(h)
+    void first.start()
+    await vi.advanceTimersByTimeAsync(0)
+    first.stop()
+    const old = readPending(h.store)!
+    writePending({ ...old, requestId: 'req-later' }, h.store)
+    leaveUnconfirmed(readPending(h.store)!, null, h.store)
+    answer({ kind: 'cancelled', submissionId: 'sub-1' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(readUnconfirmed(h.store)).toEqual({
+      unconfirmed: true,
+      reader: null,
+    })
   })
 
   it('waits for a receipt it has not read yet', async () => {

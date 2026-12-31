@@ -3,7 +3,7 @@
 // tip is, one reason with one way on when it did not go, and a sheet only to
 // choose a wallet. The real flow and store, over a wallet and a server the
 // test drives.
-import { act, createElement } from 'react'
+import { act, createElement, Fragment, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
@@ -117,6 +117,30 @@ function draw(passage: unknown = line(0), off = false, on = article) {
       })
     )
   )
+}
+/** The same, and `asDrawn` as each such draw is in the page, before what the
+ * bar does after it. */
+function drawWith(asDrawn: () => void, on = article) {
+  act(() =>
+    root.render(
+      createElement(
+        Fragment,
+        null,
+        createElement(WalletTipAction, {
+          article: on,
+          passage: null,
+          off: false,
+          onHold,
+          onSent,
+        }),
+        createElement(AsDrawn, { asDrawn })
+      )
+    )
+  )
+}
+function AsDrawn({ asDrawn }: { asDrawn: () => void }) {
+  useLayoutEffect(asDrawn)
+  return null
 }
 const button = () => host.querySelector('button')!
 const says = () => button().textContent!.trim()
@@ -637,6 +661,22 @@ describe('a tip that could not be confirmed in time', () => {
       expect(says()).toBe(OFFER)
     })
 
+    it('its time runs out as the receipt of a tip that arrived is drawn: the receipt, and no warning', () => {
+      kept({ requestId: 'req-kept-2' })
+      h.receipt = view('checking')
+      drawWith(() => {})
+      act(() => void vi.advanceTimersByTime(LATE))
+      expect(says()).toBe('On its way $1')
+      h.receipt = view('confirmed')
+      drawWith(() => void vi.advanceTimersByTime(100))
+      expect(onSent).toHaveBeenCalledTimes(1)
+      expect(note()).toBeNull()
+      expect(slot()).toBeNull()
+      loads()
+      expect(note()).toBeNull()
+      expect(says()).toBe(OFFER)
+    })
+
     // Its key is not kept past its time, so the page cannot ask any more.
     it('a tip that arrived after the page had gone is still only not confirmed', () => {
       kept()
@@ -719,6 +759,32 @@ describe('a tip that could not be confirmed in time', () => {
         loads()
         await onlyKeepsReading(LAST)
         expect(slot()).toBeNull()
+      }
+    )
+
+    // Its first answer came from an older copy: the row is there after all.
+    it.each([
+      ['arrived', view('confirmed'), null],
+      ['failed on the network', view('failed'), WORDS.failedAfterSend],
+    ])(
+      'the page it was pressed on hears after all that it %s: that is said, and no warning after it',
+      async (_how, end, words) => {
+        // A request of its own: each is told once in a page.
+        requests = words ? 41 : 40
+        draw()
+        await press()
+        h.receipt = null
+        draw()
+        expect(slot()).toEqual(noteOf(null))
+        expect(says()).toBe('On its way $1')
+        act(() => push(view('checking')))
+        act(() => push(end))
+        expect(onSent).toHaveBeenCalledTimes(words ? 0 : 1)
+        expect(note()).toBe(words)
+        expect(slot()).toBeNull()
+        loads()
+        expect(note()).toBeNull()
+        expect(says()).toBe(OFFER)
       }
     )
 
@@ -1003,6 +1069,25 @@ describe('a tip that could not be confirmed in time', () => {
         })
       }
     )
+
+    // The tip under way on the last article is let go only after the next one
+    // is drawn.
+    it('is not drawn for who came meanwhile, not even as the page goes on to the next article', async () => {
+      isHere('ann|s1')
+      drawWith(() => {})
+      await press()
+      h.receipt = null
+      drawWith(() => {})
+      expect(slot()).toEqual(noteOf('ann'))
+      comes('ben|s1')
+      expect(says()).toBe('On its way $1')
+      const drawn: (string | null)[] = []
+      drawWith(() => void drawn.push(note()), another)
+      expect(drawn).toEqual([null])
+      nothingSaid()
+      comes('ann|s1')
+      nothingSaid()
+    })
 
     it('a tip kept before the account was: who is here at that load', () => {
       lateFor(undefined)

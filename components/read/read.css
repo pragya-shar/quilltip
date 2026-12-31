@@ -539,8 +539,15 @@
   .qt-read__dock:has([data-wallet-tip-action='failed']) > .qt-read__top {
     display: none;
   }
-  /* A wallet tip that may have been paid: no other tip beside its warning. */
-  .qt-read__dock:has([data-unconfirmed]) > .qt-read__dock-row {
+  /* A wallet tip that may have been paid: no other tip beside its warning.
+   * What the bar says of a tip from the balance stays: that it is checked, and
+   * why one was refused, without the button and the amounts of a next one. */
+  .qt-read__dock:has([data-unconfirmed])
+    > .qt-read__dock-row:not(:has(.qt-tip__note, [aria-busy='true'])),
+  .qt-read__dock:has([data-unconfirmed])
+    > .qt-read__dock-row
+    .qt-tip__bar:not(:has([aria-busy='true'])),
+  .qt-read__dock:has([data-unconfirmed]) > .qt-read__dock-row .qt-tip__picks {
     display: none;
   }
   /* Keep the whole payment outcome visible at narrow widths. */

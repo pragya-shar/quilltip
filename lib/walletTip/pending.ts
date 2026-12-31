@@ -184,6 +184,24 @@ export function leaveUnconfirmed(
   listeners.forEach((listener) => listener())
 }
 
+/**
+ * How the tip ended is known: it leaves the slot. So does a note there, for a
+ * page can have left it of this same tip a moment before (its time ran out, or
+ * an older copy of the server's database had no row for it).
+ */
+export function clearKnown(
+  requestId: string,
+  store: Store | null = tabStore()
+): void {
+  if (!readUnconfirmed(store)) return clearPending(requestId, store)
+  try {
+    store?.removeItem(PENDING_KEY)
+  } catch {
+    // Nothing to do.
+  }
+  listeners.forEach((listener) => listener())
+}
+
 /** A prepared tip that can be let go: it may have been sent all the same. */
 const isOver = (pending: PendingWalletTip | null, now: number) =>
   !!pending?.submissionId && !holdsBrowser(pending, now)

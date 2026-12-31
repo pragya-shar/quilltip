@@ -10,6 +10,7 @@ import {
 } from './helpers/articleBar'
 import { passkeysOffered } from './helpers/webAuthn'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
+import { PENDING_KEY } from '../lib/walletTip/pending'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { WITH_PAGE_MS } from '../components/read/pageShown'
 
@@ -1414,6 +1415,49 @@ test('a sent tip whose row the server lost: said again after a reload, and "Keep
   await stands(page, 'idle')
   await expect(reason(page)).toHaveCount(0)
 })
+
+for (const [how, pay, phase, buttons] of [
+  ['refused', 'failed', 'failed', ['Keep reading']],
+  [
+    'with no answer yet',
+    'failed-unknown',
+    'checking',
+    [/^Checking/, 'Keep reading'],
+  ],
+] as const)
+  test(`a tip from the balance ${how} still says so beside the warning of a wallet tip, and no second tip is offered`, async ({
+    page,
+  }) => {
+    await open(page, `&wallet=connected&pay=${pay}`)
+    const row = page.locator('.qt-read__dock-row')
+    await tap(page, row.locator('.qt-tip__button'))
+    await expect(row.locator('.qt-tip')).toHaveAttribute('data-phase', phase)
+    // What the tab keeps of a wallet tip whose time ends now, of the reader who
+    // is signed in on this page.
+    await page.evaluate((key) => {
+      const note = { unconfirmed: true, reader: 'u1' }
+      sessionStorage.setItem(key, JSON.stringify(note))
+      dispatchEvent(new StorageEvent('storage', { key }))
+    }, PENDING_KEY)
+    await stands(page, 'failed')
+    await expect(reason(page)).toHaveText(
+      'We couldn’t confirm your last wallet tip. Check your wallet before tipping again.'
+    )
+    const said = row.locator(
+      phase === 'failed' ? '.qt-tip__note' : '.qt-tip__button'
+    )
+    await expect(said).toBeVisible()
+    await expect(dock(page).getByRole('button')).toHaveText([...buttons])
+    await expect(row.locator('.qt-tip__picks')).toBeHidden()
+    await fitsWidth(dock(page))
+    await tap(page, action(page))
+    await expect(reason(page)).toHaveCount(0)
+    await expect(said).toBeVisible()
+    await expect(row.locator('.qt-tip__button')).toBeVisible()
+    await expect(row.locator('.qt-tip')).toHaveAttribute('data-phase', phase)
+    expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+    expect(await prepared(page)).toBe(0)
+  })
 
 test('a second tab is not held by the first tab’s open tip', async ({
   page,

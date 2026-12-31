@@ -24,10 +24,11 @@
  *   the row is missing: that proves nothing.
  * - Where nobody heard the end, in either of these two ways, a note stays in
  *   the tip's place (`leaveUnconfirmed`) until the reader has put the words
- *   away.
+ *   away, or until this page hears the end after all.
  * - A sent hash the server has not got is recorded again.
  */
 import {
+  clearKnown,
   clearPending,
   holdsBrowser,
   leaveUnconfirmed,
@@ -156,7 +157,9 @@ export function walletTipRun(
   }
 
   const end = (pending: PendingWalletTip, phase: WalletTipPhase) => {
-    clearPending(pending.requestId, store())
+    // Once it was stopped, a note in the slot can be about a later tip.
+    const clear = stopped ? clearPending : clearKnown
+    clear(pending.requestId, store())
     unfollow()
     if (phase.phase === 'sent')
       announceWalletTipSent({
