@@ -9988,6 +9988,34 @@ test.describe('a picture that lands on the empty line the caret is on', () => {
       await expect.poll(saved).toEqual(['A line.', src, 'x'])
     })
 
+    for (const how of ['tap', 'click'])
+      test(`a ${how} on a divider directly under it: the divider is chosen, and the caret goes`, async ({
+        page,
+      }, info) => {
+        phoneSafari(info)
+        await signedIn(page)
+        await page.keyboard.type('A line.')
+        await page.keyboard.press('Enter')
+        await page.keyboard.press('Enter')
+        await page.keyboard.type('---', { delay: 40 })
+        const divider = body(page).locator('hr')
+        await expect(divider).toHaveCount(1)
+        await body(page).locator('p').nth(1).click()
+        await add(page, 'chosen')
+        await expect(
+          body(page).locator('.qt-write__figure ~ hr ~ p')
+        ).toHaveCount(1)
+        await expect(under(page)).toHaveCount(1)
+        await page.waitForTimeout(700)
+        // It is 1 px high, and Safari gives a press in whole pixels.
+        const box = (await divider.boundingBox())!
+        const at = [box.x + box.width / 2, box.y + box.height / 2] as const
+        if (how === 'tap') await page.touchscreen.tap(...at)
+        else await page.mouse.click(...at)
+        await expect(divider).toHaveClass(/ProseMirror-selectednode/)
+        await expect(under(page)).toHaveCount(0)
+      })
+
     test('elsewhere is as ever: on the picture, in the words, and on words to choose them', async ({
       page,
     }, info) => {
