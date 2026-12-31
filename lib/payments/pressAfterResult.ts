@@ -18,6 +18,9 @@
  * - A press made before this code was here brings the outbox as it stood then.
  *   A tip of another tab can end and leave the outbox before this page could
  *   learn of it.
+ * - A first tip that is saved, not sent (shell/firstTip.ts), is on its way
+ *   too: Quilltip sends it by itself, and its reader hears of it later. It is
+ *   in no outbox. The press brings this browser's record of it (`firstTipStood`).
  */
 import {
   entriesIn,
@@ -95,15 +98,52 @@ function onItsWay(reader: string, entries: OutboxEntry[]): boolean {
   })
 }
 
+/** How long a save with no answer counts, from its press: as long as a page
+ * that loads again asks for it (shell/firstTip.ts GIFT_WAIT_MS; held equal by
+ * a test). */
+export const SAVING_COUNTS_MS = 10 * 60_000
+
+/**
+ * Whether a first tip of this reader was saved, or being saved with no answer
+ * yet, as this text of a press was read (hooks/read/useEarlyPress.ts
+ * `tipsStood`: the outbox, and after a line break the browser's record of a
+ * first tip), and no end of it is known here. Judged by that text alone, never
+ * by the record as it is now: a run of the first tip itself is not a press on
+ * the bar, and is not stopped by its own record.
+ *
+ * A saved tip is known by the record's own id. One being saved is known by the
+ * id that it was asked for under; a record of an earlier build has none, and
+ * only its age ends it. The record itself can stay after that end, for a page
+ * that loads again.
+ */
+function firstTipStood(reader: string, at: number, text: string): boolean {
+  const known = ends.get(reader)?.ids
+  try {
+    const record = JSON.parse(text.split('\n')[1] ?? 'null')
+    if (record?.user !== reader) return false
+    return record.saved
+      ? !known?.has(record.id)
+      : !!record.saving &&
+          at - record.at <= SAVING_COUNTS_MS &&
+          !known?.has(record.saving)
+  } catch {
+    return false
+  }
+}
+
+/** The tips of the outbox in the text of a press: its first line. */
+const tipsIn = (text: string) => entriesIn(text.split('\n')[0]!)
+
 /**
  * Whether a press of this reader (a user id), made at `at` (`Date.now()` at
  * the press), may become a tip now. Asked when the press is made and again
  * when it is taken. False: it is dropped, and the control says that nothing
  * was sent.
  *
- * `stood`: the outbox's text as the press was made, for one that this
- * question could not be asked for then; null when the browser refused to give
- * it, so nobody knows. Left out: the question was asked at the press.
+ * `stood`: the text of the tips with no answer as the press was made, for one
+ * that this question could not be asked for then; null when the browser
+ * refused to give it, so nobody knows. Left out: the question was asked at the
+ * press.
  */
 export function mayBecomeTip(
   reader: string,
@@ -114,17 +154,22 @@ export function mayBecomeTip(
     stood !== null &&
     at > (ends.get(reader)?.at ?? -Infinity) &&
     !onItsWay(reader, [...pageOutbox().list(reader), ...reservedTips()]) &&
-    !onItsWay(reader, entriesIn(stood))
+    !onItsWay(reader, tipsIn(stood)) &&
+    !firstTipStood(reader, at, stood)
   )
 }
 
 /**
  * Whether a tip of this reader got its end while a press was held, or nobody
- * can say: the finger or the key went down at `at` with `down` in the outbox
- * (its text, read as it went down) and comes up now with `up` in it. For a
- * button that is ready, whose press is a tip of its own beside one that still
- * stands: one that ended under the finger is not known to the reader yet, so
- * the press is dropped.
+ * can say: the finger or the key went down at `at` with `down` as the text of
+ * the tips with no answer, and comes up now with `up`. For a button that is
+ * ready, whose press is a tip of its own beside one that still stands: one
+ * that ended under the finger is not known to the reader yet, so the press is
+ * dropped.
+ *
+ * A first tip that is saved is another matter: the bar says so in the place of
+ * this button. A press that still finds the button was made before the page
+ * could say it, so it is dropped also while that tip stands.
  *
  * Another tab's end is seen by what has left the outbox: this page hears of
  * it late, or never. Null: the browser refused the read, at one end or at
@@ -140,8 +185,8 @@ export function endedUnderPress(
   up: string | null
 ): boolean {
   if (down === null || up === null) return true
-  const now = entriesIn(up)
-  const left = entriesIn(down).filter(
+  const now = tipsIn(up)
+  const left = tipsIn(down).filter(
     (then) =>
       !now.some(
         (entry) =>
@@ -150,7 +195,12 @@ export function endedUnderPress(
           idsOf(entry).some((id) => idsOf(then).includes(id))
       )
   )
-  return at <= (ends.get(reader)?.at ?? -Infinity) || onItsWay(reader, left)
+  return (
+    at <= (ends.get(reader)?.at ?? -Infinity) ||
+    onItsWay(reader, left) ||
+    firstTipStood(reader, at, down) ||
+    firstTipStood(reader, at, up)
+  )
 }
 
 /** Tests start each case as a new page. */

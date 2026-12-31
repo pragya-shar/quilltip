@@ -22,7 +22,9 @@ import {
 } from '@/shell/earlyTip'
 import { OUTBOX_KEY } from '@/lib/payments/storedTips'
 import { EARLY_TIP_SCRIPT } from '@/shell/earlyTipScript'
-import { EARLY_PRESS_LIMIT_MS } from '@/hooks/read/useEarlyPress'
+import { FIRST_TIP_RECORD } from '@/shell/earlyTipShared'
+import { STARTED_KEY } from '@/shell/firstTip'
+import { EARLY_PRESS_LIMIT_MS, tipsStood } from '@/hooks/read/useEarlyPress'
 
 const win = globalThis as unknown as Record<string, unknown>
 
@@ -255,19 +257,23 @@ describe('a tip pressed before the page scripts run', () => {
   })
 
   it('is served byte for byte as the script the browser cases of a press before the page scripts ran with', () => {
-    // SHA-256 of the 1719-character script. A change to the script sets this
+    // SHA-256 of the 1778-character script. A change to the script sets this
     // anew in the same commit, after those cases have run on the new bytes
     // in Chromium and WebKit (e2e/read.spec.ts, the cases that open the
     // page before its scripts). Nothing else may change one byte of what
     // the page serves.
-    expect(EARLY_TIP_SCRIPT).toHaveLength(1719)
+    expect(EARLY_TIP_SCRIPT).toHaveLength(1778)
     expect(createHash('sha256').update(EARLY_TIP_SCRIPT).digest('hex')).toBe(
-      'cf3747d92eb2edf0f9acace0a010172037783147240de5e9798c2a764563a802'
+      '519b21ecb1eded5108fbe633d209a3b66367cf9b822d08406fb9d103558434e2'
     )
   })
 
   it('reads the list that the payments code keeps', () => {
     expect(EARLY_TIP_STORE).toBe(OUTBOX_KEY)
+  })
+
+  it('reads the record that the first tip’s code keeps', () => {
+    expect(FIRST_TIP_RECORD).toBe(STARTED_KEY)
   })
 
   it('has the tip bar’s early-press limit', () => {
@@ -458,6 +464,31 @@ describe('what stood as the finger or the key of a press went down', () => {
       // Used once: a later click with no beginning of its own has its own.
       expect(win[EARLY_TIP_DOWN_PROPERTY]).toBeNull()
     })
+
+  it('a first tip’s record stands on a line of its own after the list, at each end of the press as it was, and as the bar reads it for its own presses', () => {
+    const record = '{"id":"press-1","user":"reader-a"}'
+    for (const [list, first, text] of [
+      [BEFORE, record, `${BEFORE}\n${record}`],
+      [null, record, `\n${record}`],
+      [BEFORE, null, BEFORE],
+      [null, null, ''],
+    ] as const) {
+      localStorage.clear()
+      if (list) localStorage.setItem(EARLY_TIP_STORE, list)
+      if (first) localStorage.setItem(FIRST_TIP_RECORD, first)
+      expect(tipsStood()).toBe(text)
+      button.setAttribute(EARLY_TIP_ATTRIBUTE, '100')
+      pointer('pointerdown')
+      localStorage.clear()
+      pointerClick()
+      expect(takeEarlyTip()).toMatchObject({ down: text, stood: '' })
+      if (list) localStorage.setItem(EARLY_TIP_STORE, list)
+      if (first) localStorage.setItem(FIRST_TIP_RECORD, first)
+      button.setAttribute(EARLY_TIP_ATTRIBUTE, '100')
+      button.click()
+      expect(takeEarlyTip()).toMatchObject({ down: text, stood: text })
+    }
+  })
 
   it('a click with no beginning that the script saw has the list of the click for both', () => {
     button.click()

@@ -11,6 +11,7 @@ import {
 } from 'react'
 import type { SignInIntent } from '@/lib/auth/intent'
 import type { Money, PressFacts } from '@/lib/payments/types'
+import { FIRST_TIP_RECORD } from '@/shell/earlyTipShared'
 import { holdPressedLook } from '@/shell/sheets/pressedOpener'
 import type { FirstTipState } from '@/shell/firstTipState'
 import type { TipController } from '@/hooks/read/payments'
@@ -161,9 +162,8 @@ export type FirstTipBar = {
  * (components/read/ArticleIsland.tsx); no other page imports it. Only the
  * state, the press's hold and the loading are here: the rest loads with the
  * press. */
-/** Names shared with shell/firstTip.ts (STARTED_KEY, GIFT_ON_WAY_*), kept
- * here as text so the page's first load carries none of the store. */
-const STARTED = 'qt:first-tip:started'
+/** Names shared with shell/firstTip.ts (GIFT_ON_WAY_*), kept here as text so
+ * the page's first load carries none of the store. */
 const ON_WAY_ATTR = 'data-gift-on-way'
 const UNASKED_ATTR = 'data-gift-unasked'
 const ON_WAY_EVENT = 'qt:gift-on-way'
@@ -176,7 +176,7 @@ const onWayChanges = (listener: () => void) => {
 /** A first tip was opening when this browser last left a page. */
 const startedBefore = () => {
   try {
-    return window.localStorage.getItem(STARTED) !== null
+    return window.localStorage.getItem(FIRST_TIP_RECORD) !== null
   } catch {
     return false
   }

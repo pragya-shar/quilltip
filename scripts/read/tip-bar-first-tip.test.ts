@@ -135,9 +135,10 @@ import type { LiveTipValue } from '@/components/read/LiveTip'
 import type { ChosenLine } from '@/components/read/LineEngine'
 import type { TipController } from '@/hooks/read/payments'
 import { formatMoney } from '@/lib/payments/money'
+import { endedUnderPress, mayBecomeTip } from '@/lib/payments/pressAfterResult'
 import { shellController } from '@/lib/payments/runtime'
 import { paymentsStore } from '@/lib/payments/store'
-import { firstTip, firstTipWriter } from '@/shell/firstTip'
+import { STARTED_KEY, firstTip, firstTipWriter } from '@/shell/firstTip'
 import { dismissToast, toastStore } from '@/system/toast'
 import { heldWays } from '@/components/read/heldWays'
 import { lineActsFirst, noKeep } from './lineActsFirst'
@@ -2685,6 +2686,58 @@ describe('a bar drawn while a first tip is under way', () => {
     }).toEqual({ shown: true, opened: 0, sent: 1 })
     paymentsStore.setSession(null)
   })
+
+  // The rule for a press on the bar while a first tip is saved, or being
+  // saved (lib/payments/pressAfterResult.ts), is not for the first tip's own
+  // sending: the record that stands is its own.
+  it.each([
+    ['being saved, with no answer', { saving: 'request-1' }],
+    ['saved', { saved: { endsAt: Date.now() + 60_000, path: '/a/b' } }],
+  ])(
+    'the ready tip is sent once, though its own record says that it was %s',
+    async (_, more) => {
+      vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+      paymentsStore.setSession('user-new|s1')
+      reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+      const signedIn = controller({
+        signedOut: null,
+        target: {
+          kind: 'passage',
+          articleId: ARTICLE_ID,
+          passage: LINE,
+        } as never,
+      })
+      const asks: LiveTipValue = {
+        ...live(signedIn),
+        mayTip: (at, stood) => mayBecomeTip('user-new', at, stood),
+        endedUnder: (at, down, up) => endedUnderPress('user-new', at, down, up),
+      }
+      await act(async () => firstTipWriter.set(opening))
+      localStorage.setItem(
+        STARTED_KEY,
+        JSON.stringify({
+          ...{ id: opening.id, articleId: opening.articleId },
+          ...{ at: Date.now(), user: 'user-new', ...more },
+        })
+      )
+      render({ live: asks })
+      await act(async () =>
+        firstTipWriter.set({
+          ...opening,
+          phase: 'ready',
+          pressedAt: Date.now(),
+          priceUsd: 0.12,
+          account: 'user-new',
+        })
+      )
+      await flush()
+      render({ live: { ...asks } })
+      await flush()
+      expect(vi.mocked(signedIn.tip)).toHaveBeenCalledTimes(1)
+      paymentsStore.setSession(null)
+      localStorage.clear()
+    }
+  )
 
   it('back on its article while the tip is ready, no line chosen yet: sent once, for its line', async () => {
     // The press was made on this page earlier (the parts remember its line).

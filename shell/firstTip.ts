@@ -10,6 +10,7 @@ import { figureHold } from './figureHold'
 import { leftOfFirst, leftTips } from '@/lib/payments/leftTips'
 import { pressTooOld } from '@/lib/payments/firstTipRequest'
 import { pageLoad } from '@/lib/payments/pageLoad'
+import { noteResult } from '@/lib/payments/pressAfterResult'
 import { paymentsStore } from '@/lib/payments/store'
 import type { FirstTipRequest } from '@/lib/payments/types'
 import { showToast } from '@/system/toast'
@@ -905,6 +906,9 @@ async function askReleased(asked: AskingSaved, requestId: string) {
       (answer === 'not-here' ? await madeSince(requestId, asked) : undefined)
     if (askingSaved !== asked) return
     if (unsaved !== undefined || answer === 'told') {
+      // Its end, before the bar has a button again. The record stays as it
+      // is where a page that loads again still needs it.
+      noteResult(asked.user, [requestId])
       endAsking()
       if (answer === 'told') forgetStarted(asked.started.id)
       else sayNotSent(asked.started, asked.user, unsaved ? 'unsaved' : 'lost')

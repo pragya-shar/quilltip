@@ -28,6 +28,7 @@ import type { FirstTipBar, UseFirstTipBar } from './firstTipKit'
 import {
   EARLY_PRESS_LIMIT_MS,
   tipsStood,
+  type EarlyPress,
   useEarlyPress,
 } from '@/hooks/read/useEarlyPress'
 import { takeEarlyDown, takeEarlyTip } from '@/shell/earlyTip'
@@ -302,10 +303,10 @@ const noStore = () => () => {}
 type Place = { startOffset: number; endOffset: number } | null
 
 /** A press on the device's button as it was at the tap: the amount and the
- * line its button stated, and when and where it was made. */
+ * line its button stated, with what stood at both of its ends, and when and
+ * where it was made. */
 type Stated = {
-  cents?: number | null
-  line: Place
+  kept: EarlyPress<Place>
   /** When it was made, on the page's clock; null: not known. */
   made: number | null
   /** The load of the page it was made on (`LiveTipValue.load`). */
@@ -820,18 +821,25 @@ export function TipBar({
   // Which words a dropped press gets: whether a tip of its reader had no
   // result at either of its ends. The payments code's answer; before that
   // code is here, whether either text names the reader of either end (each
-  // entry is stored with its `"userId"`), or names anybody while a reader
-  // is not known. That match can be too careful, never too bold, and it
+  // entry is stored with its `"userId"`, a first tip with its `"user"`), or
+  // names anybody while a reader is not known. And a first tip that stands in
+  // the button's place. That match can be too careful, never too bold, and it
   // decides words only: whether a press may tip is the payments code's
   // alone. Not where the browser refused a read: then nobody knows of an
   // earlier tip, and none leaves a browser that cannot keep it.
-  early.earlier.current = ({ at, pair, was = pair, stood, down }) => {
+  early.earlier.current = (kept) => {
+    const { pair, was = pair, stood, down } = kept
     if (stood === null || down === null) return false
-    if (live?.mayTip) return !(live.mayTip(at, stood) && live.mayTip(at, down))
+    if (newcomerOpening) return true
+    if (live?.mayTip) return !mayStill(kept)
     const names = (who: string | null) =>
-      !who || (stood + down).includes(`"userId":"${who.split('|')[0]}"`)
+      !who || (stood + down).includes(`:"${who.split('|')[0]}"`)
     return !!(stood || down) && (names(pair) || names(was))
   }
+  /** Whether a kept press may still become a tip, by what stood at both of
+   * its ends (`LiveTipValue.mayTip`). */
+  const mayStill = ({ at, stood, down }: EarlyPress<unknown>) =>
+    live?.mayTip?.(at, down) !== false && live?.mayTip?.(at, stood) !== false
   // The article's edition, and the one a kept press was made on.
   const edition = article.version.contentVersion
   const keptEdition = useRef(edition)
@@ -894,11 +902,7 @@ export function TipBar({
       // An earlier tip of this reader has no result yet, or got it after
       // this press began: the press is not kept (`LiveTipValue.mayTip`).
       lastPress.current = down
-      if (
-        moved ||
-        live?.mayTip?.(down, kept.down) === false ||
-        live?.mayTip?.(down, stood) === false
-      ) {
+      if (moved || !mayStill(kept)) {
         // Said only where the bar has shown no tip since the press.
         if (!seenSince(down)) early.miss(kept)
         return
@@ -1251,7 +1255,15 @@ export function TipBar({
     amount: Money | null,
     /** The press as it was at the tap, also one that waited since (for the
      * money layer or the key check). */
-    { cents, line, made, load, at, steady, seenRevision, waited }: Stated,
+    {
+      kept: { cents, line },
+      made,
+      load,
+      at,
+      steady,
+      seenRevision,
+      waited,
+    }: Stated,
     opener: Element | null = null
   ) => {
     // A passkey account (`devicePress`), which no wallet sets up: practice
@@ -1557,19 +1569,16 @@ export function TipBar({
       live?.keyCause ?? null
     )
   const keyHold = live?.keyHold
-  /** The device button's one end for a press (`stated`, with `made`, if it
-   * waited): a wait for the key check, the choices, or the set-up. One that
-   * is refused for coming with the page waits for nothing. */
+  /** The device button's one end for a press (`kept`, as it was made): a
+   * wait for the key check, the choices, or the set-up. One that is refused
+   * for coming with the page waits for nothing. */
   const deviceEnd = (
     made: number | null,
     opener: Element | null,
-    stated: Pick<Stated, 'cents' | 'line'> = {
-      cents: deviceAmount?.cents,
-      line: linePassage,
-    },
+    kept: Stated['kept'],
     pressFacts: PressFacts
   ) => {
-    const tap = { ...stated, made, load: live?.load?.(), ...pressFacts }
+    const tap = { kept, made, load: live?.load?.(), ...pressFacts }
     if (keyHold === 'checking' && !(deviceWay === true && withPage(made)))
       waitForKey(tap)
     else if (keyHold === 'no') openNoKeyChoices()
@@ -1585,9 +1594,16 @@ export function TipBar({
     // key made in another tab, say). And only on the load of the page it was
     // made on: one put away since does nothing by itself. Nothing is sent
     // for that press, and the bar says so.
+    // A tip of this reader that ended while it waited, or a first tip that
+    // is saved, or was as it began: where the key step sends, it is no tip
+    // either.
     const tap = waitPress.current!
-    if (tip.unavailable !== 'device' || tap.load !== live?.load?.())
-      return early.miss()
+    if (
+      tip.unavailable !== 'device' ||
+      tap.load !== live?.load?.() ||
+      (deviceWay === true && (newcomerOpening || !mayStill(tap.kept)))
+    )
+      return early.miss(tap.kept)
     if (keyHold === 'no') openNoKeyChoices()
     // It waited for the check: sent, if at all, as a press that waited.
     else setUpToTip(deviceAmount, { ...tap, waited: true })
@@ -1695,7 +1711,7 @@ export function TipBar({
           if (!seenSince(down)) early.miss(kept)
           return
         }
-        deviceEnd(made, opener, undefined, {
+        deviceEnd(made, opener, kept, {
           at: down,
           steady,
           seenRevision: seen,
@@ -2084,6 +2100,16 @@ export function TipBar({
     !live?.heldChoice &&
     state.phase === 'idle' &&
     tip.state.phase === 'idle'
+  // A first tip stands in the button's place now: saved, not sent, or asked
+  // about after a reload. A press that waits was made before the page said so:
+  // it ends here, before the hand-over below, and is not sent when that tip
+  // has its end.
+  const firstTipHere = !!newcomerOpening
+  useEffect(() => {
+    if (firstTipHere) early.drop(true)
+    // `drop` is stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firstTipHere, early.pending])
   useEffect(() => {
     if (!live || !tip.ready || !aligned) return
     // Whether a kept press is still for what the bar shows: the same line
@@ -2093,8 +2119,7 @@ export function TipBar({
       sameLine(kept.line, passage) &&
       kept.line?.text === passage?.text &&
       keptEdition.current === edition &&
-      live.mayTip?.(kept.at, kept.down) !== false &&
-      live.mayTip?.(kept.at, kept.stood) !== false
+      mayStill(kept)
     // A kept press that is not sent: said only where the bar has shown no
     // tip of its own since the press.
     const notSent = (kept: Parameters<typeof holds>[0]) => {
@@ -2260,21 +2285,34 @@ export function TipBar({
   })
   // A press that was not sent is said once, in a region mounted empty,
   // when a button can take the next tap: while a line stands in its place
-  // (`deviceWay`, `stopLine`), it waits for the button.
-  const lineHere = FIRST_TIP && (typeof deviceWay == 'string' || stopLine)
+  // (`deviceWay`, `stopLine`), or a first tip, it waits for the button.
+  const lineHere =
+    FIRST_TIP &&
+    (typeof deviceWay == 'string' ||
+      stopLine ||
+      (firstTipHere && early.missed === 'earlier'))
   useEffect(
     () => {
       // A miss while a line stands is said once the button shows, and only
       // if the pair signed in when the line came is still: another
       // reader's "not sent" is not theirs.
       let other = false
+      let stoodHere = false
       if (FIRST_TIP) {
         if (lineHere) return void (lineFor.current ??= pairNow())
-        other = lineFor.current !== undefined && lineFor.current !== pairNow()
+        stoodHere = lineFor.current !== undefined
+        other = stoodHere && lineFor.current !== pairNow()
         lineFor.current = undefined
         if (other) early.clearMissed()
       }
-      setSaid(other ? '' : saidFor(early.missed))
+      // A first tip that ended unsent has said so in the same draw: its own
+      // words stay.
+      setSaid((now) =>
+        other
+          ? ''
+          : (stoodHere && early.missed === 'earlier' && now) ||
+            saidFor(early.missed)
+      )
     },
     // A build without the first-tip path has no such line.
     // eslint-disable-next-line react-hooks/exhaustive-deps

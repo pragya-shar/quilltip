@@ -98,8 +98,10 @@ import { paymentsStore, readerOf } from '@/lib/payments/store'
 import { OUTBOX_KEY } from '@/lib/payments/storedTips'
 import type { BalanceView, Money } from '@/lib/payments/types'
 import { ADD_MONEY_LATER } from '@/lib/pocket/addMoneyWay'
+import { FIRST_TIP_RECORD } from '@/shell/earlyTipShared'
 import { FIRST_TIP_SHEET, firstTip, firstTipWriter } from '@/shell/firstTip'
 import { RENEW_EVERY_MS, renewPracticeKeyQuietly } from '@/shell/firstTipBar'
+import { hearSavedTip } from '@/shell/savedTip'
 import { giftMark } from '@/components/newcomer/giftMark'
 import { sheetStack } from '@/shell/sheetStack'
 import { SELF_CLOSE_HOLD_MS } from '@/system/pressGuard'
@@ -2023,6 +2025,144 @@ describe('a press held on it while a tip of its reader gets its result in anothe
       button: 'Nothing sent. Tap to tip $1',
     })
     await freshPressIsOneTip(tip)
+  })
+
+  // A first tip of this reader is saved, or being saved: Quilltip sends it
+  // by itself. This button can still stand while no code here has read this
+  // browser's record of it, and a press on it is no other tip.
+  describe('while a first tip of its reader is saved', () => {
+    const about = { amount: '$1', writer: 'Tomás Reyes', title: 'The Ledger' }
+    const WEEK = 7 * 24 * 3_600_000
+    let cases = 0
+    let id: string
+    const stored = (more: object = {}) =>
+      localStorage.setItem(
+        FIRST_TIP_RECORD,
+        JSON.stringify({
+          ...{ id, articleId: ARTICLE_ID, at: Date.now() - 60_000 },
+          ...{ user: READER, amount: money(100), passage: null, about },
+          saved: { endsAt: Date.now() + WEEK, path: '/tomas/ledger' },
+          ...more,
+        })
+      )
+    const wasSent = () =>
+      act(() =>
+        hearSavedTip({
+          ...{ requestId: id, state: 'sent', articleId: ARTICLE_ID },
+          ...{ path: '/tomas/ledger', title: about.title },
+          ...{ writer: about.writer, highlight: null, amountCents: 100 },
+          ...{ endsAt: Date.now() + WEEK, sentAt: Date.now(), reader: READER },
+          here: true,
+        })
+      )
+    const isShown = () =>
+      act(() =>
+        firstTipWriter.set({
+          phase: 'saved',
+          ...{ id, reader: READER, articleId: ARTICLE_ID, passage: null },
+          ...{ path: '/tomas/ledger', amount: money(100), about },
+          endsAt: Date.now() + WEEK,
+        })
+      )
+    beforeEach(() => {
+      id = `saved-${++cases}`
+    })
+    afterEach(() => act(() => firstTipWriter.set({ phase: 'idle' })))
+
+    /** Where a press waits, or does not; `meanwhile`: before what it waits
+     * for is there, or before the finger is up. */
+    const WAYS: [
+      string,
+      (tip: TipController, meanwhile: () => void) => Promise<void>,
+    ][] = [
+      [
+        'held while the money layer loads',
+        async (tip, meanwhile) => {
+          render({ live: null })
+          await flush()
+          await holds('finger')
+          await passes(300)
+          meanwhile()
+          render({ live: asked(tip) })
+          await flush()
+        },
+      ],
+      [
+        'waiting for the key check',
+        async (tip, meanwhile) => {
+          render({ live: asked(tip, RENEWING, 'checking') })
+          await flush()
+          await holds('finger')
+          await passes(300)
+          meanwhile()
+          render({ live: asked(tip) })
+          await flush()
+        },
+      ],
+      [
+        'on the ready button',
+        async (tip, meanwhile) => {
+          render({ live: asked(tip) })
+          await flush()
+          await holds('finger', meanwhile)
+        },
+      ],
+    ]
+    for (const [way, goes] of WAYS) {
+      for (const [what, before, meanwhile] of [
+        ['its record stands', () => stored(), () => {}],
+        [
+          'its record says that it is being saved',
+          () => stored({ saved: undefined, id: 'the-press', saving: id }),
+          () => {},
+        ],
+        ['no record is here, and the word comes that it was sent', () => {}, 1],
+      ] as const)
+        it(`${way}, ${what}: no key request, no price read, no sheet, no tip, and a fresh press after the word is one key request and one tip`, async () => {
+          const tip = controller()
+          before()
+          await goes(tip, meanwhile === 1 ? wasSent : meanwhile)
+          expect(now(tip)).toEqual({
+            ...NOTHING,
+            button: 'No new tip. Tap to tip $1',
+          })
+          if (meanwhile !== 1) wasSent()
+          await freshPressIsOneTip(tip)
+        })
+
+      it(`${way}, another reader’s record stands: one key request and one tip`, async () => {
+        const tip = controller()
+        stored({ user: 'reader-2' })
+        await goes(tip, () => {})
+        expect(keys.asks).toBe(1)
+        await answerKey({ ok: true })
+        await deviceReady(tip)
+        expect({
+          asks: keys.asks,
+          tips: vi.mocked(tip.tip).mock.calls.length,
+        }).toEqual({ asks: 1, tips: 1 })
+      })
+    }
+
+    it('waiting for the key check, no record is here, and the page learns that one is saved: nothing is begun, now or as that tip goes', async () => {
+      const tip = controller()
+      render({ live: asked(tip, RENEWING, 'checking') })
+      await flush()
+      await holds('finger')
+      await passes(300)
+      isShown()
+      await flush()
+      render({ live: asked(tip) })
+      await flush()
+      expect(now(tip)).toMatchObject({
+        ...{ keyAsks: 0, pricesRead: 0, sheets: [], tips: 0 },
+        firstTip: 'saved',
+      })
+      wasSent()
+      await flush()
+      expect(now(tip)).toMatchObject(NOTHING)
+      await freshPressIsOneTip(tip)
+    })
   })
 
   // A button that only opens the set-up sends nothing: it asks nothing.

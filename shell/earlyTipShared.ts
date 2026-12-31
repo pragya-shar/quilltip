@@ -25,13 +25,19 @@ export const EARLY_TIP_DOWN_PROPERTY = '__qtEarlyDown'
  * first load may bring; held equal by a test). */
 export const EARLY_TIP_STORE = 'quilltip-balance-tips'
 
+/** Where this browser keeps its record of a reader's first tip
+ * (shell/firstTip.ts STARTED_KEY, held equal by a test). It names a first tip
+ * that is saved and not sent yet, and the reader it belongs to. */
+export const FIRST_TIP_RECORD = 'qt:first-tip:started'
+
 /** A tip pressed before the scripts ran: when (`at`, ms since the epoch,
  * for the limits and for what ended since: when its finger or its key went
  * down, or its click where the script saw no beginning; `made`, its click on
  * the page's own clock, for whether it came with the page), the amount the
  * button stated (cents) and the page it was pressed on. `made` is null when the record holds no time this page's
  * clock could have given: such a press is never sent. `stood` is the text
- * of the tips with no answer yet as it was then ('' for none), so a tip that
+ * of the tips with no answer yet as it was then ('' for none; on a line of its
+ * own the browser's record of a first tip, `FIRST_TIP_RECORD`), so a tip that
  * ends before the payments code is here is still known to have been on its
  * way at the press; null when the browser refused the read: such a press is
  * never sent either. `down` is the same text as the finger or the key of the

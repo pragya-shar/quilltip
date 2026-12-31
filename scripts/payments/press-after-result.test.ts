@@ -611,3 +611,143 @@ describe('a press on a ready button, held while a tip of its reader ends', () =>
         ).toBe(stops)
       })
 })
+
+// A first tip that Quilltip saved and sends by itself is in no outbox. The
+// text of a press has this browser's record of it, on a line of its own after
+// the outbox (hooks/read/useEarlyPress.ts `tipsStood`).
+describe('a press while a first tip of its reader is saved, or being saved', () => {
+  const { stringify } = JSON
+  /** The record, as shell/firstTip.ts keeps it, pressed a minute ago. */
+  const kept = (more: object = {}) => ({
+    ...{ id: 'press-1', articleId: 'article-1', user: READER },
+    at: Date.now() - 60_000,
+    ...more,
+  })
+  const savedTip = (more: object = {}) =>
+    kept({ saved: { endsAt: Date.now() + 1, path: '/a/b' }, ...more })
+  const savingTip = (more: object = {}) =>
+    kept({ saving: 'request-1', savingSince: Date.now() - 50_000, ...more })
+  const beside = (record: object, outbox = '') =>
+    `${outbox}\n${stringify(record)}`
+  const mayWith = (text: string, at = Date.now(), reader = READER) =>
+    m.results.mayBecomeTip(reader, at, text)
+  const ended = (down: string, up: string, at = Date.now()) =>
+    m.results.endedUnderPress(READER, at, down, up)
+
+  for (const [kind, make, its, other] of [
+    ['a saved one', savedTip, 'press-1', 'request-1'],
+    ['one being saved', savingTip, 'request-1', 'press-1'],
+  ] as const) {
+    it(`${kind}: no tip, for good, when it began before that tip’s end is known here; the next one is, though the record still stands`, () => {
+      const during = Date.now()
+      const text = beside(make())
+      expect(mayWith(text)).toBe(false)
+      later(100)
+      m.results.noteResult(READER, [its])
+      expect(mayWith(text, during)).toBe(false)
+      expect(ended(text, '', during)).toBe(true)
+      later(100)
+      expect(mayWith(text)).toBe(true)
+      expect(ended(text, text)).toBe(false)
+      expect(mayWith(text, during)).toBe(false)
+    })
+
+    it(`${kind}: it ends under its own id, not under the record’s other one`, () => {
+      const text = beside(make({ id: 'press-1', saving: 'request-1' }))
+      m.results.noteResult(READER, [other])
+      later(100)
+      expect(mayWith(text)).toBe(false)
+      m.results.noteResult(READER, [its])
+      later(100)
+      expect(mayWith(text)).toBe(true)
+    })
+
+    it(`${kind}: a press on a ready button is no tip, whether the record stood at its beginning, at its click or at both`, () => {
+      const text = beside(make())
+      expect(ended(text, text)).toBe(true)
+      expect(ended(text, '')).toBe(true)
+      expect(ended('', text)).toBe(true)
+      expect(ended('', '')).toBe(false)
+    })
+
+    it(`${kind}: another reader’s stops nothing`, () => {
+      const text = beside(make({ user: 'reader-b' }))
+      expect(mayWith(text)).toBe(true)
+      expect(ended(text, text)).toBe(false)
+      expect(mayWith(text, Date.now(), 'reader-b')).toBe(false)
+    })
+
+    it(`${kind}: the end of another reader’s tip under the same id is not its end`, () => {
+      m.results.noteResult('reader-b', [its])
+      later(100)
+      expect(mayWith(beside(make()))).toBe(false)
+    })
+
+    it(`${kind}: judged by the text of the press alone, never by the record as it is now`, () => {
+      localStorage.setItem('qt:first-tip:started', stringify(make()))
+      expect(may()).toBe(true)
+      expect(mayWith('')).toBe(true)
+      expect(ended('', '')).toBe(false)
+      localStorage.clear()
+      expect(mayWith(beside(make()))).toBe(false)
+    })
+  }
+
+  it('one being saved counts for ten minutes from its press, by the time of the later press: one made in that time stays no tip', () => {
+    const TEN = m.results.SAVING_COUNTS_MS
+    for (const saving of ['request-1', true]) {
+      const began = Date.now()
+      const text = beside(savingTip({ at: began, saving }))
+      later(TEN)
+      const last = Date.now()
+      expect(mayWith(text), String(saving)).toBe(false)
+      later(1)
+      expect(mayWith(text), String(saving)).toBe(true)
+      expect(ended(text, text), String(saving)).toBe(false)
+      expect(mayWith(text, last), String(saving)).toBe(false)
+    }
+  })
+
+  it('it counts for as long as a page that loads again asks for it', async () => {
+    const { GIFT_WAIT_MS } = await import('../../shell/firstTip')
+    expect(m.results.SAVING_COUNTS_MS).toBe(GIFT_WAIT_MS)
+  })
+
+  it('a saved one counts for as long as its record stands, also past its own seven days', () => {
+    const text = beside(savedTip({ saved: { endsAt: Date.now() - 1 } }))
+    later(30 * 24 * 3_600_000)
+    expect(mayWith(text)).toBe(false)
+  })
+
+  it('a clock set back since its press makes it no older: it still counts', () => {
+    expect(mayWith(beside(savingTip({ at: Date.now() + 3_600_000 })))).toBe(
+      false
+    )
+  })
+
+  it('beside a tip of the outbox: that tip stops the press too, once the first tip has its end', () => {
+    put('tip-1')
+    const outbox = localStorage.getItem(m.outboxKey)!
+    m.outbox.pageOutbox().remove('tip-1')
+    m.results.noteResult(READER, ['press-1'])
+    later(100)
+    const text = beside(savedTip(), outbox)
+    expect(mayWith(text)).toBe(false)
+    // It left the outbox under the finger.
+    expect(ended(text, beside(savedTip()))).toBe(true)
+    // It still stands there: a press beside it is a tip of its own.
+    expect(ended(text, text)).toBe(false)
+  })
+
+  it('a record of an account that is opening, or a text that is none, stops nothing', () => {
+    for (const record of [
+      kept(),
+      kept({ saving: undefined }),
+      kept({ askedAt: Date.now() }),
+      {},
+    ])
+      expect(mayWith(beside(record)), stringify(record)).toBe(true)
+    for (const text of ['\n', '\n{', '\nnull', '\n7', '\n[]', '\n""'])
+      expect(mayWith(text), text).toBe(true)
+  })
+})

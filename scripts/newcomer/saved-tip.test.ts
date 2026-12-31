@@ -74,6 +74,21 @@ const marked = () => document.documentElement.hasAttribute('data-tip-saved')
 const record = () =>
   JSON.parse(localStorage.getItem('qt:first-tip:started') ?? 'null')
 const names = () => calls.made.map(({ name }) => name)
+/** A press on a tip button of this reader, begun now, as the bar keeps it
+ * (hooks/read/useEarlyPress.ts `tipsStood`), and whether it may still be a tip:
+ * now, and at each change of the store, which is when the bar gets its button
+ * back or loses it. */
+async function pressBegins(open: Awaited<ReturnType<typeof page>>) {
+  const { mayBecomeTip } = await import('@/lib/payments/pressAfterResult')
+  const { tipsStood } = await import('@/hooks/read/useEarlyPress')
+  const at = Date.now()
+  const text = tipsStood()
+  const may = () => mayBecomeTip('reader-1', at, text)
+  const changes = new Set<boolean>()
+  open.store.subscribe(() => changes.add(may()))
+  vi.setSystemTime(at + 100)
+  return { may, changes }
+}
 const sight = (state: 'visible' | 'hidden') => {
   Object.defineProperty(document, 'visibilityState', {
     configurable: true,
@@ -278,6 +293,57 @@ describe('the server’s word of a saved tip', { timeout: 30_000 }, () => {
     open.hearSavedTip(null)
     expect(open.store.get().phase).toBe('idle')
     expect(toasts).toEqual([])
+  })
+
+  it.each<[string, SavedTipAnswer]>([
+    ['sent', answer({ state: 'sent', sentAt: NOW })],
+    ['ended', answer({ state: 'ended', reason: 'expired' })],
+    ['dropped', answer({ state: 'ended', reason: 'dropped' })],
+    ['none any more', null],
+  ])(
+    '%s: a press that began before that word is no tip, already as the bar gets its button back, and the next one is a tip',
+    async (_, word) => {
+      for (const shown of [true, false]) {
+        localStorage.clear()
+        const open = await page()
+        if (shown) open.hearSavedTip(answer())
+        const before = await pressBegins(open)
+        expect(before.may()).toBe(!shown)
+        open.hearSavedTip(word)
+        // None at all is what every reader hears who never saved a tip.
+        const over = shown || word !== null
+        expect(before.may()).toBe(!over)
+        if (shown) expect([...before.changes]).toEqual([false])
+        vi.setSystemTime(Date.now() + 100)
+        expect((await pressBegins(open)).may()).toBe(true)
+      }
+    }
+  )
+
+  it('none any more, for a tip that this page has just saved: no end, and its press stays no tip', async () => {
+    const open = await page()
+    open.hearSavedTip(answer())
+    const saved = open.store.get() as Parameters<typeof open.writer.set>[0]
+    open.writer.set({ phase: 'idle' })
+    open.hearSavedTip(null)
+    open.writer.set({ ...saved, id: 'press-2' } as typeof saved)
+    const press = await pressBegins(open)
+    open.hearSavedTip(null)
+    expect([press.may(), open.store.get().phase]).toEqual([false, 'saved'])
+    vi.setSystemTime(Date.now() + 100)
+    expect((await pressBegins(open)).may()).toBe(false)
+  })
+
+  it('a word of another reader’s tip ends nothing of this one', async () => {
+    const open = await page()
+    open.hearSavedTip(answer())
+    const press = await pressBegins(open)
+    open.hearSavedTip(
+      answer({ state: 'sent', sentAt: NOW, reader: 'reader-2' })
+    )
+    expect(press.may()).toBe(false)
+    vi.setSystemTime(Date.now() + 100)
+    expect((await pressBegins(open)).may()).toBe(false)
   })
 
   it('ended while an article’s bar is there: the bar says it, and no notice does too', async () => {
@@ -828,6 +894,46 @@ describe(
         expect(marks()).toEqual(nothing)
         expect(toasts).toHaveLength(1)
         expect(record()).toBeNull()
+      })
+
+      it.each([
+        ['none', 'request-9', 'refused', true],
+        ['not-here', 'request-9', 'refused', true],
+        ['told', 'request-9', 'idle', false],
+      ] as const)(
+        'the answer is "%s": a press that began before it is no tip, already as the bar gets its button back, and the next one is a tip, though the note still stands',
+        async (word, id, phase, stands) => {
+          let give = (_answer: string) => {}
+          const after = await saving(new Promise((r) => (give = r)))
+          const press = await pressBegins(after)
+          expect(press.may()).toBe(false)
+          give(word)
+          await settle()
+          expect([...press.changes]).toEqual([false])
+          expect(after.store.get().phase).toBe(phase)
+          expect(press.may()).toBe(false)
+          expect(record()?.saving).toBe(stands ? id : undefined)
+          vi.setSystemTime(Date.now() + 100)
+          expect((await pressBegins(after)).may()).toBe(true)
+        }
+      )
+
+      it('signed, or not known yet, is no end: every press stays no tip until the word of the saved tip’s own end', async () => {
+        for (const word of ['signed', 'not-yet', undefined]) {
+          localStorage.clear()
+          calls.made.length = 0
+          const after = await saving(word)
+          const press = await pressBegins(after)
+          await vi.advanceTimersByTimeAsync(3_000)
+          expect(press.may(), String(word)).toBe(false)
+          after.hearSavedTip(
+            answer({ requestId: 'request-9', state: 'sent', sentAt: NOW })
+          )
+          expect([...press.changes], String(word)).toEqual([false])
+          expect(press.may(), String(word)).toBe(false)
+          vi.setSystemTime(Date.now() + 100)
+          expect((await pressBegins(after)).may(), String(word)).toBe(true)
+        }
       })
 
       it('another page has told of its end: nothing is said of it here', async () => {

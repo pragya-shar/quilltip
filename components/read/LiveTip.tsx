@@ -105,7 +105,8 @@ export type LiveTipValue = {
    * nobody can say (lib/payments/pressAfterResult.ts `endedUnderPress`): the
    * press began at `at` with `down` as the tips that had no answer, and is
    * released with `up`. The bar asks for a press on a button that is ready,
-   * which is otherwise a tip of its own beside one that still stands.
+   * which is otherwise a tip of its own beside one that still stands. Beside a
+   * first tip that is saved it is none: the bar had not said so yet.
    */
   endedUnder?: (at: number, down: string | null, up: string | null) => boolean
   /**

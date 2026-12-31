@@ -3,6 +3,7 @@ import type { FirstTipAbout, FirstTipState } from './firstTipState'
 import { IDLE, firstTipState, firstTipUnderWay } from './firstTipState'
 import { firstTipWriter } from './firstTip'
 import { savedWords } from './savedTipWords'
+import { noteResult } from '@/lib/payments/pressAfterResult'
 import { paymentsStore } from '@/lib/payments/store'
 import { showToast } from '@/system/toast'
 import { giftMark } from '@/components/newcomer/giftMark'
@@ -115,11 +116,13 @@ const letGo = () => {
   if (firstTipState.get().phase === 'saved') firstTipWriter.set(IDLE)
 }
 
-/** Its end is said here: the server is told, so no later page says it. */
-function over(requestId: string) {
-  said.add(requestId)
+/** Its end is said here: the server is told, so no later page says it. First,
+ * no press that began before this is a tip any more. */
+function over(tip: Tip) {
+  noteResult(tip.reader, [tip.requestId])
+  said.add(tip.requestId)
   known = null
-  void ask(api.savedTips.seen, requestId)
+  void ask(api.savedTips.seen, tip.requestId)
 }
 
 /** The server's word of it. Sent: its practice money came to the key of the
@@ -162,7 +165,7 @@ function settle() {
   // The reader's own drop answers their press: it waits for nothing.
   const dropped = tip.state === 'ended' && tip.reason === 'dropped'
   if (!inSight() && !dropped) return
-  over(tip.requestId)
+  over(tip)
   const about = aboutOf(tip)
   if (tip.state === 'ended' && !dropped)
     return firstTipWriter.savedEnded({
@@ -229,6 +232,10 @@ export function hearSavedTip(answer: SavedTipAnswer) {
     // answer to that never came: how it ended is asked once more.
     const now = firstTipState.get()
     if (now.phase === 'saved' && now.id === known) {
+      // It may have been sent: a press from before this is no tip. Noted
+      // before the bar has its button back. With no saved tip shown there is
+      // nothing to note: "none" is also what every other reader hears.
+      noteResult(now.reader, [now.id])
       letGo()
       if (unanswered?.id === now.id) void dropSavedTip(unanswered)
     }
