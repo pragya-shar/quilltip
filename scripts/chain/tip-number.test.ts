@@ -3180,6 +3180,19 @@ describe('the word that a saved first tip was sent', () => {
     expect(await ask()).not.toHaveProperty('earlierTipSent')
   })
 
+  it('names the last accepted choice, and not one that was accepted before it, to the same late press', async () => {
+    const w = await world()
+    const first = await w.make({ kind: 'line' })
+    const seen = await w.number()
+    await w.send(first)
+    await w.pass(3 * SECOND)
+    await w.send(await w.make({ kind: 'article' }))
+    expect(await w.tips()).toEqual(['ACCEPTED', 'ACCEPTED'])
+    const late = (kind: Kind) => w.crossed(() => w.ask({ seen, kind }))
+    expect(await late('line')).not.toHaveProperty('earlierTipSent')
+    expect(await late('article')).toHaveProperty('earlierTipSent', true)
+  })
+
   it.each([
     'renewal',
     'renewal in the same millisecond',
