@@ -509,7 +509,7 @@ export function QuickTipsFlow({
           >
             {label}
           </AskButton>
-          <Button variant="quiet" block onClick={choseNotTo}>
+          <Button data-leaves="" variant="quiet" block onClick={choseNotTo}>
             Not now
           </Button>
         </div>
@@ -533,6 +533,7 @@ export function QuickTipsFlow({
         </p>
         <p className="qt-add__fine">Don’t see the request? Open your wallet.</p>
         <Button
+          data-leaves=""
           variant="quiet"
           block
           onClick={() => {
@@ -641,7 +642,7 @@ export function QuickTipsFlow({
               ? 'Choose another wallet'
               : 'Try again'}
         </Button>
-        <Button variant="quiet" block onClick={close}>
+        <Button data-leaves="" variant="quiet" block onClick={close}>
           Cancel
         </Button>
       </>

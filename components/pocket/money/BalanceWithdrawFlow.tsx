@@ -817,7 +817,7 @@ export function BalanceWithdrawFlow({
           >
             Withdraw {tokens(gate.amount)}
           </AskButton>
-          <Button variant="quiet" block onClick={close}>
+          <Button data-leaves="" variant="quiet" block onClick={close}>
             Not now
           </Button>
         </div>
@@ -905,7 +905,7 @@ export function BalanceWithdrawFlow({
           >
             {BALANCE_END_WITHDRAWAL_LABEL}
           </AskButton>
-          <Button variant="quiet" block onClick={close}>
+          <Button data-leaves="" variant="quiet" block onClick={close}>
             Not now
           </Button>
         </div>
@@ -954,6 +954,7 @@ export function BalanceWithdrawFlow({
         </p>
         <p className="qt-add__fine">Don’t see the request? Open your wallet.</p>
         <Button
+          data-leaves=""
           variant="quiet"
           block
           // This request ends; the sheet does not.
@@ -1050,7 +1051,7 @@ export function BalanceWithdrawFlow({
             <Button variant="primary" size="l" block onClick={retry}>
               {label}
             </Button>
-            <Button variant="quiet" block onClick={close}>
+            <Button data-leaves="" variant="quiet" block onClick={close}>
               Cancel
             </Button>
           </>

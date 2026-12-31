@@ -212,6 +212,7 @@ export function EarningsWalletFlow({
   // Not while the wallet is asked: the request it has cannot be taken back.
   const cancelButton = (
     <Button
+      data-leaves=""
       variant="quiet"
       block
       disabled={step.at === 'link' && step.busy}
@@ -291,7 +292,7 @@ export function EarningsWalletFlow({
               ? WALLET_WORDS.chooseAnother
               : WALLET_WORDS.choose}
           </Button>
-          <Button variant="quiet" block onClick={close}>
+          <Button data-leaves="" variant="quiet" block onClick={close}>
             Not now
           </Button>
         </div>
@@ -400,7 +401,7 @@ export function EarningsWalletFlow({
             <Button variant="primary" size="l" block onClick={retry}>
               {label}
             </Button>
-            <Button variant="quiet" block onClick={close}>
+            <Button data-leaves="" variant="quiet" block onClick={close}>
               Cancel
             </Button>
           </>

@@ -765,7 +765,7 @@ export function ClaimFlow({
           >
             Withdraw
           </AskButton>
-          <Button variant="quiet" block onClick={close}>
+          <Button data-leaves="" variant="quiet" block onClick={close}>
             Not now
           </Button>
         </div>
@@ -819,6 +819,7 @@ export function ClaimFlow({
         </p>
         <p className="qt-add__fine">Don’t see the request? Open your wallet.</p>
         <Button
+          data-leaves=""
           variant="quiet"
           block
           // This request ends; the sheet does not.
@@ -926,7 +927,7 @@ export function ClaimFlow({
             <Button variant="primary" size="l" block onClick={retry}>
               {label}
             </Button>
-            <Button variant="quiet" block onClick={close}>
+            <Button data-leaves="" variant="quiet" block onClick={close}>
               Cancel
             </Button>
           </>

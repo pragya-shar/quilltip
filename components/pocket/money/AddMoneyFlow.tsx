@@ -964,7 +964,7 @@ export function AddMoneyFlow({
             {LINK_WAITING}
           </p>
         ) : null}
-        <Button variant="quiet" block onClick={leaveLink}>
+        <Button data-leaves="" variant="quiet" block onClick={leaveLink}>
           Cancel
         </Button>
       </div>
@@ -1193,6 +1193,7 @@ export function AddMoneyFlow({
         <p className="qt-add__fine">{smallestUnitLine(prepared.amount)}</p>
         <p className="qt-add__fine">Don’t see the request? Open your wallet.</p>
         <Button
+          data-leaves=""
           variant="quiet"
           block
           onClick={() => {
@@ -1279,7 +1280,7 @@ export function AddMoneyFlow({
         <Button variant="primary" size="l" block onClick={retry}>
           {label}
         </Button>
-        <Button variant="quiet" block onClick={close}>
+        <Button data-leaves="" variant="quiet" block onClick={close}>
           Cancel
         </Button>
       </>
