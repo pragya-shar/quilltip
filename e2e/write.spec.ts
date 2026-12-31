@@ -5557,13 +5557,14 @@ test.describe('publishing', () => {
     await expect(sheet).toBeVisible()
     expect(await lead()).toBe('Literata Fixture')
     expect(await face()).toBe(before)
+    const drawn = (await sheet.elementHandle())!
     await page.keyboard.press('Escape')
-    await expect(sheet).toHaveCount(0)
-    // Faces switch only at a change of page with no sheet on screen, a
-    // closing one included (it stays drawn while it slides away).
-    await expect(
-      page.locator('dialog[open], dialog[data-closing]')
-    ).toHaveCount(0)
+    // Faces switch only at a change of page with no sheet on screen. A sheet
+    // counts until its element has left the page: a moment longer than it is
+    // seen to slide away.
+    await expect
+      .poll(() => drawn.evaluate((dialog) => dialog.isConnected))
+      .toBe(false)
     // A real change of page upgrades the face, as everywhere else.
     await moveTo(page, '/write')
     await expect.poll(lead).toBe('Literata Fixture Next')
