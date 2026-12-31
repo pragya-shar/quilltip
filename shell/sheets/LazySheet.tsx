@@ -25,6 +25,7 @@ import {
   sheetOpener,
 } from './pressedOpener'
 import { belongsToAccount, useSheetOwner } from './sheetOwner'
+import { KeptAnswers } from './useKeptAnswer'
 import { holdPresses } from '@/system/pressGuard'
 
 export { FIRST_OPEN_WAIT_MS }
@@ -39,7 +40,8 @@ export { FIRST_OPEN_WAIT_MS }
  *
  * A sheet of an account (./sheetOwner) shows nothing of it while the page asks
  * again whether that sign-in still stands: a title that names nothing, and a
- * placeholder for the body, which stays as it is out of the page. It closes
+ * placeholder for the body, which stays as it is out of the page. That lasts
+ * until the body's own reads have answered again (./useKeptAnswer). It closes
  * when the account is gone, as the reader's own Close does, with no word of it
  * in the closing sheet.
  */
@@ -107,11 +109,13 @@ export function LazySheet({
     return waited ? (loadedSheetBody(id) ?? lazySheetBody(id)) : null
   }, [id, attempt, waited])
   const owner = useSheetOwner(id, open, onClose)
+  const [keptAnswers, setKeptAnswers] = useState(0)
+  const away = owner !== 'here' || keptAnswers > 0
   const declaration = declaredSheet(id)
   if (!declaration) return null
   const title =
     typeof declaration.title === 'function'
-      ? declaration.title(owner === 'here' ? props : null)
+      ? declaration.title(away ? null : props)
       : declaration.title
   const body = Body ? (
     <>
@@ -121,7 +125,7 @@ export function LazySheet({
         open={open}
         openingKey={openingKey}
         // Outside the body, so it leaves here.
-        footer={owner === 'here' ? footer : null}
+        footer={away ? null : footer}
       />
       <BodyCommitted
         onCommit={() => {
@@ -174,9 +178,11 @@ export function LazySheet({
             }
           >
             {belongsToAccount(id) ? (
-              <KeptBody away={owner !== 'here'} footer={footer}>
-                {body}
-              </KeptBody>
+              <KeptAnswers.Provider value={setKeptAnswers}>
+                <KeptBody away={away} footer={footer}>
+                  {body}
+                </KeptBody>
+              </KeptAnswers.Provider>
             ) : (
               body
             )}
