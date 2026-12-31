@@ -121,8 +121,9 @@ jobs:
   quality:
     name: Lint & Typecheck
     runs-on: ubuntu-latest
-    # The suites take 12 to 15 minutes, by how fast the machine is.
-    timeout-minutes: 25
+    # The suites take 17 to 26 minutes, by how fast the machine is. A run
+    # that the limit cuts has no failed test, and still counts as red.
+    timeout-minutes: 40
     permissions:
       contents: read
 
