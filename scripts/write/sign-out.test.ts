@@ -1,11 +1,28 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DeviceStore } from '../../lib/drafts/deviceStore'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { draftsOnDeviceStep } from '../../lib/drafts/afterSignIn'
+import { deskDrafts } from '../../lib/drafts/desk'
+import {
+  emergencyCopies,
+  emergencyWrite,
+  type DeviceStore,
+} from '../../lib/drafts/deviceStore'
+import {
+  claimBackups,
+  deviceRecords,
+  pruneRecords,
+} from '../../lib/drafts/maintenance'
 import { newLocalId, type DraftRecord } from '../../lib/drafts/record'
 import { setCurrentWriter } from '../../lib/drafts/currentWriter'
+import { DraftSession, sendWaitingDrafts } from '../../lib/drafts/session'
 import { signOutWarning, unsavedWordsSentence } from '../../lib/drafts/signOut'
-import { signOutWarnings } from '../../shell/signOut'
-import { warnings } from '../../shell/signOut/write'
-import { doc, freshStore } from './helpers'
+import { runSignOutCleanups, signOutWarnings } from '../../shell/signOut'
+import {
+  SIGNED_IN_MARKER,
+  markSignedIn,
+  settleSignedOut,
+} from '../../shell/signOut/session'
+import { cleanups, warnings } from '../../shell/signOut/write'
+import { FakeAccount, MemoryStorage, doc, freshStore } from './helpers'
 
 let store: DeviceStore
 vi.mock('../../lib/drafts/openStore', () => ({
@@ -98,5 +115,96 @@ describe('the warning before sign-out', () => {
       'words saved only on this device',
     ])
     expect(await signOutWarnings(warnings)).toEqual([ONE])
+  })
+})
+
+/**
+ * The page went between the end of the session and the end of the clean-up:
+ * the first writer's drafts and the marker are still in this browser, and no
+ * signed-out page loads before somebody else signs in.
+ */
+describe('a sign-out whose clean-up was cut off, and then another person', () => {
+  const TOKEN = '__convexAuthJWT_example'
+  const title = (r: { title: string }) => r.title
+  let storage: MemoryStorage
+
+  beforeEach(async () => {
+    storage = new MemoryStorage()
+    vi.stubGlobal('localStorage', storage)
+    store = (await freshStore(storage)).store
+    setCurrentWriter(null)
+    // In the account; not yet in it; and one that only the slot holds.
+    await store.write(
+      record({ title: 'Saved', serverId: 'a00001', syncedRev: 2 }),
+      null
+    )
+    await store.write(record({ title: 'Waiting' }), null)
+    emergencyWrite(record({ title: 'In the slot' }), storage)
+    markSignedIn(storage)
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  const held = async () =>
+    (await deviceRecords(store, storage)).map(title).sort()
+  const cleanUp = () =>
+    settleSignedOut(storage, (after) => runSignOutCleanups(cleanups, after))
+
+  it('shows them no word, title or number of it, and sends none of it', async () => {
+    storage.setItem(TOKEN, 'the second person')
+    // Their page finishes nothing: it is signed in.
+    expect(await cleanUp()).toBe(false)
+    expect(storage.getItem(SIGNED_IN_MARKER)).toBe('1')
+    expect(await held()).toEqual(['In the slot', 'Saved', 'Waiting'])
+
+    const records = await deviceRecords(store, storage)
+    expect(deskDrafts([], records, 'u2')).toEqual([])
+    expect(deskDrafts([], records, null)).toEqual([])
+    expect(await draftsOnDeviceStep.run()).toBeNull()
+    expect(await signOutWarnings(warnings, 800, { userId: 'u2' })).toEqual([])
+    const account = new FakeAccount('u2')
+    for (const { localId, serverId } of records) {
+      const as = { store, userId: 'u2', account, storage }
+      const targets = [
+        { kind: 'local' as const, localId },
+        ...(serverId ? [{ kind: 'account' as const, serverId }] : []),
+      ]
+      for (const target of targets) {
+        const opened = await DraftSession.open(as, target)
+        expect(opened.foreign).toBe(true)
+        await opened.close()
+      }
+    }
+    const open = new Set<string>()
+    const readRow = async () => null
+    expect(
+      await sendWaitingDrafts({
+        store,
+        userId: 'u2',
+        account,
+        readRow,
+        open,
+        storage,
+      })
+    ).toBe(0)
+    expect(await claimBackups(store, 'u2', new Set(['a00001']))).toBe(0)
+    expect(await pruneRecords(store, 'u2', open)).toBe(0)
+    expect(account.calls).toEqual([])
+    expect(await held()).toEqual(['In the slot', 'Saved', 'Waiting'])
+  })
+
+  it('goes with their own sign-out: what the first account has leaves, the rest waits for its writer alone', async () => {
+    storage.setItem(TOKEN, 'the second person')
+    expect(await cleanUp()).toBe(false)
+    storage.removeItem(TOKEN)
+    expect(await cleanUp()).toBe(true)
+    expect(storage.getItem(SIGNED_IN_MARKER)).toBeNull()
+    expect(await held()).toEqual(['In the slot', 'Waiting'])
+    expect(emergencyCopies(storage).map(title)).toEqual(['In the slot'])
+    const records = await deviceRecords(store, storage)
+    expect(deskDrafts([], records, 'u2')).toEqual([])
+    expect(deskDrafts([], records, 'u1').map(title).sort()).toEqual([
+      'In the slot',
+      'Waiting',
+    ])
   })
 })
