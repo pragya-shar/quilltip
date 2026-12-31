@@ -1,8 +1,9 @@
 import { Extension, type Editor } from '@tiptap/core'
+import type { Node as DocNode } from '@tiptap/pm/model'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
 import { GapCursor } from '@tiptap/pm/gapcursor'
 import { NodeSelection, Plugin, PluginKey } from '@tiptap/pm/state'
-import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { caretNear } from '@/lib/editor/caretPlace'
 
 /**
@@ -43,9 +44,44 @@ function lineToStandIn(): HTMLElement {
   return el
 }
 
+/**
+ * Whether a press is in the space where the caret between blocks stands: from
+ * the foot of the block before it to the top of the next one. It is measured:
+ * with the caret there, WebKit gives the press the place above the picture. A
+ * press on a picture or a divider is outside it.
+ */
+function atTheCaret(view: EditorView, event: MouseEvent): boolean {
+  const { selection } = view.state
+  if (!(selection instanceof GapCursor)) return false
+  const { $head, head } = selection
+  const { nodeBefore, nodeAfter, depth } = $head
+  const box = (pos: number) => {
+    const dom = view.nodeDOM(pos)
+    return dom instanceof Element ? dom.getBoundingClientRect() : null
+  }
+  const around = depth ? box($head.before()) : view.dom.getBoundingClientRect()
+  const top = nodeBefore ? box(head - nodeBefore.nodeSize)?.bottom : around?.top
+  // The space under the last block of the text has no end.
+  const bottom = nodeAfter ? box(head)?.top : depth ? around?.bottom : Infinity
+  if (top === undefined || bottom === undefined) return false
+  return event.clientY >= top && event.clientY <= bottom
+}
+
 export const PicturePlace = Extension.create({
   name: 'picturePlace',
   addProseMirrorPlugins() {
+    // A press that began where the caret between blocks stands. WebKit moves
+    // its own caret to the words above as the press begins, and the editor
+    // follows it before the press ends: the caret is set back at the end, so
+    // that a press that moves on still chooses words.
+    let held: { doc: DocNode; pos: number } | null = null
+    const setBack = (view: EditorView) => {
+      const { doc, tr } = view.state
+      if (held?.doc !== doc) return false
+      view.dispatch(tr.setSelection(new GapCursor(doc.resolve(held.pos))))
+      view.focus()
+      return true
+    }
     return [
       new Plugin<DecorationSet>({
         key: picturePlaceKey,
@@ -112,7 +148,17 @@ export const PicturePlace = Extension.create({
                 ])
               : places
           },
+          // The second and third of quick presses too.
+          handleClick: setBack,
+          handleDoubleClick: setBack,
+          handleTripleClick: setBack,
           handleDOMEvents: {
+            mousedown: (view, event) => {
+              const { doc, selection } = view.state
+              const here = event.button === 0 && atTheCaret(view, event)
+              held = here ? { doc, pos: selection.head } : null
+              return false
+            },
             // A word that comes whole, with no key: the phone's keyboard
             // suggests it, or it is dictated. Under a picture there is no
             // line of the document to write it in: it begins one, as a

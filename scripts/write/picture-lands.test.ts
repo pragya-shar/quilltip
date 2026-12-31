@@ -5,6 +5,7 @@
  * with a picture opens again. A selection the writer made stays as it is.
  */
 import { Editor, type JSONContent } from '@tiptap/core'
+import { GapCursor } from '@tiptap/pm/gapcursor'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { afterEach, describe, expect, it } from 'vitest'
 import { wordCount } from '@/lib/drafts/documentText'
@@ -237,6 +238,205 @@ describe('a picture lands on the empty line the caret is on', () => {
       expect(drawn()).toHaveLength(1)
       while (editors.length) editors.pop()!.destroy()
       expect(drawn()).toHaveLength(0)
+    })
+
+    /** Lays the blocks out: each 100 px high with 20 px between them. */
+    const laidOut = (blocks: Iterable<Element>) => {
+      let top = 0
+      for (const el of blocks) {
+        if (el.matches('.ProseMirror-gapcursor, .qt-write__gap-line')) continue
+        const box = { top, bottom: top + 100 } as DOMRect
+        el.getBoundingClientRect = () => box
+        top += 120
+      }
+      return top - 20
+    }
+    /**
+     * A press as WebKit gives it: the press begins, WebKit puts its own caret
+     * into the words above, the editor hears of it, and the press ends. The
+     * place it gives the press is above the picture, not the caret's. All of
+     * it as measured there. Then the caret's place, or the words chosen.
+     */
+    const pressAt = (
+      e: Editor,
+      clientY: number,
+      {
+        times = 1,
+        to = clientY,
+        during = () => {},
+        shiftKey = false,
+        button = 0,
+      } = {}
+    ) => {
+      const root = e.view.dom
+      e.view.focus()
+      const was = e.state.selection.head
+      const words = root.querySelector('p')?.firstChild
+      // With no words above, the place above the picture.
+      const figures = root.querySelectorAll(':scope > .qt-write__figure')
+      const above = [...root.children].indexOf([...figures].at(-1)!)
+      const given = e.state.selection.head ? e.state.selection.head - 1 : 2
+      e.view.posAtCoords = () => ({ pos: given, inside: -1 })
+      const send = (type: string, y: number) =>
+        root.dispatchEvent(
+          // The editor reads x and y for a drag: happy-dom has no such names.
+          Object.assign(
+            new MouseEvent(type, {
+              clientX: 10,
+              clientY: y,
+              button,
+              buttons: type === 'mouseup' ? 0 : 1,
+              shiftKey,
+              bubbles: true,
+              cancelable: true,
+            }),
+            { x: 10, y }
+          )
+        )
+      const heard = () => document.dispatchEvent(new Event('selectionchange'))
+      for (let i = 0; i < times; i++) {
+        // A press kept from the browser does not move its caret.
+        if (send('mousedown', clientY)) {
+          document.getSelection()!.collapse(words ?? root, words ? 4 : above)
+          heard()
+          expect(e.state.selection.head).not.toBe(was)
+        }
+        during()
+        if (words && to !== clientY) {
+          send('mousemove', to)
+          document.getSelection()!.setBaseAndExtent(words, 4, words, 1)
+          heard()
+        }
+        send('mouseup', to)
+      }
+      const { selection } = e.state
+      return selection instanceof GapCursor && selection.head === was
+    }
+
+    it.each([1, 2, 3])(
+      'a press in the space under the picture, %i in a row: the caret stays there, and so does the next letter',
+      (times) => {
+        const at = (from: 'foot' | 'top', y: number) => {
+          const e = landed()
+          const foot = laidOut(e.view.dom.children)
+          return [
+            e,
+            pressAt(e, (from === 'foot' ? foot : 0) + y, { times }),
+          ] as const
+        }
+        const [e, kept] = at('foot', 14)
+        expect(kept).toBe(true)
+        expect(document.getSelection()!.anchorNode).toBe(e.view.dom)
+        letter(e)
+        expect(stored(e)).toEqual(['One.', '[p]', 'x'])
+        expect(at('foot', 900)[1]).toBe(true)
+        // On the picture near its foot, and in the words above it.
+        expect(at('foot', -4)[1]).toBe(false)
+        expect(at('top', 50)[1]).toBe(false)
+      }
+    )
+
+    // Above these a caret between blocks can stand too, and the editor would
+    // take a press for that place: this rule has to be asked before its own.
+    it.each([
+      ['a picture that begins the article', [''], ['[p]', 'x']],
+      ['two pictures in a row', ['[a]', ''], ['[a]', '[p]', 'x']],
+      [
+        'a picture under a divider',
+        [{ type: 'horizontalRule' }, ''],
+        ['', '[p]', 'x'],
+      ],
+    ] as [string, (string | JSONContent)[], string[]][])(
+      'a press under %s: the caret does not go above it',
+      (_name, blocks, typed) => {
+        for (const times of [1, 2, 3]) {
+          const e = open(...blocks)
+          e.commands.setTextSelection(e.state.doc.content.size - 1)
+          choose(e)
+          land(e, 'p')
+          const foot = laidOut(e.view.dom.children)
+          expect(pressAt(e, foot + 14, { times })).toBe(true)
+          letter(e)
+          expect(stored(e)).toEqual(typed)
+        }
+      }
+    )
+
+    it('a press that moves on from there chooses words, as ever', () => {
+      const e = landed()
+      const foot = laidOut(e.view.dom.children)
+      expect(pressAt(e, foot + 14, { to: 50 })).toBe(false)
+      const { from, to } = e.state.selection
+      expect(e.state.doc.textBetween(from, to)).toBe('ne.')
+    })
+
+    it('with Shift, or with the other button, a press there is the browser’s', () => {
+      for (const how of [{ shiftKey: true }, { button: 2 }]) {
+        const e = landed()
+        expect(pressAt(e, laidOut(e.view.dom.children) + 14, how)).toBe(false)
+      }
+    })
+
+    it('where the text changed during the press, the caret is not set back', () => {
+      const e = landed()
+      const foot = laidOut(e.view.dom.children)
+      const during = () => e.view.dispatch(e.state.tr.insertText('Zero ', 1))
+      expect(pressAt(e, foot + 14, { during })).toBe(false)
+    })
+
+    it('between two pictures the space ends where the next one begins', () => {
+      for (const [y, kept] of [
+        [230, true],
+        [215, false],
+        [245, false],
+      ] as const) {
+        const e = open('One.', '[a]', '[b]')
+        const at = e.state.doc.child(0).nodeSize + e.state.doc.child(1).nodeSize
+        e.view.dispatch(
+          e.state.tr.setSelection(new GapCursor(e.state.doc.resolve(at)))
+        )
+        laidOut(e.view.dom.children)
+        expect(pressAt(e, y)).toBe(kept)
+      }
+    })
+
+    it('above a first picture the space begins with the text', () => {
+      for (const [y, kept] of [
+        [-10, true],
+        [-40, false],
+        [50, false],
+      ] as const) {
+        const e = open('[a]', 'One.')
+        e.view.dispatch(
+          e.state.tr.setSelection(new GapCursor(e.state.doc.resolve(0)))
+        )
+        laidOut(e.view.dom.children)
+        e.view.dom.getBoundingClientRect = () =>
+          ({ top: -20, bottom: 900 }) as DOMRect
+        expect(pressAt(e, y)).toBe(kept)
+      }
+    })
+
+    it('in a quote the space ends with the quote', () => {
+      for (const [y, kept] of [
+        [14, true],
+        [40, false],
+      ] as const) {
+        const e = open('One.', {
+          type: 'blockquote',
+          content: [block('Two.'), block('')],
+        })
+        e.commands.setTextSelection(e.state.doc.content.size - 2)
+        choose(e)
+        land(e, 'p')
+        expect(e.state.selection.$head.parent.type.name).toBe('blockquote')
+        const quote = e.view.dom.querySelector('blockquote')!
+        const foot = laidOut(quote.children)
+        quote.getBoundingClientRect = () =>
+          ({ top: 0, bottom: foot + 30 }) as DOMRect
+        expect(pressAt(e, foot + y)).toBe(kept)
+        if (kept) expect(document.getSelection()!.anchorNode).toBe(quote)
+      }
     })
 
     it('Backspace selects the picture first, and only the next one takes it', () => {

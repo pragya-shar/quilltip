@@ -9828,6 +9828,209 @@ test.describe('a picture that lands on the empty line the caret is on', () => {
       .toEqual(['A line.', src])
   })
 
+  test.describe('a press under a picture', () => {
+    /** Pressed `x`, `y` px from the picture's lower left corner. */
+    const press = async (
+      page: Page,
+      info: { project: { use: { hasTouch?: boolean } } },
+      x: number,
+      y: number
+    ) => {
+      const at = await pictures(page).evaluate((img) => {
+        const box = img.getBoundingClientRect()
+        return { left: box.left, bottom: box.bottom }
+      })
+      if (info.project.use.hasTouch)
+        await page.touchscreen.tap(at.left + x, at.bottom + y)
+      else await page.mouse.click(at.left + x, at.bottom + y)
+      // Two presses within 500 ms are one double press for the editor.
+      await page.waitForTimeout(600)
+    }
+    const under = (page: Page) => body(page).locator('.ProseMirror-gapcursor')
+    const landed = async (page: Page, first = 'A line.') => {
+      await signedIn(page)
+      await page.keyboard.type(first)
+      await page.keyboard.press('Enter')
+      await add(page, 'chosen')
+      await expect(under(page)).toHaveCount(1)
+      return (await pictures(page).getAttribute('src'))!
+    }
+    const phoneSafari = (info: { project: { name: string } }) =>
+      test.skip(
+        info.project.name !== 'webkit-390',
+        'Safari on a phone moves its own caret to the line above'
+      )
+
+    test('where the caret already is: it stays, and the next letter goes there', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      await press(page, info, 4, 14)
+      await expect(under(page)).toHaveCount(1)
+      await press(page, info, 120, 14)
+      await expect(under(page)).toHaveCount(1)
+      await page.keyboard.type('x')
+      await expect.poll(() => blocks(page)).toEqual(['A line.', src, 'x'])
+    })
+
+    test('twice and three times, quickly: it stays, no word is chosen, and the next letter goes there', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      const at = await pictures(page).evaluate((img) => {
+        const box = img.getBoundingClientRect()
+        return [box.left + 4, box.bottom + 14] as const
+      })
+      for (const times of [2, 3]) {
+        for (let i = 0; i < times; i++) await page.touchscreen.tap(...at)
+        await page.waitForTimeout(600)
+        await expect(under(page)).toHaveCount(1)
+        expect(await page.evaluate(() => getSelection()!.toString())).toBe('')
+      }
+      await page.mouse.dblclick(...at)
+      await page.waitForTimeout(600)
+      await expect(under(page)).toHaveCount(1)
+      await page.keyboard.type('x')
+      await expect.poll(saved).toEqual(['A line.', src, 'x'])
+    })
+
+    test('after the writer was in the words above: the caret comes back, and stays at a second press', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      await page.reload()
+      await expect(pictures(page)).toHaveCount(1)
+      await body(page).locator('p').first().tap()
+      await expect(under(page)).toHaveCount(0)
+      await page.waitForTimeout(600)
+      await press(page, info, 4, 14)
+      await expect(under(page)).toHaveCount(1)
+      await press(page, info, 4, 14)
+      await expect(under(page)).toHaveCount(1)
+      await page.keyboard.type('x')
+      await expect.poll(() => blocks(page)).toEqual(['A line.', src, 'x'])
+    })
+
+    test('a picture that begins the article: the caret does not go above it, and the next letter goes under it', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      await signedIn(page)
+      await add(page, 'chosen')
+      await expect(under(page)).toHaveCount(1)
+      const src = (await pictures(page).getAttribute('src'))!
+      await press(page, info, 4, 14)
+      await press(page, info, 120, 14)
+      await expect(under(page)).toHaveCount(1)
+      await page.keyboard.type('x')
+      await expect.poll(saved).toEqual([src, 'x'])
+    })
+
+    test('with a mouse: a click, a press that is held and a double press all keep it there', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      const at = await pictures(page).evaluate((img) => {
+        const box = img.getBoundingClientRect()
+        return [box.left + 4, box.bottom + 14] as const
+      })
+      for (const how of ['click', 'hold', 'double'] as const) {
+        if (how === 'click') await page.mouse.click(...at)
+        else if (how === 'double') await page.mouse.dblclick(...at)
+        else {
+          await page.mouse.move(...at)
+          await page.mouse.down()
+          await page.waitForTimeout(300)
+          await page.mouse.up()
+        }
+        await page.waitForTimeout(600)
+        await expect(under(page)).toHaveCount(1)
+      }
+      await page.keyboard.type('x')
+      await expect.poll(saved).toEqual(['A line.', src, 'x'])
+    })
+
+    test('a mouse that moves on from there still chooses the words above', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      const at = await pictures(page).evaluate((img) => {
+        const box = img.getBoundingClientRect()
+        return [box.left + 4, box.bottom + 14] as const
+      })
+      const line = (await body(page).locator('p').first().boundingBox())!
+      await page.mouse.move(...at)
+      await page.mouse.down()
+      await page.mouse.move(line.x + 1, line.y + line.height / 2, { steps: 8 })
+      await page.mouse.up()
+      await expect
+        .poll(() => page.evaluate(() => getSelection()!.toString()))
+        .toBe('A line.')
+      expect(await blocks(page)).toEqual(['A line.', src])
+    })
+
+    test('with the focus elsewhere: one tap there gives it back, and the letter goes there', async ({
+      page,
+    }, info) => {
+      phoneSafari(info)
+      const src = await landed(page)
+      await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+      await page.waitForTimeout(300)
+      await press(page, info, 4, 14)
+      await expect(body(page)).toBeFocused()
+      await expect(under(page)).toHaveCount(1)
+      await page.keyboard.type('x')
+      await expect.poll(saved).toEqual(['A line.', src, 'x'])
+    })
+
+    test('elsewhere is as ever: on the picture, in the words, and on words to choose them', async ({
+      page,
+    }, info) => {
+      const src = await landed(page, 'Some words are here.')
+      const chosen = () => page.evaluate(() => getSelection()!.toString())
+      // Near its foot too, on either side.
+      for (const [x, y] of [
+        [60, -60],
+        [8, -4],
+        [300, -4],
+      ] as const) {
+        await press(page, info, x, y)
+        await expect(under(page)).toHaveCount(0)
+        await expect(
+          body(page).locator('.qt-write__figure.ProseMirror-selectednode')
+        ).toHaveCount(1)
+        await page.keyboard.press('ArrowRight')
+        await expect(under(page)).toHaveCount(1)
+      }
+      const line = (await body(page).locator('p').first().boundingBox())!
+      const y = line.y + line.height / 2
+      await page.mouse.dblclick(line.x + 60, y)
+      await expect.poll(async () => (await chosen()).trim()).toBe('words')
+      await page.waitForTimeout(600)
+      await page.mouse.move(line.x + 2, y)
+      await page.mouse.down()
+      await page.mouse.move(line.x + 90, y, { steps: 6 })
+      await page.mouse.up()
+      await expect.poll(chosen).toMatch(/^Some wo/)
+      await page.waitForTimeout(600)
+      // Beside the chosen words: a finger on them keeps them in Chromium.
+      if (info.project.use.hasTouch) await page.touchscreen.tap(line.x + 150, y)
+      else await page.mouse.click(line.x + 150, y)
+      await expect.poll(chosen).toBe('')
+      await page.keyboard.type('Q')
+      await expect
+        .poll(async () => (await blocks(page))[0]!.replace('Q', ''))
+        .toBe('Some words are here.')
+      expect((await blocks(page))[0]).toContain('Q')
+      expect((await blocks(page)).slice(1)).toEqual([src])
+    })
+  })
+
   test('above a first picture: the caret is seen over it, not on it, and the next letter goes to a line there', async ({
     page,
   }) => {
