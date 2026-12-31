@@ -205,6 +205,21 @@ const notTaken = () => {
   engineTakes()
   letsGo()
 }
+/** The answer to an earlier prepare of the tip comes late and gives it a new
+ * id (`renameRequest`, lib/payments/send-queue.ts). What was signed under the
+ * old one is not sent under the new one. */
+const renames = () => {
+  const from = requestId
+  const first = kind.originId ?? from
+  requestId = `${from}-again`
+  kind = {
+    ...kind,
+    originId: first,
+    pastIds: [...(kind.pastIds ?? []), from].filter((id) => id !== first),
+    submit: undefined,
+  }
+  pageOutbox().update(from, { requestId, ...kind })
+}
 /** The list as it is from now on, in the same frame as what comes with it. */
 const listed = (...items: ActivityItem[]) => {
   world = { ...world, items }
@@ -699,6 +714,110 @@ describe('the press goes with the time it began', () => {
     await act(async () => dispatch(button()!, 'click'))
     expect(sends.mock.calls).toEqual([[requestId, undefined]])
   })
+})
+
+describe.each(KINDS)('a tip that gets a new id, %s', (_name, of) => {
+  beforeEach(() => {
+    kind = of
+  })
+  const renamed = () => {
+    renames()
+    listed(waits())
+  }
+
+  it('while it waits: an open receipt keeps its Send, and one press sends the tip under the id it has now', async () => {
+    await opened()
+    await later(20, renamed)
+    expect([status(), said()]).toEqual(['Waiting for you', [WAITS]])
+    await tap(button()!, 1_100)
+    expect(sends.mock.calls.map(([id]) => id)).toEqual([requestId])
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+    await later(20, goesOut)
+    expect(closed).toBe(1)
+    expect(sends).toHaveBeenCalledTimes(1)
+  })
+
+  it('more than once: the receipt goes on with it', async () => {
+    await opened()
+    await later(20, renamed)
+    await later(20, renamed)
+    await tap(button()!, 1_100)
+    expect(sends.mock.calls.map(([id]) => id)).toEqual([requestId])
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+  })
+
+  it('before its list says so: a press sends it under the id it has now', async () => {
+    await opened()
+    await later(20, renames)
+    await tap(button()!, 1_100)
+    expect(sends.mock.calls.map(([id]) => id)).toEqual([requestId])
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+    expect(button()).toBeUndefined()
+  })
+
+  it.each([
+    ['for the engine', () => {}],
+    ['for its lock', () => engineTakes()],
+  ])(
+    'while a press on it waits %s: asked about until that press has its answer',
+    async (_what, first) => {
+      await opened()
+      await tap(button()!)
+      await later(20, first)
+      const old = requestId
+      await later(20, renamed)
+      expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+      expect(button()).toBeUndefined()
+      await later(1_000, () => {
+        if (reservedTips().length > 0) unlock()
+        else paymentsActions.takeWaiting(A)
+        paymentsActions.missWaiting(old, A)
+      })
+      expect([status(), said()]).toEqual(['Waiting for you', [AGAIN]])
+      await tap(button()!, 1_100)
+      expect(sends.mock.calls.map(([id]) => id)).toEqual([old, requestId])
+      expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+      await later(20, goesOut)
+      expect(closed).toBe(1)
+    }
+  )
+
+  it('after a press that sent nothing: the receipt still says so', async () => {
+    await opened()
+    await tap(button()!)
+    await later(20, notTaken)
+    await later(20, renamed)
+    expect([status(), said()]).toEqual(['Waiting for you', [AGAIN]])
+  })
+
+  it('and is closed by the server: it was not sent', async () => {
+    await opened()
+    await later(20, renamed)
+    await later(20, () => {
+      pageOutbox().remove(requestId)
+      listed()
+    })
+    expect([status(), said()]).toEqual(['Not sent', [OVER]])
+    expect(button()).toBeUndefined()
+  })
+})
+
+it('a tip on its way that gets a new id: its open receipt goes on with it, and says when it is accepted', async () => {
+  pageOutbox().put(entry(), true)
+  world = { balance: OPEN, list: 'ready', items: [onItsWay()] }
+  await open(onItsWay())
+  await later(1_000, () => {
+    renames()
+    listed(onItsWay())
+  })
+  expect(status()).toBe('Sending')
+  // The server's row knows only the new id, and the outbox lets go of the tip.
+  await later(1_000, () => {
+    pageOutbox().remove(requestId)
+    listed(accepted())
+  })
+  expect(status()).toBe('On its way')
+  expect(closed).toBe(0)
 })
 
 it('a receipt opened on a tip that is on its way stays open as it is accepted', async () => {

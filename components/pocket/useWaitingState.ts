@@ -29,14 +29,14 @@ export function useWaitingState(
     listed?: boolean
   }
 ): WaitingState | null {
-  const { requestId } = item
+  const waits = item.role === 'reader' && !!item.waiting
+  const requestId = waits ? item.requestId : null
   const press = useSyncExternalStore(
     onSendPress,
     () => sendPressOf(requestId),
     none
   )
-  const waits = item.role === 'reader' && !!item.waiting && requestId !== null
-  return waits && balance
+  return requestId !== null && balance
     ? waitingState({ balance, list, listed, press })
     : null
 }

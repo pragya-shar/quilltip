@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { watchPresses } from '@/components/newcomer/watchPresses'
 import { paymentsActions } from '@/lib/payments/storeActions'
 import type { RequestClocks } from '@/lib/payments/types'
+import { idNow } from '@/lib/pocket/keptTip'
 import { onSendTaken } from '@/lib/pocket/sendPress'
 import type { ActivityView, BalanceView } from '@/lib/pocket/types'
 import type { WaitingState } from '@/lib/pocket/waitingTip'
@@ -63,7 +64,8 @@ export function useWaitingTip({
     send: () => {
       if (requestId === null) return
       stopWatching.current ??= onSendTaken(requestId, () => setDone(true))
-      paymentsActions.sendWaiting(requestId, down.current ?? undefined)
+      const id = idNow(requestId)
+      paymentsActions.sendWaiting(id, down.current ?? undefined)
       down.current = null
       setPresses((n) => n + 1)
     },
