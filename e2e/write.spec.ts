@@ -184,9 +184,11 @@ async function twoTouches(page: Page, asked: number) {
 type DoubleTap = { first: number; drawn: number; second: number; on: string }
 /**
  * From now on, the second tap of a double tap: the page sends it to `at`
- * itself, in the frame that draws `selector`, so the gap does not depend on
- * the way from the test to the browser. The first tap is the test's own, and
- * comes after this. Each time is by the page's own clock.
+ * itself, so the gap does not depend on the way from the test to the browser.
+ * It comes in the first frame that has one of `selector` under the finger (a
+ * sheet slides up after it is drawn), or, where none comes there, 320 ms after
+ * the first. The first tap is the test's own, and comes after this. Each time
+ * is by the page's own clock.
  */
 const tapAgainAsDrawn = (
   page: Page,
@@ -228,7 +230,13 @@ const tapAgainAsDrawn = (
         if (!document.querySelector(selector)) return
         observer.disconnect()
         const drawn = performance.now()
-        requestAnimationFrame(() => tap(drawn))
+        const look = () => {
+          const there = document.elementFromPoint(at.x, at.y)
+          if (there?.closest(selector) || performance.now() - first >= 320)
+            tap(drawn)
+          else requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
       })
       observer.observe(document, { childList: true, subtree: true })
     },
@@ -240,7 +248,7 @@ const tapAgainAsDrawn = (
  * came within 400 ms of the first, or at once after a change that followed
  * the first within a second (`holdAfterChange` holds 100 ms from there). A
  * slow page can bring it later. Then it is no double tap, and the case fails
- * with the times in place of blaming the page.
+ * with the times in place of blaming the page. Returns what it landed on.
  */
 async function secondTapInTime(page: Page) {
   await page.waitForFunction(
@@ -253,6 +261,7 @@ async function secondTapInTime(page: Page) {
     second - first < 400 || (drawn - first <= 1000 && second - drawn < 50),
     `This run proves nothing: the second tap came ${Math.round(second - first)} ms after the first and ${Math.round(second - drawn)} ms after what it lands on (${on}). Run it again on a quieter machine.`
   ).toBe(true)
+  return on
 }
 
 /** Resolves on the frame the page changes, so the next tap follows the
@@ -6388,14 +6397,19 @@ test.describe('turning tips on after publishing', () => {
   test('a double tap on Turn on tips asks once, and its second tap never chooses a wallet; a tap once the picker settles works', async ({
     context,
     page,
-  }) => {
+  }, info) => {
     const sheet = await publishAs(context, page)
     await page.waitForTimeout(500)
     await countPresses(page)
     const at = await centre(sheet.getByRole('button', { name: 'Turn on tips' }))
     await tapAgainAsDrawn(page, '[aria-label="Wallets you can use"] button', at)
     await page.mouse.click(at.x, at.y)
-    await secondTapInTime(page)
+    // On a phone the rows come under the finger. On a wide screen the page
+    // around the picker is there, and a tap on it closes the picker.
+    const on = await secondTapInTime(page)
+    expect(on).toMatch(
+      info.project.use.hasTouch ? /Installed$|new window$/ : /^DIALOG$/
+    )
     await page.waitForTimeout(600)
     expect(await presses(page)).toBe(1)
     const picker = page.getByRole('dialog', { name: 'Choose your wallet' })
