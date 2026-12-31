@@ -37,6 +37,10 @@ export const EARLIER_SENT = 'Your earlier tip was sent.'
  * closed it, and can take it no more (lib/payments/leftovers.ts). */
 export const EARLIER_NOT_SENT =
   'Your earlier tip was not sent. You were not charged.'
+/** A tip pressed on an earlier load of the page is over, and nobody can tell
+ * whether it was sent. A "Tip" button stands beside it, so it never reads
+ * "this tip" (`TIP_LOST_WORDS`): that is the one the reader would send now. */
+export const EARLIER_LOST = 'We can’t tell whether your earlier tip was sent.'
 /** An earlier tip for the same choice was closed and not accepted. Nothing
  * is said about a charge: the read gives no code that proves none, and part
  * of it may have been paid before it closed. */

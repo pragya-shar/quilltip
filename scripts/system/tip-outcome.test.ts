@@ -8,7 +8,7 @@ import {
   tipNote,
 } from '@/system/money/tipNote'
 import { LOST_TIP } from '@/components/pocket/copy'
-import { refusalWords } from '@/components/read/refusalWords'
+import { EARLIER_LOST, refusalWords } from '@/components/read/refusalWords'
 import {
   phaseAfterReceipt,
   type AcceptedReceipt,
@@ -114,6 +114,10 @@ describe('the outcome of each failure code', () => {
     // One text at each place that has a copy of it.
     expect(TIP_LOST_WORDS).toBe('We can’t tell whether this tip was sent.')
     expect(LOST_TIP).toBe(TIP_LOST_WORDS)
+    // A tip of an earlier page load, beside a button for a new one.
+    expect(EARLIER_LOST).toBe(
+      'We can’t tell whether your earlier tip was sent.'
+    )
   })
 
   it('a duplicate reference is not known until its receipt is read', () => {

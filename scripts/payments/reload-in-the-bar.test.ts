@@ -20,6 +20,7 @@ import { TipBar } from '../../components/read/TipBar'
 import {
   EARLIER_CHECKING,
   EARLIER_FAILED,
+  EARLIER_LOST,
   EARLIER_NOT_SENT,
   EARLIER_SENT,
 } from '../../components/read/refusalWords'
@@ -482,7 +483,7 @@ describe('the end of a tip of an earlier load, in the bar of its article', () =>
     [
       'nobody can tell',
       () => ({ state: 'unknown', why: 'not-here' }),
-      TIP_LOST_WORDS,
+      EARLIER_LOST,
     ],
   ]
   it.each(ENDS)(
@@ -924,6 +925,33 @@ describe('the bar of the article, as it is drawn', () => {
       // No amount and no name: nothing was pressed on this page.
       expect(note()).not.toMatch(/\$|Tomás/)
       expect(server.sends).toEqual([])
+    }
+  )
+
+  it.each<[string, Line]>([
+    ['the whole article', null],
+    ['a line', LINE],
+  ])(
+    '%s: nobody can tell its end: the bar names the earlier tip and never says "this tip", and the next press is one tip, asked for under that id first',
+    async (_name, passage) => {
+      const entry = left({ passage: passage as OutboxEntry['passage'] })
+      answer(entry, { state: 'unknown', why: 'not-here' })
+      await show(passage)
+      const drawn = new Set<string>()
+      for (let step = 0; step < 300; step++) {
+        await tick(20)
+        drawn.add(host.textContent ?? '')
+      }
+      expect(note()).toBe(EARLIER_LOST)
+      expect(spoken.filter((text) => text === EARLIER_LOST)).toHaveLength(1)
+      for (const text of [...drawn, ...spoken])
+        expect(text).not.toContain(TIP_LOST_WORDS)
+      expect(server.sends).toEqual([])
+      await press()
+      await tick(50)
+      expect(server.sends).toHaveLength(1)
+      expect(server.sends[0]!.requestId).toBe(entry.requestId)
+      expect(note()).toBeNull()
     }
   )
 
