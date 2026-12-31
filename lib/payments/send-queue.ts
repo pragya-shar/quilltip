@@ -677,7 +677,9 @@ export function createSendQueue(
                 requestId,
                 letGo(prepareId).catch(() => {})
               )
-            throw stoppedHere(NOT_SENT)
+            throw stoppedHere(
+              answer.sameSavedTip ? 'TAB_TIP_PENDING' : NOT_SENT
+            )
           }
           // No signature begins while the page does not know who is here.
           await known()

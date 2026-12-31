@@ -49,6 +49,9 @@ export type OtherTips = {
    * out only when the server says that it is closed: another tab may be
    * signing it, and this one can hear of that late. */
   otherOpen?: readonly string[]
+  /** This exact saved first tip was sent but its result was still unseen
+   * at the step of the press. Even a ready button can repeat it. */
+  sameSavedTip?: true
 }
 
 export type Press = {
@@ -96,7 +99,7 @@ export function crossed(
   received: RequestClocks
 ): boolean {
   const { revision } = answer
-  if (!revision) return true
+  if (!revision || answer.sameSavedTip) return true
   if (press.step)
     return press.step.from !== revision.from || press.step.to !== revision.to
   const waited = press.waited || press.seen === null

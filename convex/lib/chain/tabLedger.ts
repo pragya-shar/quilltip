@@ -1761,9 +1761,9 @@ async function newestTips(
 async function otherOpenTips(
   ctx: QueryCtx,
   userId: Id<'users'>,
-  own: { rowId: TipRow['_id']; steppedAt: number },
+  own: { row: TipRow; steppedAt: number },
   now: number
-): Promise<string[]> {
+): Promise<Pick<PressAnswer, 'otherOpen' | 'sameSavedTip'>> {
   const since = own.steppedAt - TAB_PREPARE_TTL_MS - TIP_CLOSED_MARGIN_MS
   const open: string[] = []
   for (const table of ['tips', 'highlightTips'] as const) {
@@ -1771,7 +1771,7 @@ async function otherOpenTips(
     // Older ones may be open too.
     if (rows.length === MOST_PREPARES) open.push(MORE_OPEN)
     for (const row of rows) {
-      if (row._id === own.rowId || !row.requestId) continue
+      if (row._id === own.row._id || !row.requestId) continue
       const accepted = wasAccepted(row)
       if (!accepted && !(await canBeAccepted(ctx, row, now))) continue
       const press = await pressRowOf(ctx, row._id)
@@ -1789,7 +1789,15 @@ async function otherOpenTips(
     }
   }
   const saved = await untoldSavedTip(ctx, userId, own.steppedAt)
-  return [...new Set([...open, ...saved])]
+  if (saved) open.push(saved.requestId)
+  return {
+    otherOpen: [...new Set(open)],
+    // The balance number alone cannot show that the reader saw the
+    // result of this automatic payment, especially on another device.
+    ...(saved && isChoice(own.row, saved)
+      ? { sameSavedTip: true as const }
+      : {}),
+  }
 }
 
 /**
@@ -1805,14 +1813,14 @@ async function untoldSavedTip(
   ctx: QueryCtx,
   userId: Id<'users'>,
   steppedAt: number
-): Promise<string[]> {
+): Promise<SavedRow | null> {
   const row = toldTipOf(await savedTipsOf(ctx, userId))
-  if (!row) return []
+  if (!row) return null
   // Its own two times first: once its reader was told, no more is read.
   const { sentAt, seenAt } = row
-  if (sentAt !== undefined && sentAt > steppedAt) return []
-  if (seenAt !== undefined && seenAt < steppedAt) return []
-  return (await isToldAsSent(ctx, row)) ? [row.requestId] : []
+  if (sentAt !== undefined && sentAt > steppedAt) return null
+  if (seenAt !== undefined && seenAt < steppedAt) return null
+  return (await isToldAsSent(ctx, row)) ? row : null
 }
 
 /** Only the original reader can reach this row. The other tab needs its exact
@@ -1908,6 +1916,8 @@ export type PressAnswer = {
   /** The request ids of the reader's other tips that may still be sent, and
    * of a saved first tip that was sent and that the reader was not told of. */
   otherOpen: string[]
+  /** Same reader, article, amount and exact passage, before the result. */
+  sameSavedTip?: true
 }
 
 async function pressResponse(
@@ -1922,12 +1932,12 @@ async function pressResponse(
     revision: press.step,
     otherChangeAgoMs:
       press.beforeAt === null ? null : Math.max(0, now - press.beforeAt),
-    otherOpen: await otherOpenTips(
+    ...(await otherOpenTips(
       ctx,
       row.tipperId!,
-      { rowId: row._id, steppedAt: press.steppedAt },
+      { row, steppedAt: press.steppedAt },
       now
-    ),
+    )),
   }
 }
 

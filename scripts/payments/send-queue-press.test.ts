@@ -251,6 +251,34 @@ describe('a press that is a tip', () => {
   })
 })
 
+describe('a ready press on a second browser before the saved tip result', () => {
+  it.each([true, false])(
+    'signs nothing and closes only the new prepare, release answered %s',
+    async (released) => {
+      server.release = () => released
+      server.prepare = (args) =>
+        prepared(args, {
+          sameSavedTip: true,
+          otherOpen: ['already-sent'],
+        })
+      const tip = press({ waited: false })
+      expect(await done(tip)).toEqual({
+        status: 'failed',
+        code: 'TAB_TIP_PENDING',
+      })
+      expect(calls.prepare[0]?.seenRevision).toBe(at(1))
+      expect(signed).toEqual([])
+      expect(calls.submit).toEqual([])
+      expect(calls.release.map((x) => x.requestId)).toEqual([tip.requestId])
+      expect(inOutbox()).toEqual([])
+      server.prepare = (args) => prepared(args)
+      expect(await done(press({ waited: false }))).toEqual({ status: 'sent' })
+      expect(signed).toHaveLength(1)
+      expect(calls.submit).toHaveLength(1)
+    }
+  )
+})
+
 describe('a tip that was accepted before', () => {
   it('is said as sent once: nothing is signed, sent or closed', async () => {
     server.prepare = () => before('from-another-tab')

@@ -4912,13 +4912,18 @@ describe('each step asked by itself', () => {
     const ask = async (
       x: Part,
       p: Press,
-      o: { cents?: number; replaces?: string } = {}
+      o: {
+        cents?: number
+        replaces?: string
+        highlight?: typeof HIGHLIGHT
+      } = {}
     ) => {
       const answer = await as(x.w, x.r).mutation(api.tabs.prepareTip, {
         requestId: p.id,
         articleId: x.w.articleId,
         keyId: 0,
         amountCents: o.cents ?? 10,
+        ...(o.highlight ? { highlight: o.highlight } : {}),
         ...(o.replaces ? { replacesRequestId: o.replaces } : {}),
         ...{ pressId: p.press, seenRevision: p.seen, leftPressId: [] },
       })
@@ -4969,6 +4974,87 @@ describe('each step asked by itself', () => {
         })
         await told(x)
         expect(await next(x, how)).toMatchObject({ others: [], isTip: true })
+      }
+    )
+
+    it.each(['article', 'passage'] as const)(
+      'a ready press on a second browser for the same saved %s tip cannot sign again before the result',
+      async (kind) => {
+        const highlight = kind === 'passage' ? HIGHLIGHT : undefined
+        const x = await ready({}, highlight ? { highlight } : {})
+        await pass(x.w)
+        const first = await row(x)
+        expect(first.status).toBe('sent')
+        expect(first.seenAt).toBeUndefined()
+        // This session has the latest balance number but no local note.
+        const second = {
+          ...x,
+          r: { ...x.r, sessionId: await otherSession(x.w, x.r) },
+        }
+        vi.advanceTimersByTime(MINUTE)
+        await checks(x.w)
+        const p = await down(second, { ready: true })
+        const choice = {
+          cents: first.amountCents,
+          ...(highlight ? { highlight } : {}),
+        }
+        expect(p.seen).not.toBeNull()
+        const stopped = await ask(second, p, choice)
+        expect(stopped.isTip).toBe(false)
+        expect(stopped.others).toContain(x.s.requestId)
+        expect((await all(x.w)).receipts).toHaveLength(1)
+
+        // The first prepare answer is lost. A different browser hears
+        // the outcome in between. Retrying the same press is still unsafe.
+        vi.advanceTimersByTime(100)
+        await told(x)
+        vi.advanceTimersByTime(100)
+        expect((await ask(second, p, choice)).isTip).toBe(false)
+        await release(second, p)
+
+        // A fresh, deliberate press for those very words is allowed.
+        const fresh = await down(second, { ready: true })
+        const next = await ask(second, fresh, choice)
+        expect(next.isTip).toBe(true)
+        expect(next.others).not.toContain(x.s.requestId)
+        const accepted = await as(second.w, second.r).mutation(
+          api.tabs.submitTip,
+          {
+            prepareId: next.prepared.prepareId,
+            receipt: next.prepared.receipt,
+            signature: signatureOf(next.prepared, second.r),
+            pressId: fresh.press,
+          }
+        )
+        expect(accepted.status).toBe('ACCEPTED')
+        const { receipts, tips } = await all(x.w)
+        expect(receipts).toHaveLength(2)
+        expect(
+          tips.filter((t) => t.tabReceiptId).map((t) => t.amountCents)
+        ).toEqual([first.amountCents, first.amountCents])
+      }
+    )
+
+    it.each(['article', 'passage'] as const)(
+      'a ready press for the same amount but a different target from a saved %s tip stays available',
+      async (kind) => {
+        const x = await ready(
+          {},
+          kind === 'passage' ? { highlight: HIGHLIGHT } : {}
+        )
+        await pass(x.w)
+        expect((await row(x)).status).toBe('sent')
+        vi.advanceTimersByTime(MINUTE)
+        await checks(x.w)
+        const choice = {
+          cents: 100,
+          ...(kind === 'article' ? { highlight: HIGHLIGHT } : {}),
+        }
+        const p = await down(x, { ready: true })
+        const answer = await ask(x, p, choice)
+        expect(answer.others).toEqual([x.s.requestId])
+        expect(answer.isTip).toBe(true)
+        await release(x, p)
       }
     )
 
