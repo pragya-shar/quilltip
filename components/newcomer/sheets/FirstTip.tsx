@@ -12,7 +12,6 @@ import { openSignIn } from '@/shell/signIn'
 import { useBalanceReading } from '@/shell/balance'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import { Button } from '@/system/components/Button'
-import { Skeleton } from '@/system/components/Skeleton'
 import { TextLink } from '@/system/components/TextLink'
 import { FingerprintIcon } from '@/system/icons'
 import { focusDestination } from '@/system/inputModality'
@@ -23,6 +22,7 @@ import type { pageFlow } from '../pageFlow'
 import { practiceHereAfterSignIn } from '../practiceHere'
 import { InAppBrowser } from '../InAppBrowser'
 import { AccountWait } from './AccountWait'
+import { StartPress } from './StartPress'
 import { words, type Refusal } from '../words'
 
 export type FirstTipProps =
@@ -82,10 +82,13 @@ export function FirstTip({
   live,
   flow,
   view,
+  sheetDrawn,
 }: SheetBodyProps<FirstTipProps> & {
   live: NewcomerServices
   flow: ReturnType<typeof pageFlow>
   view: View
+  /** Whether the reader has seen this opening (./FirstTipBody). */
+  sheetDrawn?: { readonly current: boolean }
 }) {
   const pressed = useMemo(() => pressedTip(props), [props])
   // Only a well-formed anchor (lib/tiptap/readAnchors' shape), and only
@@ -1072,37 +1075,34 @@ export function FirstTip({
                             ? words.passkeyAnswered
                             : ''}
             </p>
-            {giftNotReady ? (
-              <Skeleton shape="block" height="var(--qt-control-h-l)" />
-            ) : (
-              <Button
-                variant="primary"
-                size="l"
-                block
-                icon={asGift ? undefined : FingerprintIcon}
-                loading={waiting}
-                aria-describedby={
-                  note
-                    ? 'qt-newcomer-note'
-                    : over
-                      ? 'qt-newcomer-over'
-                      : undefined
-                }
-                unavailable={over ? overWords : undefined}
-                // Straight to the system prompt: nothing awaited first.
-                onClick={() => flow.create()}
-              >
-                {offlineFirst || askingAgain
-                  ? words.tryAgain
-                  : view.name === 'prompting'
-                    ? words.waitingForPasskey
-                    : saves
-                      ? (asGift ? savedWords.save : savedWords.create)(tip)
-                      : asGift && gift
-                        ? words.getGift(gift, tip)
-                        : words.create(tip)}
-              </Button>
-            )}
+            <StartPress
+              // "Try again" sends nothing: it asks for the offer again.
+              gift={asGift && !offlineFirst && !askingAgain}
+              notReady={giftNotReady}
+              sheetDrawn={sheetDrawn}
+              icon={asGift ? undefined : FingerprintIcon}
+              loading={waiting}
+              describedBy={
+                note
+                  ? 'qt-newcomer-note'
+                  : over
+                    ? 'qt-newcomer-over'
+                    : undefined
+              }
+              unavailable={over ? overWords : undefined}
+              // Straight to the system prompt: nothing awaited first.
+              onPress={() => flow.create()}
+            >
+              {offlineFirst || askingAgain
+                ? words.tryAgain
+                : view.name === 'prompting'
+                  ? words.waitingForPasskey
+                  : saves
+                    ? (asGift ? savedWords.save : savedWords.create)(tip)
+                    : asGift && gift
+                      ? words.getGift(gift, tip)
+                      : words.create(tip)}
+            </StartPress>
 
             {over ? (
               <Button variant="quiet" size="l" block onClick={close}>

@@ -1,6 +1,6 @@
 'use client'
 
-import { use, useSyncExternalStore } from 'react'
+import { use, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import type { SheetBodyProps } from '@/shell/sheets/types'
 import type { View } from '../flow'
 import { pageFlow } from '../pageFlow'
@@ -31,5 +31,27 @@ export default function FirstTipBody(sheet: SheetBodyProps<FirstTipProps>) {
   const live = use(servicesOnce())
   const flow = pageFlow(live)
   const view = useSyncExternalStore(flow.subscribe, flow.get, () => IDLE_VIEW)
-  return <OwnFirstTip {...sheet} live={live} flow={flow} view={view} />
+  // Whether the reader has seen this opening: from the frame that first
+  // paints it. A start's primary that is new after that came by itself, where
+  // another view's button stood (./StartPress). Not from the first drawing:
+  // a new press that meets another reader's ended tip gets its start in a
+  // second drawing of the same frame (./OwnFirstTip), and that is its first.
+  // A sheet that the tip opened came by itself, with all that it shows.
+  const sheetDrawn = useRef(sheet.props?.byItself === true)
+  useLayoutEffect(() => {
+    if (sheetDrawn.current) return
+    const frame = requestAnimationFrame(() => {
+      sheetDrawn.current = true
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [])
+  return (
+    <OwnFirstTip
+      {...sheet}
+      live={live}
+      flow={flow}
+      view={view}
+      sheetDrawn={sheetDrawn}
+    />
+  )
 }
