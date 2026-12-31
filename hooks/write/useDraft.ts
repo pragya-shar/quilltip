@@ -90,15 +90,12 @@ type Auth = {
   holds?: string | null
 }
 
-/** Whether an account's draft waits for its writer to be confirmed, and
- * whether it must stay covered meanwhile. Shared by `useDraft` (editor +
- * LinkSheet) and `usePublish` (PublishSheet). A draft without an owner has its
- * own rule for the editor (`useGuestDraftCover`); its Publish sheet stays,
- * because it is where a guest signs up. */
-export function useOwnDraftCover(
-  session: Pick<DraftSession, 'record' | 'ownerSignedOut' | 'foreign'> | null,
-  auth: Auth
-): { waits: boolean; covered: boolean } {
+type OpenDraft = Pick<DraftSession, 'record' | 'ownerSignedOut' | 'foreign'>
+/** A sign-in check on the open draft, as `useCheckCover` takes it. */
+type Check = { runs: boolean; over: boolean }
+
+/** Whether an account's draft waits for its writer to be confirmed. */
+function ownDraftCheck(session: OpenDraft | null, auth: Auth): Check {
   const ownerId = session?.record?.ownerId ?? null
   const checking = ownerId !== null && auth.loading
   // The check has ended on someone else, and the draft has not heard yet.
@@ -108,32 +105,56 @@ export function useOwnDraftCover(
     auth.userId !== ownerId &&
     !session?.ownerSignedOut &&
     !session?.foreign
-  const covers = useCheckCover(
-    checking || settling,
-    settling ||
-      !!auth.ended ||
-      (auth.holds !== undefined && auth.holds !== ownerId)
-  )
-  return { waits: checking || settling, covered: covers }
+  const runs = checking || settling
+  return {
+    runs,
+    over:
+      runs &&
+      (settling ||
+        !!auth.ended ||
+        (auth.holds !== undefined && auth.holds !== ownerId)),
+  }
+}
+
+/** The same for the Publish sheet (`usePublish`), and whether the sheet is
+ * covered meanwhile. The sheet of a draft without an owner stays: it is where
+ * a guest signs up. */
+export function useOwnDraftCover(
+  session: OpenDraft | null,
+  auth: Auth
+): { waits: boolean; covered: boolean } {
+  const { runs, over } = ownDraftCheck(session, auth)
+  return { waits: runs, covered: useCheckCover(runs, over) }
 }
 
 /** Whether a draft without an owner must stay covered: from a sign-in made in
  * this browser, here or in another tab, until this draft knows the account it
  * led to. No letter falls between the two. Never for a guest who stays signed
  * out. */
-function useGuestDraftCover(session: DraftSession | null, auth: Auth): boolean {
-  const waits =
+function guestDraftCheck(session: DraftSession | null, auth: Auth): Check {
+  const runs =
     !!session &&
     session.record.ownerId === null &&
     (auth.loading || !!auth.confirming || session.signedInAs !== auth.userId)
   // What a signed-in writer types here becomes theirs: never by the hands of
   // someone whose sign-in took its place.
   const writer = session?.signedInAs ?? null
-  return useCheckCover(
-    waits,
-    writer !== null &&
-      (!!auth.ended || (auth.holds !== undefined && auth.holds !== writer))
-  )
+  return {
+    runs,
+    over:
+      runs &&
+      writer !== null &&
+      (!!auth.ended || (auth.holds !== undefined && auth.holds !== writer)),
+  }
+}
+
+/** Whether the editor is covered. One clock for both kinds of draft: a guest's
+ * draft becomes the writer's own at their first letter, and the check that
+ * runs meanwhile is still the same one. */
+function useDraftCover(session: DraftSession | null, auth: Auth): boolean {
+  const own = ownDraftCheck(session, auth)
+  const guest = guestDraftCheck(session, auth)
+  return useCheckCover(own.runs || guest.runs, own.over || guest.over)
 }
 
 export type DraftHandle = {
@@ -630,13 +651,11 @@ export function useDraft(address: DraftAddress, auth: Auth): DraftHandle {
   )
 
   const holding = holdingTyping || holdingRef.current
-  const own = useOwnDraftCover(session, auth)
-  const guest = useGuestDraftCover(session, auth)
+  const covered = useDraftCover(session, auth)
   // `holding` only keeps the page until the last words are stored. Nobody
   // types on in an account's draft: the writer's sign-in is over, and who is
   // at the keyboard is not known.
-  const checking =
-    own.covered || guest || (holding && !!session?.record?.ownerId)
+  const checking = covered || (holding && !!session?.record?.ownerId)
   const stalled = saveStalled && !!session?.needsLeaveGuard
   const stored =
     !stalled &&

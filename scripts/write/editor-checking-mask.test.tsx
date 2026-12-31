@@ -2101,6 +2101,71 @@ describe('R75 editor cover during sign-in re-check', () => {
     ])
   })
 
+  it('a guest’s draft that becomes the writer’s own at the first letter, while no answer comes: stays open', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+    hoisted.auth = { ...as(WRITER), holds: 'user-b' }
+    const render = await open(localId)
+    hoisted.auth = { ...CHECKING, holds: 'user-b' }
+    await render()
+    expect(covered(main())).toBe(true)
+    await flush(CHECK_ANSWER_MS)
+    expect(openToKeys()).toBe(true)
+    await type('Guest words, and a letter')
+    expect(openToKeys()).toBe(true)
+    await flush(100)
+    expect(openToKeys()).toBe(true)
+    await type('Guest words, and a letter more')
+    await flush(CHECK_ANSWER_MS)
+    expect(await kept()).toEqual(
+      expect.arrayContaining([
+        { private: false, ownerId: null, words: 'Guest words' },
+        {
+          private: true,
+          ownerId: 'user-b',
+          words: 'Guest words, and a letter more',
+        },
+      ])
+    )
+    // The session ends: the draft is the writer's own now, and is covered.
+    hoisted.auth = { ...CHECKING, ended: true, holds: 'user-b' }
+    await render()
+    expect(covered(main())).toBe(true)
+  })
+
+  it('a guest’s draft while a sign-in made in this browser gets no answer: open again after ten seconds, and its words stay here', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words')
+    hoisted.auth = { ...as(null), holds: null }
+    const render = await open(localId)
+    const calls = hoisted.account!.calls.length
+    hoisted.auth = { ...as(null), confirming: true, holds: 'user-b' }
+    await render()
+    await flush(CHECK_ANSWER_MS - 1)
+    expect(covered(main())).toBe(true)
+    await flush(1)
+    expect(openToKeys()).toBe(true)
+    await type('Guest words, and more')
+    await flush(600)
+    expect(await kept()).toEqual([
+      { private: false, ownerId: null, words: 'Guest words, and more' },
+    ])
+    expect(hoisted.account!.calls).toHaveLength(calls)
+  })
+
+  it('a guest’s own Publish sheet stays open to them while their sign-in waits for its answer', async () => {
+    const localId = newLocalId()
+    await seedOwnedDraft(localId, null, 'Guest Draft', 'Guest words.')
+    hoisted.auth = { ...as(null), holds: null }
+    const render = await open(localId)
+    await pressPublish()
+    expect(covered(sheets())).toBe(false)
+    hoisted.auth = { ...as(null), confirming: true, holds: 'user-b' }
+    await render()
+    expect(covered(main())).toBe(true)
+    expect(covered(sheets())).toBe(false)
+  })
+
   it('the answer is the same writer while they type on in the open draft: nothing is lost', async () => {
     const localId = newLocalId()
     await seedOwnedDraft(localId, 'user-b', 'Private Title', 'Start')
