@@ -1795,7 +1795,7 @@ async function otherOpenTips(
     // The balance number alone cannot show that the reader saw the
     // result of this automatic payment, especially on another device.
     ...(saved && isChoice(own.row, saved)
-      ? { sameSavedTip: true as const }
+      ? { sameSavedTip: saved.requestId }
       : {}),
   }
 }
@@ -1916,8 +1916,9 @@ export type PressAnswer = {
   /** The request ids of the reader's other tips that may still be sent, and
    * of a saved first tip that was sent and that the reader was not told of. */
   otherOpen: string[]
-  /** Same reader, article, amount and exact passage, before the result. */
-  sameSavedTip?: true
+  /** The request id of that saved tip, when it was for the same article,
+   * amount and exact passage as this one. */
+  sameSavedTip?: string
 }
 
 async function pressResponse(

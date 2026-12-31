@@ -47,6 +47,7 @@ import {
 } from '@/lib/payments/outbox'
 import { pageLoad } from '@/lib/payments/pageLoad'
 import { createLeftovers, type Leftovers } from '@/lib/payments/leftovers'
+import { saidSavedTips } from '@/lib/payments/saidSavedTips'
 import { sentOnce } from '@/lib/payments/sentOnce'
 import {
   earlierEnds,
@@ -215,6 +216,7 @@ const kept: {
       prepareTip: ReactMutation<typeof api.tabs.prepareTip>
       releasePrepare: ReactMutation<typeof api.tabs.releasePrepare>
       submitTip: ReactMutation<typeof api.tabs.submitTip>
+      seenSavedTip: ReactMutation<typeof api.savedTips.seen>
     } | null
     onJobs:
       | ((jobs: { key: string; jobs: Record<string, JobStatus> }) => void)
@@ -383,6 +385,7 @@ export function PaymentsEngine() {
   const prepareTip = useMutation(api.tabs.prepareTip)
   const releasePrepare = useMutation(api.tabs.releasePrepare)
   const submitTip = useMutation(api.tabs.submitTip)
+  const seenSavedTip = useMutation(api.savedTips.seen)
   const stopKey = useMutation(api.tabs.prepareRevokeKey)
   const checkTipRequests = useMutation(api.tabs.checkTipRequests)
 
@@ -710,7 +713,7 @@ export function PaymentsEngine() {
   const isClosed = !!session && session.status !== 'open'
   if (isClosed && !kept.live.closed) kept.live.closings += 1
   kept.live.closed = isClosed
-  kept.live.mutations = { prepareTip, releasePrepare, submitTip }
+  kept.live.mutations = { prepareTip, releasePrepare, submitTip, seenSavedTip }
   const releaseMutation = useRef(releasePrepare)
   releaseMutation.current = releasePrepare
 
@@ -764,6 +767,12 @@ export function PaymentsEngine() {
         }
       },
       closings: () => kept.live.closings,
+      // This page has said how it ended, but its word to the server was lost
+      // (shell/savedTip.ts): told again, so that the next press is a tip.
+      onUntoldSavedTip: (requestId) => {
+        if (saidSavedTips.has(requestId))
+          kept.live.mutations!.seenSavedTip({ requestId }).catch(() => {})
+      },
       mine: (entry) => pressedOn(entry, pageLoad.mark()),
       outbox,
       convex: {

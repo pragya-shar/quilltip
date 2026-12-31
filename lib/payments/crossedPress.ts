@@ -49,9 +49,10 @@ export type OtherTips = {
    * out only when the server says that it is closed: another tab may be
    * signing it, and this one can hear of that late. */
   otherOpen?: readonly string[]
-  /** This exact saved first tip was sent but its result was still unseen
-   * at the step of the press. Even a ready button can repeat it. */
-  sameSavedTip?: true
+  /** The request id of a saved first tip for this very choice: it was sent, but
+   * its result was still unseen at the step of the press. Even a ready button
+   * can repeat it. */
+  sameSavedTip?: string
 }
 
 export type Press = {

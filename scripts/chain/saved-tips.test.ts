@@ -5006,6 +5006,7 @@ describe('each step asked by itself', () => {
         const stopped = await ask(second, p, choice)
         expect(stopped.isTip).toBe(false)
         expect(stopped.others).toContain(x.s.requestId)
+        expect(stopped.prepared.sameSavedTip).toBe(x.s.requestId)
         expect((await all(x.w)).receipts).toHaveLength(1)
 
         // The first prepare answer is lost. A different browser hears
@@ -5013,7 +5014,9 @@ describe('each step asked by itself', () => {
         vi.advanceTimersByTime(100)
         await told(x)
         vi.advanceTimersByTime(100)
-        expect((await ask(second, p, choice)).isTip).toBe(false)
+        const again = await ask(second, p, choice)
+        expect(again.isTip).toBe(false)
+        expect(again.prepared.sameSavedTip).toBe(x.s.requestId)
         await release(second, p)
 
         // A fresh, deliberate press for those very words is allowed.
@@ -5055,7 +5058,7 @@ describe('each step asked by itself', () => {
         const first = await down(page, { ready: true })
         const blocked = await ask(page, first, choice)
         expect(blocked.isTip).toBe(false)
-        expect(blocked.prepared.sameSavedTip).toBe(true)
+        expect(blocked.prepared.sameSavedTip).toBe(x.s.requestId)
 
         // Neither release reaches the server. Another tap in the meantime
         // takes over the prepare, but a refusal is not the saved tip's result.
@@ -5070,7 +5073,7 @@ describe('each step asked by itself', () => {
           left: [first.press],
         })
         expect(second.isTip).toBe(false)
-        expect(second.prepared.sameSavedTip).toBe(true)
+        expect(second.prepared.sameSavedTip).toBe(x.s.requestId)
         expect(second.prepared.prepareId).toBe(blocked.prepared.prepareId)
         expect((await all(x.w)).receipts).toHaveLength(1)
 
@@ -5123,6 +5126,7 @@ describe('each step asked by itself', () => {
         const answer = await ask(x, p, choice)
         expect(answer.others).toEqual([x.s.requestId])
         expect(answer.isTip).toBe(true)
+        expect(answer.prepared).not.toHaveProperty('sameSavedTip')
         await release(x, p)
       }
     )

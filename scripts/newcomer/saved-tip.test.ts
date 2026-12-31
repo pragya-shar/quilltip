@@ -185,6 +185,28 @@ describe('the server’s word of a saved tip', { timeout: 30_000 }, () => {
     expect(record()).toBeNull()
   })
 
+  it('sent, and the server never hears that it was said: the page keeps that it said so, and the next load says it and tells the server again', async () => {
+    calls.answers['savedTips:seen'] = new Error('lost')
+    const sent = answer({ state: 'sent', sentAt: NOW })
+    for (const load of ['this load', 'the next one']) {
+      calls.made.length = 0
+      const open = await page()
+      const { saidSavedTips } = await import('@/lib/payments/saidSavedTips')
+      sight('hidden')
+      open.hearSavedTip(sent)
+      await settle()
+      // Not said yet: nobody was there to read it.
+      expect([...saidSavedTips], load).toEqual([])
+      sight('visible')
+      sight('visible')
+      open.hearSavedTip(sent)
+      await settle()
+      expect([...saidSavedTips], load).toEqual(['press-1'])
+      expect(toasts, load).toHaveLength(1)
+      expect(names(), load).toEqual(['savedTips:seen'])
+    }
+  })
+
   it('sent: this browser holds its practice money’s key only where the tip was saved', async () => {
     const KEY = 'qt:practice-key-here'
     for (const here of [true, false]) {

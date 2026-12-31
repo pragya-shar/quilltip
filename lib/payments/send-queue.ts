@@ -181,6 +181,9 @@ export type SendQueueDeps = {
    * False leaves the entry in the outbox for its own reader's next resume.
    */
   mayStart?(): boolean
+  /** Called as a press is stopped for this saved tip of its reader, by request
+   * id: the server knows of nobody who was told that it was sent. */
+  onUntoldSavedTip?(requestId: string): void
   /** Asked only while no call may be made (rule 8). Left out: `gone`. */
   away?(): Away
   /** Calls `look` whenever `away` may have changed; returns the stop. */
@@ -677,9 +680,9 @@ export function createSendQueue(
                 requestId,
                 letGo(prepareId).catch(() => {})
               )
-            throw stoppedHere(
-              answer.sameSavedTip ? 'TAB_TIP_PENDING' : NOT_SENT
-            )
+            if (!answer.sameSavedTip) throw stoppedHere(NOT_SENT)
+            if (bound()) deps.onUntoldSavedTip?.(answer.sameSavedTip)
+            throw stoppedHere('TAB_TIP_PENDING')
           }
           // No signature begins while the page does not know who is here.
           await known()

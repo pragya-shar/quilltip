@@ -4,6 +4,7 @@ import { IDLE, firstTipState, firstTipUnderWay } from './firstTipState'
 import { firstTipWriter } from './firstTip'
 import { savedWords } from './savedTipWords'
 import { paymentsStore } from '@/lib/payments/store'
+import { saidSavedTips as said } from '@/lib/payments/saidSavedTips'
 import { showToast } from '@/system/toast'
 import { giftMark } from '@/components/newcomer/giftMark'
 import { sheetStack } from './sheetStack'
@@ -63,9 +64,6 @@ const CALL_LIMIT_MS = 15_000
  * of an earlier one: "none" from the server ends only that one, never a tip
  * this page has just saved and the server's word is still to come for. */
 let known: string | null = null
-/** Tips whose end this page has said: an older word of one ("saved") does
- * not bring it back, and nothing is said of it again. */
-const said = new Set<string>()
 /** The server's last word. */
 let latest: Tip | null = null
 
