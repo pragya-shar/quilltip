@@ -207,6 +207,17 @@ export const FORBIDDEN_FIRST_LOAD_MODULES: {
       /node_modules\/(?:\.bun\/[^/]+\/node_modules\/)?convex\/dist\/esm\/values\/validators?\.js\b/,
     // No route is excepted.
   },
+  {
+    // The router asks this file for the name of one header. It is one module
+    // of Next.js's build and server words, aliases and error sentences, and a
+    // bundler cannot leave a part of it out. The patch gives the three files of
+    // the router that name.
+    label:
+      "Next.js's constants, about 2 KB on every page (patches/next@<version>.patch leaves them out: after an upgrade of next, make the patch again for the new version)",
+    pattern:
+      /node_modules\/(?:\.bun\/[^/]+\/node_modules\/)?next\/dist\/lib\/constants\.js\b/,
+    // No route is excepted.
+  },
 ]
 
 /** Text that marks IndexedDB use in built code; a global name survives minification. */
