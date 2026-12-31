@@ -229,7 +229,7 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
           />
         </div>
         <Notice tone="info" title="Your tips and earnings are not here yet">
-          This build does not show them yet. They are safe.
+          This build does not show them yet.
         </Notice>
         <TestnetNote />
       </div>
@@ -263,8 +263,7 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
             </Button>
           }
         >
-          Your money is safe and nothing you sent is lost. Reading works as
-          usual; try again in a moment.
+          Reading works as usual; try again in a moment.
         </Notice>
       ) : !balance.online ? (
         <Notice tone="offline">

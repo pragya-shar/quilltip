@@ -402,6 +402,8 @@ const SCENARIOS: Record<string, Expect> = {
       'Payments are not answering right now',
       'Your activity cannot be shown right now.',
     ],
+    // Nothing could be read, so nothing is promised about the money.
+    absent: [/\bsafe\b/, /\blost\b/],
   },
   // Practice money is counted in cents: exact dollars, never "≈", and no
   // token amount or wallet words.
@@ -7761,7 +7763,7 @@ test.describe('receipts and money sheets', () => {
 
   for (const [mode, message] of [
     ['reopen', 'Sending…'],
-    ['slow-reply', 'Still checking. Your earnings are safe either way.'],
+    ['slow-reply', 'Still checking.'],
   ] as const) {
     test(`a ${mode} request can be followed after closing the sheet`, async ({
       page,
@@ -7848,7 +7850,7 @@ test.describe('receipts and money sheets', () => {
     await page.clock.fastForward(61_000)
     await expect(
       sheet.getByRole('status', { name: 'Withdrawal update' })
-    ).toHaveText('Still checking. Your earnings are safe either way.')
+    ).toHaveText('Still checking.')
     await expect(
       sheet.getByRole('status', { name: 'Withdrawal update' })
     ).toHaveCount(1)
@@ -10362,9 +10364,8 @@ test.describe('review cases', () => {
     await expect(
       earn.getByRole('heading', { name: 'Your earnings' })
     ).toBeVisible()
-    await expect(earn).toContainText(
-      'Your earnings cannot be shown right now. Nothing you earned is lost.'
-    )
+    await expect(earn).toContainText('Your earnings cannot be shown right now.')
+    await expect(earn).not.toContainText(/safe|lost/)
     await expect(
       earn.getByRole('heading', { name: 'Your earnings' })
     ).toBeVisible()
@@ -10411,9 +10412,8 @@ test.describe('review cases', () => {
     await expect(
       root.getByRole('heading', { name: 'Your earnings' })
     ).toHaveCount(0)
-    await expect(root).toContainText(
-      'This build does not show them yet. They are safe.'
-    )
+    await expect(root).toContainText('This build does not show them yet.')
+    await expect(root).not.toContainText(/safe/)
     await expect(root.locator('a[href^="/dashboard"]')).toHaveCount(0)
   })
 })
@@ -10622,7 +10622,7 @@ test.describe('the earnings wallet', () => {
     expect((await log(page)).signed).toEqual(['link'])
   })
 
-  test('a change says what pauses and what stays safe before any wallet is asked, and confirms the new wallet', async ({
+  test('a change says what pauses and what stays held before any wallet is asked, and confirms the new wallet', async ({
     page,
   }) => {
     await page.goto(CONFIRMED)
@@ -10648,7 +10648,7 @@ test.describe('the earnings wallet', () => {
       '/support'
     )
     await expect(sheet).toContainText(
-      'Earnings already held for GABC…WXYZ, and tips on their way to it, stay held for it. They are safe.'
+      'Earnings already held for GABC…WXYZ, and tips on their way to it, stay held for it.'
     )
     // The account has one wallet: its balance stays with the old one.
     await expect(sheet).toContainText(

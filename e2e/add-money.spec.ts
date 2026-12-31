@@ -1839,6 +1839,26 @@ test.describe('quick tips on this device', () => {
     await expect(tipButton(page)).toHaveText('Set up to tip $1')
   })
 
+  test('stopped after a check: the sheet says why, offers a new set-up and promises nothing about the balance', async ({
+    page,
+  }) => {
+    await open(page, 'balance=40&device=stopped&connected')
+    await expect(tipButton(page)).toHaveText('Set up to tip $1')
+    await press(tipButton(page))
+    const s = sheet(page)
+    await expect(
+      s.getByText(
+        'Quick tips stopped on this device after a check did not match.',
+        { exact: true }
+      )
+    ).toBeVisible()
+    await expect(
+      s.getByRole('button', { name: 'Set up quick tips' })
+    ).toBeVisible()
+    // The sheet shows no figure of the balance, so it says nothing of it.
+    await expect(s).not.toContainText(/\bsafe\b|\blost\b/)
+  })
+
   test('a set-up already sent: no button, a confirming line, never a second approval', async ({
     page,
   }) => {
