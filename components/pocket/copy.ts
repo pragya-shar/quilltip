@@ -20,6 +20,10 @@ export const KEPT_TITLE = 'A tip from before you signed out'
  * as the tip bar's (`TIP_LOST_WORDS` in system/money/tipNote.ts). */
 export const LOST_TIP = 'We can’t tell whether this tip was sent.'
 
+/** A press on "Send" that sent nothing. It names no other tip and no charge:
+ * the list that it stands in has the reader's other tips. */
+export const SEND_STOPPED = 'This press sent nothing.'
+
 /** A money sheet with nobody signed in. It never says whether something was
  * sent: an earlier request of the same reader is not known to it. */
 export const SIGNED_OUT_BALANCE =
@@ -167,6 +171,9 @@ export function rowWords(
           short: LOST_TIP,
           long: LOST_TIP,
         }
+      // Only this press is known to have sent nothing.
+      if (item.stopped)
+        return { status: 'failed', short: 'Not sent', long: SEND_STOPPED }
       // It never left: the server closed its request, or never had it.
       if (item.notSent)
         return {

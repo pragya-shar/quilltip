@@ -32,6 +32,11 @@ export const EARLIER_CHECKING = 'Checking your earlier tip for this.'
 /** The same, while the request that holds the choice is one this page sent
  * itself: it is not an earlier tip. */
 export const OWN_CHECKING = 'Checking your tip for this.'
+/** A press that sent nothing, and nothing more is known: the same tip may have
+ * gone out by another press meanwhile. So nothing is said about a charge, and
+ * the reader is sent to the list of their tips, not to a second press. */
+export const PRESS_SENT_NOTHING =
+  'This press sent nothing. Check Balance for earlier tips.'
 /** An earlier tip for the same choice was accepted or settled. */
 export const EARLIER_SENT = 'Your earlier tip was sent.'
 /** A tip pressed on an earlier load of the page never went: the server
@@ -171,10 +176,7 @@ function reasonFor(
       return { words: 'The price moved before your tip was sent.' }
     case 'NOT_SENT':
     case 'UNREACHABLE':
-      return {
-        words: 'This press sent nothing. Check Balance for earlier tips.',
-        leave: KEEP_READING,
-      }
+      return { words: PRESS_SENT_NOTHING, leave: KEEP_READING }
     // A tip that was being checked, proved not sent by the server.
     case 'EXPIRED_CONFIRMED':
       return { words: 'Not sent.', again: 'Tip' }

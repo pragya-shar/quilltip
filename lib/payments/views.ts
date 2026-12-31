@@ -10,6 +10,7 @@
 import type { FunctionReturnType } from 'convex/server'
 import type { api } from '@/convex/_generated/api'
 import type { MoneyMoves } from '@/lib/pocket/moves'
+import type { OwnRow } from './earlierEnds'
 import { withdrawUnlock } from './format'
 import { baseUnitsToCents, convertedMoney, money, tipAmount } from './money'
 import { NO_ANSWER_MS, idsOf, type OutboxEntry } from './outbox'
@@ -634,9 +635,12 @@ export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
   }
 }
 
-/** A tip of an earlier page load that was not sent; `lost`: that is over, and
- * nobody can tell whether it was. */
-export function notSentItemOf(entry: OutboxEntry, lost = false): ActivityItem {
+/** A tip that is over and that no server lists, by how it ended (`OwnRow`,
+ * ./earlierEnds.ts). */
+export function notSentItemOf(
+  entry: OutboxEntry,
+  outcome: OwnRow = 'not-sent'
+): ActivityItem {
   const {
     checking: _checking,
     waiting: _waiting,
@@ -646,7 +650,8 @@ export function notSentItemOf(entry: OutboxEntry, lost = false): ActivityItem {
     ...item,
     id: `not-sent:${entry.requestId}`,
     status: 'not-paid',
-    ...(lost ? { lost: true } : { notSent: true }),
+    ...(outcome === 'lost' ? { lost: true } : { notSent: true }),
+    ...(outcome === 'stopped' ? { stopped: true } : {}),
   }
 }
 
@@ -661,6 +666,8 @@ export function readerItemsOf(input: {
   /** Only for Balance: tips of earlier page loads that were not sent, to
    * tell once there (lib/payments/earlierEnds.ts). */
   notSent?: OutboxEntry[]
+  /** The same for those whose press on "Send" was stopped. */
+  stopped?: OutboxEntry[]
   /** The same for those of which nobody can tell whether they were sent. */
   lost?: OutboxEntry[]
   now: number
@@ -671,7 +678,8 @@ export function readerItemsOf(input: {
       .filter((e) => !listed.has(e.requestId))
       .map((entry) => sendingItemOf(entry, input.now)),
     ...(input.notSent ?? []).map((entry) => notSentItemOf(entry)),
-    ...(input.lost ?? []).map((entry) => notSentItemOf(entry, true)),
+    ...(input.stopped ?? []).map((entry) => notSentItemOf(entry, 'stopped')),
+    ...(input.lost ?? []).map((entry) => notSentItemOf(entry, 'lost')),
   ].sort((a, b) => b.at - a.at)
   return [...sending, ...input.entries.map((e) => activityItemOf(e, input.now))]
 }

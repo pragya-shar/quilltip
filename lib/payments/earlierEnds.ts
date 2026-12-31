@@ -5,17 +5,25 @@
  * Nobody pressed anything for these, so they are said where the reader is:
  * in the tip bar when it is on the same article, otherwise in Balance, and
  * never in both. Balance lists a tip that was sent, or that did not complete,
- * by itself; so only one that was not sent, or of which nobody can tell
- * whether it was, has a row of its own there.
+ * by itself; so only one that was not sent, one whose "Send" was stopped, or
+ * one of which nobody can tell whether it was sent, has a row of its own there.
  */
 import type { OutboxEntry } from './outbox'
 import { EXPIRED_CONFIRMED, OUTCOME_LOST } from './reconcile'
 import type { JobStatus } from './tip-machine'
 
-export type EarlierOutcome = 'sent' | 'not-sent' | 'not-completed' | 'lost'
-/** Balance lists none of these by itself. */
-const hasOwnRow = (outcome: EarlierOutcome) =>
-  outcome === 'not-sent' || outcome === 'lost'
+/** `stopped`: the press on "Send" sent nothing. It says nothing of a charge:
+ * the same tip may have gone out by another press (./fromBalance.ts). */
+export type EarlierOutcome =
+  | 'sent'
+  | 'not-sent'
+  | 'stopped'
+  | 'not-completed'
+  | 'lost'
+/** The ones that Balance does not list by itself. */
+export type OwnRow = Extract<EarlierOutcome, 'not-sent' | 'stopped' | 'lost'>
+const hasOwnRow = (outcome: EarlierOutcome): outcome is OwnRow =>
+  outcome === 'not-sent' || outcome === 'stopped' || outcome === 'lost'
 
 export type EarlierEnd = {
   /** The signed-in user and session it belongs to. */

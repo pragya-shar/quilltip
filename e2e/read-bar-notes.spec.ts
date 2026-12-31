@@ -1,6 +1,9 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { words as newcomerWords } from '../components/newcomer/words'
-import { EARLIER_LOST } from '../components/read/refusalWords'
+import {
+  EARLIER_LOST,
+  PRESS_SENT_NOTHING,
+} from '../components/read/refusalWords'
 import { highFeeWords } from '../lib/payments/highFee'
 import {
   PRICE_PAUSE_AT_PRESS,
@@ -178,6 +181,13 @@ const NOTES: Note[] = [
     query: '&pay=failed&code=EARLIER_TIP_SENT',
     reach: press,
     says: 'Your earlier tip was sent.',
+    ways: [KEEP_READING, WALLET],
+  },
+  {
+    when: 'a press sent nothing, and nothing more is known',
+    query: '&pay=failed&code=NOT_SENT',
+    reach: press,
+    says: PRESS_SENT_NOTHING,
     ways: [KEEP_READING, WALLET],
   },
   {

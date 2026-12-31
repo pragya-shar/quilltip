@@ -28,6 +28,10 @@ import {
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
 import { loadReceipt } from '../../components/read/receiptLoader'
+import {
+  EARLIER_SENT,
+  PRESS_SENT_NOTHING,
+} from '../../components/read/refusalWords'
 import { TipBar } from '../../components/read/TipBar'
 import {
   PrivateView,
@@ -53,6 +57,7 @@ import { sendBalanceTip } from '../../lib/payments/tip'
 import type { TipTarget } from '../../lib/payments/types'
 import { lineActsFirst, noKeep } from '../read/lineActsFirst'
 import { freshWebLocks } from './freshLocks'
+import { numberNow } from './otherTips'
 import { pressNow } from './pressNow'
 import { A, A_AGAIN, B, writeToken } from './sessionToken'
 ;(
@@ -97,6 +102,8 @@ const server = vi.hoisted(() => ({
   takesToken: true,
   /** The code that it refuses each prepare with; null: none. */
   refuses: null as string | null,
+  /** What that refusal says beside its code. */
+  proves: {} as object,
   /** Its answer to each submit: none ('lost'), or this code. */
   submits: null as string | null,
   answers: new Map<string, unknown>(),
@@ -204,9 +211,9 @@ vi.mock('convex/react', async () => {
           [...server.rows.values()].find(({ prepareId }) => prepareId === id)
         if (name === 'tabs:prepareTip') {
           if (server.refuses) {
-            const code = server.refuses
+            const { refuses: code, proves } = server
             await after(server.late.prepare, null)
-            throw refusal(code)
+            throw refusal(code, proves)
           }
           const { articleId, amountCents, highlight } = args
           const tip = JSON.stringify([articleId, amountCents, highlight])
@@ -580,6 +587,7 @@ beforeEach(() => {
   server.read = true
   server.takesToken = true
   server.refuses = null
+  server.proves = {}
   server.submits = null
   server.lateEnds = 0
   server.rows.clear()
@@ -1847,7 +1855,7 @@ describe.each([
     await runs(20_000)
     expect(books()).toMatchObject({ signed: 0, accepted: 0, stored: [] })
     expect(missed()).toEqual({})
-    expect(told()).toEqual(['not-sent'])
+    expect(told()).toEqual(['stopped'])
     await act(async () => registers())
     await nextIsOneTip()
   })
@@ -2129,13 +2137,15 @@ describe.each([
     })
 
     it.each([
-      ['TAB_DAILY_LIMIT', 'not-sent'],
-      ['TAB_TIP_PENDING', 'lost'],
+      ['TAB_DAILY_LIMIT', 'not-sent', 'TAB_DAILY_LIMIT'],
+      ['TAB_TIP_PENDING', 'lost', 'TAB_TIP_PENDING'],
+      // Another tip of its reader came between.
+      ['TAB_TIP_CROSSED', 'stopped', 'NOT_SENT'],
     ])(
       'and the server refuses it with %s: Balance says so once, where the reader is, and the button says it too',
-      async (code, outcome) => {
+      async (refuses, outcome, code) => {
         const id = await keeps(false)
-        server.refuses = code
+        server.refuses = refuses
         await send(id)
         await runs(3_000)
         expect(books()).toMatchObject({ signed: 0, accepted: 0, stored: [] })
@@ -2372,3 +2382,63 @@ describe.each([
     })
   })
 })
+
+// The number says only that something came between. The server adds, where it
+// can prove it, that this was a tip for the very same choice, and was sent.
+it.each([
+  ['and nothing more is known', {}, PRESS_SENT_NOTHING, ['stopped']],
+  ['for the same choice, and sent', { earlierTipSent: true }, EARLIER_SENT, []],
+])(
+  'a tip pressed in the bar, sent from Balance later, and stopped there as another tip came between, %s: the bar says so and nothing about a charge, nothing goes by itself, and a press after "Keep reading" is one tip',
+  async (_what, proof, words, rows) => {
+    withBar = true
+    await opens()
+    await runs(2_000)
+    server.late = { prepare: 50, sign: 500, submit: 100 }
+    await tap()
+    await runs(200)
+    await nobodyIsHere()
+    await runs(1_000)
+    await shows('current')
+    await usable()
+    const [waits] = stored()
+    expect(waits).toMatchObject({ waiting: true })
+    // The reader opens Balance over the article, and presses "Send" there.
+    const closes = paymentsActions.watch('reader')
+    await draw()
+    server.refuses = 'TAB_TIP_CROSSED'
+    server.proves = { tipRevision: numberNow(), ...proof }
+    await act(async () => paymentsActions.sendWaiting(waits!.requestId))
+    await runs(3_000)
+    expect(books()).toMatchObject({ accepted: 0, stored: [] })
+    expect(count('tabs:submitTip')).toBe(0)
+    expect(
+      earlierEnds.inBalance(server.pair).map(({ outcome }) => outcome)
+    ).toEqual(rows)
+    // The list as Balance draws it. One that was sent is there by itself.
+    expect(
+      paymentsStore.get().readerActivity?.withNotSent?.items ?? []
+    ).toMatchObject(
+      rows.map(() => ({ status: 'not-paid', notSent: true, stopped: true }))
+    )
+    await act(async () => {
+      closes()
+      earlierEnds.leftBalance()
+    })
+    await draw()
+    await runs(2_000)
+    expect(host.textContent).toContain(words)
+    expect(host.textContent).not.toMatch(/charged|try again/i)
+    // Nothing goes out by itself after it.
+    await runs(60_000, 500)
+    expect(books()).toMatchObject({ accepted: 0, stored: [] })
+    server.refuses = null
+    expect(button()!.textContent).toContain('Keep reading')
+    await tap()
+    await runs(1_500)
+    expect(books()).toMatchObject({ accepted: 0, stored: [] })
+    await tap()
+    await runs(3_000)
+    expect(books()).toMatchObject({ accepted: 1, stored: [] })
+  }
+)

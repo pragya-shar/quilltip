@@ -3182,6 +3182,7 @@ describe('the word that a saved first tip was sent', () => {
 
   it.each([
     'renewal',
+    'renewal in the same millisecond',
     'withdrawal',
     'tie',
     'unpaid',
@@ -3194,7 +3195,12 @@ describe('the word that a saved first tip was sent', () => {
     const seen = await w.number()
     await toldMeanwhile(w, saved)
     const { receiptId, tipRowId, seenAt } = await savedRow(w, saved)
-    if (reason === 'renewal') await renew(w)
+    if (reason.startsWith('renewal')) await renew(w)
+    if (reason === 'renewal in the same millisecond')
+      await w.t.run(async ({ db }) => {
+        const row = (await db.query('tipRenewals').first())!
+        await db.patch(row._id, { renewedAt: seenAt })
+      })
     if (reason === 'withdrawal') await w.withdrawal()
     if (reason === 'other words')
       await w.t.run(async ({ db }) => {

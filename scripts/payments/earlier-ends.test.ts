@@ -109,21 +109,24 @@ describe('where an end is told', () => {
     }
   )
 
-  it('one that nobody can tell the end of has a row in Balance, with its outcome', () => {
-    earlierEnds.add(end('open', { outcome: 'lost' }), true)
-    earlierEnds.add(end('one', { outcome: 'lost' }), false)
-    earlierEnds.takeForBalance()
-    expect(
-      earlierEnds
-        .inBalance(PAIR)
-        .map(({ entry: { requestId }, outcome }) => [requestId, outcome])
-        .sort()
-    ).toEqual([
-      ['one', 'lost'],
-      ['open', 'lost'],
-    ])
-    expect(inBar({})).toBeNull()
-  })
+  it.each(['lost', 'stopped'] as const)(
+    'one that ended as "%s" has a row in Balance, with its outcome',
+    (outcome) => {
+      earlierEnds.add(end('open', { outcome }), true)
+      earlierEnds.add(end('one', { outcome }), false)
+      earlierEnds.takeForBalance()
+      expect(
+        earlierEnds
+          .inBalance(PAIR)
+          .map(({ entry: { requestId }, outcome }) => [requestId, outcome])
+          .sort()
+      ).toEqual([
+        ['one', outcome],
+        ['open', outcome],
+      ])
+      expect(inBar({})).toBeNull()
+    }
+  )
 
   it('once for each tip, under any of its ids', () => {
     earlierEnds.add(end('one'), false)

@@ -7,7 +7,11 @@
  * `reader-away-and-back.test.ts` and `send-waits-for-lock.test.ts`.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { refusalWords } from '../../components/read/refusalWords'
+import { rowWords } from '../../components/pocket/copy'
+import {
+  PRESS_SENT_NOTHING,
+  refusalWords,
+} from '../../components/read/refusalWords'
 import { balanceStop } from '../../lib/payments/balanceStop'
 import { fromBalanceOutcome } from '../../lib/payments/fromBalance'
 import { convertedMoney, money } from '../../lib/payments/money'
@@ -18,6 +22,7 @@ import { TAP_WAIT_MS, paymentsStore } from '../../lib/payments/store'
 import { paymentsActions } from '../../lib/payments/storeActions'
 import type { JobStatus } from '../../lib/payments/tip-machine'
 import type { BalanceView } from '../../lib/payments/types'
+import { notSentItemOf } from '../../lib/payments/views'
 import { TIP_OUTCOMES } from '../../system/money/tipOutcome'
 import { A, A_AGAIN, B, tokenNames, writeToken } from './sessionToken'
 
@@ -352,10 +357,32 @@ describe('how a tip that was sent from Balance ended', () => {
     ['A_NEW_CODE', 'lost'],
     ['TAB_NOT_ACCEPTED', 'not-completed'],
     ['EARLIER_TIP_SENT', 'sent'],
-    ['NOT_SENT', 'not-sent'],
+    ['EXPIRED_CONFIRMED', 'not-sent'],
+    ['TAB_DAILY_LIMIT', 'not-sent'],
+    ['NOT_SENT', 'stopped'],
+    ['UNREACHABLE', 'stopped'],
   ])('%s: %s', (code, outcome) => {
     expect(fromBalanceOutcome({ status: 'failed', code })).toBe(outcome)
   })
+
+  // The same tip may have gone out by another press: "try again" could be a
+  // second one.
+  it.each(['NOT_SENT', 'UNREACHABLE'])(
+    '%s: the bar and Balance say that this press sent nothing, with no word about a charge and no second press',
+    (code) => {
+      expect(refusalWords(code, FACTS)).toEqual({
+        words: PRESS_SENT_NOTHING,
+        leave: 'Keep reading',
+      })
+      const row = rowWords(notSentItemOf(keeps(), 'stopped'))
+      expect(row).toEqual({
+        ...{ status: 'failed', short: 'Not sent' },
+        long: 'This press sent nothing.',
+      })
+      for (const said of [PRESS_SENT_NOTHING, row.short, row.long])
+        expect(said).not.toMatch(/charge|again/i)
+    }
+  )
 
   it('a tip that was sent says nothing here, nor does one without an end', () => {
     const jobs: JobStatus[] = [

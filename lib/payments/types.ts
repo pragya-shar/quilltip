@@ -420,6 +420,10 @@ export type ActivityItem = {
   /** A tip of an earlier page load that was not sent, told once: no money
    * moved, and no server lists it. */
   notSent?: true
+  /** With `notSent`: its reader pressed "Send", and that press sent nothing.
+   * No words about a charge: the same tip may have gone out by another press,
+   * and is in this list then. */
+  stopped?: true
   /** A tip of an earlier page load that is over, told once: nobody can tell
    * whether it was sent, and no server lists it. */
   lost?: true

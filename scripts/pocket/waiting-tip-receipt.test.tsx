@@ -247,12 +247,11 @@ const goesOut = () => {
   listed(onItsWay())
 }
 /** The tip is over, and its list says so in a row of its own, under the id the
- * tip had last (`endEarlier`, PaymentsEngine.tsx). `lost`: nobody can tell
- * whether it was sent. */
-const ends = (lost = false) => {
+ * tip had last (`endEarlier`, PaymentsEngine.tsx). */
+const ends = (outcome?: Parameters<typeof notSentItemOf>[1]) => {
   const last = entry(kind)
   pageOutbox().remove(requestId)
-  listed(notSentItemOf(last, lost))
+  listed(notSentItemOf(last, outcome))
 }
 
 /** The receipt; with `stays` false as it leaves, still mounted. */
@@ -717,7 +716,7 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
         ),
       ].map((part) => part.textContent)
     expect(live()).toEqual([CHECKS, `${CHECKS}. Nothing new is sent for it.`])
-    await later(60_000, () => ends(true))
+    await later(60_000, () => ends('lost'))
     expect(focused()).toBe(LOST)
     expect([status(), said(), live()]).toEqual([LOST, [], [LOST]])
     expect(closed).toBe(0)
@@ -963,6 +962,17 @@ it('a tip on its way that gets a new id and is then refused: its open receipt sa
   await later(1_000, () => ends())
   expect([status(), said()]).toEqual([NOT_CHARGED, [NOT_SENT]])
   expect(labels()).not.toContain('From')
+  expect(closed).toBe(0)
+})
+
+it('a tip on its way whose "Send" was stopped: its open receipt says that this press sent nothing, with no word about a charge and no Send', async () => {
+  pageOutbox().put(entry(), true)
+  world = { balance: OPEN, list: 'ready', items: [onItsWay()] }
+  await open(onItsWay())
+  await later(1_000, () => ends('stopped'))
+  expect([status(), said()]).toEqual(['Not sent', ['This press sent nothing.']])
+  expect(labels()).not.toContain('From')
+  expect(button()).toBeUndefined()
   expect(closed).toBe(0)
 })
 
