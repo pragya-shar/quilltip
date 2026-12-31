@@ -229,8 +229,9 @@ export const tabTables = {
   }).index('by_account', ['tabAccountId']),
   /**
    * A reader's number (`tipRevision.ts`): a new random text with each
-   * prepared tip, each accepted one and each end of a withdrawal. One row for
-   * each reader, not for each balance: a reader can have one in each asset.
+   * prepared tip, each accepted one, each end of a withdrawal and each word
+   * that a saved first tip was sent. One row for each reader, not for each
+   * balance: a reader can have one in each asset.
    */
   tipRevisions: defineTable({
     userId: v.id('users'),
