@@ -110,10 +110,11 @@ async function fitsWidth(target: Page | Locator) {
     return [...el.querySelectorAll<HTMLElement>('*')]
       .filter((child) => {
         const r = child.getBoundingClientRect()
-        // The mark of a button with no room for it is moved out of its own
-        // clipped box, all of it (money.css). One that shows in part counts.
+        // The mark of a button with no room for it is moved out of sight, before
+        // the start of its place (money.css). In part, or to the other side, it
+        // counts.
         const nib = child.closest('.qt-tip__nib')?.getBoundingClientRect()
-        const moved = !!nib && (r.right <= nib.left || r.left >= nib.right)
+        const moved = !!nib && r.right <= nib.left
         return (
           r.width > 1 &&
           !moved &&
