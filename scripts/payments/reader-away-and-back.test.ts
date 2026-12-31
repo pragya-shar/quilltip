@@ -371,7 +371,9 @@ vi.mock('@/lib/payments/live/signer', () => ({
         // As `signTabTip` (lib/stellar/v2/tab/sign-tip.ts) answers. A prepare
         // whose voucher this browser has gets the same one again. Any other is
         // signed never for a press too old by then, only once what bounds it
-        // is saved, and never for a tip that has such a bound already.
+        // is saved, and never for a tip that has such a bound already. One
+        // difference: the browser forgets a voucher that it could not save, or
+        // that was refused (lib/payments/live/signer.ts). This one keeps all.
         sign: async ({ prepareId, expiresAt }) => {
           if (!server.signed.has(prepareId)) {
             const isBound = !!entry.signBase
@@ -1598,6 +1600,10 @@ describe.each([
       expect(entry.meta).toMatchObject({ articleTitle: 'An article' })
       return outcome
     })
+  /** The ids it says that under: a receipt that is open finds its tip by the
+   * last one. */
+  const toldUnder = () =>
+    earlierEnds.inBalance(server.pair).map(({ entry }) => entry.requestId)
   const balanceIsLeft = async () => {
     await act(async () => {
       closesBalance()
@@ -1645,7 +1651,9 @@ describe.each([
   const goesOrEnds = async () => {
     await runs(3_000)
     if (stands === 'idle') return isSentOnce()
+    let last = ''
     const isAskedAbout = () => {
+      last = stored()[0]!.requestId
       expect(books()).toEqual({
         signed: 0,
         accepted: 0,
@@ -1670,6 +1678,7 @@ describe.each([
     })
     expect(missed()).toEqual({})
     expect(told()).toEqual(['not-sent'])
+    expect(toldUnder()).toEqual([last])
     await act(async () => registers())
     await nextIsOneTip()
   }
@@ -1950,10 +1959,7 @@ describe.each([
       expect(books()).toMatchObject({ accepted: 0, stored: [] })
       expect(missed()).toEqual({})
       expect(told()).toEqual(['not-sent'])
-      // Its receipt, if it is open, finds it by the last id.
-      expect(
-        earlierEnds.inBalance(server.pair).map(({ entry }) => entry.requestId)
-      ).toEqual([last])
+      expect(toldUnder()).toEqual([last])
       await runs(60_000, 500)
       expect(told()).toEqual(['not-sent'])
     }
