@@ -102,7 +102,9 @@ export type ActivityEntry = {
   /** Reader only. The public transaction can identify the paying account. */
   txHash: string | null
   /** The exact token amounts, for the detail view. `token` is null for a
-   * token contract this deployment does not know (`tokenCodeOf`). */
+   * token contract this deployment does not know (`tokenCodeOf`). For a
+   * writer's part of a shared direct tip `gross` is an estimate
+   * (`directEntryOf`). */
   baseUnits: { token: TipTokenCode | null; gross: string; net: string }
 }
 
@@ -814,7 +816,17 @@ export const wordsNow = query({
   },
 })
 
-/** A writer's credited share of a direct tip's net, as a list entry. */
+/**
+ * A writer's credited share of a direct tip's net, as a list entry.
+ *
+ * Only the share is a figure of the ledger (`baseUnits.net`, and `netCents` as
+ * it was credited). Core takes one fee from the whole tip and names no gross
+ * and no fee for one writer. Where the tip was shared, `baseUnits.gross`,
+ * `amountCents` and `feeCents` are worked out from the share: estimates of
+ * this writer's part. The gross is rounded down, so those of one tip can add
+ * up to less than the tip, by less than one base unit for each writer. Never
+ * add them into a total, and never call them exact.
+ */
 function directEntryOf(
   credit: Doc<'directTipCredits'>,
   row: Doc<'tips'> | Doc<'highlightTips'>,

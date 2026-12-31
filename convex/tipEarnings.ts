@@ -67,6 +67,9 @@ function countLimits(ctx: QueryCtx) {
  * - `tipsWithoutRow`: credited tips of this epoch with no row at all. The list
  *   shows this epoch only. A tip that paid no account counts here too.
  *
+ * It counts how many, never how much: two shares that are wrong by the same
+ * amount leave every number as it is.
+ *
  * It throws, with no count, when there are more rows than its limit or past
  * 7 MiB read: a part of an answer would look like the whole one.
  */

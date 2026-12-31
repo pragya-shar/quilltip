@@ -338,9 +338,10 @@ the list existed. The count reports, in one snapshot:
   all. The list shows only this epoch. A tip that paid no account counts too.
 
 It fails without a count above 2,000 list rows, 2,000 accounts with earnings,
-2,000 credited tips or 7 MiB read. All seven counts must be there. The money
-of these tips reached the writers' wallets, and their earnings are right. Write
-no row by hand because of the count.
+2,000 credited tips or 7 MiB read. All seven counts must be there. They say how
+many, never how much: two shares that are wrong by the same amount leave every
+count as it is. The money of these tips reached the writers' wallets in the
+tip's own transaction. Write no row by hand because of the count.
 
 `tipEarnings:sharedTipsCount` finds direct tips that paid co-authors. An
 earlier release added them to the earnings with the split of that moment, which
