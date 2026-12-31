@@ -157,8 +157,7 @@ export async function readIn(
   expect(result.stored).toBe(events.length)
   expect(result.byResult.error).toBeUndefined()
 }
-export const read = (t: T, ...events: RawRpcEvent[]) =>
-  readIn(t, EPOCH, events)
+export const read = (t: T, ...events: RawRpcEvent[]) => readIn(t, EPOCH, events)
 
 /** The indexer has read every ledger up to `lastLedger`, or says that it
  * lost some. */

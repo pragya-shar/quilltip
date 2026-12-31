@@ -218,7 +218,7 @@ describe('the writer’s direct tips', () => {
   it('a split article: each writer’s row shows the share credited to them', async () => {
     const t = newWorld()
     const s = await seed(t)
-    const p = await sharedWalletTip(t, s, { requestId: 'split-request' })
+    await sharedWalletTip(t, s, { requestId: 'split-request' })
     const earned = (userId: Id<'users'>) =>
       t.run((ctx) =>
         ctx.db
