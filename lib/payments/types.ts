@@ -414,6 +414,9 @@ export type ActivityItem = {
   /** A tip kept unsent through an account switch: it waits for its
    * reader to send it (`paymentsActions.sendWaiting`). */
   waiting?: true
+  /** With `waiting`: as good as too old to be sent, so no press is offered
+   * for it any more. */
+  late?: true
   /** Signed and sent, with no answer yet past the first moments: its
    * outcome is not known until the server answers for its request id. */
   checking?: true

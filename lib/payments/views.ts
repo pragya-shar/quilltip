@@ -13,7 +13,7 @@ import type { MoneyMoves } from '@/lib/pocket/moves'
 import type { OwnRow } from './earlierEnds'
 import { withdrawUnlock } from './format'
 import { baseUnitsToCents, convertedMoney, money, tipAmount } from './money'
-import { NO_ANSWER_MS, idsOf, type OutboxEntry } from './outbox'
+import { NO_ANSWER_MS, OUTBOX_TTL_MS, idsOf, type OutboxEntry } from './outbox'
 import { acceptsTabTipsAt } from './tab-state'
 import type {
   ActivityItem,
@@ -588,8 +588,12 @@ export function activityItemOf(
   }
 }
 
-/** A tip of this browser the server has not answered yet. */
+/** When a waiting tip is late. The queue sends none older than
+ * `OUTBOX_TTL_MS`, and `now` here can be 30 s old (`CLOCK_MS`,
+ * PaymentsEngine.tsx): the last press offered must still be in time. */
+export const WAITING_LATE_MS = OUTBOX_TTL_MS - 30_000
 
+/** A tip of this browser the server has not answered yet. */
 export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
   const { credit } = entry.meta
   const kept = !entry.meta.articleTitle && !entry.meta.writerName
@@ -623,6 +627,9 @@ export function sendingItemOf(entry: OutboxEntry, now = 0): ActivityItem {
     at: entry.createdAt,
     lagging: false,
     ...(entry.waiting ? { waiting: true as const } : {}),
+    ...(entry.waiting && now - entry.createdAt > WAITING_LATE_MS
+      ? { late: true as const }
+      : {}),
     ...(kept ? { kept: true as const } : {}),
     // Being checked: a signed tip with no answer after NO_ANSWER_MS, and any
     // tip of another page load, which nobody sends any more.

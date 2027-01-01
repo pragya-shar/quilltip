@@ -420,7 +420,7 @@ export function pressReady(
   if (asked.unasked) return false
   const atPress = prepareReadSignIn(asked)
   const { tip } = atPress
-  if (!tip && asked.kind !== 'tip') return false
+  if (!tip && (asked.kind !== 'tip' || asked.ceiling)) return false
   warmServer(true)
   if (underWay) {
     const at = Date.now()
@@ -486,10 +486,12 @@ export function pressReady(
       stop()
     })
   /** The wait is over with no passkey asked for: the sheet takes the press,
-   * for this tip (null: no price came), or sign-in with the tip kept. */
+   * for this tip, or sign-in with the tip kept. `priced`: false when it
+   * waited for a price and none came. */
   const answer = (
     here: Waited,
-    { tip, toSignIn }: ReturnType<typeof prepareReadSignIn>
+    { tip, toSignIn }: ReturnType<typeof prepareReadSignIn>,
+    priced = true
   ) => {
     if (here.stopped) {
       // Stopped by a later press or Escape: said as a closed passkey is,
@@ -501,7 +503,7 @@ export function pressReady(
     // is that reader's now, and its button is theirs to press.
     const theirs =
       paymentsStore.get().auth === 'signed-in' && !firstTipUnderWay()
-    if (!tip && !here.left && !theirs) {
+    if (!priced && !here.left && !theirs) {
       over({ line: passage, words: NO_PRICE_YET })
       return
     }
@@ -522,7 +524,8 @@ export function pressReady(
   else
     void waitAtPress(priceNow(), onStop).then((here) => {
       entry.stop = null
-      answer(here, prepareReadSignIn({ ...asked, ceiling: here.came }))
+      const { came } = here
+      answer(here, prepareReadSignIn({ ...asked, ceiling: came }), !!came)
     })
   return true
 }

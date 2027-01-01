@@ -737,6 +737,59 @@ describe('latest press wins: finished-press gate and pair check', () => {
     }
   })
 
+  it.each(['password', 'redirect'])(
+    'a later %s sign-in clears the old reading place and lets this page continue',
+    async (kind) => {
+      const first = await makeTab()
+      const next = await makeTab()
+      const { readingStopped, readingGeneration } =
+        await import('@/hooks/read/clearReading')
+      const original = readingGeneration()
+      const stopped = readingStopped()
+      const earlier = deferred<ActionAnswer>()
+      const later = deferred<ActionAnswer>()
+      nextAction.push(
+        () => earlier.promise,
+        () => later.promise
+      )
+      const a = first.move.enter(first.gate, first.signIn, 'password', {
+        flow: 'signIn',
+      })
+      const b = next.move.enter(
+        next.gate,
+        next.signIn,
+        kind === 'redirect' ? 'oauth' : 'password',
+        { flow: 'signIn' }
+      )
+      if (kind === 'redirect') {
+        later.resolve({
+          redirect: 'https://provider.example/auth',
+          verifier: 'v1',
+        })
+        await b
+      }
+      earlier.resolve({
+        tokens: { token: jwt('userA|sA1'), refreshToken: 'rA1|sA1' },
+      })
+      await expect(a).resolves.toMatchObject({ signedInAccount: 'userA' })
+      localStorage.setItem('quilltip:reading-position:v2', '{"a":120}')
+      const result = {
+        tokens: { token: jwt('userB|sB1'), refreshToken: 'rB1|sB1' },
+      }
+      if (kind === 'redirect') {
+        await expect(
+          next.move.settleRedirectSignIn(next.gate, result)
+        ).resolves.toEqual(result)
+      } else {
+        later.resolve(result)
+        await expect(b).resolves.toMatchObject({ signedInAccount: 'userB' })
+      }
+      expect(localStorage.getItem('quilltip:reading-position:v2')).toBeNull()
+      expect(readingGeneration()).toBeGreaterThan(original)
+      expect(stopped()).toBe(false)
+    }
+  )
+
   it('P1: earlier press finishes first, later press answers second -> later press wins, clears reading places before replacing, and does not end replaced session on server', async () => {
     const tab1 = await makeTab()
     const tab2 = await makeTab()

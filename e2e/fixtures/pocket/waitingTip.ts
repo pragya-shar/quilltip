@@ -22,8 +22,11 @@ import { notSentTip, scenario } from './scenarios'
  *   ?waiting-tip=missed   it is not taken: the tip waits as before
  *   ?waiting-tip=held     nobody says, until `answerSend('taken' | 'missed')`
  *   ?stop=                why no tip can go out: `closing` (a withdrawal of
- *                         the balance), `none` (no balance), `off` (tips are
- *                         off). `setStop()` changes it, null for an open one.
+ *                         the balance), `none` (no balance), `short` (a cent
+ *                         less than the tip), `off` (tips are off).
+ *                         `setStop()` changes it, null for an open one.
+ *   ?linked               its article has an address, so its receipt has
+ *                         "Read more"
  *   window.__sends()      the tips a press asked to send, in order
  *   ?place=               where it stands at first (`moveWaiting`)
  *   window.moveWaiting()  what the list does with it: `waits`, `sending`,
@@ -39,7 +42,7 @@ declare global {
     moveWaiting: (next: Place) => void
   }
 }
-type Stop = 'closing' | 'none' | 'off'
+type Stop = 'closing' | 'none' | 'short' | 'off'
 type Place = 'waits' | 'sending' | 'asked' | 'gone' | 'refused'
 
 export function waitingTipFixture(params: URLSearchParams, now: number) {
@@ -67,7 +70,11 @@ export function waitingTipFixture(params: URLSearchParams, now: number) {
     estimate: '1',
     createdAt: Date.now(),
     waiting: true,
-    meta: { articleTitle: 'An article', writerName: 'A writer', href: null },
+    meta: {
+      articleTitle: 'An article',
+      writerName: 'A writer',
+      href: params.has('linked') ? '/a-writer/an-article' : null,
+    },
   }
   if (answer !== null && session) {
     outbox.put(kept)
@@ -135,15 +142,21 @@ export function waitingTipFixture(params: URLSearchParams, now: number) {
         [view, at]
       )
     },
-    /** The balance, with what stops a tip now. */
+    /** The balance, with what stops a tip now. One tip can be as much as $5
+     * here, as on the live page: this one is $1. */
     useStop(balance: BalanceView): BalanceView {
       const why = useSyncExternalStore(subscribe, () => stop)
       return useMemo(() => {
-        if (why === null) return balance
+        const open =
+          answer !== null && balance.limits
+            ? { ...balance, limits: { ...balance.limits, perTip: money(500) } }
+            : balance
+        if (why === null) return open
+        if (why === 'short') return { ...open, available: money(99) }
         if (why === 'off')
           return {
-            ...balance,
-            settlement: { ...balance.settlement, enabled: false },
+            ...open,
+            settlement: { ...open.settlement, enabled: false },
           }
         return scenario(why, now, 'reader').balance
       }, [balance, why])

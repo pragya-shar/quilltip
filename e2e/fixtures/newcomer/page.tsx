@@ -83,15 +83,49 @@ const AMOUNTS: MoneyValue[] = [
   { cents: 200, display: '$2.00', short: '$2' },
   { cents: 500, display: '$5.00', short: '$5' },
 ]
+/** A sentence of exactly this many characters, with its own last words. */
+const ofLength = (characters: number) => {
+  const end = ' and there, at last, the road came to its end.'
+  const most = 'past the mill and the low wall and the field of beans, '
+    .repeat(100)
+    .slice(0, characters - end.length)
+  // Two spaces would be drawn as one.
+  return `${most.replace(/ $/, 's')}${end}`
+}
+// ?words=: the chosen words, for a sheet that must show them to their end.
+// Each ends with words found nowhere else in it.
+// The page is then as an article, with no bar of places. `?words=` with
+// nothing after it: that page, with the usual line.
+const WORDS: Record<string, string> = {
+  // About 600 characters.
+  longest: `${'She wrote the name of the river, the name of the road beside it, and the names of all who had walked there with her in the years before the bridge was built, '.repeat(3)}and when the last of them had gone home, and the lamp was out, and nobody was left to ask, she closed the book for good.`,
+  // As long as a real sentence, chosen with one tap; and the most a tip takes.
+  real: ofLength(1489),
+  most: ofLength(5000),
+  // The same first words as ?long=1, for the first three rows of a phone.
+  twin: 'You cannot write a person next to a tap at a gate, not the woman who kept the key on a nail by the stove, not the boy who had never seen a cow, and not the dog that was gone before the first frost.',
+  repeated: `${'And again she went down to the gate. '.repeat(14)}The last time, it was open.`,
+  arabic: `${'كتبت اسم النهر واسم الطريق الذي بجانبه وأسماء كل من مشى هناك معها في السنوات التي سبقت بناء الجسر، '.repeat(4)}ثم أغلقت الدفتر إلى الأبد.`,
+  japanese: `${'彼女は川の名前と、そのそばの道の名前と、橋ができる前にそこを一緒に歩いた人たちの名前を書いた。'.repeat(5)}そして帳面を閉じた。`,
+  unbroken: `https://northwind.example/${'ledger-and-river-'.repeat(20)}the-end`,
+  // One row, also on a narrow phone with text at 200%.
+  row: 'It rained.',
+  // Short ones, each with its own last mark; two with both directions in them.
+  asked: '“Who kept the key?” she asked, and nobody in the house could say…',
+  arabicAsked: 'هل أغلقت الدفتر؟',
+  arabicMixed: 'قالت: “It was not a budget.” ثم أغلقت الدفتر!',
+  mixed: 'She wrote الدفتر on the cover, and under it: “ours”.',
+}
 const LINES = [
   'My grandmother kept a ledger in the drawer under the bread.',
   'It was not a budget.',
   'There were no columns for rent or groceries, and the totals never added up to anything.',
   'She set down each coin she gave, the name by it, in ink.',
-  params.get('long') === '1' || worst
-    ? // 300 characters, one sentence: what a seeded article can hold.
-      'You cannot write a person next to a tap at a gate, not the woman who kept the key on a string round her neck, not the boy who opened it for the cows every evening at six, not the dog that slept across the threshold all winter and would not move for anyone but her, and not the rain that came each March.'
-    : 'You cannot write a person next to a tap at a gate.',
+  WORDS[params.get('words') ?? ''] ??
+    (params.get('long') === '1' || worst
+      ? // 300 characters, one sentence: what a seeded article can hold.
+        'You cannot write a person next to a tap at a gate, not the woman who kept the key on a string round her neck, not the boy who opened it for the cows every evening at six, not the dog that slept across the threshold all winter and would not move for anyone but her, and not the rain that came each March.'
+      : 'You cannot write a person next to a tap at a gate.'),
   'What I miss is not the bookkeeping.',
   'It is the line.',
   'The single sentence that says: this went to someone, and here is why.',
@@ -478,6 +512,11 @@ createRoot(document.getElementById('root')!).render(
         </>
       }
     >
+      {/* As an article has it (shell/PushedScreen.tsx): no bar of places over
+          the tip bar. With it, a press on the tip button of a long line meets
+          that bar until the page has scrolled to its end. Other cases here
+          read the bar. */}
+      {params.has('words') ? <span data-shell-chrome="pushed" hidden /> : null}
       <Article />
     </AppShell>
   </BalanceSourceContext.Provider>

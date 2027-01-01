@@ -26,12 +26,49 @@ export function writeCookie(name: string, ids: string[]) {
 // A counter shared by tabs. No titles, timestamps or article IDs. A
 // suspended tab must reject a delayed write even before its storage event.
 const RESET_KEY = 'quilltip:reading-reset:v1'
-export function readingGeneration() {
+// Shelf lets a reader resume an open article after a clear. A sign-out
+// also retires older tabs, even if Shelf is cleared again before they wake.
+const SIGN_OUT_KEY = 'quilltip:reading-sign-out:v1'
+function counter(key: string) {
   try {
-    const n = Number(localStorage.getItem(RESET_KEY))
+    const n = Number(localStorage.getItem(key))
     return Number.isSafeInteger(n) && n >= 0 ? n : 0
   } catch {
     return 0
+  }
+}
+
+export function readingGeneration() {
+  return Math.max(counter(RESET_KEY), counter(SIGN_OUT_KEY))
+}
+
+// Each article keeps the turn it opened on. Ending that turn is final:
+// a later cleanup or sign-in must not revive an old article. A change
+// made here can continue in place, but only if another tab has not
+// already ended this turn, even when its storage event is late.
+let lastSignOut: number | undefined
+let turn = 0
+function noticeSignOut() {
+  const stop = counter(SIGN_OUT_KEY)
+  if (lastSignOut !== undefined && lastSignOut !== stop) turn++
+  lastSignOut = stop
+}
+
+export function readingStopped() {
+  noticeSignOut()
+  const opened = turn
+  return () => {
+    noticeSignOut()
+    return opened !== turn
+  }
+}
+
+function advance(key: string, next: number) {
+  try {
+    localStorage.setItem(key, String(next))
+    return counter(key) === next
+  } catch {
+    return false
   }
 }
 
@@ -39,15 +76,20 @@ export function readingGeneration() {
  * Forgets every reading place in this browser: the store, the legacy
  * scroll positions and both cookies. The shell calls it on sign-out.
  */
-export function clearReadingPlaces() {
+export function clearReadingPlaces(
+  reason: 'history' | 'sign-out' | 'continue' | 'leaving' = 'history'
+) {
+  // The press (or account change) already ended the previous session.
+  // Its delayed cleanup must not retire tabs opened since then.
+  if (reason === 'sign-out' || reason === 'leaving') turn++
+  const endOtherTabs = reason === 'sign-out' || reason === 'continue'
+  if (reason === 'continue') noticeSignOut()
   const next = readingGeneration() + 1
   const invalidate = () => {
-    try {
-      localStorage.setItem(RESET_KEY, String(next))
-      return readingGeneration() === next
-    } catch {
-      return false
-    }
+    // Always advance the original counter too, even if storage is full.
+    const marked = !endOtherTabs || advance(SIGN_OUT_KEY, next)
+    if (endOtherTabs && marked) lastSignOut = next
+    return advance(RESET_KEY, next) && marked
   }
   const reset = invalidate()
   for (const key of [READING_PLACE_KEY, LEGACY_PROGRESS_KEY]) {
@@ -72,6 +114,7 @@ export function clearReadingPlaces() {
 export function readingWasCleared(event: StorageEvent) {
   return (
     event.key === RESET_KEY ||
+    event.key === SIGN_OUT_KEY ||
     (event.newValue === null &&
       (event.key === null ||
         event.key === READING_PLACE_KEY ||

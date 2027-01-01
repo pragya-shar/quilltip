@@ -1173,7 +1173,7 @@ export type NftTokenMetadata = {
   tokenId: number
   network: 'TESTNET' | 'MAINNET'
   contractId: string
-  /** False when the article is unpublished or deleted. */
+  /** False when the article is unpublished or deleted, or has no account. */
   available: boolean
   title: string | null
   excerpt: string | null
@@ -1228,7 +1228,11 @@ export const getTokenMetadata = query({
       ctx.db.get(nft.articleId),
       chainArticleFor(ctx, nft.articleId, chain.chainEpoch),
     ])
-    const available = !!article && article.published
+    // Without its account an article is hidden here as an unpublished one is.
+    const writer = article?.published
+      ? await ctx.db.get(article.authorId)
+      : null
+    const available = writer !== null
     // The anchored content leads to the article body (the Arweave copy), so
     // it is shown only while the article is published.
     const anchor =
@@ -1244,7 +1248,8 @@ export const getTokenMetadata = query({
       available,
       title: available ? article!.title : null,
       excerpt: available ? (article!.excerpt ?? null) : null,
-      authorUsername: available ? article!.authorUsername : null,
+      // The account's own: the copy on the article can be an earlier one.
+      authorUsername: writer?.username ?? null,
       slug: available ? article!.slug : null,
       credit: available ? await creditOf(ctx, nft.articleId) : null,
       contentHash: anchor?.contentHash ?? null,

@@ -1562,6 +1562,47 @@ for (const [how, pay, phase, words] of [
     expect(await prepared(page)).toBe(0)
   })
 
+// The bar has more to say than room: the warning stands, and the earlier tip's
+// own button is away. Its end is then a sentence over the warning.
+test('an earlier tip from the balance that is accepted beside the warning of a wallet tip: the bar says that it was sent, and offers no second one', async ({
+  page,
+}) => {
+  await open(page, '&wallet=connected&recent=pending')
+  const row = page.locator('.qt-read__dock-row')
+  const button = row.locator('.qt-tip__button').filter({ visible: true })
+  const picks = row.locator('.qt-tip__picks').filter({ visible: true })
+  await expect(button).toHaveText('Checking this tip $1')
+  // The amounts are there, so "no amounts" below says something.
+  await expect(picks).toHaveCount(1)
+  await page.evaluate((key) => {
+    const note = { unconfirmed: true, reader: 'u1' }
+    sessionStorage.setItem(key, JSON.stringify(note))
+    dispatchEvent(new StorageEvent('storage', { key }))
+  }, PENDING_KEY)
+  await stands(page, 'failed')
+  await expect(reason(page)).toBeVisible()
+  await expect(picks).toHaveCount(0)
+  await page.evaluate(() =>
+    (window as unknown as { recent: { end(state: string): void } }).recent.end(
+      'accepted'
+    )
+  )
+  const end = dock(page).locator('[data-row="earlier-end"]')
+  await expect(end).toBeVisible()
+  await expect(end).toHaveText('Your earlier tip was sent.')
+  await expect(reason(page)).toBeVisible()
+  const offers = dock(page).getByRole('button', { name: /^(Tip|Try|Send)/ })
+  await expect(offers).toHaveCount(0)
+  await expect(picks).toHaveCount(0)
+  await fitsWidth(dock(page))
+  // The warning is read: the balance's button comes back for a new tip.
+  await tap(page, action(page))
+  await expect(reason(page)).toHaveCount(0)
+  await expect(button).toHaveText('Tip Tomás $1')
+  expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+  expect(await prepared(page)).toBe(0)
+})
+
 test('a second tab is not held by the first tab’s open tip', async ({
   page,
   context,

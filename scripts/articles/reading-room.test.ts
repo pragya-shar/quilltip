@@ -6,11 +6,9 @@ import schema from '../../convex/schema'
 import { syncReadingRoomWriter } from '../../convex/lib/readingRoomIndex'
 
 import { api, internal } from '../../convex/_generated/api'
-import type { Id } from '../../convex/_generated/dataModel'
 import { tablesRead } from '../chain/fixtures/tablesRead'
 import { getArticleOpening } from '../../lib/articles/getArticleOpening'
 import { buildArticlesBrowseHref } from '../../lib/articles/buildArticlesBrowseHref'
-import { mapListArticlesToDisplay } from '../../lib/articles/mapListArticleToDisplay'
 import { publishDraft } from './publishDraft'
 import {
   articleCategory,
@@ -28,12 +26,6 @@ const content = {
   ],
 }
 
-type Backend = ReturnType<typeof convexTest<typeof schema.tables>>
-
-/** An article as a list shows it, if a list may show it. */
-const cardsOf = (t: Backend, ids: Id<'articles'>[]) =>
-  t.query(api.articles.loadReadingRoomSearchPage, { ids })
-
 test.each([
   ['most_tipped', { sort: 'most_tipped' }],
   ['featured', { view: 'featured' }],
@@ -45,7 +37,7 @@ test.each([
   ).rejects.toThrow(/validator/i)
 })
 
-test('the three reads of the old Reading Room take the arguments of an open tab, answer an empty list and read nothing', async () => {
+test('the four reads of the old Reading Room take the arguments of an open tab, answer an empty list and read nothing', async () => {
   const t = convexTest(schema, modules)
   const id = await t.run(async (ctx) => {
     const authorId = await ctx.db.insert('users', {
@@ -105,10 +97,16 @@ test('the three reads of the old Reading Room take the arguments of an open tab,
         ).toEqual(page)
     for (const args of [{}, { limit: 20 }])
       expect(await t.query(api.articles.listBrowseAuthors, args)).toEqual([])
+    for (const ids of [[], [id], Array(200).fill(id)])
+      expect(
+        await t.query(api.articles.loadReadingRoomSearchPage, { ids })
+      ).toEqual([])
   })
   expect(tables).toEqual([])
   // The controls: a read of the same article by ID, and one by page.
-  const read = await tablesRead(() => cardsOf(t, [id]))
+  const read = await tablesRead(() =>
+    t.query(api.articles.getArticleById, { id })
+  )
   expect(read).toEqual(expect.arrayContaining(['articles', 'users']))
   const paged = await tablesRead(() =>
     t.query(api.articles.listSitemapEntries, {
@@ -118,11 +116,12 @@ test('the three reads of the old Reading Room take the arguments of an open tab,
   expect(paged).toContain('articles')
 })
 
-test("a card holds no writer's note, and a draft gets no card", async () => {
+test("the article and the writer page hold no writer's note, and a draft has no page and no row", async () => {
   const t = convexTest(schema, modules)
-  const [shown, draft] = await t.run(async (ctx) => {
+  const username = 'river-writer'
+  const shown = await t.run(async (ctx) => {
     const authorId = await ctx.db.insert('users', {
-      username: 'river-writer',
+      username,
       createdAt: 1,
       updatedAt: 1,
     })
@@ -132,17 +131,24 @@ test("a card holds no writer's note, and a draft gets no card", async () => {
         title: slug,
         content,
         published,
+        ...(published ? { publishedAt: 1 } : {}),
         authorId,
-        authorUsername: 'river-writer',
+        authorUsername: username,
         createdAt: 1,
         updatedAt: 1,
         writerNotes: 'Private',
       })
-    return [await insert('zebra', true), await insert('draft', false)]
+    await insert('draft', false)
+    return insert('zebra', true)
   })
-  const cards = await cardsOf(t, [shown!, draft!])
-  expect(cards.map((card) => card._id)).toEqual([shown])
-  expect(JSON.stringify(cards)).not.toContain('Private')
+  const bySlug = (slug: string) =>
+    t.query(api.articles.getArticleBySlug, { username, slug })
+  const article = await bySlug('zebra')
+  const writer = await t.query(api.writerPage.page, { username })
+  expect(article?._id).toBe(shown)
+  expect(await bySlug('draft')).toBeNull()
+  expect(writer?.articles.map((row) => row.articleId)).toEqual([shown])
+  expect(JSON.stringify([article, writer])).not.toContain('Private')
 })
 
 test('articles without a category tag are labelled as Stories', () => {
@@ -154,7 +160,7 @@ test('articles without a category tag are labelled as Stories', () => {
   expect(articleCategoryLabel(['Anecdotes', 'travel'])).toBe('Anecdotes')
 })
 
-test('Reading Room cards show the subtitle stored at publication and keep it when edits are rejected', async () => {
+test('the article shows the subtitle stored at publication and keeps it when edits are rejected', async () => {
   const t = convexTest(schema, modules)
   const authorId = await t.run((ctx) =>
     ctx.db.insert('users', {
@@ -175,20 +181,19 @@ test('Reading Room cards show the subtitle stored at publication and keep it whe
     ...article,
     excerpt: '  A field guide to quiet rivers. With notes from the bank.  ',
   })
-  const cards = async () =>
-    mapListArticlesToDisplay(await cardsOf(t, [id]), { compact: true })
-  expect(await cards()).toEqual([])
+  const { slug } = (await t.run((ctx) => ctx.db.get(id)))!
+  const shown = () =>
+    t.query(api.articles.getArticleBySlug, { username: 'river-writer', slug })
+  expect(await shown()).toBeNull()
 
-  await publishDraft(author, id)
+  expect((await publishDraft(author, id)).slug).toBe(slug)
   // Publishing stores the body's first line as the subtitle.
   const excerpt = 'First sentence. Second sentence.'
-  expect(await cards()).toMatchObject([
-    {
-      id,
-      excerpt,
-      author: { username: 'river-writer', name: 'Marin River' },
-    },
-  ])
+  expect(await shown()).toMatchObject({
+    _id: id,
+    excerpt,
+    author: { username: 'river-writer', name: 'Marin River' },
+  })
 
   await expect(
     author.mutation(api.articles.saveDraft, {
@@ -197,7 +202,7 @@ test('Reading Room cards show the subtitle stored at publication and keep it whe
       excerpt: 'An updated guide for the next trip downriver.',
     })
   ).rejects.toThrow()
-  expect(await cards()).toMatchObject([{ id, excerpt }])
+  expect(await shown()).toMatchObject({ _id: id, excerpt })
 })
 
 test('body openings stay compact and browse links preserve active filters across pages', () => {

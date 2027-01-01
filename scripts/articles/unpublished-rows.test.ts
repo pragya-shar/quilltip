@@ -155,22 +155,20 @@ test('sent and received history uses only the public article summary and retains
   expect(received[0]).toMatchObject({ articleTitle: history.articleTitle })
 })
 
-test('saved passage and all four collectible reads remove current metadata for every caller', async () => {
+test('a kept line and a collectible tell nothing of an article that is no longer public', async () => {
   const { t, ids, as } = await seed()
-  // Both have another article out, so anyone may list what they hold or made.
-  await t.run(async (ctx) => {
-    for (const authorId of [ids.reader, ids.author])
-      await ctx.db.insert('articles', {
-        ...current,
-        slug: 'another',
-        authorId,
-        published: true,
-        content: {},
-        createdAt: 1,
-        updatedAt: 1,
-      })
-  })
-  const callers = [t, as(ids.reader), as(ids.author)]
+  const kept = async () => {
+    const { page } = await as(ids.reader).query(api.shelf.keptLines, {
+      paginationOpts: { cursor: null, numItems: 10 },
+    })
+    return page
+  }
+  const collectible = { articleId: ids.article }
+  const callers = [
+    ['signed out', t],
+    ['the reader who holds it', as(ids.reader)],
+    ['the writer', as(ids.author)],
+  ] as const
   for (const published of [true, false, null]) {
     if (published === false) {
       await t.run((ctx) =>
@@ -179,33 +177,21 @@ test('saved passage and all four collectible reads remove current metadata for e
     }
     if (published === null) await t.run((ctx) => ctx.db.delete(ids.article))
 
-    for (const caller of callers) {
-      const owned = { ownerId: ids.reader }
-      const minted = { userId: ids.author }
-      const reads = await Promise.all([
-        caller.query(api.highlights.getUserHighlights, { userId: ids.reader }),
-        caller.query(api.nfts.getNFTsByOwner, owned),
-        caller
-          .query(api.nfts.getNFTsByOwnerPaginated, owned)
-          .then(({ nfts }) => nfts),
-        caller.query(api.nfts.getUserMintedNFTs, minted),
-        caller
-          .query(api.nfts.getUserMintedNFTsPaginated, minted)
-          .then(({ nfts }) => nfts),
-      ])
-      const [highlights] = reads
-      expect(highlights).toHaveLength(caller === callers[1] ? 2 : 1)
-      expect(highlights[0]).toMatchObject({ ...history, text: 'A saved line' })
-      for (const rows of reads) {
-        expect(rows.length).toBeGreaterThan(0)
-        for (const row of rows) {
-          if (published) expect(row.article).toMatchObject(current)
-          else expect(row.article).toBeNull()
-        }
-        for (const value of Object.values(privateFields)) {
-          expect(JSON.stringify(rows)).not.toContain(value)
-        }
-      }
+    const lines = await kept()
+    expect(lines).toHaveLength(published ? 2 : 0)
+    for (const line of lines)
+      expect(line).toMatchObject({
+        text: 'A saved line',
+        articleTitle: current.title,
+        href: expect.stringContaining('/writer/current-slug?'),
+      })
+    for (const [who, caller] of callers) {
+      const told = await caller.query(api.nfts.getNFTByArticle, collectible)
+      // The writer of an unpublished article still sees its collectible.
+      const sees = published || (published === false && who === 'the writer')
+      expect([who, told?.isMinted]).toEqual([who, sees ? true : undefined])
+      for (const value of Object.values(privateFields))
+        expect(JSON.stringify([lines, told])).not.toContain(value)
     }
   }
 })

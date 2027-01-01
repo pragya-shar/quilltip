@@ -9,10 +9,8 @@ import { query, mutation } from './_generated/server'
 import { getAuthUserId } from './lib/liveSession'
 import { forAccountArg, requireForAccount } from './lib/forAccount'
 import { generateHighlightIdServer } from './lib/highlightHash'
-import { getPublishedArticle } from './lib/publishedArticle'
 import type { MutationCtx, QueryCtx } from './_generated/server'
 import type { Doc, Id } from './_generated/dataModel'
-import { enrichWithUser } from './lib/enrich'
 import schema from './schema'
 
 const highlightFields = {
@@ -109,119 +107,28 @@ export const getMyKeptLines = query({
   },
 })
 
+/**
+ * `getArticleHighlights` and `getUserHighlights` have no page. Each read a
+ * list without an end for any caller, and gave names and handles as they were
+ * when the lines were kept. They answer an empty list, in the shape a tab
+ * opened long ago expects, and read nothing. Remove them when they are no
+ * longer called.
+ */
 export const getArticleHighlights = query({
   args: {
     articleId: v.id('articles'),
     isPublic: v.optional(v.boolean()),
   },
   returns: v.array(v.object({ ...highlightFields, user: userSummary })),
-  handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx)
-    const article = await ctx.db.get(args.articleId)
-    if (!article || (!article.published && article.authorId !== userId))
-      return []
-    const publicHighlights = await ctx.db
-      .query('highlights')
-      .withIndex('by_article_public_removed', (q) =>
-        q
-          .eq('articleId', args.articleId)
-          .eq('isPublic', true)
-          .eq('removedAt', undefined)
-      )
-      .collect()
-
-    const privateHighlights = userId
-      ? await ctx.db
-          .query('highlights')
-          .withIndex('by_article_user_public_removed', (q) =>
-            q
-              .eq('articleId', args.articleId)
-              .eq('userId', userId)
-              .eq('isPublic', false)
-              .eq('removedAt', undefined)
-          )
-          .collect()
-      : []
-
-    const highlights =
-      args.isPublic === true
-        ? publicHighlights
-        : args.isPublic === false
-          ? privateHighlights
-          : [...publicHighlights, ...privateHighlights]
-
-    // Enrich with current user data (override denormalized userName/userAvatar
-    // so avatar/name changes match the profile without stale snapshots)
-    const enrichedHighlights = await Promise.all(
-      highlights.map(async (highlight) => {
-        const user = await enrichWithUser(ctx, highlight.userId)
-        if (!user) {
-          return { ...highlight, user: null }
-        }
-        return {
-          ...highlight,
-          user,
-          userName: user.name ?? highlight.userName,
-          userAvatar: user.avatar,
-        }
-      })
-    )
-
-    return enrichedHighlights
-  },
+  handler: async () => [],
 })
 
-// Get user's highlights
 export const getUserHighlights = query({
   args: {
     userId: v.optional(v.id('users')),
   },
   returns: v.array(v.object({ ...highlightFields, article: articleSummary })),
-  handler: async (ctx, args) => {
-    const callerId = await getAuthUserId(ctx)
-    const targetUserId = args.userId || callerId
-    if (!targetUserId) return []
-
-    const highlights =
-      callerId === targetUserId
-        ? await ctx.db
-            .query('highlights')
-            .withIndex('by_user_removed', (q) =>
-              q.eq('userId', targetUserId).eq('removedAt', undefined)
-            )
-            .order('desc')
-            .collect()
-        : await ctx.db
-            .query('highlights')
-            .withIndex('by_user_public_removed', (q) =>
-              q
-                .eq('userId', targetUserId)
-                .eq('isPublic', true)
-                .eq('removedAt', undefined)
-            )
-            .order('desc')
-            .collect()
-
-    // The saved passage keeps its snapshot even when the current article is private.
-    const enrichedHighlights = await Promise.all(
-      highlights.map(async (highlight) => {
-        const article = await getPublishedArticle(ctx, highlight.articleId)
-        return {
-          ...highlight,
-          article: article
-            ? {
-                id: article._id,
-                title: article.title,
-                slug: article.slug,
-                authorUsername: article.authorUsername,
-              }
-            : null,
-        }
-      })
-    )
-
-    return enrichedHighlights
-  },
+  handler: async () => [],
 })
 
 // Create highlight

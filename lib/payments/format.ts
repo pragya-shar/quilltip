@@ -4,7 +4,6 @@
  * converts from cents or floats: the kit shows chain values only.
  */
 import { formatXlmFromStroops } from '@/lib/copy/network-status'
-import { formatCents } from '@/lib/tip/v2/amount'
 
 const BASE_UNITS = /^\d+$/
 
@@ -88,23 +87,6 @@ export function estimateSummary(
 }
 
 /**
- * "$0.50" from 50, "$5" from 500: the dollar form of the send buttons
- * (`formatCents`), so one amount reads the same across the dialog (#676).
- * `under-a-cent` for a fraction of a cent. `null` when no quote is
- * available, so the caller shows nothing rather than "$0".
- */
-export function formatCentsQuote(
-  cents: number | null | undefined
-): string | 'under-a-cent' | null {
-  if (cents === null || cents === undefined || !Number.isFinite(cents)) {
-    return null
-  }
-  if (cents <= 0) return null
-  if (cents < 1) return 'under-a-cent'
-  return formatCents(Math.round(cents))
-}
-
-/**
  * "GBZX…MADI" for a Stellar address: the first and last four characters,
  * which wallets show too. Short values pass through.
  */
@@ -145,9 +127,8 @@ const BPS_DENOMINATOR = BigInt(10_000)
 
 /**
  * The Core split of one tip, mirroring the contract: the fee rounds down and
- * the writer side gets the remainder (I-1). For an estimate only: render it
- * with `AmountSummary estimate`, and replace it with the prepare response
- * or the `Tipped` event values once they exist.
+ * the writer side gets the remainder (I-1). For an estimate only: replace it
+ * with the prepare response or the `Tipped` event values once they exist.
  */
 export function coreTipSplit(gross: string): {
   gross: string

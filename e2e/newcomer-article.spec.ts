@@ -6,7 +6,14 @@ import {
   type TestInfo,
 } from '@playwright/test'
 import { WITH_PAGE_MS } from '../components/read/pageShown'
-import { ARTICLE, ARTICLE_PATH, LINES, TITLE } from './fixtures/read/article'
+import {
+  ARTICLE,
+  ARTICLE_PATH,
+  LINES,
+  LONG_SENTENCE,
+  TITLE,
+} from './fixtures/read/article'
+import { NO_PRICE_YET } from '../components/read/noPriceWords'
 import { VIDEO_HOST } from './helpers/articleBar'
 import {
   pointAt,
@@ -3047,6 +3054,67 @@ for (const [name, query] of [
     expect((await passkey(page)).asked).toBe(0)
   })
 
+// A sentence can be far longer than a screen: one tap chooses all of it, and
+// the press is for all of it.
+test.describe('a tap on a sentence of 1,489 characters', () => {
+  const chosen = async (page: Page, run: string, query = '') => {
+    await signedOut(page, run, `&body=long${query}`, { resting: true })
+    await tapLine(page, LONG_SENTENCE.slice(0, 30))
+    await expect(who(page)).toHaveText(LINE)
+    await expect(tip(page)).toHaveAccessibleName('Tip this line $1')
+  }
+
+  test('the press opens the first tip with every word of it, and with no word of a price', async ({
+    page,
+  }, info) => {
+    // Its challenge is late, so the sheet takes the press.
+    await chosen(page, runOf(info), '&prepareMs=6000')
+    await tip(page).tap()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible({ timeout: 10_000 })
+    await expect(dialog.locator('.qt-newcomer__line')).toHaveText(
+      LONG_SENTENCE,
+      { useInnerText: true }
+    )
+    await expect(
+      dialog.getByRole('button', { name: /Create a passkey and tip \$1/ })
+    ).toBeVisible()
+    await expect(page.getByText(NO_PRICE_YET)).toHaveCount(0)
+    expect((await passkey(page)).asked).toBe(0)
+    await page.screenshot({ path: info.outputPath('long-sentence.png') })
+  })
+
+  test('the press with its challenge here asks for the passkey inside the tap, and is one tip for that line', async ({
+    page,
+  }, info) => {
+    const run = runOf(info)
+    await chosen(page, run)
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { passkey: { prepared: number } }).passkey
+              .prepared
+        )
+      )
+      .toBeGreaterThan(0)
+    await page.waitForTimeout(400)
+    await tip(page).tap()
+    await expect.poll(() => passkey(page)).toEqual({ asked: 1, inTap: [true] })
+    await answer(page, 'make')
+    await expect(receipt(page).getByRole('heading')).toHaveText(
+      'Sent $1 to Tomás Reyes',
+      { timeout: 15_000 }
+    )
+    await expect(page.getByText(NO_PRICE_YET)).toHaveCount(0)
+    const { accepted } = (await (
+      await page.request.get(`/api/tips?run=${run}`)
+    ).json()) as { accepted: unknown[] }
+    expect(accepted).toHaveLength(1)
+    expect(JSON.stringify(accepted)).toContain(LONG_SENTENCE)
+  })
+})
+
 // A first tip saved while the network costs too much: signed, not sent.
 // The server's word of it comes as it does on every signed-in page
 // (`__hearSavedTip`); its calls go to the fixture's own address.
@@ -3064,8 +3132,9 @@ const SAVED = {
   reader: 'u1',
   here: true,
 }
-type Saved = Omit<typeof SAVED, 'state' | 'here'> & {
+type Saved = Omit<typeof SAVED, 'state' | 'here' | 'highlight'> & {
   state: 'saved' | 'sent' | 'ended'
+  highlight: { text: string; startOffset: number; endOffset: number } | null
   here: boolean
   endsAt: number
   sentAt?: number
@@ -3261,6 +3330,46 @@ test('a saved first tip is on the bar at once on a later visit, and its sheet sa
   await sheet(page).getByRole('button', { name: 'Keep reading' }).click()
   await expect(sheet(page)).toBeHidden()
   await expect(savedButton(page)).toBeVisible()
+})
+
+test('a saved tip for words the writer has since changed shows them as they were, to the last', async ({
+  page,
+}, info) => {
+  const calls = await openSaved(page, runOf(info))
+  const text = `${'He counted the coins, and the boats, and the days until the harbour opened. '.repeat(5)}None of it was here any more.`
+  await hear(
+    page,
+    saved({ highlight: { text, startOffset: 0, endOffset: text.length } })
+  )
+  await savedButton(page).click()
+  await atRest(sheet(page))
+  const words = sheet(page).locator('.qt-newcomer__line')
+  await expect(words).toHaveText(text)
+  const keep = sheet(page).getByRole('button', { name: 'Keep reading' })
+  await expect(keep).toBeFocused()
+  await expect(keep).toBeInViewport({ ratio: 1 })
+  const before = await keep.boundingBox()
+  const at = (await words.boundingBox())!
+  await page.mouse.move(at.x + at.width / 2, at.y + 20)
+  // Its last words on the screen, with nothing over them.
+  await expect(async () => {
+    await page.mouse.wheel(0, 700)
+    expect(
+      await words.evaluate((el) => {
+        const last = el.querySelector('span')!.firstChild as Text
+        const range = document.createRange()
+        range.setStart(last, last.length - 5)
+        range.setEnd(last, last.length)
+        const box = [...range.getClientRects()].at(-1)!
+        const over = document.elementFromPoint(box.right - 1, box.bottom - 2)
+        return over !== null && el.contains(over)
+      })
+    ).toBe(true)
+  }).toPass({ timeout: 20_000 })
+  await expect(words).not.toHaveAttribute('data-more')
+  expect(await keep.boundingBox()).toEqual(before)
+  await expect(sheet(page)).toBeVisible()
+  expect(calls).toEqual([])
 })
 
 test('a saved tip the page learns of later takes the bar, on any article, with the way to its own', async ({

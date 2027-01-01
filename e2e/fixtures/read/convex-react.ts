@@ -17,7 +17,7 @@ import type {
   WordsEntry,
   WordsPlaceView,
 } from '../../../lib/pocket/tippedWords'
-import { ARTICLE, CONTENT, LINES, WORDS_CONTENT } from './article'
+import { ARTICLE, CONTENT, LINES, LONG_CONTENT, WORDS_CONTENT } from './article'
 import { receiptText } from './walletTipServer'
 import { PAUSED_BODY } from '../../../scripts/perf/paused-deployment-fixture'
 
@@ -198,7 +198,8 @@ let keptRows: unknown[] | undefined
 // `unavailable` (the read fails).
 const words = params.get('words')
 const WORDS_TEXT = canonicalText(
-  params.get('body') === 'words' ? WORDS_CONTENT : CONTENT
+  { words: WORDS_CONTENT, long: LONG_CONTENT }[params.get('body') ?? ''] ??
+    CONTENT
 ).text
 const tippedEntry = (
   id: string,

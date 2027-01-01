@@ -37,6 +37,8 @@ const gives = (opened: boolean) =>
 
 export const words = {
   to: (writer: string) => `to ${writer}`,
+  // The chosen words' name to a screen reader, where they scroll.
+  chosen: 'The words you chose',
 
   // The start sheet.
   notice: (gift: string, tip: string) =>

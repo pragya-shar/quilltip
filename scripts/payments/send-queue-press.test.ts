@@ -59,6 +59,8 @@ let told: ToldTip[]
 let rule: ReturnType<typeof createPressRule>
 let queue: SendQueue
 let outbox: ReturnType<typeof createOutbox>
+/** Storage refuses the next write, and takes those after it. */
+let refusesNext: boolean
 let reports: [string, JobStatus][]
 let signed: string[]
 /** The server's number, and what each kind of call answers. */
@@ -168,9 +170,16 @@ beforeEach(async () => {
     told: (tip) => told.push(tip) > 0,
   })
   const data = new Map<string, string>()
+  refusesNext = false
   outbox = createOutbox({
     getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => void data.set(key, value),
+    setItem: (key, value) => {
+      if (refusesNext) {
+        refusesNext = false
+        throw new Error('full')
+      }
+      data.set(key, value)
+    },
   })
   const ask = <K extends keyof typeof calls>(kind: K, args: object) =>
     calls[kind].push(args as never)
@@ -418,6 +427,29 @@ describe('a press that is no tip any more', () => {
     close.answer(true)
     await run()
     expect(left()).toBeNull()
+  })
+
+  it('TAB_READER_CHANGED at prepare never signs or retries the stopped press', async () => {
+    // The wallet changed before the comparison with the earlier tip.
+    server.prepare = () => {
+      throw refusal('TAB_READER_CHANGED')
+    }
+    const entry = press()
+    expect(await done(entry)).toEqual({
+      status: 'failed',
+      code: 'TAB_READER_CHANGED',
+    })
+    expect(calls.prepare).toHaveLength(1)
+    expect(signed).toEqual([])
+    expect(calls.submit).toEqual([])
+    expect(inOutbox()).toEqual([])
+    // Only a deliberate new press may pay.
+    server.prepare = (args) => prepared(args)
+    await run(2_000)
+    expect(calls.prepare).toHaveLength(1)
+    expect(await done(press())).toEqual({ status: 'sent' })
+    expect(signed).toHaveLength(1)
+    expect(calls.submit).toHaveLength(1)
   })
 
   it('names the earlier tip only for the stopped prepare and keeps its number and offer', async () => {
@@ -858,5 +890,60 @@ describe('a later press of the same tip has the entry of its id', () => {
       { pressId: two.press.id },
     ])
     expect(queue.busy()).toBe(false)
+  })
+})
+
+describe('a tip put aside for its reader after it was queued', () => {
+  const lineUp = async (over: Partial<OutboxEntry>, refuses = false) => {
+    const held = later<PrepareAnswer>()
+    const first = press()
+    server.prepare = (args) =>
+      args.requestId === first.requestId ? held.promise : prepared(args)
+    await run()
+    const behind = { ...first, requestId: 'behind', originId: undefined }
+    behind.press = { ...first.press, id: 'press-behind' }
+    outbox.put(behind)
+    // The engine hands over the entry as it was before the change.
+    queue.enqueue(behind)
+    refusesNext = refuses
+    expect(outbox.update('behind', over)).toBe(!refuses)
+    expect(refusesNext).toBe(false)
+    held.answer(prepared(first))
+    await queue.idle()
+    return first
+  }
+
+  it('is asked for and signed when nothing put it aside', async () => {
+    const first = await lineUp({})
+    expect(calls.prepare.map(({ requestId }) => requestId)).toEqual([
+      first.requestId,
+      'behind',
+    ])
+  })
+
+  it.each([
+    ['', false],
+    [', also when storage refuses that once', true],
+  ])(
+    'is never asked for, signed or ended by the queue: it stays for the press of its reader%s',
+    async (_storage, refuses) => {
+      const first = await lineUp({ waiting: true }, refuses)
+      expect(calls.prepare.map(({ requestId }) => requestId)).toEqual([
+        first.requestId,
+      ])
+      expect(signed).toEqual([`p-${first.requestId}`])
+      expect(reports.filter(([id]) => id === 'behind')).toEqual([])
+      expect(
+        outbox.list('user-a').filter(({ requestId }) => requestId === 'behind')
+      ).toMatchObject([{ waiting: true }])
+    }
+  )
+
+  it('a signed one that may have left has no such mark, and is sent again as it was signed', async () => {
+    const submit = { prepareId: 'p-behind', receipt: {}, signature: 's' }
+    await lineUp({ submit: submit as never })
+    expect(calls.prepare).toHaveLength(1)
+    expect(calls.submit.map(({ prepareId }) => prepareId)).toContain('p-behind')
+    expect(signed).toHaveLength(1)
   })
 })

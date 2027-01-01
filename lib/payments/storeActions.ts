@@ -75,14 +75,19 @@ function dropLate(id: string, requestId: string) {
   })
 }
 
-/** The page was put away, or came back: no press made before then is taken
- * by an engine that is ready later. Each control says nothing was sent. */
-pageLoad.subscribe(() => {
+/** No press made before now is taken by an engine that is ready later, on a
+ * tip control or on Send. Each of them says so (`missedTaps`, `missedSends`). */
+function letGoPresses() {
   const { queuedTaps, waitingSends } = paymentsStore.get()
   for (const [id, tap] of Object.entries(queuedTaps))
     dropLate(id, tap.requestId)
-  // Every tip of the last load is only asked about from now on.
   if (waitingSends.length) paymentsStore.set({ waitingSends: [] })
+}
+
+/** The page was put away, or came back. */
+pageLoad.subscribe(() => {
+  letGoPresses()
+  // Every tip of the last load is only asked about from now on.
   forgetMissedSends()
 })
 
@@ -218,8 +223,8 @@ export const paymentsActions = {
   },
   /**
    * The engine is about to publish figures for the pair the server answered
-   * for. Anything held for another pair goes first; taps stay only when
-   * they were made in this pair's session.
+   * for. Anything held for another pair goes first; taps, and presses on
+   * Send, stay only when they were made in this pair's session.
    */
   claim(owner: string) {
     const current = paymentsStore.get()
@@ -229,6 +234,8 @@ export const paymentsActions = {
       ...CLEARED,
       queuedTaps,
       missedTaps: current.owner === null ? current.missedTaps : {},
+      // A new list: the engine looks at it again, now that it is bound.
+      waitingSends: current.waitingSends.filter(({ pair }) => pair === owner),
       owner,
     })
   },
@@ -362,16 +369,19 @@ export const paymentsActions = {
   },
   /**
    * Takes the presses on Send, for the engine answering for `pair`; null: the
-   * balance takes no tips. Only while the binding holds, only those made in
-   * that pair's session, and none past its limit (a timer can run late in a
-   * hidden tab). The others sent nothing.
+   * balance takes no tips. Only those made in that pair's session, and none
+   * past its limit (a timer can run late in a hidden tab). The others sent
+   * nothing. While the binding does not hold, none is taken and none is ended:
+   * the page can be in a new session of its reader that the server has not
+   * answered yet, with Send still there (`holdFigures`), so a press waits for
+   * `claim`, and no longer than its own limit.
    */
   takeWaiting(pair: string | null): PaymentsState['waitingSends'] {
-    const may = pair !== null && paymentsActions.bound(pair)
+    if (pair !== null && !paymentsActions.bound(pair)) return []
     const now = clocksNow()
     const taken = paymentsStore.get().waitingSends.filter((send) => {
       const kept = sends.get(send.requestId)
-      if (!may || send.pair !== pair || !kept) return false
+      if (pair === null || send.pair !== pair || !kept) return false
       return pressAge(kept.called, now) <= TAP_WAIT_MS
     })
     for (const { requestId } of taken) {
@@ -383,6 +393,9 @@ export const paymentsActions = {
   },
   /** A press on Send was taken, and nothing of it was written. */
   missWaiting: missSending,
+  /** The reader linked another wallet: what they pressed before was for the
+   * balance of the last one, in whichever of their sessions it was made. */
+  letGoPresses,
   wroteWaiting,
   /** The outbox changed (`missedSends` names each tip by the id it has now). */
   followMissed,

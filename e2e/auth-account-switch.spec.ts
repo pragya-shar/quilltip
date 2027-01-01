@@ -1682,8 +1682,9 @@ async function readDown(page: Page, path: string) {
 }
 
 /** Lets this page's sign-out reach the server and keeps the answer back
- * until `answer()`. `asked` resolves once the server has been asked. */
-async function holdSignOutAnswer(page: Page) {
+ * until `answer()`. `asked` resolves once the server has been asked. With
+ * `unsent` the sign-out does not leave the page before `answer()`. */
+async function holdSignOutAnswer(page: Page, { unsent = false } = {}) {
   let reached!: () => void
   let answer!: () => void
   const asked = new Promise<void>((done) => (reached = done))
@@ -1698,6 +1699,7 @@ async function holdSignOutAnswer(page: Page) {
       ) {
         held.add((JSON.parse(message) as { requestId: number }).requestId)
         reached()
+        if (unsent) return void free.then(() => server.send(message))
       }
       server.send(message)
     })
@@ -1803,6 +1805,35 @@ for (const stays of [false, true])
     await other.close()
   })
 
+// A key and a wheel are actual reader input. A synthetic scroll alone
+// can never show whether the article starts saving again after sign-out.
+async function moveArticle(page: Page, how: 'key' | 'wheel' | 'fresh') {
+  const start = await page.evaluate(() => scrollY)
+  const engine = page.context().browser()?.browserType().name()
+  // Playwright has no wheel for a phone in WebKit. A second key moves it there.
+  if (how === 'wheel' && engine !== 'webkit') {
+    await page.mouse.move(140, 230)
+    await page.mouse.wheel(0, start > 500 ? -440 : 440)
+  } else {
+    const key = how === 'key' ? 'End' : start > 1500 ? 'PageUp' : 'PageDown'
+    await page.keyboard.press(key, { delay: 100 })
+  }
+  await expect.poll(() => page.evaluate(() => scrollY)).not.toBe(start)
+}
+
+async function noReadingHistory(page: Page, context: BrowserContext) {
+  expect(await placesHere(page)).toEqual([])
+  expect(await openedHere(context)).toEqual([])
+  expect(
+    (await context.cookies()).filter((c) => c.name === 'qt_finished' && c.value)
+  ).toEqual([])
+  expect(
+    await page.evaluate(() =>
+      JSON.parse(localStorage.getItem('quilltip:reading-progress:v1') ?? '[]')
+    )
+  ).toEqual([])
+}
+
 // The reading place is gone at the press. An article that is still open in
 // another tab may have a save on its way at that moment, and its page can move
 // by itself, or load again for the sign-out, after it.
@@ -1822,13 +1853,14 @@ test('X signs out while an article is open in another tab: that tab puts no read
   await markPage(page)
 
   const other = await context.newPage()
-  const held = await holdSignOutAnswer(other)
+  // The article asks the server itself: once the session has ended there, it
+  // loads again at once, and a key or a wheel is then a new reader's own. So
+  // the sign-out itself waits. It gives up after 4 seconds
+  // (SIGN_OUT_SERVER_LIMIT_MS): the moves below take about 2.
+  const held = await holdSignOutAnswer(other, { unsent: true })
   await other.goto('/you')
   const signOut = other.getByRole('button', { name: 'Sign out', exact: true })
   await expect(signOut).toBeVisible({ timeout: 15_000 })
-  // The article asks the server itself: it can hear that the session has
-  // ended, and load again for it, before the held answer. Only the load that
-  // X read moves here: a move in the new one is a new reader's own.
   const move = () =>
     acrossALoad(page, () =>
       page.evaluate(() => {
@@ -1839,8 +1871,7 @@ test('X signs out while an article is open in another tab: that tab puts no read
   const nothingKept = async () => {
     // Longer than the article waits before it saves a place.
     await page.waitForTimeout(600)
-    expect(await placesHere(page)).toEqual([])
-    expect(await openedHere(context)).toEqual([])
+    await noReadingHistory(page, context)
   }
 
   await move()
@@ -1850,6 +1881,10 @@ test('X signs out while an article is open in another tab: that tab puts no read
   await nothingKept()
   await move()
   await nothingKept()
+  await moveArticle(page, 'key')
+  await moveArticle(page, 'wheel')
+  await nothingKept()
+  expect(await sameLoad(page)).toBe(true)
 
   held.answer()
   await expect.poll(() => storedAccount(other), { timeout: 15_000 }).toBeNull()
@@ -1861,6 +1896,9 @@ test('X signs out while an article is open in another tab: that tab puts no read
     timeout: 15_000,
   })
   await nothingKept()
+  await moveArticle(page, 'fresh')
+  await expect.poll(() => placesHere(page)).toContain(readByX)
+  expect(await openedHere(context)).toHaveLength(1)
   await other.close()
 })
 
@@ -1930,8 +1968,7 @@ test('X leaves an article above the end that a link led to and signs out in anot
       .toEqual([])
     await page.waitForTimeout(600)
     expect((await visits()).filter(({ place }) => place)).toEqual([])
-    expect(await placesHere(page)).toEqual([])
-    expect(await openedHere(context)).toEqual([])
+    await noReadingHistory(page, context)
   }
   await page.goBack()
   await nothingOfTheirs()
@@ -1945,6 +1982,7 @@ test('X leaves an article above the end that a link led to and signs out in anot
     await page.reload()
   }).toPass({ timeout: 15_000 })
   await nothingOfTheirs()
+
   await other.close()
 })
 

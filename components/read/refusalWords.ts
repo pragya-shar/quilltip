@@ -174,6 +174,9 @@ function reasonFor(
     case 'STOPPED_above_limit':
     case 'STOPPED_below_limit':
       return { words: 'The price moved before your tip was sent.' }
+    // The account or wallet changed before the server could compare this
+    // choice with a tip sent on another page. Never invite a repeat.
+    case 'TAB_READER_CHANGED':
     case 'NOT_SENT':
     case 'UNREACHABLE':
       return { words: PRESS_SENT_NOTHING, leave: KEEP_READING }

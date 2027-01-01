@@ -17,12 +17,6 @@
     line-height: var(--qt-lh-ui);
     color: var(--qt-ink-2);
     overflow-wrap: anywhere;
-    /* A long name holds to two rows. */
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    overflow: hidden;
   }
   /* The first tip named (writer and title): a whole sentence, never cut. */
   .qt-newcomer__named {
@@ -63,15 +57,51 @@
     color: var(--qt-ink);
     overflow-wrap: anywhere;
     text-wrap: pretty;
-    /* Any line holds the sheet: three rows at most, then an ellipsis. The
-     * whole line stays underlined on the page behind. */
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
-    overflow: hidden;
+  }
+  /* A line of more than three rows (ChosenLine): it takes the room the sheet
+   * has left, never fewer than three rows, and the rest of it scrolls in its
+   * box. The writer, the amount and the buttons keep their place. Where even
+   * that is too much, in large text, the sheet scrolls too: a swipe on the
+   * words goes on to the sheet at their end. Between the sheet and this body
+   * may lie elements with no box of their own (shell/sheets/KeptBody). */
+  .qt-modal__body:has(.qt-newcomer > .qt-newcomer__line[data-long]) {
+    display: flex;
+    flex-direction: column;
+    padding-block-end: 0;
+  }
+  .qt-newcomer:has(> .qt-newcomer__line[data-long]) {
+    min-block-size: 0;
+  }
+  /* Only the words give way. */
+  .qt-newcomer:has(> .qt-newcomer__line[data-long]) > :not(.qt-newcomer__line) {
+    flex: none;
+  }
+  /* The room at the sheet's foot, inside what scrolls. */
+  .qt-newcomer:has(> .qt-newcomer__line[data-long])::after {
+    content: '';
+    flex: none;
+    block-size: var(--qt-space-4);
+    margin-block-start: calc(-1 * var(--qt-space-4));
+  }
+  .qt-newcomer__line[data-long] {
+    --qt-newcomer-row: calc(var(--qt-lh-line) * 1em);
+    min-block-size: calc(3 * var(--qt-newcomer-row));
+    overflow-y: auto;
+  }
+  /* More of the line under the last row shown: that row fades. Drawn over the
+   * words, so the focus ring around them stays whole. */
+  .qt-newcomer__line[data-more]::after {
+    content: '';
+    position: sticky;
+    inset-block-end: 0;
+    display: block;
+    block-size: var(--qt-newcomer-row);
+    margin-block-start: calc(-1 * var(--qt-newcomer-row));
+    background: linear-gradient(to bottom, transparent, var(--qt-surface));
+    pointer-events: none;
   }
   .qt-newcomer__line > span {
+    display: block;
     text-decoration: underline;
     text-decoration-color: var(--qt-ink);
     text-decoration-thickness: var(--qt-underline);

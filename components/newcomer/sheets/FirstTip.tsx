@@ -23,6 +23,7 @@ import { practiceHereAfterSignIn } from '../practiceHere'
 import { InAppBrowser } from '../InAppBrowser'
 import { AccountWait } from './AccountWait'
 import { AgainPress } from './AgainPress'
+import { ChosenLine } from './ChosenLine'
 import { StartPress } from './StartPress'
 import { words, type Refusal } from '../words'
 
@@ -247,11 +248,7 @@ export function FirstTip({
     })
   }
 
-  const line = intent.passage ? (
-    <p className="qt-newcomer__line">
-      <span>{intent.passage.text}</span>
-    </p>
-  ) : null
+  const line = intent.passage ? <ChosenLine text={intent.passage.text} /> : null
   const to = (
     <p className="qt-newcomer__to" title={intent.writer}>
       {words.to(intent.writer)}

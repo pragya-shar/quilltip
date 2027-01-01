@@ -337,6 +337,22 @@ describe('observer', () => {
     expect((await receipt(t, ordinary))?.writerName).toBe('writer')
   })
 
+  it("names the writer as the account does now, not as the tip's row did then", async () => {
+    const t = newWorld()
+    const s = await seed(t)
+    const prepared = await prepare(t, s.articleId)
+    const rowOf = () =>
+      t.run((ctx) => ctx.db.get(prepared.items[0]!.tipId as Id<'tips'>))
+    const { authorId, authorName } = (await rowOf())!
+    const named = async () => (await receipt(t, prepared))?.writerName
+    expect(await named()).toBe(authorName)
+    await t.run((ctx) => ctx.db.patch(authorId, { name: 'Present Name' }))
+    expect(await named()).toBe('Present Name')
+    await t.run((ctx) => ctx.db.delete(authorId))
+    expect(await named()).toBe('')
+    expect((await rowOf())?.authorName).toBe(authorName)
+  })
+
   it('a cancelled approval spends nothing and says so', async () => {
     const t = newWorld()
     const s = await seed(t)

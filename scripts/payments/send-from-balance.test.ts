@@ -236,6 +236,78 @@ describe('a press that cannot be taken', () => {
   )
 })
 
+describe('a press in a new session that the engine does not answer for yet', () => {
+  const pressed = () => {
+    keeps()
+    tokenNames(A_AGAIN)
+    paymentsActions.sendWaiting('kept')
+  }
+
+  it('the engine of the last session neither takes nor ends it, and a claim of its own session keeps it', () => {
+    pressed()
+    let changes = 0
+    const stop = paymentsStore.subscribe(() => changes++)
+    expect(taken(A)).toEqual([])
+    stop()
+    // An answer that changed the store would be asked for again, for ever.
+    expect(changes).toBe(0)
+    expect([waits(), missed()]).toEqual([['kept'], {}])
+    const before = paymentsStore.get().waitingSends
+    paymentsActions.claim(A_AGAIN)
+    expect([waits(), missed()]).toEqual([['kept'], {}])
+    // The engine looks at a list that has changed.
+    expect(paymentsStore.get().waitingSends).not.toBe(before)
+    expect(taken(A_AGAIN)).toEqual(['kept'])
+    vi.advanceTimersByTime(60_000)
+    expect(missed()).toEqual({})
+  })
+
+  it.each([
+    ['one millisecond before its limit', TAP_WAIT_MS - 1, ['kept']],
+    ['at its limit', TAP_WAIT_MS, []],
+  ])('claimed %s', (_when, ms, sends) => {
+    pressed()
+    vi.advanceTimersByTime(ms)
+    paymentsActions.claim(A_AGAIN)
+    expect(taken(A_AGAIN)).toEqual(sends)
+    expect(missed()).toEqual(sends.length ? {} : NOTHING_SENT)
+  })
+
+  it('claimed past its limit, and its timer runs late: nothing is sent, and it is said', () => {
+    pressed()
+    vi.setSystemTime(Date.now() + TAP_WAIT_MS + 1)
+    paymentsActions.claim(A_AGAIN)
+    expect(taken(A_AGAIN)).toEqual([])
+    expect([waits(), missed()]).toEqual([[], NOTHING_SENT])
+  })
+
+  it('the balance takes no tips: said at once', () => {
+    pressed()
+    expect(taken(null)).toEqual([])
+    expect([waits(), missed()]).toEqual([[], NOTHING_SENT])
+  })
+
+  it('a claim of another session of its reader ends it, and it is said', () => {
+    pressed()
+    const last = `${A_AGAIN}-later`
+    tokenNames(last)
+    paymentsActions.claim(last)
+    expect([waits(), missed()]).toEqual([[], NOTHING_SENT])
+    expect(taken(last)).toEqual([])
+  })
+
+  it('a claim of another account ends it: nothing is said to them, nor later to its reader', () => {
+    pressed()
+    tokenNames(B)
+    paymentsActions.claim(B)
+    expect([waits(), missed()]).toEqual([[], {}])
+    tokenNames(A_AGAIN)
+    paymentsActions.claim(A_AGAIN)
+    vi.advanceTimersByTime(60_000)
+    expect([waits(), missed()]).toEqual([[], {}])
+  })
+})
+
 describe('nothing is said of a tip that does not wait for its reader any more', () => {
   it.each([
     ['it has ended', () => void pageOutbox().remove('kept')],
@@ -361,6 +433,7 @@ describe('how a tip that was sent from Balance ended', () => {
     ['TAB_DAILY_LIMIT', 'not-sent'],
     ['NOT_SENT', 'stopped'],
     ['UNREACHABLE', 'stopped'],
+    ['TAB_READER_CHANGED', 'stopped'],
   ])('%s: %s', (code, outcome) => {
     expect(fromBalanceOutcome({ status: 'failed', code })).toBe(outcome)
   })

@@ -45,6 +45,8 @@ const outcomes = {
   TAB_CLOSED: 'refused',
   TAB_CLOSING: 'refused',
   TAB_READER_UNVERIFIED: 'refused',
+  // The prepare refused this press, not necessarily an earlier one for
+  // the same words. Let the reader check Balance before another press.
   TAB_READER_CHANGED: 'refused',
   TAB_ARTICLE_HAS_SPLITS: 'refused',
   TAB_ARTICLE_NOT_REGISTERED: 'refused',

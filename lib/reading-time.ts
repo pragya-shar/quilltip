@@ -12,6 +12,10 @@ export function articleReadingText(node: unknown): string {
   return n.content.map(articleReadingText).join(isTextBlock ? '' : '\n\n')
 }
 
+/**
+ * The minutes every page tells of an article. They are counted from the text:
+ * the number stored on the article can be an earlier count, or missing.
+ */
 export function estimateArticleReadingMinutes(content: unknown): number {
   return estimateReadingMinutes(articleReadingText(content))
 }

@@ -68,10 +68,18 @@ const articleWith = (credit?: ArticleCredit) => ({
   slug: 'text',
   title: 'The title',
   excerpt: 'Some words.',
-  content: { type: 'doc', content: [] },
+  // 1,500 words: 8 minutes.
+  content: {
+    type: 'doc',
+    content: [
+      {
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'word '.repeat(1500).trim() }],
+      },
+    ],
+  },
   coverImage: null,
   publishedAt: Date.UTC(2026, 11, 9),
-  readTime: 8,
   author: {
     id: 'u1',
     name: 'Camila Nakamura',

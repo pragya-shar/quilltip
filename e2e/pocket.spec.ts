@@ -7234,6 +7234,7 @@ test.describe('receipts and money sheets', () => {
   for (const [stop, words] of [
     ['closing', WAITING_TIP.closing],
     ['none', WAITING_TIP.none],
+    ['short', WAITING_TIP.low],
     ['off', WAITING_TIP.over],
   ] as const) {
     test(`a waiting tip that cannot go out (${stop}) says why, and offers no Send`, async ({
@@ -7334,6 +7335,27 @@ test.describe('receipts and money sheets', () => {
     expect(await sends(page)).toEqual([])
   })
 
+  test('another tab spends the balance while Send has the keyboard: the reason has the focus, and a key there sends nothing', async ({
+    page,
+  }) => {
+    const receipt = await openWaiting(page)
+    await sendOf(page).focus()
+    await page.evaluate(() => window.setStop('short'))
+    await expect(receipt.getByText(WAITING_TIP.low.long)).toBeFocused()
+    await expect(sendOf(page)).toHaveCount(0)
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Space')
+    await says(page, WAITING_TIP.low)
+    expect(await sends(page)).toEqual([])
+    // The balance covers it again: one press by key sends it, once.
+    await page.evaluate(() => window.setStop(null))
+    await expect(sendOf(page)).toBeVisible()
+    await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
+    await sendOf(page).press('Enter')
+    await expect(receipt).toHaveCount(0)
+    expect(await sends(page)).toHaveLength(1)
+  })
+
   // The list then holds the end as a row of its own, and the receipt goes on
   // with it.
   test('the server closes a waiting tip under its open receipt: the sentence says so, and has the focus', async ({
@@ -7380,6 +7402,52 @@ test.describe('receipts and money sheets', () => {
     await page.clock.resume()
     await expect(receipt).toHaveCount(0)
     expect(await sends(page)).toHaveLength(1)
+  })
+
+  // The receipt is taller with Send in it, so Close can leave its place under
+  // a finger that is on its way to it. Nothing else may stand there then.
+  test('a tap on its way to Close as Send comes by itself sends nothing and opens nothing', async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const receipt = await openWaiting(page, '&stop=closing&linked')
+    const close = receipt.getByRole('button', { name: 'Close', exact: true })
+    const more = receipt.getByRole('link', { name: 'Read more' })
+    const places = async () => ({
+      close: (await close.boundingBox())!,
+      more: (await more.boundingBox())!,
+    })
+    const before = await places()
+    const x = before.close.x + before.close.width / 2
+    const y = before.close.y + before.close.height / 2
+    const address = page.url()
+    await page.waitForTimeout(SETTLE_MS + 50)
+    await page.evaluate(() => window.setStop(null))
+    await expect(sendOf(page)).toBeVisible()
+    await settled(page)
+    const after = await places()
+    const under = await page.evaluate(
+      ([left, top]) => {
+        const control = document
+          .elementFromPoint(left!, top!)
+          ?.closest('a, button, [role="button"]')
+        return control
+          ? (control.getAttribute('aria-label') ?? control.textContent)
+          : null
+      },
+      [x, y]
+    )
+    // The figures, for whoever reads the run.
+    info.annotations.push({
+      type: 'Close, before and after Send comes',
+      description: JSON.stringify({ before, after, under }),
+    })
+    expect([null, 'Close']).toContain(under)
+    if (hasTouch()) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+    await expect(receipt).toHaveCount(under === 'Close' ? 0 : 1)
+    expect(page.url()).toBe(address)
+    expect(await sends(page)).toEqual([])
   })
 
   // The receipt leaves the page while the sign-in is checked, and comes back

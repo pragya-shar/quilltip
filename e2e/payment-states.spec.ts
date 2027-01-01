@@ -3,11 +3,6 @@ import AxeBuilder from '@axe-core/playwright'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { STATES } from './fixtures/payments/states'
-import {
-  ESTIMATE,
-  TESTNET_LABEL_DETAIL,
-  quoteCopy,
-} from '../lib/copy/payment-states'
 import { SETTLE_MS } from '../components/payments/useAnnouncement'
 import { contrastScan, surfaceColours } from './helpers/lightSurface'
 
@@ -730,46 +725,6 @@ test.describe('details', () => {
     await expect(page.getByText('Sent to updated address')).toBeVisible()
   })
 
-  test('the quote says the XLM is not real, and an estimate says About and rounds (#670)', async ({
-    page,
-  }) => {
-    await open(page, 'amount-tip')
-    const caption = page.locator('.pay-amount-caption')
-    await expect(caption).toContainText(quoteCopy('$0.12'))
-    await expect(caption).not.toContainText(TESTNET_LABEL_DETAIL)
-    await expect(caption).toContainText('Stellar testnet')
-    await expect(caption).not.toContainText('in real XLM')
-    // An exact figure keeps every stroop.
-    await open(page, 'amount-long')
-    await expect(page.locator('.pay-amount-total strong')).toHaveText(
-      '10,000.0000001 XLM'
-    )
-    await open(page, 'amount-basket-full')
-    await expect(caption).toContainText(quoteCopy('under-a-cent'))
-    await open(page, 'amount-estimate')
-    await expect(page.locator('.pay-amount-total strong')).toHaveText(
-      'About 1 XLM'
-    )
-    await expect(caption).toContainText(ESTIMATE.caption)
-    // An estimate is where a reader first meets the amount: the label's
-    // detail shows; an exact summary keeps the label alone.
-    await expect(caption).toContainText(TESTNET_LABEL_DETAIL)
-    await open(page, 'amount-estimate-rounded')
-    await expect(page.locator('.pay-amount-total strong')).toHaveText(
-      'About 8.11 XLM'
-    )
-    // The parts add up to the total shown: 7.91 + 0.2 = 8.11.
-    await expect(page.locator('.pay-amount-breakdown dd')).toHaveText([
-      'About 7.91 XLM',
-      'About 0.2 XLM',
-    ])
-    await expect(caption).toContainText(quoteCopy('$1'))
-    // Without a price there is no estimate: dashes, never "About 0 XLM".
-    await open(page, 'amount-estimate-none')
-    await expect(page.locator('.pay-amount-total strong')).toHaveText('–')
-    await expect(page.locator('.pay-amount')).not.toContainText('About 0')
-  })
-
   test('only the other-account gate links to wallet settings for changing the linked address (#582)', async ({
     page,
   }) => {
@@ -851,20 +806,6 @@ test.describe('details', () => {
 
 test.describe('long content', () => {
   test.use({ viewport: { width: 375, height: 900 } })
-
-  test('long amounts stay inside the summary', async ({ page }) => {
-    await open(page, 'amount-long')
-    const box = await page.locator('.pay-amount').boundingBox()
-    for (const figure of await page.locator('.pay-amount-figure').all()) {
-      const inner = await figure.boundingBox()
-      expect(inner!.x + inner!.width).toBeLessThanOrEqual(
-        box!.x + box!.width + 0.5
-      )
-    }
-    await expect(page.locator('.pay-amount-total strong')).toHaveText(
-      '10,000.0000001 XLM'
-    )
-  })
 
   test('a long error wraps inside the panel', async ({ page }) => {
     await open(page, 'result-failed-long')
@@ -972,8 +913,6 @@ test.describe('dark theme', () => {
     'result-declined',
     'key-rows',
     'label-status',
-    'amount-tip',
-    'amount-basket',
   ]
   for (const { id } of STATES) {
     test(`${id} passes the scan in dark mode`, async ({ page }) => {

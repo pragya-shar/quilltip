@@ -7,11 +7,13 @@
  * (`hooks/addMoney/useSettlingPresses`), and the button itself holds a press
  * made as it comes, however long the receipt took to draw
  * (`components/pocket/SendPress`). A press the reader means, after the hold,
- * sends once.
+ * sends once. What only leaves, Close, the scrim and "Read more", is not held
+ * when the receipt's sentence changes by itself.
  */
 import { act, createElement as h, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { WAITING_TIP } from '@/components/pocket/copy'
 import type { OutboxEntry } from '@/lib/payments/outbox'
 import type { ActivityItem } from '@/lib/payments/types'
 import { A, writeToken } from '../payments/sessionToken'
@@ -38,8 +40,11 @@ let root: Root
 /** The request ids "Send" was pressed for, and how often the receipt closed. */
 let sent: string[]
 let closed: number
-/** What the reader's list holds now. */
+/** What the reader's list holds now, and whether it has been read. */
 let list: ActivityItem[]
+let reads: 'ready' | 'loading'
+/** How often the scrim around the receipt took a press. */
+let scrim: number
 const listeners = new Set<() => void>()
 
 /** A page load: the shell is there, the receipt's code is not. */
@@ -57,7 +62,7 @@ async function receiptCode() {
   const { paymentsActions } = await import('@/lib/payments/storeActions')
   const { pageOutbox } = await import('@/lib/payments/outbox')
   const { sendingItemOf } = await import('@/lib/payments/views')
-  const { formatMoney, formatTokenAmount } =
+  const { formatMoney, formatTokenAmount, money } =
     await import('@/lib/payments/money')
   // Every press is taken at once: its tip is written to be sent, the list
   // shows it on its way, and the receipt closes for that.
@@ -75,6 +80,12 @@ async function receiptCode() {
     status: 'ready' as const,
     device: 'ready' as const,
     deviceReady: true,
+    limits: {
+      perTip: money(500),
+      dailyLeft: money(2_000),
+      minTip: money(4),
+      defaultTip: money(100),
+    },
     settlement: { enabled: true, expectedWithinMs: 60_000 },
   }
   const source = {
@@ -85,7 +96,7 @@ async function receiptCode() {
       token: (base: string) => formatTokenAmount(base),
     },
     useActivity: () => ({
-      status: 'ready' as const,
+      status: reads,
       items: useSyncExternalStore(
         (changed: () => void) => {
           listeners.add(changed)
@@ -125,7 +136,18 @@ async function receiptCode() {
         h(
           PocketSourceContext.Provider,
           { value: source },
-          h(Receipt, { props: { item }, close: () => void (closed += 1) })
+          // The sheet around it: its scrim, and its Close.
+          h(
+            'dialog',
+            {
+              open: true,
+              onClick: (on: { target: unknown; currentTarget: unknown }) => {
+                if (on.target === on.currentTarget) scrim += 1
+              },
+            },
+            h('button', { onClick: () => void (closed += 1) }, 'Close'),
+            h(Receipt, { props: { item }, close: () => void (closed += 1) })
+          )
         )
       )
     )
@@ -162,16 +184,18 @@ function tapRow(at: number) {
 const sendButton = () =>
   [...host.querySelectorAll('button')].find((b) => b.textContent === SEND)
 
-/** A finger's tap on "Send" at `at`: down, up, click. */
-const tapSend = (at: number) => {
+/** A finger's tap at `at`: down, up, click. */
+const tapOn = (target: Element, at: number) => {
   clock = at
-  const button = sendButton()!
   return act(async () => {
-    dispatch(button, 'pointerdown')
-    dispatch(button, 'pointerup')
-    dispatch(button, 'click', 1)
+    dispatch(target, 'pointerdown')
+    dispatch(target, 'pointerup')
+    dispatch(target, 'click', 1)
   })
 }
+const tapSend = (at: number) => tapOn(sendButton()!, at)
+const closeButton = () =>
+  [...host.querySelectorAll('button')].find((b) => b.textContent === 'Close')!
 
 /** Enter on "Send" at `at`: a click with no pointer. */
 const keySend = (at: number) => {
@@ -191,6 +215,8 @@ beforeEach(() => {
   sent = []
   closed = 0
   list = []
+  reads = 'ready'
+  scrim = 0
   listeners.clear()
   vi.spyOn(performance, 'now').mockImplementation(() => clock)
   host = document.body.appendChild(document.createElement('div'))
@@ -295,6 +321,64 @@ describe('"Send" that appears in a receipt already open', () => {
     await tapSend(500_000 + 5_000 + SELF_HOLD_MS + 1)
     expect(sent).toEqual(['r1'])
     expect(closed).toBe(1)
+  })
+})
+
+describe('the sentence of an open receipt changes by itself', () => {
+  /** Opened at `at` while the reader's list is being read: no "Send". Five
+   * seconds on, with no press in between, the list is there. */
+  async function changed(at: number, waits: boolean) {
+    await pageLoad()
+    reads = 'loading'
+    tapRow(at)
+    const code = await receiptCode()
+    await code.draw(code.tip(true), at + 100)
+    expect(sendButton()).toBeUndefined()
+    expect(host.textContent).toContain(WAITING_TIP.reading.long)
+    clock = at + 5_000
+    await act(() => {
+      reads = 'ready'
+      list = waits ? [code.tip(true)] : []
+      listeners.forEach((listener) => listener())
+    })
+    const now = waits ? WAITING_TIP.send : WAITING_TIP.over
+    expect(host.textContent).toContain(now.long)
+    expect(sendButton() !== undefined).toBe(waits)
+  }
+
+  describe.each([
+    ['it cannot be sent', false],
+    ['it can be sent, and "Send" comes', true],
+  ])('%s', (_what, waits) => {
+    it('Close takes a tap at once', async () => {
+      await changed(800_000, waits)
+      await tapOn(closeButton(), 800_000 + 5_020)
+      expect([closed, sent]).toEqual([1, []])
+    })
+
+    it('so does the scrim', async () => {
+      await changed(900_000, waits)
+      await tapOn(host.querySelector('dialog')!, 900_000 + 5_020)
+      expect([scrim, sent]).toEqual([1, []])
+    })
+
+    it('and so does "Read more", which leaves for the article', async () => {
+      await changed(1_100_000, waits)
+      await tapOn(
+        host.querySelector('.qt-pocket__article a')!,
+        1_100_000 + 5_020
+      )
+      expect([closed, sent]).toEqual([1, []])
+    })
+  })
+
+  it('"Send" that comes so takes none for a second, and then sends once', async () => {
+    await changed(1_000_000, true)
+    await tapSend(1_000_000 + 5_020)
+    await tapSend(1_000_000 + 5_000 + SELF_HOLD_MS - 1)
+    expect([closed, sent]).toEqual([0, []])
+    await tapSend(1_000_000 + 5_000 + SELF_HOLD_MS)
+    expect([closed, sent]).toEqual([1, ['r1']])
   })
 })
 

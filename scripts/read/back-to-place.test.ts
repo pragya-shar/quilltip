@@ -18,6 +18,8 @@ const LINE = window.innerHeight / 3
 let y = 0
 
 let height = 4000
+/** What stands above the text and below it. */
+let around = 900
 let laidOut: () => void = () => {}
 
 /** The article, with the page at `from` and the saved sentence `sentenceAt` px
@@ -33,9 +35,11 @@ async function open(
     visited,
     onSave,
     observe,
+    touched,
   }: {
     onSave?: () => void
     observe?: () => void
+    touched?: () => boolean
     held?: boolean
     gap?: number
     visited?: { ratio: number; offset: number }
@@ -66,6 +70,7 @@ async function open(
         observe?.()
       },
       onScrolled: (top, still) => told.push([top, still]),
+      touched,
     })
     return null
   }
@@ -82,6 +87,7 @@ beforeEach(() => {
   ).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear()
   height = 4000
+  around = 900
   // The first observer is the one that lives as long as the page.
   const callbacks: (() => void)[] = []
   vi.stubGlobal(
@@ -99,6 +105,10 @@ beforeEach(() => {
     configurable: true,
     get: () => y,
   })
+  Object.defineProperty(document.documentElement, 'scrollHeight', {
+    configurable: true,
+    get: () => around + height,
+  })
   saveReadingProgress({ id: ARTICLE, ratio: 0.5, offset: 0.4 })
   moves = []
   vi.spyOn(window, 'scrollTo').mockImplementation(((to: ScrollToOptions) => {
@@ -112,6 +122,7 @@ afterEach(async () => {
   root = null
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  delete (document.documentElement as { scrollHeight?: number }).scrollHeight
 })
 
 describe('back at a saved place', () => {
@@ -344,6 +355,87 @@ describe('the place saved', () => {
     await frame()
     scrollTo(1500)
     await vi.waitFor(() => expect(place()?.offset).toBe(0.3))
+  })
+
+  // Tab to a link, find in page, a click on the scroll bar's track: one jump,
+  // and no input that tells of it.
+  it.each([
+    ['down', 1000, 2424, 0.6],
+    ['up', 3000, 808, 0.2],
+  ])(
+    'is where one jump %s went, longer than the new room of the text can explain',
+    async (_, from, to, offset) => {
+      await open(900, 0, { held: true })
+      laidOut()
+      await frame()
+      scrollTo(from)
+      await vi.waitFor(() => expect(place()?.offset).toBe(from / 4000))
+      height = 4040
+      scrollTo(to)
+      laidOut()
+      await vi.waitFor(() => expect(place()?.offset).toBe(offset))
+    }
+  )
+
+  // The browser keeps the lines in view where they are, and scrolls no further
+  // than the page has changed.
+  describe('stays as it was', () => {
+    async function staysWhere(after: () => void, touched?: () => boolean) {
+      await open(900, 0, { held: true, touched })
+      laidOut()
+      await frame()
+      scrollTo(1000)
+      await vi.waitFor(() => expect(place()?.offset).toBe(0.25))
+      const before = place()
+      after()
+      // Longer than a place waits to be saved.
+      await new Promise((done) => setTimeout(done, 250))
+      window.dispatchEvent(new Event('pagehide'))
+      expect(place()).toEqual(before)
+    }
+
+    it('where the page scrolled as far as the text grew, twice in a row', () =>
+      staysWhere(() => {
+        for (const grown of [90, 180]) {
+          height = 4000 + grown
+          scrollTo(1000 + grown)
+          laidOut()
+        }
+      }))
+
+    it('where the text grew, shrank and grew again before the one scroll for all', () =>
+      staysWhere(() => {
+        for (const now of [4300, 4010, 4030]) {
+          height = now
+          laidOut()
+        }
+        scrollTo(1320)
+      }))
+
+    it('where a picture above the text took its room in the same frame', () =>
+      staysWhere(() => {
+        around += 300
+        height = 4040
+        scrollTo(1340)
+        laidOut()
+      }))
+
+    it('where lines moved both ways, a line or two further than the page grew', () =>
+      staysWhere(() => {
+        height = 4031
+        scrollTo(1000 + 31 + 62)
+        laidOut()
+      }))
+
+    it('where nobody has touched the page: the browser brought that scroll back', () =>
+      staysWhere(
+        () => {
+          height = 4040
+          scrollTo(2424)
+          laidOut()
+        },
+        () => false
+      ))
   })
 
   it('is where the reader scrolled as the text was laid out again', async () => {

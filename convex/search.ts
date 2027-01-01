@@ -130,8 +130,7 @@ async function articlesFor(
       href: `/${encodeURIComponent(username)}/${encodeURIComponent(article.slug)}${found?.fragment ?? ''}`,
       first: found?.first ?? first,
       writer: { name: writer.name?.trim() || username, username },
-      readMinutes:
-        article.readTime ?? estimateArticleReadingMinutes(article.content),
+      readMinutes: estimateArticleReadingMinutes(article.content),
     })
   }
   return results

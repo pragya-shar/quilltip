@@ -391,8 +391,9 @@ const TAB_REFUSALS: Record<string, TabRefusal> = {
     copy: TAB_REFUSAL_COPY.badVoucher,
   },
   TAB_RECEIPT_MISMATCH: { kind: 'refused', copy: TAB_REFUSAL_COPY.badVoucher },
-  // Only a request to stop a device key names its wallet; a tip never
-  // meets it.
+  // Preparing a tip can also meet this after a change of wallet. The
+  // article and Balance explain that refusal separately (refusalWords
+  // and fromBalanceOutcome).
   TAB_READER_CHANGED: { kind: 'refused', copy: TAB_REFUSAL_COPY.generic },
   // Add money registers device keys; a tip never meets it.
   TAB_KEY_ALREADY_REGISTERED: {
