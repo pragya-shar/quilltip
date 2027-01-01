@@ -70,6 +70,17 @@ function fakeLocks() {
   }
 }
 
+/** How many characters `localStorage` takes, as browsers have a limit too. */
+let limit = Infinity
+function used() {
+  let sum = 0
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)!
+    sum += key.length + localStorage.getItem(key)!.length
+  }
+  return sum
+}
+
 /** Prototype-backed Storage class (like real browsers; ensures
  * Storage.prototype guards intercept localStorage.setItem / removeItem). */
 function freshStorageClass() {
@@ -88,7 +99,17 @@ function freshStorageClass() {
       return data.get(this)!.get(String(k)) ?? null
     }
     setItem(k: string, v: string) {
-      data.get(this)!.set(String(k), String(v))
+      const own = data.get(this)!
+      const old = own.get(String(k))
+      const before = old === undefined ? 0 : String(k).length + old.length
+      const after = String(k).length + String(v).length
+      if (
+        (this as unknown) === localStorage &&
+        after > before &&
+        used() - before + after > limit
+      )
+        throw new DOMException('Full', 'QuotaExceededError')
+      own.set(String(k), String(v))
     }
     removeItem(k: string) {
       data.get(this)!.delete(String(k))
@@ -242,6 +263,7 @@ let refreshHandler: () => Promise<Response>
 let fetchSignOutBearers: string[] = []
 
 beforeEach(async () => {
+  limit = Infinity
   vi.resetModules()
   vi.stubEnv('NEXT_PUBLIC_CONVEX_URL', ADDRESS)
   const Fresh = freshStorageClass()
@@ -920,6 +942,66 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
     expect(await pending).toBe('done')
     expect(storedPair()).toEqual([null, null])
     expect(snapshotReaderState()).toEqual(EMPTY_READER_STATE)
+  })
+
+  // The store is full, and the browser has no reading list yet that could make
+  // room: the clear before the server's answer cannot tell the other tabs.
+  describe.each([
+    ['the same account', 'userA', 'sA2'],
+    ['another account', 'userB', 'sB1'],
+  ])('with a full store, for %s', (_which, user, session) => {
+    async function resetWithFullStore() {
+      // The copy of the code from before this line is the other tab: its
+      // article is open, and its reader has not moved yet.
+      const otherTab = clearReading
+      vi.resetModules()
+      const { seen } = await mountPage('userA|sA1', { path: '/signin/reset' })
+      const stopped = otherTab.readingStopped()
+      let answer!: () => void
+      const asked = new Promise<void>((begun) => {
+        nextAction.push(
+          async () => tokens(user, session),
+          () => {
+            begun()
+            return new Promise<null>((done) => (answer = () => done(null)))
+          }
+        )
+      })
+      limit = used()
+      const pending = seen.reset!.setNewPassword(details)
+      await asked
+      return { pending, answer, stopped }
+    }
+    const mark = () => localStorage.getItem('quilltip:reading-sign-out:v1')
+
+    it('tells the other tabs once its own sign-in has made room', async () => {
+      const { pending, answer, stopped } = await resetWithFullStore()
+      expect(mark()).toBeNull()
+      expect(stopped()).toBe(false)
+      answer()
+      expect(await pending).toBe('done')
+      expect(storedPair()).toEqual([null, null])
+      expect(mark()).not.toBeNull()
+      expect(stopped()).toBe(true)
+    })
+
+    it('leaves the places of a newer sign-in in another tab', async () => {
+      const { pending, answer } = await resetWithFullStore()
+      limit = Infinity
+      storeRawSession('userC|sC1')
+      seedReaderState('art-c', 'Article C', '/w/art-c', 210)
+      const generation = clearReading.readingGeneration()
+      answer()
+      expect(await pending).toBe('done')
+      expect(storedPair()).toEqual([jwt('userC|sC1'), 'r1|sC1'])
+      expect(snapshotReaderState()).toMatchObject({
+        places: ['art-c'],
+        progress: ['art-c'],
+        opened: ['art-c'],
+        finished: ['art-c'],
+      })
+      expect(clearReading.readingGeneration()).toBe(generation)
+    })
   })
 
   it('requesting a reset code (flow: reset) leaves reading positions and cookies intact', async () => {

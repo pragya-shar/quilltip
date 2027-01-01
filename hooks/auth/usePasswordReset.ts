@@ -133,9 +133,14 @@ export function usePasswordReset() {
         } finally {
           setSaving(false)
         }
-        const [session, { clearBrowserReadingAtSignOut }] = await Promise.all([
+        const [
+          session,
+          { clearBrowserReadingAtSignOut },
+          { finishSignOutClear },
+        ] = await Promise.all([
           import('@/shell/signOut/session'),
           import('@/shell/signOut/clearAtPress'),
+          import('@/hooks/read/clearReading'),
         ])
         const resetSession = session.takeResetSession()
         const activeUrl = clientUrl ?? resetSession?.url ?? null
@@ -196,6 +201,16 @@ export function usePasswordReset() {
               undefined,
               resetSession.subject
             )
+            // The sign-in is gone and has made room: say so to the other tabs
+            // where the clear above found none. Not where a newer sign-in is
+            // stored: the places are its reader's by now.
+            if (
+              endsOwnSession &&
+              move &&
+              activeUrl &&
+              move.storedSubject({ url: activeUrl }) === null
+            )
+              finishSignOutClear()
           } catch {
             // Storage unavailable.
           }
