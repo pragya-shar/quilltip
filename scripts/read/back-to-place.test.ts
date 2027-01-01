@@ -603,6 +603,60 @@ describe('the scroll the browser brings back', () => {
         laidOut()
       }
 
+      // Reflow can land after scrollTo, but before the next animation
+      // frame tells the rest of the reader that the place is back.
+      const betweenFrames = async (input?: string, observe = true) => {
+        const scroll = vi.mocked(window.scrollTo)
+        const original = scroll.getMockImplementation()! as (
+          o: ScrollToOptions
+        ) => void
+        scroll.mockImplementationOnce(((to: ScrollToOptions) => {
+          original(to)
+          queueMicrotask(() => {
+            if (input) window.dispatchEvent(new Event(input))
+            height += 60
+            shiftedBy += 60
+            if (observe) laidOut()
+          })
+        }) as typeof window.scrollTo)
+        await open(0, 1600 + LINE + gap, {
+          gap,
+          visited: { ratio: 0.5, offset: 0.4 },
+        })
+        await frames()
+        expect(shiftedBy).toBe(60)
+      }
+
+      it.each([true, false])(
+        'checks the gap before announcing the return (resize reported: %s)',
+        async (observe) => {
+          const before = place()
+          await betweenFrames(undefined, observe)
+          expect(y).toBe(1660)
+          expect(place()).toEqual(before)
+        }
+      )
+
+      it('keeps the gap on the very first resize after the return', async () => {
+        await open(0, 1600 + LINE + gap, {
+          gap,
+          visited: { ratio: 0.5, offset: 0.4 },
+        })
+        grow(60)
+        await frames()
+        expect(y).toBe(1660)
+      })
+
+      it.each(['focusin', 'keydown'])(
+        'does not reapply the gap after %s between frames',
+        async (input) => {
+          await betweenFrames(input)
+          grow(60)
+          await frames()
+          expect(y).toBe(1600)
+        }
+      )
+
       it('keeps the gap when two lines appear above without scrolling', async () => {
         await readAgain()
         const before = place()
