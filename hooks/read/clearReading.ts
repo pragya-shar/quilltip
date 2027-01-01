@@ -54,11 +54,34 @@ function noticeSignOut() {
   lastSignOut = stop
 }
 
+// What the account check of this page asks (`stopReadingWhen`).
+let over: (() => boolean) | null = null
+
+/**
+ * Ends the reading of every article that is open in this page. In memory only,
+ * so a full store cannot stop it, and nothing that another reader keeps in
+ * this browser changes. An article opened later is a new reading.
+ */
+export function stopReadingHere() {
+  over = null
+  turn++
+}
+
+/**
+ * Has each open article ask `check` before it keeps a place, until the first
+ * yes, which ends the reading as above. A suspended page can wake with its
+ * timer, or go, before it hears that its account has changed.
+ */
+export function stopReadingWhen(check: (() => boolean) | null) {
+  over = check
+}
+
 export function readingStopped() {
   noticeSignOut()
   const opened = turn
   return () => {
     noticeSignOut()
+    if (opened === turn && over?.()) stopReadingHere()
     return opened !== turn
   }
 }

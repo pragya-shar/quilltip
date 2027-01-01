@@ -11,7 +11,11 @@ import { LineEngine } from '@/components/read/LineEngine'
 import { READ_BODY_ID } from '@/components/read/readIds'
 import { removePlace, restorePlace } from '@/components/shelf/places'
 import { offerUndo, undoFromKey } from '@/components/shelf/undo'
-import { FINISHED_COOKIE } from '@/hooks/read/clearReading'
+import {
+  FINISHED_COOKIE,
+  stopReadingHere,
+  stopReadingWhen,
+} from '@/hooks/read/clearReading'
 import {
   clearReadingPlaces,
   cookieIds,
@@ -231,6 +235,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   limit = Infinity
+  stopReadingWhen(null)
   await leave()
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -809,5 +814,83 @@ describe('the same tab', () => {
     await move(1200)
     // Shelf offers to clear the history by this very text.
     expect(localStorage.getItem(READING_PLACE_KEY) ?? '[]').toBe('[]')
+  })
+})
+
+describe('a page that ends its own reading, in memory only', () => {
+  const store = () =>
+    JSON.stringify([Object.entries({ ...real }).sort(), opened(), finished()])
+  const noPlace = () => {
+    expect(readPlaces()).toEqual([])
+    expect(readReadingProgress()).toEqual([])
+  }
+
+  it.each(ENDS)('keeps a place that waits from the store (%s)', async (end) => {
+    await load()
+    await move(1200)
+    full()
+    const before = store()
+    expect(before).toContain(READING_PLACE_KEY)
+    stopReadingHere()
+    limit = Infinity
+    await ends[end]()
+    await readOn(2200)
+    noPlace()
+    expect(store()).toBe(before)
+  })
+
+  it.each(ENDS)(
+    'asks whether it is over as it wakes, with no event before (%s)',
+    async (end) => {
+      let over = false
+      stopReadingWhen(() => over)
+      await load()
+      await readOn(1200)
+      expect(placed()).toEqual(['lamp'])
+      const next = [{ ...readPlaces()[0]!, articleId: 'door', title: 'Door' }]
+      await move(2200)
+      localStorage.setItem(READING_PLACE_KEY, JSON.stringify(next))
+      const before = store()
+      expect(before).toContain('door')
+      over = true
+      await ends[end]()
+      await readOn(3000)
+      expect(readPlaces()).toEqual(next)
+      expect(store()).toBe(before)
+    }
+  )
+
+  it('asks no more after the first yes, nor once the check is taken back', async () => {
+    const check = vi.fn(() => false)
+    stopReadingWhen(check)
+    await load()
+    await readOn(1200)
+    expect(check).toHaveBeenCalled()
+    check.mockClear().mockReturnValue(true)
+    await readOn(2200)
+    await readOn(3000)
+    expect(check).toHaveBeenCalledTimes(1)
+    await leave()
+    stopReadingWhen(check)
+    stopReadingWhen(null)
+    check.mockClear()
+    await load('door')
+    await readOn(1200)
+    expect(check).not.toHaveBeenCalled()
+    expect(placed()).toEqual(['door', 'lamp'])
+  })
+
+  it('an article opened later is a new reading, and one opened in between is not', async () => {
+    let over = true
+    stopReadingWhen(() => over)
+    await load()
+    await readOn(1200)
+    await readOn(2200)
+    noPlace()
+    await leave()
+    over = false
+    await load('door')
+    await readOn(1200)
+    expect(placed()).toEqual(['door'])
   })
 })
