@@ -15,7 +15,7 @@ import {
 } from './helpers/cameByItself'
 import { drawnFrame } from './helpers/drawnFrame'
 import { webAuthnAsFunction } from './helpers/webAuthn'
-import { notWhole, setInAWideFont } from './helpers/wideFont'
+import { notWhole, setInAWideFont, setReadingFace } from './helpers/wideFont'
 
 // A newcomer's first tip on the fixture (e2e/fixtures/newcomer): from a
 // signed-out "Tip this line $1" to the tip sent and the line marked, with
@@ -1770,8 +1770,9 @@ const createButton = (page: Page) =>
   sheet(page).getByRole('button', { name: /Create a passkey and tip \$1/ })
 
 /** The sheet open for the line of `query`. */
-async function pressWords(page: Page, query: string) {
+async function pressWords(page: Page, query: string, literata = false) {
   await page.goto(`/tomas/ledger${query}`)
+  if (literata) await setReadingFace(page)
   // Chosen without a tap: the middle of a long line can be under the tip bar.
   await page
     .locator('[data-line="4"]')
@@ -1786,13 +1787,14 @@ async function pressWords(page: Page, query: string) {
 const chosenOnPage = (page: Page) =>
   page.locator('[data-line="4"]').evaluate((el) => el.textContent)
 
-/** The same, at this size of screen and text. */
+/** The same, at this size of screen and text. `literata`: in the product's own
+ * face. This page has none, and draws the words in the system's serif. */
 async function openWords(
   page: Page,
   context: BrowserContext,
   browserName: string,
   query: string,
-  { width = 360, height = 640, text = 100 } = {}
+  { width = 360, height = 640, text = 100, literata = false } = {}
 ) {
   await page.setViewportSize({ width, height })
   await authenticator(page, context, browserName)
@@ -1804,7 +1806,7 @@ async function openWords(
         document.head.append(style)
       })
     }, text)
-  await pressWords(page, query)
+  await pressWords(page, query, literata)
 }
 
 /** Where the last words of the quote are: `true` when each corner of their
@@ -2254,6 +2256,7 @@ test.describe('the chosen words in the sheet', () => {
     await openWords(page, context, browserName, '?words=twin', {
       width: 1440,
       height: 900,
+      literata: true,
     })
     const face = (of: Locator) =>
       of.evaluate((el) => {
@@ -2286,7 +2289,7 @@ test.describe('the chosen words in the sheet', () => {
 
   for (const [name, text, style] of [
     ['with text at 200%', 200, ''],
-    // Every face has letters taller than this row.
+    // Literata's letters are taller than this row by several pixels.
     ['in a face taller than its row', 100, 'line-height: 1.1 !important;'],
   ] as const)
     test(`a line of one row ${name} has no fade, no scroll and no keyboard stop`, async ({
@@ -2298,6 +2301,8 @@ test.describe('the chosen words in the sheet', () => {
         width: 320,
         height: 640,
         text,
+        // The system's serif fits its row at any text size.
+        literata: true,
       })
       if (style)
         await page.addStyleTag({ content: `.qt-newcomer__line { ${style} }` })
