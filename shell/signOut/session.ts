@@ -214,10 +214,15 @@ async function signOutOnce(
     // Convex Auth erases the stored sign-in only after the server answers.
     // The SDK handles server refusals internally. A rejected call can also
     // mean its local erase failed, so verify the device fallback in that case.
+    // Its erase is told of in the same task, also where the answer comes late:
+    // somebody else can sign in during the wait for the lock.
     let timer: ReturnType<typeof setTimeout> | undefined
     const answered = await Promise.race([
       signOut().then(
-        () => true,
+        () => {
+          others.gone()
+          return true
+        },
         () => false
       ),
       new Promise<false>((resolve) => {
@@ -225,11 +230,9 @@ async function signOutOnce(
       }),
     ])
     clearTimeout(timer)
-    // Before the wait for the lock: somebody else can sign in meanwhile. With
-    // no answer nothing is erased here yet, so a sign-in that is gone was ended
-    // in another tab, and a guest can be reading by now.
-    if (answered) others.gone()
-    else if (!storedSession(storage)) others.stop()
+    // With no answer nothing is erased here yet, so a sign-in that is gone was
+    // ended in another tab, and a guest can be reading by now.
+    if (!storedSession(storage)) others.stop()
     // Even a resolved SDK call erases outside the refresh lock. Verify
     // the original session is gone before claiming either kind of success.
     const erased = await eraseUnderRefreshLock(

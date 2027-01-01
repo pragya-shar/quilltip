@@ -215,6 +215,44 @@ describe('the erase removes only the session the sign-out started with', () => {
     expect(await eraseUnderRefreshLock(storage, 10, null, 'x|s1')).toBe(true)
     expect(storage.getItem(TOKEN)).toBe(jwt('x|s2'))
   })
+
+  it.each([
+    ['its own session', { [TOKEN]: jwt('x|s1'), [REFRESH]: 'r' }, 1],
+    ['another session', { [TOKEN]: jwt('y|s9'), [REFRESH]: 'r' }, 0],
+    ['none, gone already', {}, 0],
+  ])(
+    'says that it erased only where it did: %s stored',
+    async (_which, entries, times) => {
+      const erased = vi.fn()
+      expect(
+        await eraseUnderRefreshLock(
+          memoryStorage(entries as Record<string, string>),
+          10,
+          locks().manager,
+          'x|s1',
+          erased
+        )
+      ).toBe(true)
+      expect(erased).toHaveBeenCalledTimes(times)
+    }
+  )
+
+  it('says so in the task of the erase, and not where a key stays', async () => {
+    const storage = memoryStorage({ [TOKEN]: jwt('x|s1'), [REFRESH]: 'r' })
+    const erased = vi.fn()
+    const remove = storage.removeItem
+    storage.removeItem = (key) => {
+      if (key === TOKEN) remove(key)
+    }
+    expect(await eraseUnderRefreshLock(storage, 10, null, 'x|s1', erased)).toBe(
+      false
+    )
+    expect(erased).not.toHaveBeenCalled()
+    storage.setItem(TOKEN, jwt('x|s1'))
+    storage.removeItem = remove
+    void eraseUnderRefreshLock(storage, 10, null, 'x|s1', erased)
+    expect(erased).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('one sign-out at a time', () => {

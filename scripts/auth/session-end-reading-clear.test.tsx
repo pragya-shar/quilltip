@@ -1375,6 +1375,94 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       expect(clearReading.readingGeneration()).toBe(generation)
     }, 15_000)
 
+    it('leaves a guest’s new reading place untouched when another tab ends that sign-in during the wait for the refresh lock, and no server answers', async () => {
+      const { pending } = await resetWithFullStore()
+      const requests = vi.spyOn(navigator.locks, 'request')
+      let releaseLock!: () => void
+      const waitLock = new Promise<void>((done) => {
+        releaseLock = done
+      })
+      const lockHeld = navigator.locks.request(
+        '__convexAuthRefreshToken',
+        () => waitLock
+      )
+      try {
+        // No answer in time: the reset has asked for the lock too, and waits.
+        await vi.waitFor(
+          () =>
+            expect(
+              requests.mock.calls.filter(
+                ([name]) => name === '__convexAuthRefreshToken'
+              )
+            ).toHaveLength(2),
+          { timeout: 8_000 }
+        )
+        expect(storedPair()).not.toEqual([null, null])
+        expect(mark()).toBeNull()
+        // No storage event: this page has not heard of it.
+        clearRawSession()
+        limit = Infinity
+        seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+        const generation = clearReading.readingGeneration()
+        releaseLock()
+        await lockHeld
+        expect(await pending).toBe('done')
+        expect(snapshotReaderState()).toMatchObject({
+          places: ['guest-book'],
+          progress: ['guest-book'],
+          opened: ['guest-book'],
+          finished: ['guest-book'],
+        })
+        expect(clearReading.readingGeneration()).toBe(generation)
+      } finally {
+        releaseLock()
+        await lockHeld.catch(() => {})
+      }
+    }, 15_000)
+
+    it('leaves a guest’s new reading place untouched when another tab ended that sign-in, this page has not heard of it, and the answer comes during the wait for the refresh lock', async () => {
+      const { pending, answer } = await resetWithFullStore()
+      const requests = vi.spyOn(navigator.locks, 'request')
+      let releaseLock!: () => void
+      const waitLock = new Promise<void>((done) => {
+        releaseLock = done
+      })
+      const lockHeld = navigator.locks.request(
+        '__convexAuthRefreshToken',
+        () => waitLock
+      )
+      try {
+        clearRawSession()
+        limit = Infinity
+        seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+        const generation = clearReading.readingGeneration()
+        await vi.waitFor(
+          () =>
+            expect(
+              requests.mock.calls.filter(
+                ([name]) => name === '__convexAuthRefreshToken'
+              )
+            ).toHaveLength(2),
+          { timeout: 8_000 }
+        )
+        answer()
+        await settle()
+        releaseLock()
+        await lockHeld
+        expect(await pending).toBe('done')
+        expect(snapshotReaderState()).toMatchObject({
+          places: ['guest-book'],
+          progress: ['guest-book'],
+          opened: ['guest-book'],
+          finished: ['guest-book'],
+        })
+        expect(clearReading.readingGeneration()).toBe(generation)
+      } finally {
+        releaseLock()
+        await lockHeld.catch(() => {})
+      }
+    }, 15_000)
+
     it('leaves a guest’s new reading place untouched when the answer comes after the reset has ended', async () => {
       const { pending, answer } = await resetWithFullStore()
       limit = 0

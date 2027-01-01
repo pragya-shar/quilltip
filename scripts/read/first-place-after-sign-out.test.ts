@@ -1011,6 +1011,89 @@ describe('a sign-out that could tell nothing at the press', () => {
     }
   )
 
+  /** No server answers, and the page then waits for the lock. */
+  async function waitsForTheLock(way: (typeof WAYS)[number]) {
+    const press = await pressed(way)
+    let done!: () => void
+    refreshing = new Promise((free) => (done = free))
+    await noAnswer()
+    expect(localStorage.getItem(TOKEN)).not.toBeNull()
+    expect(localStorage.getItem(SIGN_OUT_MARK)).toBeNull()
+    return { ...press, done }
+  }
+
+  it.each(WAYS)(
+    'nor where that end comes during the wait for the lock, with no answer (%s)',
+    async (way) => {
+      const { ended, done } = await waitsForTheLock(way)
+      localStorage.removeItem(TOKEN)
+      localStorage.removeItem(REFRESH)
+      const generation = await readsTheDoor()
+      done()
+      await ended
+      await everyEvent()
+      theDoorStays(generation)
+    }
+  )
+
+  it.each(WAYS)(
+    'nor where that end came before, and the answer comes during that wait (%s)',
+    async (way) => {
+      const { answer, ended } = await pressed(way)
+      let done!: () => void
+      refreshing = new Promise((free) => (done = free))
+      localStorage.removeItem(TOKEN)
+      localStorage.removeItem(REFRESH)
+      const generation = await readsTheDoor()
+      await noAnswer()
+      answer()
+      await turns()
+      theDoorStays(generation)
+      done()
+      await ended
+      await everyEvent()
+      theDoorStays(generation)
+    }
+  )
+
+  it.each(WAYS)(
+    'tells at an answer that comes late, during the wait for the lock (%s)',
+    async (way) => {
+      const { answer, ended, done } = await waitsForTheLock(way)
+      answer()
+      await turns()
+      expect(localStorage.getItem(TOKEN)).toBeNull()
+      expect(localStorage.getItem(SIGN_OUT_MARK)).not.toBeNull()
+      done()
+      await ended
+      expect(localStorage.getItem(SIGN_OUT_MARK)).not.toBeNull()
+      limit = Infinity
+      await readOn(1200)
+      await readOn(2200)
+      emptyHistory()
+    }
+  )
+
+  it.each(
+    WAYS.flatMap((way) =>
+      ['told', 'not told'].map((how) => [way, how] as const)
+    )
+  )(
+    'clears nothing of a guest who reads after such a late answer (%s, %s)',
+    async (way, how) => {
+      const { answer, ended, done } = await waitsForTheLock(way)
+      taken = how === 'not told'
+      answer()
+      await turns()
+      expect(localStorage.getItem(TOKEN)).toBeNull()
+      const generation = await readsTheDoor()
+      done()
+      await ended
+      await everyEvent()
+      theDoorStays(generation)
+    }
+  )
+
   it.each(
     WAYS.flatMap((way) =>
       ['told', 'not told'].map((how) => [way, how] as const)

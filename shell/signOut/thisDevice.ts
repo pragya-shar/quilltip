@@ -124,13 +124,15 @@ export async function eraseUnderRefreshLock(
   waitMs = REFRESH_LOCK_WAIT_MS,
   locks: LockManager | null = browserLocks(),
   startedWith?: string | null,
-  /** Called in the task of the erase, before another tab can act on it. */
+  /** Called in the task of the erase, before another tab can act on it. Not
+   * where the sign-in was gone already: a guest can be reading by now. */
   erased?: () => void
 ): Promise<boolean> {
   if (!storage) return false
   const erase = () => {
+    const held = storedSession(storage)
     const done = eraseStoredSession(storage, startedWith)
-    if (done) erased?.()
+    if (done && held && !storedSession(storage)) erased?.()
     return done
   }
   if (!locks) return erase()
@@ -253,9 +255,10 @@ async function endOnce(
   forgetAllRememberedWallets(storage)
   // As in `signOutOnce` (./session).
   const others = tellOtherTabs(() => storedSession(storage))
-  const answered = signOut ? await settlesWithin(signOut, limitMs) : false
-  if (answered) others.gone()
-  else if (!storedSession(storage)) others.stop()
+  const answered = signOut
+    ? await settlesWithin(() => signOut().then(others.gone), limitMs)
+    : false
+  if (!storedSession(storage)) others.stop()
   const erased = await eraseUnderRefreshLock(
     storage,
     undefined,
