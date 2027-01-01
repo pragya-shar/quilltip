@@ -40,19 +40,3 @@ export type AuthorEarnings = FunctionReturnType<
 export type UserReceivedTips = FunctionReturnType<
   typeof api.tips.getUserReceivedTips
 >
-
-export type NFTsByOwnerResult = FunctionReturnType<
-  typeof api.nfts.getNFTsByOwner
->
-
-export type UserMintedNFTsResult = FunctionReturnType<
-  typeof api.nfts.getUserMintedNFTs
->
-
-export type ArticleHighlights = FunctionReturnType<
-  typeof api.highlights.getArticleHighlights
->
-
-export type UserHighlightsResult = FunctionReturnType<
-  typeof api.highlights.getUserHighlights
->

@@ -137,9 +137,6 @@ test('no public answer gives the address a removed photo had', async () => {
       slug: 'light',
     }),
     byId: await t.query(api.articles.getArticleById, { id }),
-    cards: await t.query(api.articles.loadReadingRoomSearchPage, {
-      ids: [id],
-    }),
     search: await t.query(api.search.find, { q: 'keeper' }),
     writer: await t.query(api.writerPage.page, { username: 'noor' }),
   })

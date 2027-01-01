@@ -5,6 +5,7 @@ import { convexTest } from 'convex-test'
 import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
+import { tablesRead } from '../chain/fixtures/tablesRead'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -101,16 +102,17 @@ test('removing a tipped personal save preserves its ID, metadata and financial r
   await expect(
     other.mutation(api.highlights.deleteHighlight, { id })
   ).rejects.toThrow('Not authorized')
+  const kept = () =>
+    owner.query(api.highlights.getMyKeptLines, { articleId: ids.article })
+  expect(await kept()).toHaveLength(1)
   await owner.mutation(api.highlights.deleteHighlight, { id })
   await owner.mutation(api.highlights.deleteHighlight, { id })
-  expect(await owner.query(api.highlights.getUserHighlights, {})).toEqual([])
+  expect(await kept()).toEqual([])
   expect(await t.run((ctx) => ctx.db.get(tipId))).toEqual(receipt)
   await owner.mutation(api.highlights.restoreHighlight, { id })
   await owner.mutation(api.highlights.restoreHighlight, { id })
-  const saved = await owner.query(api.highlights.getUserHighlights, {})
-  expect(saved).toHaveLength(1)
-  expect(saved[0]).toMatchObject({
-    _id: id,
+  expect((await kept()).map((line) => line._id)).toEqual([id])
+  expect(await t.run((ctx) => ctx.db.get(id))).toMatchObject({
     note: 'A private thought',
     color: '#10B981',
     isPublic: false,
@@ -249,9 +251,7 @@ test('private highlights and unpublished articles cannot be accessed by another 
   ).rejects.toThrow('Highlight not found')
   await t.run((ctx) => ctx.db.patch(ids.article, { published: false }))
   expect(
-    await owner.query(api.highlights.getArticleHighlights, {
-      articleId: ids.article,
-    })
+    await owner.query(api.highlights.getMyKeptLines, { articleId: ids.article })
   ).toEqual([])
   await expect(
     owner.mutation(api.highlights.createHighlight, selection)
@@ -286,7 +286,7 @@ test('the writer cannot highlight their own unpublished article; highlights kept
   // The writer still reads the highlight kept while the article was public.
   expect(
     (
-      await writer.query(api.highlights.getArticleHighlights, {
+      await writer.query(api.highlights.getMyKeptLines, {
         articleId: ids.article,
       })
     ).map((row) => row._id)
@@ -333,10 +333,7 @@ test('a kept line is private unless the reader asks for a public one', async () 
   // No visibility field, as an older page or another caller sends it.
   const absent = await owner.mutation(api.highlights.createHighlight, selection)
   expect((await t.run((ctx) => ctx.db.get(absent)))!.isPublic).toBe(false)
-  const others = () =>
-    other.query(api.highlights.getArticleHighlights, { articleId: ids.article })
-  expect(await others()).toEqual([])
-  // Asked for, it is public, and another reader's list has it.
+  // Asked for, it is public. Neither stands in the list of another account.
   const asked = await owner.mutation(api.highlights.createHighlight, {
     ...selection,
     text: 'The words',
@@ -344,5 +341,44 @@ test('a kept line is private unless the reader asks for a public one', async () 
     isPublic: true,
   })
   expect((await t.run((ctx) => ctx.db.get(asked)))!.isPublic).toBe(true)
-  expect((await others()).map((row) => row._id)).toEqual([asked])
+  const linesOf = async (reader: typeof owner) =>
+    (
+      await reader.query(api.highlights.getMyKeptLines, {
+        articleId: ids.article,
+      })
+    ).map((row) => row._id)
+  expect((await linesOf(owner)).sort()).toEqual([absent, asked].sort())
+  expect(await linesOf(other)).toEqual([])
+})
+
+test('the two lists without a page take the arguments of an open tab, answer an empty list and read nothing', async () => {
+  const { t, ids, owner, other, selection } = await setup()
+  await owner.mutation(api.highlights.createHighlight, {
+    ...selection,
+    isPublic: true,
+  })
+  const { article: articleId } = ids
+  for (const caller of [t, other, owner]) {
+    const tables = await tablesRead(async () => {
+      for (const isPublic of [undefined, true, false])
+        expect(
+          await caller.query(api.highlights.getArticleHighlights, {
+            articleId,
+            isPublic,
+          })
+        ).toEqual([])
+      for (const userId of [undefined, ids.owner])
+        expect(
+          await caller.query(api.highlights.getUserHighlights, { userId })
+        ).toEqual([])
+    })
+    expect(tables).toEqual([])
+  }
+  // The control: the line is there, and its reader's own read finds it.
+  const read = await tablesRead(async () =>
+    expect(
+      await owner.query(api.highlights.getMyKeptLines, { articleId })
+    ).toHaveLength(1)
+  )
+  expect(read).toContain('highlights')
 })

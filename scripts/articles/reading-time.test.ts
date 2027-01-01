@@ -20,37 +20,39 @@ const body = (words: number) => ({
   ],
 })
 
-test.each([undefined, 1, 99])(
-  'legacy published cards ignore a missing or stale estimate (%s)',
-  async (readTime) => {
-    const t = convexTest(schema, modules)
-    const id = await t.run(async (ctx) => {
-      const authorId = await ctx.db.insert('users', {
-        email: 'legacy@example.test',
-        username: 'legacy-writer',
-        createdAt: 1,
-        updatedAt: 1,
-      })
-      return ctx.db.insert('articles', {
-        title: 'Legacy minutes',
-        slug: 'legacy-minutes',
-        content: body(1298),
-        published: true,
-        authorId,
-        authorUsername: 'legacy-writer',
-        readTime,
-        createdAt: 1,
-        updatedAt: 1,
-      })
-    })
-    const [card] = await t.query(api.articles.loadReadingRoomSearchPage, {
-      ids: [id],
-    })
-    expect(card?.readTime).toBe(7)
-  }
-)
+const minutesOf = async (
+  t: ReturnType<typeof convexTest<typeof schema.tables>>,
+  username: string
+) =>
+  (await t.query(api.writerPage.page, { username }))?.articles.map(
+    ({ readMinutes }) => readMinutes
+  )
 
-test('saved draft edits set the reading estimate on the card, and published articles stay fixed', async () => {
+test('a published article without a stored estimate is counted from its text', async () => {
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    const authorId = await ctx.db.insert('users', {
+      email: 'legacy@example.test',
+      username: 'legacy-writer',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await ctx.db.insert('articles', {
+      title: 'Legacy minutes',
+      slug: 'legacy-minutes',
+      content: body(1298),
+      published: true,
+      publishedAt: 1,
+      authorId,
+      authorUsername: 'legacy-writer',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+  })
+  expect(await minutesOf(t, 'legacy-writer')).toEqual([7])
+})
+
+test('saved draft edits set the reading estimate on the writer page, and published articles stay fixed', async () => {
   const t = convexTest(schema, modules)
   const authorId = await t.run((ctx) =>
     ctx.db.insert('users', {
@@ -76,11 +78,10 @@ test('saved draft edits set the reading estimate on the card, and published arti
     title,
     content: body(201),
   })
-  const card = async () =>
-    (await t.query(api.articles.loadReadingRoomSearchPage, { ids: [id] }))[0]
-  expect(await card()).toBeUndefined()
+  const minutes = () => minutesOf(t, 'reading-time-writer')
+  expect(await minutes()).toEqual([])
   await publishDraft(author, id)
-  expect((await card())?.readTime).toBe(2)
+  expect(await minutes()).toEqual([2])
   await expect(
     author.mutation(api.articles.saveDraft, {
       id,
@@ -91,7 +92,7 @@ test('saved draft edits set the reading estimate on the card, and published arti
   expect(
     (await author.query(api.articles.getArticleById, { id }))?.readTime
   ).toBe(2)
-  expect((await card())?.readTime).toBe(2)
+  expect(await minutes()).toEqual([2])
 })
 
 test('formatted fragments, rich blocks and hard breaks match editor word boundaries', async () => {

@@ -12,13 +12,3 @@ export {
   type CreatorRecentWorkArgs,
 } from './useArticles'
 export { useMyEarningsSummary } from './useTipsQueries'
-export {
-  useNFTsByOwnerPaginated,
-  useUserMintedNFTsPaginated,
-  type NFTsByOwnerPaginatedArgs,
-  type UserMintedNFTsPaginatedArgs,
-} from './useNftsQueries'
-export {
-  useArticleHighlightsQuery,
-  useUserHighlightsQuery,
-} from './useHighlightQueries'

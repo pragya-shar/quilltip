@@ -444,7 +444,7 @@ test('highlights.getUserHighlightsWithTips is gone from the API', async () => {
   expect('getUserHighlightsWithTips' in highlights).toBe(false)
 })
 
-test('the NFT reads, signed out and as someone else, carry no amount', async () => {
+test('the NFT read, signed out and as someone else, carries no amount', async () => {
   const s = await withNftAndCopy()
   const callers = [
     ['signed out', s.t],
@@ -461,38 +461,14 @@ test('the NFT reads, signed out and as someone else, carry no amount', async () 
     )
   }
   await addLegacyNft(s.t, s)
-  // The holder has published too, so anyone may list what they hold.
-  await s.t.run((ctx) =>
-    ctx.db.insert('articles', {
-      slug: 'of-the-holder',
-      title: 'Of the holder',
-      content: { type: 'doc', content: [] },
-      published: true,
-      authorId: s.reader,
-      authorUsername: 'reader',
-      createdAt: 1,
-      updatedAt: 1,
-    })
-  )
   for (const [, as] of callers) {
-    const reads = [
-      await as.query(api.nfts.getNFTByArticle, { articleId: s.article }),
-      await as.query(api.nfts.getNFTsByOwner, { ownerId: s.reader }),
-      await as.query(api.nfts.getNFTsByOwnerPaginated, { ownerId: s.reader }),
-      await as.query(api.nfts.getUserMintedNFTs, { userId: s.author }),
-      await as.query(api.nfts.getUserMintedNFTsPaginated, {
-        userId: s.author,
-      }),
-    ]
-    expect(reads[0]).toMatchObject({ isMinted: true, tokenId: 'legacy-1' })
-    for (const read of reads.slice(1)) {
-      expect(JSON.stringify(read)).toContain('legacy-1')
-    }
-    for (const read of reads) {
-      expect(keysOf(read).filter((k) => NFT_AMOUNT_KEYS.includes(k))).toEqual(
-        []
-      )
-    }
+    const minted = await as.query(api.nfts.getNFTByArticle, {
+      articleId: s.article,
+    })
+    expect(minted).toMatchObject({ isMinted: true, tokenId: 'legacy-1' })
+    expect(keysOf(minted).filter((k) => NFT_AMOUNT_KEYS.includes(k))).toEqual(
+      []
+    )
   }
 })
 
