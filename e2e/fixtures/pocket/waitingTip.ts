@@ -110,7 +110,13 @@ export function waitingTipFixture(params: URLSearchParams, now: number) {
     if (item.status !== 'sending') return [item]
     const tip = { ...item, requestId, amount: money(100) }
     if (place === 'gone') return []
-    if (place === 'refused') return [{ ...notSentTip(now), requestId }]
+    if (place === 'refused') {
+      // The same tip, in the row that the money layer makes of its end.
+      const { counterparty, article, passage } = item
+      return [
+        { ...notSentTip(now), requestId, counterparty, article, passage },
+      ]
+    }
     if (place === 'asked') return [{ ...tip, checking: true as const }]
     return [place === 'waits' ? { ...tip, waiting: true as const } : tip]
   }
