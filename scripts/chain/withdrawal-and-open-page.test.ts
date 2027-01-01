@@ -31,7 +31,10 @@ import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
 import { firstTipKit } from '../../components/read/firstTipKit'
-import { PRESS_SENT_NOTHING } from '../../components/read/refusalWords'
+import {
+  EARLIER_SENT,
+  PRESS_SENT_NOTHING,
+} from '../../components/read/refusalWords'
 import { TipBar } from '../../components/read/TipBar'
 import { tipStops } from '../../components/read/tipStops'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -359,6 +362,18 @@ const words = () => {
   return shown.textContent!.replace(/\s+/g, ' ')
 }
 const NOT_CHARGED = /You were not charged/
+/** The press was stopped. The bar says only that, or names the tip that came
+ * between, and its button does not send. */
+function isStopped(told = PRESS_SENT_NOTHING) {
+  expect(words()).toContain(told)
+  expect(words()).not.toMatch(NOT_CHARGED)
+  expect(tipButton()).toBeUndefined()
+}
+/** The reader leaves that, and the tip button has rested. */
+async function leavesIt() {
+  await press(leave())
+  await runs(1_500, 250)
+}
 /** Time passes, and after no step is the reader told "not charged". */
 async function neverNotCharged(ms: number) {
   for (let gone = 0; gone < ms; gone += 250) {
@@ -767,8 +782,7 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
       await opens()
       await tap()
       await runs(3_000)
-      expect(words()).toMatch(NOT_CHARGED)
-      expect(tipButton()?.textContent).toMatch(/^Try again/)
+      isStopped()
       await it.submit()
       await runs(500)
       expect(words()).toMatch(/Sent \$1/)
@@ -805,9 +819,10 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
       const was = await newWords()
       await opens()
       for (const presses of [1, 2]) {
+        if (presses === 2) await leavesIt()
         await tap()
         await runs(3_000)
-        expect(words()).toMatch(NOT_CHARGED)
+        isStopped()
         expect(asks()).toEqual([presses, 0, 0])
       }
       await newWords(was)
@@ -895,6 +910,8 @@ describe.each(Object.keys(TARGETS) as Target[])('a tip on the %s', (of) => {
     expect(await accepted()).toBe(0)
     expect(stored()).toEqual([])
     await nothingGoesByItself()
+    isStopped()
+    await leavesIt()
     await nextIsOneTip()
   })
 
@@ -1126,24 +1143,26 @@ describe.each(Object.keys(TARGETS) as Target[])(
     )
 
     /** Another tab's tip changes the number. A press that saw the number before
-     * is told only that it sent nothing: that tab names no press, so nothing
-     * proves here that its tip was sent. Its reader's next press, which knows
-     * of that tip, is told that it is checked. */
+     * sends nothing. Where that tip was accepted the server can prove it: it is
+     * for the same choice, and it made the number. Then the press is told that
+     * it was sent, else only that the press sent nothing. Its reader's next
+     * press, which knows of that tip, is told that it is checked. */
     const NUMBERS = ['known', 'not read yet'] as const
     const opensWith = async (number: (typeof NUMBERS)[number]) => {
       if (number !== 'known') page.unread.add('balance:tipRevision')
       await opens()
       asleep = true
     }
-    const onlyChecked = async (number: (typeof NUMBERS)[number]) => {
+    const onlyChecked = async (
+      number: (typeof NUMBERS)[number],
+      told = PRESS_SENT_NOTHING
+    ) => {
       const before = asks()
       if (number === 'known') {
         await runs(3_000)
-        expect(words()).toContain(PRESS_SENT_NOTHING)
-        expect(words()).not.toMatch(NOT_CHARGED)
+        isStopped(told)
         expect(asks()[1]).toBe(0)
-        await press(leave())
-        await runs(1_500, 250)
+        await leavesIt()
         await tap()
       }
       await neverNotCharged(5_000)
@@ -1159,7 +1178,7 @@ describe.each(Object.keys(TARGETS) as Target[])(
         await left(crypto.randomUUID())
         holdBack()
         await tap()
-        await onlyChecked(number)
+        await onlyChecked(number, EARLIER_SENT)
         // Under that id, which is of an earlier release, then under one of
         // today.
         expect(asks()).toEqual([number === 'known' ? 3 : 2, 0, 0])

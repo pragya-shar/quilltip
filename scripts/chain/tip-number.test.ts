@@ -3235,8 +3235,16 @@ describe('the word that a saved first tip was sent', () => {
     if (reason === 'missing receipt')
       await w.t.run(({ db }) => db.delete(receiptId!))
     const cents = reason === 'other amount' ? 11 : 10
-    const answer = await w.crossed(() => w.ask({ seen, kind: 'line', cents }))
-    expect(answer).not.toHaveProperty('earlierTipSent')
+    const ask = () => w.ask({ seen, kind: 'line', cents })
+    if (reason === 'missing receipt') {
+      // An older rule answers first, for six minutes from the tip: what became
+      // of it is not clear (`hasUncertainChoice`).
+      expect(await w.refused('TAB_TIP_PENDING', ask)).not.toHaveProperty(
+        'earlierTipSent'
+      )
+      await w.pass(10 * MINUTE)
+    }
+    expect(await w.crossed(ask)).not.toHaveProperty('earlierTipSent')
   })
 
   it.each(KINDS)(
