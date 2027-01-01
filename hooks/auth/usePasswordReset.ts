@@ -41,13 +41,14 @@ const isNetwork = (error: unknown) =>
 
 /**
  * Resetting a password with an emailed code: ask for a code, then set a new
- * password with it. The reset also signs this browser in; it signs out
- * again, waiting for the server no longer than any sign-out does, so the
- * journey ends with signing in with the new password, as on every other
- * device, from a full load of the sign-in page (components/signin/
- * ResetPassword.tsx). A reset that lands on another account than the
- * page's retires the page first (lib/auth/accountMove.ts). One request at
- * a time.
+ * password with it. When nobody is signed in here, the reset's session is
+ * ended on the server before anything is stored, leaving this browser signed
+ * out. When somebody is signed in, the reset signs out again, waiting for the
+ * server no longer than any sign-out does, so the journey ends with signing in
+ * with the new password, as on every other device, from a full load of the
+ * sign-in page (components/signin/ResetPassword.tsx). A reset that lands on
+ * another account than the page's retires the page first
+ * (lib/auth/accountMove.ts). One request at a time.
  */
 export function usePasswordReset() {
   const convex = useConvex() as { url?: string }
@@ -138,15 +139,12 @@ export function usePasswordReset() {
           forgetResetEmail()
           return 'done'
         }
-        const [
-          session,
-          { clearBrowserReadingAtSignOut },
-          { finishSignOutClear },
-        ] = await Promise.all([
-          import('@/shell/signOut/session'),
-          import('@/shell/signOut/clearAtPress'),
-          import('@/hooks/read/clearReading'),
-        ])
+        const [session, { clearBrowserReadingAtSignOut }, { tellOtherTabs }] =
+          await Promise.all([
+            import('@/shell/signOut/session'),
+            import('@/shell/signOut/clearAtPress'),
+            import('@/shell/signOut/tellOtherTabs'),
+          ])
         const resetSession = session.takeResetSession()
         const activeUrl = clientUrl ?? resetSession?.url ?? null
         const currentStored =
@@ -176,55 +174,67 @@ export function usePasswordReset() {
             // Storage unavailable.
           }
         }
-        // End the reset's own session over plain HTTP too so it never stays
-        // alive on the server when `retire(gate)` already closed the socket
-        // (`moved`) or before a same-account socket re-authenticates.
-        const dropOnServer = resetSession
-          ? session
-              .endDroppedSession(resetSession.url, resetSession.jwt)
-              .catch(() => false)
-          : Promise.resolve(false)
-        let timer: ReturnType<typeof setTimeout> | undefined
-        const signOutLimitMs =
-          moved && resetSession ? 300 : SIGN_OUT_SERVER_LIMIT_MS
-        await Promise.all([
-          dropOnServer,
-          Promise.race([
-            signOut().catch(() => undefined),
-            new Promise((done) => {
-              timer = setTimeout(done, signOutLimitMs)
-            }),
-          ]),
-        ])
-        clearTimeout(timer)
-        // Verify the reset's own session was erased under Convex Auth's
-        // refresh lock (never touching a different session stored elsewhere).
-        if (resetSession) {
-          try {
-            await session.eraseUnderRefreshLock(
-              window.localStorage,
-              undefined,
-              undefined,
-              resetSession.subject
-            )
-          } catch {
-            // Storage unavailable.
+        const stored = () =>
+          move && activeUrl ? move.storedSubject({ url: activeUrl }) : null
+        // Where a full store kept the mark from fitting, retry only while
+        // this reset's session stays stored, and at most once in the task
+        // that removes it — never after a later wait where a guest could read.
+        const others = endsOwnSession ? tellOtherTabs(stored) : null
+        try {
+          // End the reset's own session over plain HTTP too so it never stays
+          // alive on the server when `retire(gate)` already closed the socket
+          // (`moved`) or before a same-account socket re-authenticates.
+          const dropOnServer = resetSession
+            ? session
+                .endDroppedSession(resetSession.url, resetSession.jwt)
+                .catch(() => false)
+            : Promise.resolve(false)
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const signOutLimitMs =
+            moved && resetSession ? 300 : SIGN_OUT_SERVER_LIMIT_MS
+          await Promise.all([
+            dropOnServer,
+            Promise.race([
+              signOut().then(
+                () => {
+                  others?.gone()
+                },
+                () => undefined
+              ),
+              new Promise((done) => {
+                timer = setTimeout(done, signOutLimitMs)
+              }),
+            ]),
+          ])
+          clearTimeout(timer)
+          // If another tab already ended the sign-in while we waited without
+          // our `signOut()` answering, a guest may already be reading.
+          if (stored() === null) others?.stop()
+          // Verify the reset's own session was erased under Convex Auth's
+          // refresh lock (never touching a different session stored elsewhere).
+          if (resetSession) {
+            try {
+              await session.eraseUnderRefreshLock(
+                window.localStorage,
+                undefined,
+                undefined,
+                resetSession.subject,
+                others?.gone
+              )
+            } catch {
+              // Storage unavailable.
+            }
           }
+          // Retire the page's client alongside signOut so no client-side return
+          // to /signin reuses a bound client (lib/auth/accountMove.ts). Tell
+          // other tabs here only if this retirement itself removed the
+          // remaining session (e.g., a stalled same-account reset).
+          const beforeRetire = stored()
+          session.signedOut()
+          if (beforeRetire !== null) others?.gone()
+        } finally {
+          others?.stop()
         }
-        // Retire the page's client alongside signOut so no client-side return
-        // to /signin reuses a bound client (lib/auth/accountMove.ts).
-        session.signedOut()
-        // The sign-in is gone and has made room: say so to the other tabs where
-        // the clear above found none. Not where a newer sign-in is stored: the
-        // places are its reader's by now. After the retirement, which removes
-        // the sign-in from before the reset where no server answered.
-        if (
-          endsOwnSession &&
-          move &&
-          activeUrl &&
-          move.storedSubject({ url: activeUrl }) === null
-        )
-          finishSignOutClear()
         forgetResetEmail()
         return 'done'
       }),

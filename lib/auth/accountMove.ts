@@ -1391,7 +1391,10 @@ export async function enter<T>(
         writeSettledTurn(liveStore, myTurn, 'in', landedSession)
       clearLegacyTips(liveStore)
     } else if (flow === 'reset-verification') {
-      const landedSession = sessionIdOfJwt(storedToken(gate))
+      // A reset that stored nothing left no session of its own here.
+      const landedSession = resetStoredNothing
+        ? null
+        : sessionIdOfJwt(storedToken(gate))
       if (landedSession) gateStoredSession.set(gate, landedSession)
       clearLegacyTips()
     }
