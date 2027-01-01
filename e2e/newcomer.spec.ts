@@ -1777,6 +1777,18 @@ async function pressWords(page: Page, query: string, literata = false) {
   await page
     .locator('[data-line="4"]')
     .evaluate((el) => (el as HTMLElement).click())
+  // As on an article, nothing lies over the tip button.
+  await expect
+    .poll(() =>
+      tipButton(page).evaluate((button) => {
+        const { left, top, width, height } = button.getBoundingClientRect()
+        const at = document.elementFromPoint(left + width / 2, top + height / 2)
+        return button.contains(at)
+          ? 'the button'
+          : (at?.outerHTML.slice(0, 200) ?? 'nothing')
+      })
+    )
+    .toBe('the button')
   await pressTip(page)
   await expect(createButton(page)).toBeVisible()
   await expect(sheet(page).locator('[data-unread]')).toHaveCount(0)
@@ -2041,7 +2053,7 @@ test.describe('the chosen words in the sheet', () => {
         }
         return text.data.slice(0, end)
       })
-    await openWords(page, context, browserName, '?long=1')
+    await openWords(page, context, browserName, '?long=1&words=')
     const one = await shown()
     await pressWords(page, '?words=twin')
     const other = await shown()
@@ -2059,7 +2071,7 @@ test.describe('the chosen words in the sheet', () => {
         const at = document.activeElement as HTMLElement
         return `${at.tagName} ${at.innerText}`
       })
-    await openWords(page, context, browserName, '')
+    await openWords(page, context, browserName, '?words=')
     const short = await focused()
     expect(short).toBe('H2 Tip this line')
     await pressWords(page, '?words=longest')
@@ -2332,7 +2344,7 @@ test.describe('the chosen words in the sheet', () => {
     context,
     browserName,
   }) => {
-    await openWords(page, context, browserName, '')
+    await openWords(page, context, browserName, '?words=')
     await expect(quote(page)).toHaveText(LINE)
     await expect(quote(page)).not.toHaveAttribute('tabindex')
     await expect(quote(page)).not.toHaveAttribute('role')

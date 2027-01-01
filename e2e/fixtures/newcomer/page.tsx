@@ -94,6 +94,8 @@ const ofLength = (characters: number) => {
 }
 // ?words=: the chosen words, for a sheet that must show them to their end.
 // Each ends with words found nowhere else in it.
+// The page is then as an article, with no bar of places. `?words=` with
+// nothing after it: that page, with the usual line.
 const WORDS: Record<string, string> = {
   // About 600 characters.
   longest: `${'She wrote the name of the river, the name of the road beside it, and the names of all who had walked there with her in the years before the bridge was built, '.repeat(3)}and when the last of them had gone home, and the lamp was out, and nobody was left to ask, she closed the book for good.`,
@@ -510,6 +512,11 @@ createRoot(document.getElementById('root')!).render(
         </>
       }
     >
+      {/* As an article has it (shell/PushedScreen.tsx): no bar of places over
+          the tip bar. With it, a press on the tip button of a long line meets
+          that bar until the page has scrolled to its end. Other cases here
+          read the bar. */}
+      {params.has('words') ? <span data-shell-chrome="pushed" hidden /> : null}
       <Article />
     </AppShell>
   </BalanceSourceContext.Provider>
