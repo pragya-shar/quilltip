@@ -21,7 +21,6 @@ import {
   type OpenedAccount,
   type PasskeySupport,
   type Prepared,
-  type SaveNo,
   type SaveResult,
 } from './services'
 import type { HeldFirstTip } from './live/heldTip'
