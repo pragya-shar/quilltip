@@ -52,6 +52,27 @@ describe('the outcome of each failure code', () => {
     expect(tipOutcome(code)).toBe('refused')
   })
 
+  it('TAB_READER_CHANGED stops this press without answering for an earlier tip', () => {
+    const code = 'TAB_READER_CHANGED'
+    expect(tipOutcome(code)).toBe('refused')
+    // A reader can choose to tip again later. This is not a permanent stop.
+    expect(refusalIsFinal(code)).toBe(false)
+    const shown = phaseShown({ phase: 'failed', code, amount: one }, tipOutcome)
+    expect(shown).toMatchObject({ phase: 'failed', noChargeClaim: true })
+    expect(tipNote(shown)).not.toMatch(/charged|try again/i)
+    expect(
+      refusalWords(code, {
+        amount: '$1',
+        writer: 'Tomás',
+        canAdd: true,
+        canSetUp: true,
+      })
+    ).toEqual({
+      words: 'This press sent nothing. Check Balance for earlier tips.',
+      leave: 'Keep reading',
+    })
+  })
+
   it('TAB_NOT_ACCEPTED is refused and final for the replay, with no claim about a charge anywhere', () => {
     // A receipt accepted earlier closed unpaid, rejected or reset; a part
     // may have been paid before the closure.

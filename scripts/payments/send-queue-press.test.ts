@@ -420,6 +420,29 @@ describe('a press that is no tip any more', () => {
     expect(left()).toBeNull()
   })
 
+  it('TAB_READER_CHANGED at prepare never signs or retries the stopped press', async () => {
+    // The wallet changed before the comparison with the earlier tip.
+    server.prepare = () => {
+      throw refusal('TAB_READER_CHANGED')
+    }
+    const entry = press()
+    expect(await done(entry)).toEqual({
+      status: 'failed',
+      code: 'TAB_READER_CHANGED',
+    })
+    expect(calls.prepare).toHaveLength(1)
+    expect(signed).toEqual([])
+    expect(calls.submit).toEqual([])
+    expect(inOutbox()).toEqual([])
+    // Only a deliberate new press may pay.
+    server.prepare = (args) => prepared(args)
+    await run(2_000)
+    expect(calls.prepare).toHaveLength(1)
+    expect(await done(press())).toEqual({ status: 'sent' })
+    expect(signed).toHaveLength(1)
+    expect(calls.submit).toHaveLength(1)
+  })
+
   it('names the earlier tip only for the stopped prepare and keeps its number and offer', async () => {
     server.prepare = () => {
       throw refusal('TAB_TIP_CROSSED', {

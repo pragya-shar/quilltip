@@ -599,7 +599,7 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     })
 
   // The same tip may have gone out by another press.
-  for (const code of ['UNREACHABLE', 'NOT_SENT'])
+  for (const code of ['UNREACHABLE', 'NOT_SENT', 'TAB_READER_CHANGED'])
     it(`${code}: only that this press sent nothing, with no word about a charge, and a button that only leaves it`, () => {
       const failed = failedAfter(code)
       render({ live: { ...live(failed), refusal: refusal(code) } })
