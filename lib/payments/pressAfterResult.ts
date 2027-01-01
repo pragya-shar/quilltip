@@ -48,7 +48,16 @@ const ends = new Map<string, { at: number; ids: Map<string, string | null> }>()
  * says nothing of it here. Compared as equal only: a clock can stand still or
  * be set back between the two.
  */
-const sendingOf = ({ load, createdAt }: OutboxEntry) => `${load} ${createdAt}`
+export const sendingOf = ({ load, createdAt }: OutboxEntry) =>
+  `${load} ${createdAt}`
+
+/** The id of an unsigned tip can be used again. A refusal of its first
+ * press does not describe a later press in another tab. No stored time
+ * is ordered here, and nothing from the entry is written anywhere. */
+export function earlierRefusal(entry: OutboxEntry, id: string): boolean {
+  const known = ends.get(entry.userId)?.ids
+  return known?.has(id) === true && known.get(id) !== sendingOf(entry)
+}
 
 /**
  * A tip of this reader has its end now: sent, found, not sent, or not to be

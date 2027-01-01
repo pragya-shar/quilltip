@@ -37,7 +37,10 @@ export function tipNote(state: TipControlPhase): string | null {
       targetLabel ? `, for ${targetLabel}` : ''
     }. Nothing more was sent.`
   }
-  if (state.phase === 'unconfirmed') return TIP_UNCONFIRMED_WORDS
+  if (state.phase === 'unconfirmed')
+    return state.earlier
+      ? 'We can’t confirm an earlier tip. Check Balance.'
+      : TIP_UNCONFIRMED_WORDS
   return null
 }
 

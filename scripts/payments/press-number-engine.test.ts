@@ -24,10 +24,12 @@ import {
   type OutboxEntry,
 } from '@/lib/payments/outbox'
 import { pageLoad } from '@/lib/payments/pageLoad'
+import type { AcceptedFacts } from '@/lib/payments/reconcile'
 import { shellController } from '@/lib/payments/runtime'
 import { paymentsStore } from '@/lib/payments/store'
 import { paymentsActions } from '@/lib/payments/storeActions'
 import { saidSavedTips } from '@/lib/payments/saidSavedTips'
+import { OUTBOX_KEY } from '@/lib/payments/storedTips'
 import { targetKey } from '@/lib/payments/target'
 import { NOT_SENT, sendBalanceTip } from '@/lib/payments/tip'
 import { tipNumber } from '@/lib/payments/tipNumber'
@@ -1532,6 +1534,73 @@ describe('a first tip', () => {
 })
 
 describe('a tip of another load of the page', () => {
+  it.each(['whole', 'line'])(
+    'holds %s when another tab tries the same id after a refusal here',
+    async (id) => {
+      const passage =
+        id === 'whole'
+          ? null
+          : {
+              text: 'Line B',
+              startOffset: 40,
+              endOffset: 46,
+            }
+      const box = createOutbox()
+      const old = entry({ load: 'before', passage })
+      server.states.set('was', { state: 'none', checkedAt: Date.now() })
+      box.put(old, true)
+      await ready()
+      await until(() => expect(entries()).toEqual([]))
+      await until(() => expect(phase(id)).toBe('idle'))
+      expect(earlierEnds.forBar(A, ARTICLE, {})?.outcome).toBe('not-sent')
+      expect(leftTips.has(A, 'was')).toBe(true)
+
+      // A different tab presses the same choice. Even a stopped clock
+      // must not make the old refusal an answer to this new press.
+      const submit = { prepareId: 'p-new', receipt: {}, signature: 'other' }
+      for (const key of ['was', 'prepare:p-new'])
+        server.states.set(key, { state: 'unknown', why: 'not-yet' })
+      await act(async () => {
+        const again = {
+          ...old,
+          load: 'after',
+          submit: submit as never,
+          press: { ...old.press!, id: 'next' },
+        }
+        expect(box.put(again, true)).toBe(true)
+        window.dispatchEvent(new StorageEvent('storage', { key: OUTBOX_KEY }))
+      })
+      expect(entries()).toMatchObject([{ requestId: 'was', load: 'after' }])
+      await ends(id, 'checking')
+      expect(phase(id === 'whole' ? 'line' : 'whole')).toBe('idle')
+      expect(paymentsStore.get().pending[ARTICLE]).toContainEqual(['was'])
+      await press(id)
+      expect(phase(id)).toBe('checking')
+      expect(server.calls.prepare).toEqual([])
+      expect(server.signed).toEqual([])
+      expect(server.calls.submit).toEqual([])
+
+      const receipt: AcceptedFacts = {
+        receiptId: 'r-new',
+        articleId: ARTICLE,
+        amountCents: 100,
+        passage: passage ? { startOffset: 40, endOffset: 46 } : null,
+        writerName: 'A writer',
+        articleTitle: null,
+      }
+      server.states.set('was', { state: 'accepted', receipt })
+      await says({ session: { recentRequestIds: ['was'] } })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await ends(id, 'idle')
+      expect(entries()).toEqual([])
+      expect(server.calls.prepare).toEqual([])
+      expect(server.signed).toEqual([])
+      expect(server.calls.submit).toEqual([])
+    }
+  )
+
   it('that nobody can tell the end of is told as that, and the next press goes on with it', async () => {
     await begin()
     createOutbox().put(entry({ load: 'gone' }), true)

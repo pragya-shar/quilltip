@@ -15,6 +15,21 @@ const from: TipPhase[] = [
 ]
 
 describe('the end of a tip keeps its press’s request id', () => {
+  it('keeps an earlier tip separate even when its result is unknown', () => {
+    const checking = {
+      phase: 'checking',
+      earlier: true,
+      amount,
+      requestId: 'previous',
+    } as const
+    expect(onJob(checking, { status: 'unconfirmed' })).toEqual({
+      phase: 'unconfirmed',
+      earlier: true,
+      amount,
+      requestId: 'previous',
+    })
+  })
+
   for (const phase of from) {
     it(`from ${phase.phase}: a confirmed refusal`, () => {
       expect(

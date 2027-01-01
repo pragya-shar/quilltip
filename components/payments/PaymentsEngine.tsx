@@ -83,9 +83,11 @@ import { reservedTips } from '@/lib/payments/reservedTips'
 import type { ActivityView } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
 import {
+  earlierRefusal,
   forgetResults,
   noteResult,
   noteSent,
+  sendingOf,
 } from '@/lib/payments/pressAfterResult'
 import {
   buildTokenContractId,
@@ -699,7 +701,28 @@ export function PaymentsEngine() {
     userId && session?.accountAddress
       ? `${userId}|${session.accountAddress}`
       : ''
-  const jobs = jobState.key === jobsKey ? jobState.jobs : NO_JOBS
+  // An id that never left can be used again from another tab. Hold the
+  // control from the first render of its new entry, before the next check.
+  const storedJobs = jobState.key === jobsKey ? jobState.jobs : NO_JOBS
+  const jobs = useMemo(() => {
+    let current = storedJobs
+    for (const entry of entries) {
+      if (!entry.leftover) continue
+      for (const id of idsOf(entry)) {
+        if (storedJobs[id]?.status !== 'failed' || !earlierRefusal(entry, id))
+          continue
+        if (current === storedJobs) current = { ...storedJobs }
+        current[id] = { status: 'checking' }
+      }
+    }
+    return current
+  }, [entries, storedJobs])
+  // If the other tab drops its entry first, keep waiting for this send's
+  // answer. Never replace a newer job that arrived between renders.
+  useEffect(() => {
+    if (jobs === storedJobs) return
+    setJobState((state) => (state === jobState ? { ...state, jobs } : state))
+  }, [jobs, storedJobs, jobState, setJobState])
   // What the reader is shown counts a tip from its press on, also while it
   // waits for this load's lock and has no entry yet. For the screen alone:
   // nothing of this list is sent, stored or asked about. Such a press, and its
@@ -1123,7 +1146,7 @@ export function PaymentsEngine() {
   }, [userId, pair, mark, outbox, askInGroups, endEarlier])
   const leftoverKey = entries
     .filter((entry) => entry.leftover)
-    .map((entry) => entry.requestId)
+    .map((entry) => entry.requestId + ':' + sendingOf(entry))
     .join(',')
   // At once for a new one, and when the session lists another accepted tip.
   useEffect(() => {
