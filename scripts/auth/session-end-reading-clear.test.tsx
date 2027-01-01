@@ -9,7 +9,8 @@
 //   actually ends its own session (including without `SIGNED_IN_MARKER`)
 //   clears browser-wide reading places and both cookies synchronously before
 //   `signOut()` settles, without touching failed resets, transient failures,
-//   code requests, or a different or newer account's data under cross-tab races.
+//   code requests, a reset that began signed out, or a different or newer
+//   account's data under cross-tab races.
 import { act, createElement, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ConvexReactClient } from 'convex/react'
@@ -915,33 +916,28 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
     expect(fetchSignOutBearers).toContain(jwt('userB|sB1'))
   })
 
-  it('signed-out browser reset without SIGNED_IN_MARKER creates and ends its own session, clearing reading positions and cookies before signOut settles', async () => {
+  it('a reset that began signed out ends its own session and leaves every reading place and cookie as it was', async () => {
     const { seen } = await mountPage(null, { path: '/signin/reset' })
     seedReaderState('art-prev', 'Prev Article', '/w/art-prev', 180)
+    const before = snapshotReaderState()
+    const generation = clearReading.readingGeneration()
+    expect(before.places).toEqual(['art-prev'])
 
-    let resolveSignOut!: () => void
-    let stateWhenSignOutStarts: ReturnType<typeof snapshotReaderState> | null =
-      null
+    let held: (string | null)[] | null = null
     nextAction.push(
       async () => tokens('userA', 'sA1'),
-      () => {
-        stateWhenSignOutStarts = snapshotReaderState()
-        return new Promise<null>((resolve) => {
-          resolveSignOut = () => resolve(null)
-        })
+      async () => {
+        held = storedPair()
+        return null
       }
     )
 
-    const pending = seen.reset!.setNewPassword(details)
-    await vi.waitFor(() => expect(stateWhenSignOutStarts).not.toBeNull(), {
-      timeout: 5_000,
-    })
-    expect(stateWhenSignOutStarts).toEqual(EMPTY_READER_STATE)
-
-    resolveSignOut()
-    expect(await pending).toBe('done')
+    expect(await seen.reset!.setNewPassword(details)).toBe('done')
+    // It did sign in here for a moment.
+    expect(held).toEqual([jwt('userA|sA1'), 'r1|sA1'])
     expect(storedPair()).toEqual([null, null])
-    expect(snapshotReaderState()).toEqual(EMPTY_READER_STATE)
+    expect(snapshotReaderState()).toEqual(before)
+    expect(clearReading.readingGeneration()).toBe(generation)
   })
 
   // The store is full, and the browser has no reading list yet that could make

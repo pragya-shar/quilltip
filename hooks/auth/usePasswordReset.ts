@@ -150,12 +150,14 @@ export function usePasswordReset() {
           resetSession !== null &&
           activeUrl !== null &&
           resetSession.url === activeUrl
+        // Only where somebody was signed in: a reset that began signed out
+        // leaves the reading places of this browser as they are.
         const endsOwnSession =
+          priorSession !== null &&
           sameDeployment &&
           currentStored !== null &&
           (currentStored === resetSession.subject ||
-            (priorSession !== null &&
-              currentStored === priorSession &&
+            (currentStored === priorSession &&
               priorSession.split('|')[0] ===
                 resetSession.subject.split('|')[0]))
         try {
