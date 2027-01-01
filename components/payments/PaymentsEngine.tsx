@@ -1561,7 +1561,8 @@ export function PaymentsEngine() {
         ends.flatMap((end) => (end.outcome === outcome ? [end.entry] : []))
       const items = readerItemsOf({
         ...input,
-        ...{ notSent: of('not-sent'), lost: of('lost') },
+        ...{ notSent: of('not-sent'), stopped: of('stopped') },
+        lost: of('lost'),
       })
       return { ...view, withNotSent: { ...view, items } }
     },

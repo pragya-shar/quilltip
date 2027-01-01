@@ -13,12 +13,17 @@ import type { JobStatus } from './tip-machine'
  *   been paid. Balance lists it.
  * - `EARLIER_TIP_SENT`: a saved first tip for the same choice was sent, and
  *   this one was not. Balance lists that one, and the bar has its words.
+ * - `NOT_SENT`, `UNREACHABLE`: this press sent nothing, and that is all that is
+ *   known. The same tip may have gone out by another press meanwhile, and
+ *   Balance lists that one: no words about a charge, and no second press.
  * - The others name another tip of its reader, and nobody knows yet how that
  *   one ends: no words may say that nothing was charged.
  */
 const NOT_BY_ITSELF: Readonly<Record<string, EarlierOutcome>> = {
   TAB_NOT_ACCEPTED: 'not-completed',
   EARLIER_TIP_SENT: 'sent',
+  NOT_SENT: 'stopped',
+  UNREACHABLE: 'stopped',
   TAB_TIP_PENDING: 'lost',
   TAB_FIRST_TIP_HELD: 'lost',
   HOLD_LIVE: 'lost',

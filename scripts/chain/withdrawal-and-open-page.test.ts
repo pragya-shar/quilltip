@@ -31,6 +31,7 @@ import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
 import { firstTipKit } from '../../components/read/firstTipKit'
+import { PRESS_SENT_NOTHING } from '../../components/read/refusalWords'
 import { TipBar } from '../../components/read/TipBar'
 import { tipStops } from '../../components/read/tipStops'
 import type { Id } from '../../convex/_generated/dataModel'
@@ -335,6 +336,9 @@ const buttons = () =>
 /** The button that sends a tip now: the tip's own, or Try again. */
 const tipButton = () =>
   buttons().find((b) => /^(Tip|Try again)/.test(b.textContent!.trim()))
+/** The button that only leaves a refusal. */
+const leave = () =>
+  buttons().find((b) => b.textContent!.trim() === 'Keep reading')
 const press = (button: HTMLElement | undefined) =>
   act(async () => {
     for (const type of ['pointerdown', 'pointerup'])
@@ -933,8 +937,6 @@ describe.each(Object.keys(TARGETS) as Target[])(
   'new tips are held back: a tip on the %s',
   (of) => {
     beforeEach(() => void (target = of))
-    const NOT_SENT_WORDS =
-      'Your tip did not reach Quilltip. You were not charged.'
     const holdBack = (on = true) =>
       vi.stubEnv('TAB_NEW_TIPS_PAUSED', String(on))
     /** What a tab of this session asked the server for, outside this page. */
@@ -1124,8 +1126,9 @@ describe.each(Object.keys(TARGETS) as Target[])(
     )
 
     /** Another tab's tip changes the number. A press that saw the number before
-     * is told that it was not sent, which is true of it. Its reader's next
-     * press, which knows of that tip, is told that it is checked. */
+     * is told only that it sent nothing: that tab names no press, so nothing
+     * proves here that its tip was sent. Its reader's next press, which knows
+     * of that tip, is told that it is checked. */
     const NUMBERS = ['known', 'not read yet'] as const
     const opensWith = async (number: (typeof NUMBERS)[number]) => {
       if (number !== 'known') page.unread.add('balance:tipRevision')
@@ -1136,8 +1139,11 @@ describe.each(Object.keys(TARGETS) as Target[])(
       const before = asks()
       if (number === 'known') {
         await runs(3_000)
-        expect(words()).toMatch(NOT_SENT_WORDS)
+        expect(words()).toContain(PRESS_SENT_NOTHING)
+        expect(words()).not.toMatch(NOT_CHARGED)
         expect(asks()[1]).toBe(0)
+        await press(leave())
+        await runs(1_500, 250)
         await tap()
       }
       await neverNotCharged(5_000)
@@ -1212,8 +1218,6 @@ describe.each(Object.keys(TARGETS) as Target[])(
     beforeEach(() => void (target = of))
     const SENT = /Your earlier tip was sent\./
     const CHECKING = /Checking your earlier tip for this\./
-    const leave = () =>
-      buttons().find((b) => b.textContent!.trim() === 'Keep reading')
     const savedRow = () =>
       t.run(async ({ db }) => (await db.query('savedTips').first())!)
     /** One tip was accepted, and it is the reader's saved first tip. */
@@ -1227,18 +1231,23 @@ describe.each(Object.keys(TARGETS) as Target[])(
           .query(of === 'line' ? 'highlightTips' : 'tips')
           .first())!
         const session = (await db.query('authSessions').first())!
+        const receipt = (await db.query('tabReceipts').first())!
+        const { network, chainEpoch, writerAddress, amount } = receipt
+        const { articleKey, clientRef, contentHash } = receipt
         const now = Date.now()
         await db.insert('savedTips', {
           ...{ userId: tip.tipperId!, requestId: tip.requestId! },
           ...{ articleId: tip.articleId, amountCents: tip.amountCents },
           ...(TARGETS[of] ? { highlight: HIGHLIGHT } : {}),
-          ...{ articleTitle: '', writerName: '', writerAddress: READER },
-          ...{ reader: READER, network: 'TESTNET', chainEpoch: 'one' },
+          // As its receipt has them: else it proves nothing.
+          ...{ network, chainEpoch, writerAddress, amount },
+          ...{ articleKey, clientRef, contentHash },
+          ...{ highlightId: receipt.highlightId ?? null, textHash: '' },
+          ...{ articleTitle: '', writerName: '', reader: READER },
           ...{ tabContractId: TAB, sessionId: session._id },
-          ...{ devicePublicKey: '', credentialId: '', highlightId: null },
-          ...{ amount: '1', priceUsd: 0.1, priceSource: 'test' },
-          ...{ priceFetchedAt: now, articleUpdatedAt: now, textHash: '' },
-          ...{ clientRef: '', contentHash: '', articleKey: '', tries: 0 },
+          ...{ devicePublicKey: '', credentialId: '', tries: 0 },
+          ...{ priceUsd: 0.1, priceSource: 'test' },
+          ...{ priceFetchedAt: now, articleUpdatedAt: now },
           ...{ expiresAt: now, nextTryAt: now, createdAt: now },
           ...{ updatedAt: now, status: 'sent', signedAt: now, sentAt: now },
           ...{ tipRowId: tip._id, receiptId: tip.tabReceiptId as never },
@@ -1336,18 +1345,21 @@ describe.each(Object.keys(TARGETS) as Target[])(
       return requestId
     }
     /** The press that is on its way ends with no tip: it was asked for once,
-     * nothing was signed, and the reader is told so. */
+     * and nothing was signed. The word of the saved tip made the number that
+     * stopped it, so the reader is told of that tip, and leaves it. */
     const isNoTip = async (before: number[], ms: number) => {
       await runs(ms)
       expect(asks()).toEqual([before[0]! + 1, before[1], before[2]])
-      expect(words()).toContain(
-        'Your tip did not reach Quilltip. You were not charged.'
-      )
+      expect(words()).toMatch(SENT)
+      expect(words()).not.toMatch(NOT_CHARGED)
+      expect(words()).not.toContain(PRESS_SENT_NOTHING)
+      expect(tipButton()).toBeUndefined()
       expect(await accepted()).toBe(1)
+      await press(leave())
     }
 
     it.each(['another page', 'this page'])(
-      '%s says it while a press is on its way: that press is no tip and says so, and the next one is one tip',
+      '%s says it while a press is on its way: that press is no tip and names the earlier one, and the next one is one tip',
       async (who) => {
         await opensAfterIt({ said: false })
         page.late['tabs:prepareTip'] = 2_000
@@ -1381,6 +1393,9 @@ describe.each(Object.keys(TARGETS) as Target[])(
     it('a press that the server has before that word, and a new number that takes longer than the button rests: refused once more, and then one tip', async () => {
       await opensAfterIt({ said: true })
       page.unread.add('balance:tipRevision')
+      // Its word comes later than the prepare. In the same millisecond the two
+      // could not be told apart, and nothing would be proved.
+      page.late['savedTips:seen'] = 100
       await refused(SENT)
       await runs(2_000)
       expect((await savedRow()).seenAt).toBeTypeOf('number')

@@ -13,6 +13,7 @@ import {
   EARLIER_LOST,
   EARLIER_NOT_SENT,
   EARLIER_SENT,
+  PRESS_SENT_NOTHING,
 } from './refusalWords'
 
 /** What the bar says when a tip of an earlier page load ended: no amount and
@@ -20,6 +21,7 @@ import {
 const END_WORDS: Record<EarlierEnd['outcome'], string> = {
   sent: EARLIER_SENT,
   'not-sent': EARLIER_NOT_SENT,
+  stopped: PRESS_SENT_NOTHING,
   'not-completed': EARLIER_FAILED,
   lost: EARLIER_LOST,
 }

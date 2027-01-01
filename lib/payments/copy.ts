@@ -57,6 +57,12 @@ export function statusCopy(item: ActivityItem): {
           detail: LOST,
           tone: 'plain',
         }
+      if (item.stopped)
+        return {
+          label: 'Not sent',
+          detail: 'This press sent nothing.',
+          tone: 'plain',
+        }
       if (item.notSent)
         return {
           label: 'Not sent, not charged',

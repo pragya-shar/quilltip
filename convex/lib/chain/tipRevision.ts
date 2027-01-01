@@ -325,7 +325,7 @@ export async function presentRevision(
 
 /** When the last change was that `pressId` did not make itself. A renewal
  * counts as one. Null: never. */
-function lastOtherChange(
+export function lastOtherChange(
   { row, renewal }: PresentRevision,
   pressId: string | undefined
 ): number | null {

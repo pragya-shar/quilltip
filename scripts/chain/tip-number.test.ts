@@ -237,6 +237,7 @@ async function world({ transactionLimits = false } = {}) {
     )
     expect(error?.data ?? 'no error').toMatchObject({ code, ...data })
     expect(await rows()).toEqual(before)
+    return error?.data
   }
   /** Refused as crossed, with the number the next press goes with. */
   const crossed = async (call: () => Promise<unknown>) =>
@@ -3157,10 +3158,86 @@ describe('the word that a saved first tip was sent', () => {
       const saved = await sentByItself(w, kind)
       const seen = await w.number()
       await toldMeanwhile(w, saved)
-      await w.crossed(() => w.ask({ seen, kind: pressed }))
+      const answer = await w.crossed(() => w.ask({ seen, kind: pressed }))
+      if (pressed === kind)
+        expect(answer).toHaveProperty('earlierTipSent', true)
+      else expect(answer).not.toHaveProperty('earlierTipSent')
       await nextIsOneTip(w, pressed)
     }
   )
+
+  it('names the accepted choice only while its acceptance is the current number', async () => {
+    const w = await world()
+    const p = await w.make({ kind: 'line' })
+    const seen = await w.number()
+    await w.send(p)
+    const ask = (cents = 10) =>
+      w.crossed(() => w.ask({ seen, kind: 'line', cents }))
+    expect(await ask()).toHaveProperty('earlierTipSent', true)
+    expect(await ask(11)).not.toHaveProperty('earlierTipSent')
+    await w.pass(MINUTE)
+    await w.make()
+    expect(await ask()).not.toHaveProperty('earlierTipSent')
+  })
+
+  it('names the last accepted choice, and not one that was accepted before it, to the same late press', async () => {
+    const w = await world()
+    const first = await w.make({ kind: 'line' })
+    const seen = await w.number()
+    await w.send(first)
+    await w.pass(3 * SECOND)
+    await w.send(await w.make({ kind: 'article' }))
+    expect(await w.tips()).toEqual(['ACCEPTED', 'ACCEPTED'])
+    const late = (kind: Kind) => w.crossed(() => w.ask({ seen, kind }))
+    expect(await late('line')).not.toHaveProperty('earlierTipSent')
+    expect(await late('article')).toHaveProperty('earlierTipSent', true)
+  })
+
+  it.each([
+    'renewal',
+    'renewal in the same millisecond',
+    'withdrawal',
+    'tie',
+    'unpaid',
+    'missing receipt',
+    'other amount',
+    'other words',
+  ])('a saved tip is no proof for a stopped press after %s', async (reason) => {
+    const w = await world()
+    const saved = await sentByItself(w, 'line')
+    const seen = await w.number()
+    await toldMeanwhile(w, saved)
+    const { receiptId, tipRowId, seenAt } = await savedRow(w, saved)
+    if (reason.startsWith('renewal')) await renew(w)
+    if (reason === 'renewal in the same millisecond')
+      await w.t.run(async ({ db }) => {
+        const row = (await db.query('tipRenewals').first())!
+        await db.patch(row._id, { renewedAt: seenAt })
+      })
+    if (reason === 'withdrawal') await w.withdrawal()
+    if (reason === 'other words')
+      await w.t.run(async ({ db }) => {
+        const tip = (await db.query('highlightTips').first())!
+        await db.patch(tip._id, { highlightText: 'Different words' })
+      })
+    if (reason === 'tie')
+      await w.t.run(async ({ db }) => {
+        const row = (await db.query('tipRevisions').first())!
+        await db.patch(row._id, { otherChangedAt: seenAt })
+      })
+    if (reason === 'unpaid')
+      await w.t.run(async ({ db }) => {
+        await db.patch(receiptId!, { status: 'UNPAID' })
+        await db.patch(tipRowId!, { status: 'UNPAID' })
+        const voucher = (await db.query('tabVouchers').first())!
+        await db.patch(voucher._id, { state: 'UNPAID' })
+      })
+    if (reason === 'missing receipt')
+      await w.t.run(({ db }) => db.delete(receiptId!))
+    const cents = reason === 'other amount' ? 11 : 10
+    const answer = await w.crossed(() => w.ask({ seen, kind: 'line', cents }))
+    expect(answer).not.toHaveProperty('earlierTipSent')
+  })
 
   it.each(KINDS)(
     'the same for the prepare that a gift makes for its press: %s',
