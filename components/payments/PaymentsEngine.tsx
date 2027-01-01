@@ -1942,6 +1942,10 @@ export function PaymentsEngine() {
     const pending = new Map<string, OutboxEntry>()
     const hasEnd = (entry: OutboxEntry) =>
       ENDED.has(jobs[entry.requestId]?.status ?? '')
+    // Two tips can stand at one place: this page's own, whose answer is
+    // here, and one of another load with none. The open one holds the button.
+    const openFirst = (entry?: OutboxEntry, other?: OutboxEntry) =>
+      other && (!entry || (hasEnd(entry) && !hasEnd(other))) ? other : entry
     for (const entry of unansweredEntries(underWay, session)) {
       if (entry.waiting || (entry.leftover && hasEnd(entry))) continue
       const key = targetKey(
@@ -1956,26 +1960,23 @@ export function PaymentsEngine() {
               articleId: entry.articleId as Id<'articles'>,
             }
       )
-      // Two tips can stand at one place: this page's own, whose answer is
-      // here, and one of another tab with none. The open one holds the
-      // button, whichever of them the outbox names last.
-      const other = pending.get(key)
-      if (other && hasEnd(entry) && !hasEnd(other)) continue
-      pending.set(key, entry)
+      pending.set(key, openFirst(entry, pending.get(key))!)
     }
     // Sign-out and account changes erase the words while an earlier
     // tip may still need an answer. Hold by article and both offsets.
     // Never attribute its receipt to the words shown now.
     return (target: TipTarget) =>
-      pending.get(targetKey(target)) ??
-      (target.kind === 'passage'
-        ? pending.get(
-            targetKey({
-              ...target,
-              passage: { ...target.passage, text: '' },
-            })
-          )
-        : undefined)
+      openFirst(
+        pending.get(targetKey(target)),
+        target.kind === 'passage'
+          ? pending.get(
+              targetKey({
+                ...target,
+                passage: { ...target.passage, text: '' },
+              })
+            )
+          : undefined
+      )
   }, [underWay, session, jobs])
   const pendingNow = useRef({ pendingFor, jobs })
   pendingNow.current = { pendingFor, jobs }

@@ -792,6 +792,96 @@ describe('the same place in an edited article', () => {
     }
   )
 
+  // A sign-out took the words off an earlier tip that has no answer. This
+  // page's own tip for the words that stand there now has one.
+  it.each(['before', 'after'])(
+    'holds for an open tip without its words that stands %s the sent one of these words',
+    async (place) => {
+      const box = createOutbox()
+      const old = entry({
+        requestId: 'removed',
+        load: 'earlier',
+        passage: { text: 'Line B', startOffset: 40, endOffset: 46 },
+        submit: {
+          ...{ prepareId: 'p-removed', receipt: {}, signature: 'before' },
+        } as never,
+      })
+      box.put({ ...old, press: { ...old.press!, id: 'removed-press' } }, true)
+      box.leaveAtSignOut()
+      const removed = entries()[0]!
+      expect(removed.passage?.text).toBe('')
+      expect(box.remove('removed')).toBe(true)
+      for (const key of ['removed', 'prepare:p-removed'])
+        server.states.set(key, { state: 'unknown', why: 'not-yet' })
+
+      await ready()
+      const target = atWords('Line B')
+      if (target.kind !== 'passage') throw new Error('expected a passage')
+      const moved: TipTarget = {
+        ...target,
+        passage: { ...target.passage, endOffset: 47 },
+      }
+      const beside = 'read:' + targetKey(moved)
+      await act(async () =>
+        paymentsActions.register(beside, { target: moved, meta })
+      )
+      await until(() => expect(control(beside)?.ready).toBe(true))
+      await press('line')
+      await ends('line', 'sent')
+      const own = entries()[0]!
+      expect(box.put(removed, true)).toBe(true)
+      if (place === 'before') expect(box.put(own, true)).toBe(true)
+      await heard()
+      const words = () =>
+        entries().map((e) => [e.requestId, e.passage?.text ?? null])
+      const both = [
+        ['removed', ''],
+        [own.requestId, 'Line B'],
+      ]
+      expect(words()).toEqual(place === 'before' ? both : both.reverse())
+
+      await act(async () => control('line').reset())
+      await until(() =>
+        expect(control('line').state).toMatchObject({
+          phase: 'checking',
+          earlier: true,
+          requestId: 'removed',
+        })
+      )
+      await press('line')
+      expect(server.calls.prepare).toHaveLength(1)
+      expect(server.calls.submit).toHaveLength(1)
+      expect(phase(beside)).toBe('idle')
+      expect(phase('whole')).toBe('idle')
+      expect(words()).toContainEqual(['removed', ''])
+
+      // Its receipt is its own. The button says again how the tip of its own
+      // words ended, and nothing of the other one.
+      const receipt: AcceptedFacts = {
+        ...{ receiptId: 'r-removed', articleId: ARTICLE, amountCents: 300 },
+        passage: { startOffset: 40, endOffset: 46 },
+        ...{ writerName: 'A writer', articleTitle: null },
+      }
+      server.states.set('removed', { state: 'accepted', receipt })
+      await says({ session: { recentRequestIds: ['removed'] } })
+      await asksAgain()
+      await until(() =>
+        expect(control('line').state).toMatchObject({
+          phase: 'sent',
+          requestId: own.requestId,
+          amount: tipAmount(100),
+        })
+      )
+      expect(words()).toEqual([[own.requestId, 'Line B']])
+      expect(server.calls.prepare).toHaveLength(1)
+      await act(async () => control('line').reset())
+      await ends('line', 'idle')
+      await press('line')
+      await ends('line', 'sent')
+      twoPressesOnly()
+    }
+  )
+
   it('sends a tip once while the balance read does not list it for 40 s, and the server ends it by its id', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
