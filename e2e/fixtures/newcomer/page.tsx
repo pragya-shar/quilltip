@@ -83,11 +83,23 @@ const AMOUNTS: MoneyValue[] = [
   { cents: 200, display: '$2.00', short: '$2' },
   { cents: 500, display: '$5.00', short: '$5' },
 ]
+/** A sentence of exactly this many characters, with its own last words. */
+const ofLength = (characters: number) => {
+  const end = ' and there, at last, the road came to its end.'
+  const most = 'past the mill and the low wall and the field of beans, '
+    .repeat(100)
+    .slice(0, characters - end.length)
+  // Two spaces would be drawn as one.
+  return `${most.replace(/ $/, 's')}${end}`
+}
 // ?words=: the chosen words, for a sheet that must show them to their end.
 // Each ends with words found nowhere else in it.
 const WORDS: Record<string, string> = {
-  // Close to the 600 characters a tip kept over a sign-in can hold.
+  // About 600 characters.
   longest: `${'She wrote the name of the river, the name of the road beside it, and the names of all who had walked there with her in the years before the bridge was built, '.repeat(3)}and when the last of them had gone home, and the lamp was out, and nobody was left to ask, she closed the book for good.`,
+  // As long as a real sentence, chosen with one tap; and the most a tip takes.
+  real: ofLength(1489),
+  most: ofLength(5000),
   // The same first words as ?long=1, for the first three rows of a phone.
   twin: 'You cannot write a person next to a tap at a gate, not the woman who kept the key on a nail by the stove, not the boy who had never seen a cow, and not the dog that was gone before the first frost.',
   repeated: `${'And again she went down to the gate. '.repeat(14)}The last time, it was open.`,
