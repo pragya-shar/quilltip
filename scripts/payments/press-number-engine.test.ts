@@ -25,6 +25,7 @@ import {
 } from '@/lib/payments/outbox'
 import { pageLoad } from '@/lib/payments/pageLoad'
 import type { AcceptedFacts } from '@/lib/payments/reconcile'
+import { walletChangeOnly } from '@/lib/payments/pressAfterResult'
 import { shellController } from '@/lib/payments/runtime'
 import { paymentsStore } from '@/lib/payments/store'
 import { paymentsActions } from '@/lib/payments/storeActions'
@@ -713,6 +714,113 @@ describe('the same place in an edited article', () => {
     expect(server.signed).toEqual([])
     expect(server.calls.submit).toEqual([])
     expect(entries()).toEqual([])
+  })
+
+  /** Another tab's signed tip for the whole article, with no answer yet. */
+  const elsewhere = () => {
+    const old = entry({
+      requestId: 'other',
+      load: 'other-tab',
+      submit: {
+        ...{ prepareId: 'p-other', receipt: {}, signature: 'other' },
+      } as never,
+    })
+    for (const key of ['other', 'prepare:p-other'])
+      server.states.set(key, { state: 'unknown', why: 'not-yet' })
+    return { ...old, press: { ...old.press!, id: 'other-press' } }
+  }
+  const heard = () =>
+    act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: OUTBOX_KEY }))
+    })
+  const asksAgain = () =>
+    act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+  // Two tabs pressed for the same words. This page has the answer for its own
+  // tip, and the balance read does not list it yet. The other tab's has none.
+  it.each(['before', 'after'])(
+    'holds for the open tip of another tab that stands %s its own sent one',
+    async (place) => {
+      await ready()
+      await press()
+      await ends('whole', 'sent')
+      const own = entries()[0]!
+      const box = createOutbox()
+      expect(box.put(elsewhere(), true)).toBe(true)
+      if (place === 'before') expect(box.put(own, true)).toBe(true)
+      await heard()
+      expect(entries().map((e) => e.requestId)).toEqual(
+        place === 'before' ? ['other', own.requestId] : [own.requestId, 'other']
+      )
+      expect(phase()).toBe('sent')
+      await act(async () => control().reset())
+      await until(() =>
+        expect(control().state).toMatchObject({
+          phase: 'checking',
+          earlier: true,
+          requestId: 'other',
+        })
+      )
+      await press()
+      expect(server.calls.prepare).toHaveLength(1)
+      expect(server.calls.submit).toHaveLength(1)
+
+      // Only the other tip's own answer frees the button.
+      for (const key of ['other', 'prepare:p-other'])
+        server.states.set(key, { state: 'closed' })
+      await asksAgain()
+      // The button then says again how this page's own tip ended, and offers
+      // the next one once that is put away.
+      await until(() =>
+        expect(control().state).toMatchObject({
+          phase: 'sent',
+          requestId: own.requestId,
+        })
+      )
+      expect(server.calls.prepare).toHaveLength(1)
+      await act(async () => control().reset())
+      await ends('whole', 'idle')
+      // The closed one never left: the next press goes on under its id, and
+      // the server opens that id again.
+      server.states.clear()
+      await press()
+      await ends('whole', 'sent')
+      expect(server.calls.prepare[1]).toMatchObject({ requestId: 'other' })
+      twoPressesOnly()
+    }
+  )
+
+  it('sends a tip once while the balance read does not list it for 40 s, and the server ends it by its id', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await ready()
+      await press()
+      await ends('whole', 'sent')
+      const { requestId } = entries()[0]!
+      const unknown = { state: 'unknown', why: 'not-yet' }
+      for (const key of [requestId, 'prepare:p-' + requestId])
+        server.states.set(key, unknown)
+      for (let s = 0; s < 40; s++)
+        await act(async () => vi.advanceTimersByTimeAsync(1000))
+      expect(server.calls.submit).toHaveLength(1)
+      expect(server.signed).toHaveLength(1)
+      expect(entries().map((e) => e.requestId)).toEqual([requestId])
+
+      const receipt: AcceptedFacts = {
+        ...{ receiptId: 'r-own', articleId: ARTICLE, amountCents: 100 },
+        ...{ passage: null, writerName: 'A writer', articleTitle: null },
+      }
+      server.states.set(requestId, { state: 'accepted', receipt })
+      await asksAgain()
+      await until(() => expect(entries()).toEqual([]))
+      expect(phase()).toBe('sent')
+      expect(server.calls.prepare).toHaveLength(1)
+      expect(server.calls.submit).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it.each(['sent', 'failed'])(
@@ -1600,6 +1708,45 @@ describe('a tip of another load of the page', () => {
       expect(server.calls.submit).toEqual([])
     }
   )
+
+  it('holds for another tab that tries an id refused here, also as another wallet is linked, and does not blame the wallet alone', async () => {
+    const box = createOutbox()
+    const old = entry({ load: 'before' })
+    server.states.set('was', { state: 'none', checkedAt: Date.now() })
+    box.put(old, true)
+    await ready()
+    await until(() => expect(entries()).toEqual([]))
+    await ends('whole', 'idle')
+
+    for (const key of ['was', 'prepare:p-new'])
+      server.states.set(key, { state: 'unknown', why: 'not-yet' })
+    await act(async () => {
+      const again = {
+        ...old,
+        load: 'after',
+        submit: {
+          ...{ prepareId: 'p-new', receipt: {}, signature: 'other' },
+        } as never,
+        press: { ...old.press!, id: 'next' },
+      }
+      expect(box.put(again, true)).toBe(true)
+      window.dispatchEvent(new StorageEvent('storage', { key: OUTBOX_KEY }))
+    })
+    await ends('whole', 'checking')
+    await passes(2)
+    const down = Date.now()
+    const stood = window.localStorage.getItem(OUTBOX_KEY)!
+    await passes(2)
+    await says({ session: OTHER_WALLET })
+    await settles()
+    expect(phase()).toBe('checking')
+    await press()
+    expect(server.calls.prepare).toEqual([])
+    expect(server.calls.submit).toEqual([])
+    // A finger that was down meanwhile: an earlier tip is still open.
+    expect(walletChangeOnly('user-a', down, stood, stood)).toBe(false)
+    expect(walletChangeOnly('user-a', down, stood, '[]')).toBe(false)
+  })
 
   it('that nobody can tell the end of is told as that, and the next press goes on with it', async () => {
     await begin()

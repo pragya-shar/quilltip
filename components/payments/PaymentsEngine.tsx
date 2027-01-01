@@ -1940,26 +1940,29 @@ export function PaymentsEngine() {
   // A tip waiting for its reader's press is not in flight: no hold.
   const pendingFor = useMemo(() => {
     const pending = new Map<string, OutboxEntry>()
-    for (const entry of unansweredEntries(underWay, session))
-      if (
-        !entry.waiting &&
-        !(entry.leftover && ENDED.has(jobs[entry.requestId]?.status ?? ''))
+    const hasEnd = (entry: OutboxEntry) =>
+      ENDED.has(jobs[entry.requestId]?.status ?? '')
+    for (const entry of unansweredEntries(underWay, session)) {
+      if (entry.waiting || (entry.leftover && hasEnd(entry))) continue
+      const key = targetKey(
+        entry.passage
+          ? {
+              kind: 'passage',
+              articleId: entry.articleId as Id<'articles'>,
+              passage: entry.passage,
+            }
+          : {
+              kind: 'article',
+              articleId: entry.articleId as Id<'articles'>,
+            }
       )
-        pending.set(
-          targetKey(
-            entry.passage
-              ? {
-                  kind: 'passage',
-                  articleId: entry.articleId as Id<'articles'>,
-                  passage: entry.passage,
-                }
-              : {
-                  kind: 'article',
-                  articleId: entry.articleId as Id<'articles'>,
-                }
-          ),
-          entry
-        )
+      // Two tips can stand at one place: this page's own, whose answer is
+      // here, and one of another tab with none. The open one holds the
+      // button, whichever of them the outbox names last.
+      const other = pending.get(key)
+      if (other && hasEnd(entry) && !hasEnd(other)) continue
+      pending.set(key, entry)
+    }
     // Sign-out and account changes erase the words while an earlier
     // tip may still need an answer. Hold by article and both offsets.
     // Never attribute its receipt to the words shown now.
