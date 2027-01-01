@@ -1515,22 +1515,21 @@ test('a sent tip whose row the server lost: said again after a reload, and "Keep
   await expect(reason(page)).toHaveCount(0)
 })
 
-for (const [how, pay, phase, buttons] of [
-  ['refused', 'failed', 'failed', ['Keep reading']],
-  [
-    'with no answer yet',
-    'failed-unknown',
-    'checking',
-    [/^Checking/, 'Keep reading'],
-  ],
+for (const [how, pay, phase, words] of [
+  // Its button would send a second tip.
+  ['refused', 'failed&code=TAB_PREPARE_EXPIRED', 'failed', 'Try again $1'],
+  ['with no answer yet', 'failed-unknown', 'other', 'Checking this tip $1'],
 ] as const)
   test(`a tip from the balance ${how} still says so beside the warning of a wallet tip, and no second tip is offered`, async ({
     page,
   }) => {
     await open(page, `&wallet=connected&pay=${pay}`)
     const row = page.locator('.qt-read__dock-row')
-    await tap(page, row.locator('.qt-tip__button'))
+    // The sign-in link stands in the row too, out of sight for this reader.
+    const button = row.locator('.qt-tip__button').filter({ visible: true })
+    await tap(page, button)
     await expect(row.locator('.qt-tip')).toHaveAttribute('data-phase', phase)
+    await expect(button).toHaveText(words)
     // What the tab keeps of a wallet tip whose time ends now, of the reader who
     // is signed in on this page.
     await page.evaluate((key) => {
@@ -1542,17 +1541,22 @@ for (const [how, pay, phase, buttons] of [
     await expect(reason(page)).toHaveText(
       'We couldn’t confirm your last wallet tip. Check your wallet before tipping again.'
     )
-    const said = row.locator(
-      phase === 'failed' ? '.qt-tip__note' : '.qt-tip__button'
+    await expect(action(page)).toHaveText('Keep reading')
+    const refused = phase === 'failed'
+    const said = refused ? row.locator('.qt-tip__note') : button
+    // At 320 wide the bar is the wallet tip's alone (17rem, read.css): the
+    // other tip's words are away until the warning is read.
+    const alone = page.viewportSize()!.width <= 320
+    await expect(said).toBeVisible({ visible: !alone })
+    await expect(dock(page).getByRole('button')).toHaveText(
+      refused || alone ? ['Keep reading'] : [words, 'Keep reading']
     )
-    await expect(said).toBeVisible()
-    await expect(dock(page).getByRole('button')).toHaveText([...buttons])
     await expect(row.locator('.qt-tip__picks')).toBeHidden()
     await fitsWidth(dock(page))
     await tap(page, action(page))
     await expect(reason(page)).toHaveCount(0)
     await expect(said).toBeVisible()
-    await expect(row.locator('.qt-tip__button')).toBeVisible()
+    await expect(button).toHaveText(words)
     await expect(row.locator('.qt-tip')).toHaveAttribute('data-phase', phase)
     expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
     expect(await prepared(page)).toBe(0)
