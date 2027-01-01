@@ -744,6 +744,10 @@ test('a check of the sign-in with no answer leaves nothing in the open receipt, 
   expect(watch.moments).toEqual(['sheet and page', 'nothing'])
 })
 
+/** A press as it goes down: when, counted from the receipt's return, and the
+ * link or button it is on. */
+type Down = { by: string; at: number; on: string }
+
 test('offline while the sign-in is checked: nothing in the open receipt; when it still stands the receipt is back as it was, and takes no press for a second', async ({
   context,
   page,
@@ -766,18 +770,20 @@ test('offline while the sign-in is checked: nothing in the open receipt; when it
   await page.evaluate(() => {
     const w = window as unknown as {
       __backAt: number
-      __downs: { at: number; on: string }[]
+      __downs: Down[]
     }
     w.__downs = []
-    window.addEventListener(
-      'pointerdown',
-      ({ target }) =>
-        w.__downs.push({
-          at: performance.now() - w.__backAt,
-          on: (target as Element).closest('a, button')?.textContent ?? '',
-        }),
-      true
-    )
+    for (const by of ['pointerdown', 'keydown'])
+      window.addEventListener(
+        by,
+        ({ target }) =>
+          w.__downs.push({
+            by,
+            at: performance.now() - w.__backAt,
+            on: (target as Element).closest('a, button')?.textContent ?? '',
+          }),
+        true
+      )
   })
   // The one control in this receipt: it leaves for the article.
   const readMore = openSheets(page).getByRole('link', { name: 'Read more' })
@@ -819,21 +825,27 @@ test('offline while the sign-in is checked: nothing in the open receipt; when it
     { timeout: 15_000 }
   )
   await page.touchscreen.tap(...(await back.jsonValue())!)
+  // By key too. The receipt has a hold of its own, as its sentence changes,
+  // and that one is for fingers: this press only what came back can stop.
+  await readMore.focus()
+  await page.keyboard.press('Enter')
   const downs = () =>
-    page.evaluate(
-      () =>
-        (window as unknown as { __downs: { at: number; on: string }[] }).__downs
-    )
-  // One while the sign-in was checked, one as soon as the receipt was back.
-  const [whileChecked, early] = await downs()
-  test.info().annotations.push({
-    type: 'the early press, ms after the receipt was back',
-    description: String(Math.round(early!.at)),
-  })
+    page.evaluate(() => (window as unknown as { __downs: Down[] }).__downs)
+  // One while the sign-in was checked, two as soon as the receipt was back.
+  const [whileChecked, ...early] = await downs()
   expect(whileChecked!.on).toBe('')
-  expect(early!.on, 'the early press was on the link').toBe('Read more')
-  expect(early!.at).toBeGreaterThanOrEqual(0)
-  expect(early!.at, 'the press came inside the second').toBeLessThan(1_000)
+  expect(early.map(({ by, on }) => [by, on])).toEqual([
+    ['pointerdown', 'Read more'],
+    ['keydown', 'Read more'],
+  ])
+  for (const { by, at } of early) {
+    test.info().annotations.push({
+      type: `the early ${by}, ms after the receipt was back`,
+      description: String(Math.round(at)),
+    })
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(at, 'the press came inside the second').toBeLessThan(1_000)
+  }
   await page.waitForTimeout(1_500)
   // It led nowhere: the receipt stands as it was, and its tip waits as before.
   expect(new URL(page.url()).pathname).toBe('/pocket')
