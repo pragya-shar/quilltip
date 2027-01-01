@@ -66,15 +66,15 @@ export function useEarlyPress<Line>() {
   // Whether a press was not sent, and `'earlier'` when a tip of its reader
   // had no result as it was made: the words then do not say that nothing
   // was sent, since that tip may have gone through.
-  const [missed, setMissed] = useState<boolean | 'earlier'>(false)
-  /** Whether an earlier tip stopped a press: the bar's answer, asked in
-   * the one place where a miss is marked. */
-  const earlier = useRef<((press: EarlyPress<unknown>) => boolean) | null>(null)
-  const mark = useCallback(
-    (press?: EarlyPress<unknown> | null) =>
-      setMissed(press && earlier.current?.(press) ? 'earlier' : true),
-    []
-  )
+  const [missed, setMissed] = useState<boolean | 'earlier' | 'wallet'>(false)
+  /** The bar knows if it was an earlier tip or only a changed wallet. */
+  const earlier = useRef<
+    ((press: EarlyPress<unknown>) => boolean | 'wallet') | null
+  >(null)
+  const mark = useCallback((press?: EarlyPress<unknown> | null) => {
+    const reason = press && earlier.current?.(press)
+    setMissed(reason === 'wallet' ? 'wallet' : reason ? 'earlier' : true)
+  }, [])
 
   const drop = useCallback(
     (miss = false) => {

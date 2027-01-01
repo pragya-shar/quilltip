@@ -66,6 +66,42 @@ afterEach(() => {
 })
 
 describe('a press beside an earlier tip of its reader', () => {
+  it('explains the wallet change without releasing the old press', () => {
+    const down = Date.now()
+    later(10)
+    m.results.noteWalletChange(READER)
+    expect(may(down)).toBe(false)
+    expect(m.results.endedUnderPress(READER, down, '', '')).toBe(true)
+    const alone = (at = down) => m.results.walletChangeOnly(READER, at, '', '')
+    expect(alone()).toBe(true)
+    expect(m.results.walletChangeOnly('someone-else', down, '', '')).toBe(false)
+    expect(m.results.walletChangeOnly(READER, down, null, '')).toBe(false)
+    later(10)
+    expect(alone(Date.now())).toBe(false)
+    expect(may()).toBe(true)
+    m.results.forgetResults()
+    expect(alone()).toBe(false)
+  })
+
+  it('still warns about an earlier tip when the wallet also changes', () => {
+    const down = Date.now()
+    later(5)
+    const stood = JSON.stringify([tip('other')])
+    m.results.noteWalletChange(READER)
+    const only = (a = '', b = '') =>
+      m.results.walletChangeOnly(READER, down, a, b)
+    expect(only(stood)).toBe(false)
+    expect(only('', stood)).toBe(false)
+    put('other')
+    expect(only()).toBe(false)
+    m.results.noteResult(READER, ['other'], standing())
+    m.outbox.pageOutbox().remove('other')
+    later(10)
+    m.results.noteWalletChange(READER)
+    expect(only()).toBe(false)
+    expect(may(down)).toBe(false)
+  })
+
   it('may become a tip when there is none', () => {
     expect(may()).toBe(true)
   })
@@ -698,6 +734,15 @@ describe('a press while a first tip of its reader is saved, being saved, or held
       expect(mayWith(beside(make()))).toBe(false)
     })
   }
+
+  it('still warns for a held first tip even after a change of wallet', () => {
+    const down = Date.now()
+    const text = beside(heldTip())
+    later(10)
+    m.results.noteWalletChange(READER)
+    expect(m.results.walletChangeOnly(READER, down, text, '')).toBe(false)
+    expect(m.results.walletChangeOnly(READER, down, '', text)).toBe(false)
+  })
 
   it('one being saved counts for ten minutes from its press, by the time of the later press: one made in that time stays no tip', () => {
     const TEN = m.results.SAVING_COUNTS_MS

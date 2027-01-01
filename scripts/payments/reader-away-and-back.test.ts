@@ -2808,6 +2808,11 @@ describe.each([
       })
       await runs(12_000)
       expect(server.story).toEqual([`told of ${NEW}`])
+      expect(button()!.textContent).toBe('Wallet changed. Tip $1')
+      expect(said()).toContain(
+        'Your linked wallet changed. This press sent nothing.'
+      )
+      expect(said()).not.toContain('An earlier tip may have gone through')
       await tap()
       await runs(3_000)
       expect(server.story.slice(1)).toEqual([

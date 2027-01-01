@@ -26,7 +26,11 @@ import { leftTips } from '@/lib/payments/leftTips'
 import { earlierEnds } from '@/lib/payments/earlierEnds'
 import { targetKey } from '@/lib/payments/target'
 import { tipNumber } from '@/lib/payments/tipNumber'
-import { endedUnderPress, mayBecomeTip } from '@/lib/payments/pressAfterResult'
+import {
+  endedUnderPress,
+  mayBecomeTip,
+  walletChangeOnly,
+} from '@/lib/payments/pressAfterResult'
 import { paymentsStore, readerOf, requestEngine } from '@/lib/payments/store'
 import { useFirstTip } from '@/shell/firstTipState'
 import { labelAmount } from '@/system/money/tip'
@@ -100,6 +104,8 @@ export type LiveTipValue = {
    * it was made (`stood`, hooks/read/useEarlyPress.ts `tipsStood`).
    */
   mayTip?: (at: number, stood: string | null) => boolean
+  /** The wallet alone changed under an already stopped press. Words only. */
+  changedWallet?: (at: number, down: string, up: string) => boolean
   /**
    * Whether a tip of the reader here got its end while a press was held, or
    * nobody can say (lib/payments/pressAfterResult.ts `endedUnderPress`): the
@@ -257,6 +263,11 @@ const short = (amount: Money): Money => ({
 const mayTip = (at: number, stood: string | null) => {
   const reader = readerOf(paymentsStore.get().session)
   return reader === null || mayBecomeTip(reader, at, stood)
+}
+
+const changedWallet = (at: number, down: string, up: string) => {
+  const reader = readerOf(paymentsStore.get().session)
+  return reader !== null && walletChangeOnly(reader, at, down, up)
 }
 
 /** `LiveTipValue.revision`, for the reader this browser holds now. */
@@ -525,6 +536,7 @@ export function LiveTip({
       balance,
       short,
       mayTip,
+      changedWallet,
       endedUnder,
       revision,
       outcome,
