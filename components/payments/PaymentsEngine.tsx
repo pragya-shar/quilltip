@@ -58,7 +58,7 @@ import { fromBalanceOutcome } from '@/lib/payments/fromBalance'
 import { balanceStop } from '@/lib/payments/balanceStop'
 import { crossTabLocksSupported } from '@/lib/browser/crossTabLock'
 import { clocksAt } from '@/lib/payments/crossedPress'
-import { paymentsStore } from '@/lib/payments/store'
+import { paymentsStore, readerOf } from '@/lib/payments/store'
 import {
   bindingHolds,
   pairOf,
@@ -227,6 +227,10 @@ const kept: {
   /** Tips that their reader sent from Balance, by the id they were pressed
    * with, until they end. */
   fromBalance: Map<string, OutboxEntry>
+  /** The wallet that this reader's presses are for, null while none is linked.
+   * And when this page last saw one go or another take its place
+   * (`Date.now()`): a press from before then is not for this one. */
+  wallet: { userId: string; address: string | null; since: number } | null
   /** First tips' prepares from their gift asks, each for one prepare. */
   firstPrepared: ReturnType<typeof firstPrepares>
 } = {
@@ -252,6 +256,7 @@ const kept: {
     onJobs: null,
   },
   fromBalance: new Map(),
+  wallet: null,
   firstPrepared: firstPrepares(),
 }
 
@@ -314,6 +319,7 @@ export function forgetEngineMemory(): void {
     dueSince: new Map(),
   }
   kept.fromBalance.clear()
+  kept.wallet = null
   kept.firstPrepared = firstPrepares()
   forgetResults()
 }
@@ -1134,6 +1140,44 @@ export function PaymentsEngine() {
   // Nothing of another reader or session is told here.
   useEffect(() => earlierEnds.keepOnly(pair), [pair])
 
+  // An account switch away: the last pair's unsigned tips are kept, but
+  // never sent by themselves again. They wait for their reader, who sees
+  // them in Balance and sends one with a press (sendWaiting). Not before
+  // somebody is named: the page may only look at its session again, and the
+  // same one goes on with its tips. Nothing goes out meanwhile (`away`).
+  //
+  // So are those of the same reader once another wallet is linked, or none:
+  // they were pressed for the balance of the wallet before, and its queue has
+  // stopped. Every press from before ends too, also one that is still held
+  // down: none of them is a tip of the new wallet. Before the tips of this
+  // load run again and before a waiting press is taken (both below). A signed
+  // tip that may have left stays as it is: only the server's answer ends it.
+  const wallet = rawSession?.accountAddress ?? null
+  const lastPairForOutbox = useRef(pair)
+  useEffect(() => {
+    if (!pair || !userId) return
+    const last = lastPairForOutbox.current
+    lastPairForOutbox.current = pair
+    const before = kept.wallet?.userId === userId ? kept.wallet : null
+    // The first one that is linked ends nothing: a first tip is for that one.
+    const relinked = !!before?.address && before.address !== wallet
+    if (relinked) {
+      // No tip ended, but what its reader pressed for did.
+      noteResult(userId, [])
+      paymentsActions.letGoPresses()
+    }
+    kept.wallet = {
+      userId,
+      address: wallet,
+      since: relinked ? Date.now() : (before?.since ?? -Infinity),
+    }
+    const from = relinked ? userId : last !== pair ? readerOf(last) : null
+    if (!from) return
+    for (const entry of outbox.list(from))
+      if (!entry.submit && !entry.waiting && pressedOn(entry, pageLoad.mark()))
+        outbox.update(entry.requestId, { waiting: true })
+  }, [pair, userId, wallet, outbox])
+
   // Run this load's unanswered tips again while the page is open.
   useEffect(() => {
     if (device !== 'ready' || !queue) return
@@ -1149,23 +1193,6 @@ export function PaymentsEngine() {
     return () => window.clearInterval(id)
   }, [device, ownEntries, recent, queue, pair]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // An account switch away: the last pair's unsigned tips are kept, but
-  // never sent by themselves again. They wait for their reader, who sees
-  // them in Balance and sends one with a press (sendWaiting). Not before
-  // somebody is named: the page may only look at its session again, and the
-  // same one goes on with its tips. Nothing goes out meanwhile (`away`).
-  const lastPairForOutbox = useRef(pair)
-  useEffect(() => {
-    if (!pair) return
-    const last = lastPairForOutbox.current
-    lastPairForOutbox.current = pair
-    if (!last || last === pair) return
-    const lastUser = last.split('|')[0]!
-    for (const entry of outbox.list(lastUser))
-      if (!entry.submit && !entry.waiting && pressedOn(entry, pageLoad.mark()))
-        outbox.update(entry.requestId, { waiting: true })
-  }, [pair, outbox])
-
   // A press on Send for a waiting tip: sent once, now, for its reader.
   const waitingSends = useStoreValue((s) => s.waitingSends)
   useEffect(() => {
@@ -1177,6 +1204,11 @@ export function PaymentsEngine() {
     for (const { requestId, down } of paymentsActions.takeWaiting(pair)) {
       // It stays in Balance as it was, with its button.
       const missed = () => paymentsActions.missWaiting(requestId, pair)
+      // The finger went down while another wallet was linked.
+      if (down.wall <= (kept.wallet?.since ?? -Infinity)) {
+        missed()
+        continue
+      }
       const waited = waitsBehind()
       const seen = tipNumber.at(pair, down.steady ?? -Infinity)
       let press: TipPress | undefined

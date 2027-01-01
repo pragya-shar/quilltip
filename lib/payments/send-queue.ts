@@ -36,9 +36,11 @@
  *    so it goes only on its reader's press. A submit already in flight when
  *    the account changes may land for the reader who signed it (the server
  *    replays an acceptance, never a second one). A kept entry is never sent
- *    again by itself after a switch away and back (the engine marks it
- *    waiting for its reader). So each tip is accepted at most once, and only
- *    for the reader who pressed it.
+ *    again by itself after a switch away and back, or once its reader linked
+ *    another wallet (the engine marks it waiting for its reader). The engine
+ *    can still hand over an entry as it was before that mark, so a job reads
+ *    the mark under the lock and stops. So each tip is accepted at most once,
+ *    and only for the reader who pressed it.
  * 5. **One tab per tip.** A job runs only while its tab holds the tip's
  *    lock across tabs (`tipLockName`, kept through a fresh prepare's new
  *    request id); a tip another tab is running is skipped here, and read
@@ -399,6 +401,9 @@ export function createSendQueue(
   const find = (requestId: string) =>
     deps.outbox.list(binding.userId).find((e) => e.requestId === requestId)
   const mine = (entry: OutboxEntry) => deps.mine?.(entry) ?? true
+  /** Put aside for its reader's own press since it was queued (rule 4). Never
+   * a signed tip that may have left: that one has no such mark. */
+  const putAside = (entry: OutboxEntry) => entry.waiting === true
 
   const lock =
     deps.lock ??
@@ -410,7 +415,8 @@ export function createSendQueue(
   function closedFirst(entry: OutboxEntry): boolean {
     if (!shut(entry)) return false
     const fresh = find(entry.requestId)
-    if (!fresh || !mine(fresh) || mayHaveLeft(fresh)) return false
+    if (!fresh || !mine(fresh) || putAside(fresh) || mayHaveLeft(fresh))
+      return false
     if (endUnsent(fresh)) dropPrepare(fresh)
     return true
   }
@@ -439,7 +445,7 @@ export function createSendQueue(
     if (held.reason !== 'unsupported') return
     // No lock across tabs in this browser: nothing is sent from here.
     const fresh = find(entry.requestId)
-    if (!fresh || !mine(fresh) || !bound()) return
+    if (!fresh || !mine(fresh) || putAside(fresh) || !bound()) return
     if (fresh.submit) deps.report(fresh.requestId, { status: 'checking' })
     else endUnsent(fresh)
   }
@@ -451,7 +457,7 @@ export function createSendQueue(
     if (!c || c.keyId === null) return
     // Read again under the lock: another tab may have ended or renamed it.
     const fresh = find(entry.requestId)
-    if (!fresh || !mine(fresh)) return
+    if (!fresh || !mine(fresh) || putAside(fresh)) return
     if (Date.now() - fresh.createdAt > OUTBOX_TTL_MS) return
     let current = fresh.requestId
     // The tip as its press asks for it now: a fresh prepare renames it.

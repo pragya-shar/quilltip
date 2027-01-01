@@ -115,8 +115,8 @@ export type OutboxEntry = {
   /** The user and session in which the reader last pressed Send. */
   pressedFor?: string
   /** Never sent by itself again, only when its reader presses Send on it:
-   * kept unsigned through an account switch away, or signed here and
-   * stopped before it left. */
+   * kept unsigned through an account switch away or a change of the linked
+   * wallet, or signed here and stopped before it left. */
   waiting?: true
   /** The mark of the page load it was pressed on: only that load sends it.
    * None on an entry of an earlier version, or kept through a sign-out. */

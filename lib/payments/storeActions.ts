@@ -75,14 +75,19 @@ function dropLate(id: string, requestId: string) {
   })
 }
 
-/** The page was put away, or came back: no press made before then is taken
- * by an engine that is ready later. Each control says nothing was sent. */
-pageLoad.subscribe(() => {
+/** No press made before now is taken by an engine that is ready later, on a
+ * tip control or on Send. Each of them says so (`missedTaps`, `missedSends`). */
+function letGoPresses() {
   const { queuedTaps, waitingSends } = paymentsStore.get()
   for (const [id, tap] of Object.entries(queuedTaps))
     dropLate(id, tap.requestId)
-  // Every tip of the last load is only asked about from now on.
   if (waitingSends.length) paymentsStore.set({ waitingSends: [] })
+}
+
+/** The page was put away, or came back. */
+pageLoad.subscribe(() => {
+  letGoPresses()
+  // Every tip of the last load is only asked about from now on.
   forgetMissedSends()
 })
 
@@ -388,6 +393,9 @@ export const paymentsActions = {
   },
   /** A press on Send was taken, and nothing of it was written. */
   missWaiting: missSending,
+  /** The reader linked another wallet: what they pressed before was for the
+   * balance of the last one, in whichever of their sessions it was made. */
+  letGoPresses,
   wroteWaiting,
   /** The outbox changed (`missedSends` names each tip by the id it has now). */
   followMissed,
