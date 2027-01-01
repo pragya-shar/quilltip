@@ -62,11 +62,19 @@ const CLOSING =
   'You’re withdrawing your testnet balance. This tip won’t be sent automatically.'
 const NONE =
   'You have no testnet balance for tips. This tip won’t be sent automatically.'
+const LOW =
+  'Your testnet balance doesn’t cover this tip. It won’t be sent automatically.'
 const OVER = 'You can’t send this tip now. It won’t be sent automatically.'
 const NOT_CHARGED = 'Not sent, not charged'
 const NOT_SENT = 'Your earlier tip was not sent. You were not charged.'
 const LOST = 'We can’t tell whether this tip was sent.'
 
+const LIMITS = {
+  perTip: money(500),
+  dailyLeft: money(2_000),
+  minTip: money(4),
+  defaultTip: money(100),
+}
 /** A balance that a tip can go out from. */
 const OPEN: BalanceView = {
   ...unwiredSource.useBalance(),
@@ -75,9 +83,15 @@ const OPEN: BalanceView = {
   pending: money(0),
   device: 'ready',
   deviceReady: true,
+  limits: LIMITS,
   settlement: { enabled: true, expectedWithinMs: 60_000, accepting: true },
 }
 const WITHDRAWN: BalanceView = { ...OPEN, status: 'closing' }
+/** One that holds so many cents: every tip here is $1. */
+const holding = (cents: number): BalanceView => ({
+  ...OPEN,
+  available: money(cents),
+})
 
 type World = {
   balance: BalanceView
@@ -413,6 +427,57 @@ describe.each(KINDS)('a waiting tip, %s', (_name, of) => {
     expect(closed).toBe(0)
     expect(button()).toBeUndefined()
     expect([status(), said()]).toEqual(['Not sent', [CLOSING]])
+  })
+
+  it('another tab spends the balance while Send has the focus: Send goes, and its focus goes to the reason', async () => {
+    await opened()
+    act(() => button()!.focus())
+    await later(0, { balance: holding(99) })
+    expect(button()).toBeUndefined()
+    expect([status(), said()]).toEqual(['Not sent', [LOW]])
+    expect(focused()).toBe(LOW)
+    // It took nothing from the balance, and nothing went out.
+    expect(labels()).not.toContain('From')
+    expect(sends).not.toHaveBeenCalled()
+  })
+
+  it('another tab spends the balance between a press and its answer: "not sent" only once that is known', async () => {
+    await opened()
+    await tap(button()!)
+    await later(20, { balance: holding(99) })
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+    await later(20, notTaken)
+    expect(closed).toBe(0)
+    expect(button()).toBeUndefined()
+    expect([status(), said()]).toEqual(['Not sent', [LOW]])
+  })
+
+  it('a balance that covers it once: its own press, which takes the figure to zero, goes out', async () => {
+    await opened({ balance: holding(100) })
+    await tap(button()!)
+    await later(20, { balance: holding(0) })
+    expect([status(), said()]).toEqual([CHECKS, [ASKED]])
+    await later(20, goesOut)
+    expect(closed).toBe(1)
+    expect(sends).toHaveBeenCalledTimes(1)
+  })
+
+  it('ended with no row of its own while the balance does not cover it: the reason stays', async () => {
+    await opened({ balance: holding(99) })
+    await later(1_000, () => {
+      pageOutbox().remove(requestId)
+      listed()
+    })
+    expect([status(), said()]).toEqual(['Not sent', [LOW]])
+  })
+
+  it('too old to be sent while Send has the focus: Send goes, and its focus goes to the reason', async () => {
+    await opened()
+    act(() => button()!.focus())
+    await later(0, { items: [{ ...waits(), late: true }] })
+    expect(button()).toBeUndefined()
+    expect([status(), said()]).toEqual(['Not sent', [OVER]])
+    expect(focused()).toBe(OVER)
   })
 
   it('a press that was not taken: the receipt says so and offers Send again, held at first', async () => {
@@ -785,14 +850,99 @@ describe('Send stands only where a tip button would tip', () => {
     }
   )
 
-  it('the withdrawal ends: Send comes back by itself, and takes no press for a second', async () => {
-    await opened({ balance: WITHDRAWN })
-    await later(5_000, { balance: OPEN })
-    expect(said()).toEqual([WAITS])
-    await tap(button()!, 900)
-    expect(sends).not.toHaveBeenCalled()
-    await tap(button()!, 200)
+  it.each<[string, BalanceView]>([
+    ['the withdrawal ends', WITHDRAWN],
+    ['the balance covers it again', holding(99)],
+  ])(
+    '%s: Send comes back by itself, and takes no press for a second',
+    async (_what, balance) => {
+      await opened({ balance })
+      await later(5_000, { balance: OPEN })
+      expect(said()).toEqual([WAITS])
+      await tap(button()!, 900)
+      expect(sends).not.toHaveBeenCalled()
+      await tap(button()!, 200)
+      expect(sends).toHaveBeenCalledTimes(1)
+    }
+  )
+})
+
+describe('Send stands only for an amount that can go out', () => {
+  const limited = (over: Partial<typeof LIMITS>) => ({
+    limits: { ...LIMITS, ...over },
+  })
+  const off = { settlement: { ...OPEN.settlement, enabled: false } }
+  it.each<[string, Partial<BalanceView>]>([
+    ['the balance is the tip exactly', holding(100)],
+    ['the smallest tip is as much', limited({ minTip: money(100) })],
+    ['the largest tip is as much', limited({ perTip: money(100) })],
+    ['as much is left today', limited({ dailyLeft: money(100) })],
+    // The quick amounts are the largest few that fit.
+    ['it is no quick amount', { amounts: [money(200), money(500)] }],
+    // Which of the two it would take is the server's to say.
+    [
+      'practice money and the reader’s own cover it together',
+      { ...holding(100), holds: 'both', practiceLeft: money(60) },
+    ],
+  ])('%s: it stands', async (_name, over) => {
+    await opened({ balance: { ...OPEN, ...over } })
+    expect([status(), said()]).toEqual(['Waiting for you', [WAITS]])
+    await tap(button()!)
     expect(sends).toHaveBeenCalledTimes(1)
+  })
+
+  it.each<[string, Partial<BalanceView>, string]>([
+    ['one cent short', holding(99), LOW],
+    ['one cent left', holding(1), LOW],
+    ['nothing left', holding(0), NONE],
+    [
+      'practice money and the reader’s own together do not cover it',
+      { ...holding(99), holds: 'both', practiceLeft: money(60) },
+      LOW,
+    ],
+    ['the smallest tip is more', limited({ minTip: money(101) }), OVER],
+    ['the largest tip is less', limited({ perTip: money(99) }), OVER],
+    ['less is left today', limited({ dailyLeft: money(99) }), OVER],
+    ['nothing is left today', limited({ dailyLeft: money(0) }), OVER],
+    ['no price for a tip', { limits: null, noAmountReason: 'price' }, OVER],
+    // No figure is no zero: nothing is said of the balance.
+    [
+      'no price at all',
+      { available: null, limits: null, noAmountReason: 'price' },
+      OVER,
+    ],
+    [
+      'no price, and the limits are there',
+      { available: null, noAmountReason: 'price' },
+      OVER,
+    ],
+    // More than one reason: the figure that the reader sees comes first.
+    ['short, and tips are off', { ...holding(99), ...off }, LOW],
+    ['nothing left, and tips are off', { ...holding(0), ...off }, NONE],
+    [
+      'short, and the device is not set up',
+      { ...holding(99), deviceReady: false, device: 'needs-setup' },
+      LOW,
+    ],
+    [
+      'short, and less is left today',
+      { ...holding(99), ...limited({ dailyLeft: money(50) }) },
+      LOW,
+    ],
+    [
+      'short, and no price for a tip',
+      { ...holding(99), limits: null, noAmountReason: 'price' },
+      LOW,
+    ],
+    [
+      'short, and being withdrawn',
+      { ...holding(99), status: 'closing' },
+      CLOSING,
+    ],
+  ])('%s: no Send', async (_name, over, sentence) => {
+    await opened({ balance: { ...OPEN, ...over } })
+    expect(button()).toBeUndefined()
+    expect([status(), said()]).toEqual(['Not sent', [sentence]])
   })
 })
 
@@ -1114,6 +1264,12 @@ describe('its row and its receipt, side by side', () => {
     ['the device is read', { deviceReady: false, device: 'loading' }, CHECKS],
     ['a withdrawal', { status: 'closing' }, 'Not sent'],
     ['no balance', { status: 'none' }, 'Not sent'],
+    ['the balance does not cover it', holding(99), 'Not sent'],
+    [
+      'no price for a tip',
+      { limits: null, noAmountReason: 'price' },
+      'Not sent',
+    ],
     ['not to be read', { status: 'unavailable' }, 'Not sent'],
     [
       'the device is not set up',
@@ -1227,6 +1383,7 @@ describe('on the way of a real press: the store, the lock of this page load, the
         }),
     })
     stop = outbox.subscribe(() => listed(...fromOutbox()))
+    kind = { createdAt: NOW + clock }
   })
   afterEach(() => {
     stop()

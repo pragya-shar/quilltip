@@ -13,7 +13,7 @@ import {
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Receipt from '@/components/pocket/sheets/Receipt'
-import { formatMoney, formatTokenAmount } from '@/lib/payments/money'
+import { formatMoney, formatTokenAmount, money } from '@/lib/payments/money'
 import type { OutboxEntry } from '@/lib/payments/outbox'
 import type { ActivityItem } from '@/lib/payments/types'
 import {
@@ -115,6 +115,12 @@ const balance = {
   status: 'ready' as const,
   device: 'ready' as const,
   deviceReady: true,
+  limits: {
+    perTip: money(500),
+    dailyLeft: money(2_000),
+    minTip: money(4),
+    defaultTip: money(100),
+  },
   settlement: { enabled: true, expectedWithinMs: 60_000 },
 }
 const source = {

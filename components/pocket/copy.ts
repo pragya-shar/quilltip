@@ -117,6 +117,9 @@ export const WAITING_TIP: Record<WaitingState, RowWords> = {
   none: neverSent(
     'You have no testnet balance for tips. This tip won’t be sent automatically.'
   ),
+  low: neverSent(
+    'Your testnet balance doesn’t cover this tip. It won’t be sent automatically.'
+  ),
   over: neverSent(
     'You can’t send this tip now. It won’t be sent automatically.'
   ),

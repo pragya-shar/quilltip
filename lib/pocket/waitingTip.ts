@@ -1,6 +1,6 @@
 import { balanceStop } from '@/lib/payments/balanceStop'
 import type { SendPress } from './sendPress'
-import type { ActivityView, BalanceView } from './types'
+import type { ActivityItem, ActivityView, BalanceView } from './types'
 
 /**
  * What stands for a tip kept unsent ("Waiting for you"). It never left this
@@ -13,8 +13,9 @@ import type { ActivityView, BalanceView } from './types'
  * - `reading`: the balance or the list is still being read.
  * - `asked`: Send was pressed, and it is not known what came of it. It offers
  *   no other press.
- * - `closing`: the balance is being withdrawn. `none`: there is no balance.
- * - `over`: no tip can go out for another reason, or this one has ended.
+ * - `closing`: the balance is being withdrawn. `none`: there is no balance,
+ *   or nothing in it. `low`: there is less in it than this tip.
+ * - `over`: it cannot go out for another reason, or it has ended.
  */
 export type WaitingState =
   | 'send'
@@ -23,15 +24,25 @@ export type WaitingState =
   | 'asked'
   | 'closing'
   | 'none'
+  | 'low'
   | 'over'
 
+/** What is asked of the tip itself: its amount, and whether its time is up. */
+export type WaitingTip = Pick<ActivityItem, 'amount' | 'late'>
+
 /**
- * What the balance alone says of it: Send stands where a tip button would
- * tip, and nowhere else (`balanceStop`).
+ * What the balance says of it: Send stands where a tip button would tip
+ * (`balanceStop`) and would offer this amount, and nowhere else.
+ *
+ * The figure comes first, before every other reason: the reader sees it on
+ * the same page. It is the whole figure, so with practice money beside the
+ * reader's own it can cover a tip that neither does alone. Which of the two a
+ * tip would take is not decided here: Send stays, and the server answers.
  */
 export function waitingByBalance(
-  balance: BalanceView
-): Extract<WaitingState, 'send' | 'reading' | 'closing' | 'none' | 'over'> {
+  balance: BalanceView,
+  tip: WaitingTip
+): Exclude<WaitingState, 'again' | 'asked'> {
   if (balance.status === 'closing' || balance.status === 'none')
     return balance.status
   if (balance.status === 'unavailable') return 'over'
@@ -40,7 +51,29 @@ export function waitingByBalance(
     (balance.status === 'ready' && balance.device === 'loading')
   )
     return 'reading'
-  return balanceStop(balance) ? 'over' : 'send'
+  const { cents } = tip.amount
+  // Null is no zero: the dollar value is not known.
+  const held = balance.available?.cents ?? null
+  if (held === 0) return 'none'
+  if (held !== null && held < cents) return 'low'
+  return balanceStop(balance) || tip.late || !withinLimits(balance, cents)
+    ? 'over'
+    : 'send'
+}
+
+/** The server's limits for one tip, as last read. With no price for a tip
+ * there are none to keep, and no tip goes out. */
+function withinLimits(
+  { limits, noAmountReason }: BalanceView,
+  cents: number
+): boolean {
+  return (
+    !!limits &&
+    noAmountReason !== 'price' &&
+    cents >= limits.minTip.cents &&
+    cents <= limits.perTip.cents &&
+    cents <= limits.dailyLeft.cents
+  )
 }
 
 /**
@@ -50,11 +83,13 @@ export function waitingByBalance(
  * says, also while the list does not hold the tip.
  */
 export function waitingState({
+  tip,
   balance,
   list,
   listed,
   press,
 }: {
+  tip: WaitingTip
   balance: BalanceView
   list: ActivityView['status']
   listed: boolean
@@ -62,9 +97,9 @@ export function waitingState({
   press: SendPress
 }): WaitingState {
   if (press === 'undecided') return 'asked'
-  const stop = waitingByBalance(balance)
+  const stop = waitingByBalance(balance, tip)
   // The reason stays, also once the server has ended the tip meanwhile.
-  if (stop === 'closing' || stop === 'none') return stop
+  if (stop === 'closing' || stop === 'none' || stop === 'low') return stop
   if (list === 'unavailable' || (list === 'ready' && !listed)) return 'over'
   if (list === 'loading') return 'reading'
   return stop === 'send' && press === 'missed' ? 'again' : stop

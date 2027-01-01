@@ -7234,6 +7234,7 @@ test.describe('receipts and money sheets', () => {
   for (const [stop, words] of [
     ['closing', WAITING_TIP.closing],
     ['none', WAITING_TIP.none],
+    ['short', WAITING_TIP.low],
     ['off', WAITING_TIP.over],
   ] as const) {
     test(`a waiting tip that cannot go out (${stop}) says why, and offers no Send`, async ({
@@ -7332,6 +7333,27 @@ test.describe('receipts and money sheets', () => {
     await page.keyboard.up('Space')
     await expect(receipt).toBeVisible()
     expect(await sends(page)).toEqual([])
+  })
+
+  test('another tab spends the balance while Send has the keyboard: the reason has the focus, and a key there sends nothing', async ({
+    page,
+  }) => {
+    const receipt = await openWaiting(page)
+    await sendOf(page).focus()
+    await page.evaluate(() => window.setStop('short'))
+    await expect(receipt.getByText(WAITING_TIP.low.long)).toBeFocused()
+    await expect(sendOf(page)).toHaveCount(0)
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Space')
+    await says(page, WAITING_TIP.low)
+    expect(await sends(page)).toEqual([])
+    // The balance covers it again: one press by key sends it, once.
+    await page.evaluate(() => window.setStop(null))
+    await expect(sendOf(page)).toBeVisible()
+    await page.waitForTimeout(SELF_CLOSE_HOLD_MS + 50)
+    await sendOf(page).press('Enter')
+    await expect(receipt).toHaveCount(0)
+    expect(await sends(page)).toHaveLength(1)
   })
 
   // The list then holds the end as a row of its own, and the receipt goes on
