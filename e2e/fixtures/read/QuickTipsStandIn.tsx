@@ -1,4 +1,6 @@
-// The quick-tips sheet's stand-in (see pocketSheets.ts).
+// The quick-tips sheet's stand-in (see pocketSheets.ts). It holds the presses
+// of a double tap as the real sheet does, with the same guard.
+import { useSettlingPresses } from '../../../hooks/addMoney/useSettlingPresses'
 import { Button } from '../../../system/components/Button'
 import type { SheetBodyProps } from '../../../shell/sheets/types'
 import { setUpQuickTipsHere } from './payments'
@@ -12,8 +14,13 @@ export default function QuickTipsStandIn({
   props,
   close,
 }: SheetBodyProps<Props>) {
+  const settle = useSettlingPresses<HTMLDivElement>('ready')
   return (
-    <div data-fixture="quick-tips" data-props={JSON.stringify(props ?? {})}>
+    <div
+      ref={settle}
+      data-fixture="quick-tips"
+      data-props={JSON.stringify(props ?? {})}
+    >
       <p>Quick tips are on for this device.</p>
       <Button
         variant="primary"

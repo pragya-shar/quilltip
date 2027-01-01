@@ -26,6 +26,7 @@ import {
   unavailableHeading,
 } from '../lib/outage/unavailableCopy'
 import { AT_TOP_PX } from '../hooks/read/atTop'
+import { SETTLE_MS } from '../hooks/addMoney/useSettlingPresses'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { WITH_PAGE_MS } from '../components/read/pageShown'
 import { FIRST_TIP_RECORD } from '../shell/earlyTipShared'
@@ -4137,14 +4138,58 @@ for (const code of ['TAB_TIP_PENDING', 'TAB_GIFT_TOPPING_UP'] as const)
         expect(sends()).toBe(2)
       })
 
+/**
+ * What each press meets, read from the browser's own events before any guard
+ * of the page can stop them: call it before the page opens. The two can
+ * differ. WebKit clicks a control that stands within some 15 px of the
+ * finger, and a sheet can slide under it: the finger goes down on the panel,
+ * and the click comes to a button beside it.
+ */
+async function notePresses(page: Page) {
+  await page.addInitScript(() => {
+    const noted: Record<string, string> = {}
+    ;(window as { pressMet?: Record<string, string> }).pressMet = noted
+    const met = (at: EventTarget | null) => {
+      const sheet = at instanceof Element ? at.closest('dialog') : null
+      if (!sheet || !(at instanceof Element)) return 'the page'
+      if (at === sheet) return 'the scrim'
+      const control = at.closest('button, a, input')
+      if (!control) return 'the sheet'
+      const name = control.getAttribute('aria-label') ?? control.textContent
+      return `"${name?.trim()}" in the sheet`
+    }
+    for (const kind of ['pointerdown', 'click'])
+      window.addEventListener(
+        kind,
+        (event) => (noted[kind] = met(event.target)),
+        true
+      )
+  })
+  return {
+    forget: () =>
+      page.evaluate(() => {
+        const { pressMet } = window as { pressMet?: Record<string, string> }
+        for (const kind of Object.keys(pressMet!)) delete pressMet![kind]
+      }),
+    last: () =>
+      page.evaluate(() => {
+        const { pressMet } = window as { pressMet?: Record<string, string> }
+        const { pointerdown: down = 'nothing', click = 'nothing' } = pressMet!
+        return { down, click }
+      }),
+  }
+}
+
 // A refusal whose button opens a way to money keeps the full second. Its
 // press then opens a sheet over the bar. The second tap of a double tap
 // comes in the same place: onto the sheet's scrim (the bar is outside the
 // panel on a wide screen, and under a panel that still slides in on a
 // phone), into the sheet, or onto the bar before the sheet is drawn. A press
 // on the scrim closes a sheet, as Escape does, but not the second press of
-// the double press that opened it (`secondOfDoublePress`). Whatever the tap
-// meets, the sheet stays, no second sheet opens and no tip leaves. A later
+// the double press that opened it (`secondOfDoublePress`). Nor does a button
+// in the sheet take it (`useSettlingPresses`). Whatever the tap meets, the
+// sheet stays, no second sheet opens and no tip leaves. Only the sheet's own
+// Close, which slides past the finger, still closes it at once. A later
 // press on the scrim is one of its own and closes the sheet. An account a
 // wallet funds.
 for (const [code, words] of [
@@ -4157,6 +4202,7 @@ for (const [code, words] of [
       page,
     }, info) => {
       const sends = countSends(page)
+      const presses = await notePresses(page)
       await page.clock.install()
       await open(page, `&pay=failed&code=${code}`)
       await settled(page)
@@ -4176,51 +4222,29 @@ for (const [code, words] of [
       const pressed = await clock.now()
 
       await clock.until(pressed + again)
-      // What the second tap meets, read from the tap itself: the sheet's
-      // scrim (the dialog, outside its panel), a control in the sheet, the
-      // rest of the sheet, or the page while no sheet is drawn.
-      await page.evaluate(() => {
-        window.addEventListener(
-          'pointerdown',
-          (event) => {
-            const at = event.target as Element
-            const sheet = at.closest('dialog')
-            ;(window as { secondTapMet?: string }).secondTapMet = !sheet
-              ? 'the page'
-              : at === sheet
-                ? 'the scrim'
-                : at.closest('button, a, input')
-                  ? 'a control in the sheet'
-                  : 'the sheet'
-          },
-          { capture: true, once: true }
-        )
-      })
+      await presses.forget()
       await pointAtPlace(page, place)
-      const met = await page.evaluate(
-        () => (window as { secondTapMet?: string }).secondTapMet ?? 'nothing'
-      )
-      info.annotations.push({ type: 'the second tap met', description: met })
-      // For a reader of the log: which of the ways below this run took.
-      console.log(
-        `the second tap met ${met}: ${info.project.name}, ${words}, ${again} ms`
-      )
-      expect(met).not.toBe('nothing')
-
       // Past every hold of the bar and of the sheet.
       let most = await sheets.count()
       for (let step = 0; step < 15; step++) {
         await page.clock.runFor(100)
         most = Math.max(most, await sheets.count())
       }
+      // Read only now: an engine can make a tap's click after the tap itself.
+      const { down, click } = await presses.last()
+      const met = `the second tap met ${down}, its click ${click}`
+      info.annotations.push({ type: 'the second tap', description: met })
+      // For a reader of the log: which of the ways below this run took.
+      console.log(`${met}: ${info.project.name}, ${words}, ${again} ms`)
+      expect(down).not.toBe('nothing')
       // The money first: one refused attempt, and nothing at the server.
       expect(sends()).toBe(1)
       expect((await server(page)).requests).toBe(0)
       // Never two sheets on the way.
       expect(most).toBeLessThanOrEqual(1)
-      if (met !== 'a control in the sheet') {
+      if (click !== '"Close" in the sheet') {
         // On the scrim too: the second press of a double press closes nothing.
-        await expect(sheets).toHaveCount(1)
+        await expect(sheets, met).toHaveCount(1)
         await expect(sheets).toBeVisible()
         if (words === 'Set it up')
           // Its one button would set this device up and close the sheet.
@@ -4230,7 +4254,7 @@ for (const [code, words] of [
       }
       // Still so after the sheet's own checks.
       expect(sends()).toBe(1)
-      if (met !== 'the scrim') return
+      if (down !== 'the scrim') return
 
       // The same place again, well past the time of a double press. On a phone
       // the panel can have come to rest over it: then no scrim is there.
@@ -4299,6 +4323,8 @@ for (const how of ['a pointer', 'the keyboard'] as const)
       verb: 'renew',
       limitReached: true,
     })
+    // Past the time in which a new sheet takes no pointer's press.
+    await page.waitForTimeout(SETTLE_MS + 100)
     await takes(sheet.getByRole('button', { name: 'Back to your tip' }))
     await expect(sheet).toBeHidden()
 
@@ -8142,6 +8168,8 @@ test('set-up in place: the quick-tips sheet over the same line, then the tip is 
       .getAttribute('data-props'))!
   )
   expect(opened).toMatchObject({ need: { cents: 100 }, verb: 'set-up' })
+  // Past the time in which a new sheet takes no pointer's press.
+  await page.waitForTimeout(SETTLE_MS + 100)
   await press(page, sheet.getByRole('button', { name: 'Back to your tip' }))
   await expect(sheet).toBeHidden()
   // The same page, the same line, where it was; the tip ready, not sent.
