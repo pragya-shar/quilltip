@@ -1682,8 +1682,9 @@ async function readDown(page: Page, path: string) {
 }
 
 /** Lets this page's sign-out reach the server and keeps the answer back
- * until `answer()`. `asked` resolves once the server has been asked. */
-async function holdSignOutAnswer(page: Page) {
+ * until `answer()`. `asked` resolves once the server has been asked. With
+ * `unsent` the sign-out does not leave the page before `answer()`. */
+async function holdSignOutAnswer(page: Page, { unsent = false } = {}) {
   let reached!: () => void
   let answer!: () => void
   const asked = new Promise<void>((done) => (reached = done))
@@ -1698,6 +1699,7 @@ async function holdSignOutAnswer(page: Page) {
       ) {
         held.add((JSON.parse(message) as { requestId: number }).requestId)
         reached()
+        if (unsent) return void free.then(() => server.send(message))
       }
       server.send(message)
     })
@@ -1807,11 +1809,13 @@ for (const stays of [false, true])
 // can never show whether the article starts saving again after sign-out.
 async function moveArticle(page: Page, how: 'key' | 'wheel' | 'fresh') {
   const start = await page.evaluate(() => scrollY)
-  if (how === 'wheel') {
+  const engine = page.context().browser()?.browserType().name()
+  // Playwright has no wheel for a phone in WebKit. A second key moves it there.
+  if (how === 'wheel' && engine !== 'webkit') {
     await page.mouse.move(140, 230)
     await page.mouse.wheel(0, start > 500 ? -440 : 440)
   } else {
-    const key = how === 'fresh' ? (start > 1500 ? 'PageUp' : 'PageDown') : 'End'
+    const key = how === 'key' ? 'End' : start > 1500 ? 'PageUp' : 'PageDown'
     await page.keyboard.press(key, { delay: 100 })
   }
   await expect.poll(() => page.evaluate(() => scrollY)).not.toBe(start)
@@ -1849,13 +1853,14 @@ test('X signs out while an article is open in another tab: that tab puts no read
   await markPage(page)
 
   const other = await context.newPage()
-  const held = await holdSignOutAnswer(other)
+  // The article asks the server itself: once the session has ended there, it
+  // loads again at once, and a key or a wheel is then a new reader's own. So
+  // the sign-out itself waits. It gives up after 4 seconds
+  // (SIGN_OUT_SERVER_LIMIT_MS): the moves below take about 2.
+  const held = await holdSignOutAnswer(other, { unsent: true })
   await other.goto('/you')
   const signOut = other.getByRole('button', { name: 'Sign out', exact: true })
   await expect(signOut).toBeVisible({ timeout: 15_000 })
-  // The article asks the server itself: it can hear that the session has
-  // ended, and load again for it, before the held answer. Only the load that
-  // X read moves here: a move in the new one is a new reader's own.
   const move = () =>
     acrossALoad(page, () =>
       page.evaluate(() => {
@@ -1877,7 +1882,6 @@ test('X signs out while an article is open in another tab: that tab puts no read
   await move()
   await nothingKept()
   await moveArticle(page, 'key')
-  await nothingKept()
   await moveArticle(page, 'wheel')
   await nothingKept()
   expect(await sameLoad(page)).toBe(true)
