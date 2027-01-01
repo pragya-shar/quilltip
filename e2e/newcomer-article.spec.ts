@@ -3064,8 +3064,9 @@ const SAVED = {
   reader: 'u1',
   here: true,
 }
-type Saved = Omit<typeof SAVED, 'state' | 'here'> & {
+type Saved = Omit<typeof SAVED, 'state' | 'here' | 'highlight'> & {
   state: 'saved' | 'sent' | 'ended'
+  highlight: { text: string; startOffset: number; endOffset: number } | null
   here: boolean
   endsAt: number
   sentAt?: number
@@ -3261,6 +3262,46 @@ test('a saved first tip is on the bar at once on a later visit, and its sheet sa
   await sheet(page).getByRole('button', { name: 'Keep reading' }).click()
   await expect(sheet(page)).toBeHidden()
   await expect(savedButton(page)).toBeVisible()
+})
+
+test('a saved tip for words the writer has since changed shows them as they were, to the last', async ({
+  page,
+}, info) => {
+  const calls = await openSaved(page, runOf(info))
+  const text = `${'He counted the coins, and the boats, and the days until the harbour opened. '.repeat(5)}None of it was here any more.`
+  await hear(
+    page,
+    saved({ highlight: { text, startOffset: 0, endOffset: text.length } })
+  )
+  await savedButton(page).click()
+  await atRest(sheet(page))
+  const words = sheet(page).locator('.qt-newcomer__line')
+  await expect(words).toHaveText(text)
+  const keep = sheet(page).getByRole('button', { name: 'Keep reading' })
+  await expect(keep).toBeFocused()
+  await expect(keep).toBeInViewport({ ratio: 1 })
+  const before = await keep.boundingBox()
+  const at = (await words.boundingBox())!
+  await page.mouse.move(at.x + at.width / 2, at.y + 20)
+  // Its last words on the screen, with nothing over them.
+  await expect(async () => {
+    await page.mouse.wheel(0, 700)
+    expect(
+      await words.evaluate((el) => {
+        const last = el.querySelector('span')!.firstChild as Text
+        const range = document.createRange()
+        range.setStart(last, last.length - 5)
+        range.setEnd(last, last.length)
+        const box = [...range.getClientRects()].at(-1)!
+        const over = document.elementFromPoint(box.right - 1, box.bottom - 2)
+        return over !== null && el.contains(over)
+      })
+    ).toBe(true)
+  }).toPass({ timeout: 20_000 })
+  await expect(words).not.toHaveAttribute('data-more')
+  expect(await keep.boundingBox()).toEqual(before)
+  await expect(sheet(page)).toBeVisible()
+  expect(calls).toEqual([])
 })
 
 test('a saved tip the page learns of later takes the bar, on any article, with the way to its own', async ({

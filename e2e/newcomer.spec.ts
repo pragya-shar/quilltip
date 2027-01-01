@@ -13,6 +13,7 @@ import {
   untilAfterItCame,
   watchPrimary,
 } from './helpers/cameByItself'
+import { drawnFrame } from './helpers/drawnFrame'
 import { webAuthnAsFunction } from './helpers/webAuthn'
 import { notWhole, setInAWideFont } from './helpers/wideFont'
 
@@ -1690,15 +1691,11 @@ test.describe('@layout', () => {
           )
         )
       expect(titleRows).toBe(1)
-      const toRows = await sheet(page)
+      // Who the tip goes to is never cut, however long the name.
+      const nameCut = await sheet(page)
         .locator('.qt-newcomer__to')
-        .evaluate((el) =>
-          Math.round(
-            el.getBoundingClientRect().height /
-              parseFloat(getComputedStyle(el).lineHeight)
-          )
-        )
-      expect(toRows).toBeLessThanOrEqual(2)
+        .evaluate((el) => el.scrollHeight > el.clientHeight + 1)
+      expect(nameCut).toBe(false)
       for (const part of [
         primary,
         sheet(page).getByRole('button', { name: 'I have an account' }),
@@ -1706,33 +1703,6 @@ test.describe('@layout', () => {
         await expect(part).toBeInViewport({ ratio: 1 })
       await layoutHolds(page, sheet(page))
     })
-
-  test('a 300-character line is held to three rows, and every action stays on screen', async ({
-    page,
-    context,
-    browserName,
-  }) => {
-    await page.setViewportSize({ width: 360, height: 640 })
-    await authenticator(page, context, browserName)
-    await open(page, '?long=1')
-    await pressTip(page)
-    const hero = sheet(page).locator('.qt-newcomer__line')
-    await expect(hero).toBeVisible()
-    const rows = await hero.evaluate((el) => {
-      const lh = parseFloat(getComputedStyle(el).lineHeight)
-      return Math.round(el.getBoundingClientRect().height / lh)
-    })
-    expect(rows).toBeLessThanOrEqual(3)
-    for (const part of [
-      sheet(page).getByRole('heading', { name: 'Tip this line' }),
-      sheet(page).locator('.qt-newcomer__notice'),
-      sheet(page).getByRole('button', { name: /Create a passkey and tip \$1/ }),
-      sheet(page).getByRole('button', { name: 'I have an account' }),
-    ])
-      await expect(part).toBeInViewport({ ratio: 1 })
-    // The whole line stays underlined on the page behind.
-    await expect(line(page)).toHaveAttribute('data-state', /chosen/)
-  })
 
   test('the start sheet and the main path fit at this width and theme', async ({
     page,
@@ -1789,6 +1759,574 @@ test.describe('@layout', () => {
     const sprite = await page.request.get('/icons.svg')
     expect(sprite.ok()).toBe(true)
     expect(await sprite.text()).toContain('<symbol id="qt-i-')
+  })
+})
+
+// The words a first tip is for, in the sheet: every one can be read, and
+// reading them never moves the button or presses it.
+
+const quote = (page: Page) => sheet(page).locator('.qt-newcomer__line')
+const createButton = (page: Page) =>
+  sheet(page).getByRole('button', { name: /Create a passkey and tip \$1/ })
+
+/** The sheet open for the line of `query`. */
+async function pressWords(page: Page, query: string) {
+  await page.goto(`/tomas/ledger${query}`)
+  // Chosen without a tap: the middle of a long line can be under the tip bar.
+  await page
+    .locator('[data-line="4"]')
+    .evaluate((el) => (el as HTMLElement).click())
+  await pressTip(page)
+  await expect(createButton(page)).toBeVisible()
+  await expect(sheet(page).locator('[data-unread]')).toHaveCount(0)
+  await settledBox(createButton(page))
+}
+
+/** The chosen line as the article has it. */
+const chosenOnPage = (page: Page) =>
+  page.locator('[data-line="4"]').evaluate((el) => el.textContent)
+
+/** The same, at this size of screen and text. */
+async function openWords(
+  page: Page,
+  context: BrowserContext,
+  browserName: string,
+  query: string,
+  { width = 360, height = 640, text = 100 } = {}
+) {
+  await page.setViewportSize({ width, height })
+  await authenticator(page, context, browserName)
+  if (text !== 100)
+    await page.addInitScript((text) => {
+      addEventListener('DOMContentLoaded', () => {
+        const style = document.createElement('style')
+        style.textContent = `html { font-size: ${text}% !important; }`
+        document.head.append(style)
+      })
+    }, text)
+  await pressWords(page, query)
+}
+
+/** Where the last words of the quote are: `true` when each corner of their
+ * last row is on the screen, with nothing over it and no fade. */
+const endIsRead = (page: Page) =>
+  quote(page).evaluate((line) => {
+    const words = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
+    let last = words.nextNode() as Text
+    for (let next = last as Text | null; next; next = words.nextNode() as Text)
+      last = next
+    const range = document.createRange()
+    range.setStart(last, last.length - 5)
+    range.setEnd(last, last.length)
+    const at = [...range.getClientRects()].at(-1)!
+    // From the top of a capital to the foot of a "p": some faces have a box
+    // taller than their row.
+    const half = parseFloat(getComputedStyle(line).fontSize) * 0.45
+    const middle = (at.top + at.bottom) / 2
+    return (
+      !line.hasAttribute('data-more') &&
+      [middle - half, middle + half].every((y) =>
+        [at.left + 1, at.right - 1].every((x) => {
+          const top = document.elementFromPoint(x, y)
+          return top !== null && line.contains(top)
+        })
+      )
+    )
+  })
+
+/** What the page asks of the system and the network from now on, and whether
+ * the sheet still waits for a press. */
+function watchSends(page: Page) {
+  const requests: string[] = []
+  page.on('request', (request) => {
+    if (!/\/(fonts|icons\.svg)/.test(request.url()))
+      requests.push(request.url())
+  })
+  return async () => {
+    // A press that was taken shows at once, or after the double-tap wait.
+    await page.waitForTimeout(500)
+    expect(await prompts(page)).toEqual([])
+    expect(requests).toEqual([])
+    await expect(createButton(page)).toBeVisible()
+    await expect(createButton(page)).not.toHaveAttribute('aria-busy', 'true')
+    await expect(tipButton(page)).not.toContainText(/Sending|Sent|Opening/)
+  }
+}
+
+test.describe('the chosen words in the sheet', () => {
+  for (const [name, width, height, text] of [
+    ['320', 320, 640, 100],
+    ['360', 360, 640, 100],
+    ['390', 390, 844, 100],
+    ['a desktop', 1280, 800, 100],
+    ['a phone on its side', 740, 360, 100],
+    ['320 with text at 200%', 320, 640, 200],
+    ['390 with text at 200%', 390, 844, 200],
+  ] as const)
+    test(`the longest words can be read to the end, and the button stays where it is, at ${name}`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await openWords(page, context, browserName, '?words=longest', {
+        width,
+        height,
+        text,
+      })
+      const nothingSent = watchSends(page)
+      // Every word of it, and the reader can tell that more is under it.
+      await expect(quote(page)).toHaveText(/^She wrote .* the book for good\.$/)
+      await expect(quote(page)).toHaveAttribute('data-more', '')
+      expect(await endIsRead(page)).toBe(false)
+      const rows = await quote(page).evaluate(
+        (el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)
+      )
+      expect(rows).toBeGreaterThanOrEqual(2.95)
+      const roomy = text === 100 && height > 600
+      const kept = [
+        sheet(page).getByRole('heading', { name: 'Tip this line' }),
+        sheet(page).locator('.qt-newcomer__notice'),
+        createButton(page),
+        sheet(page).getByRole('button', { name: 'I have an account' }),
+      ]
+      // The sheet's own edge takes the top of the name's row, never of a letter.
+      const to = sheet(page).getByText('to Tomás Reyes')
+      if (roomy) {
+        await expect(to).toBeInViewport({ ratio: 0.8 })
+        for (const part of kept) await expect(part).toBeInViewport({ ratio: 1 })
+      }
+      // Large text: the reader brings the words up first.
+      else await quote(page).evaluate((el) => el.scrollIntoView())
+      const before = await createButton(page).boundingBox()
+      const at = (await quote(page).boundingBox())!
+      await page.mouse.move(at.x + at.width / 2, at.y + 20)
+      // As far as there are words, and no more: the sheet would go on.
+      const left = () =>
+        quote(page).evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop
+        )
+      while ((await left()) > 1) {
+        await page.mouse.wheel(0, Math.min(await left(), 700))
+        // WebKit eases a wheel.
+        await page.waitForTimeout(400)
+      }
+      expect(await endIsRead(page)).toBe(true)
+      if (roomy) {
+        await expect(to).toBeInViewport({ ratio: 0.8 })
+        for (const part of kept) await expect(part).toBeInViewport({ ratio: 1 })
+        expect(await createButton(page).boundingBox()).toEqual(before)
+      }
+      await layoutHolds(page, sheet(page))
+      await nothingSent()
+      // The button is the next thing to reach, whole on the screen.
+      await createButton(page).scrollIntoViewIfNeeded()
+      await expect(createButton(page)).toBeInViewport({ ratio: 1 })
+      await createPasskey(page)
+      await expect.poll(() => prompts(page)).toEqual(['create'])
+    })
+
+  for (const [name, query, last, rtl] of [
+    ['repeated', '?words=repeated', 'The last time, it was open.', false],
+    ['Arabic', '?words=arabic', 'ثم أغلقت الدفتر إلى الأبد.', true],
+    ['Japanese', '?words=japanese', 'そして帳面を閉じた。', false],
+    ['unbroken', '?words=unbroken', 'the-end', false],
+  ] as const)
+    test(`${name} words are whole, in their own direction, and read to the end by keyboard`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await openWords(page, context, browserName, query)
+      const nothingSent = watchSends(page)
+      const words = await quote(page).innerText()
+      expect(words).toBe(await chosenOnPage(page))
+      expect(words.endsWith(last)).toBe(true)
+      expect(
+        await quote(page).evaluate((el) => ({
+          sideways: el.scrollWidth > el.clientWidth,
+          rtl: getComputedStyle(el).direction === 'rtl',
+        }))
+      ).toEqual({ sideways: false, rtl })
+      const before = await createButton(page).boundingBox()
+      await expect(quote(page)).toHaveAttribute('tabindex', '0')
+      await expect(
+        sheet(page).getByRole('group', { name: 'The words you chose' })
+      ).toHaveText(await quote(page).innerText())
+      await expect(async () => {
+        await page.keyboard.press('Tab')
+        await expect(quote(page)).toBeFocused({ timeout: 100 })
+      }).toPass()
+      expect(
+        await quote(page).evaluate((el) => {
+          const { outlineStyle, outlineWidth } = getComputedStyle(el)
+          return outlineStyle !== 'none' && parseFloat(outlineWidth) >= 2
+        })
+      ).toBe(true)
+      await expect(async () => {
+        await page.keyboard.press('ArrowDown', { delay: 100 })
+        expect(await endIsRead(page)).toBe(true)
+      }).toPass({ timeout: 30_000 })
+      // Keys on the words press nothing.
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('Space', { delay: 100 })
+      await expect(quote(page)).toBeFocused()
+      expect(await createButton(page).boundingBox()).toEqual(before)
+      await nothingSent()
+    })
+
+  for (const [name, query, last, rtl] of [
+    ['a question in quote marks', '?words=asked', '…', false],
+    ['an Arabic question', '?words=arabicAsked', '؟', true],
+    ['Arabic with English in it', '?words=arabicMixed', '!', true],
+    ['English with Arabic in it', '?words=mixed', '.', false],
+  ] as const)
+    test(`${name}: the sheet shows the words of the page, with the last mark at their end`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await openWords(page, context, browserName, query)
+      const words = await quote(page).innerText()
+      expect(words).toBe(await chosenOnPage(page))
+      expect(words.endsWith(last)).toBe(true)
+      await expect(quote(page)).not.toHaveAttribute('data-more')
+      expect(await endIsRead(page)).toBe(true)
+      // The mark is after the letter before it, in the way the words run.
+      expect(
+        await quote(page).evaluate((line) => {
+          const text = line.querySelector('span')!.firstChild as Text
+          const left = (at: number) => {
+            const range = document.createRange()
+            range.setStart(text, at)
+            range.setEnd(text, at + 1)
+            return range.getBoundingClientRect().left
+          }
+          return left(text.length - 1) < left(text.length - 2)
+        })
+      ).toBe(rtl)
+    })
+
+  test('two lines with the same first three rows are told apart without a scroll', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const shown = () =>
+      quote(page).evaluate((line) => {
+        const text = line.querySelector('span')!.firstChild as Text
+        const box = line.getBoundingClientRect()
+        const row = parseFloat(getComputedStyle(line).lineHeight)
+        const range = document.createRange()
+        let end = 0
+        for (; end < text.length; end++) {
+          range.setStart(text, end)
+          range.setEnd(text, end + 1)
+          // Letters that the fade over the last row leaves at least half.
+          const { top, bottom } = range.getBoundingClientRect()
+          if ((top + bottom) / 2 > box.bottom - row / 2) break
+        }
+        return text.data.slice(0, end)
+      })
+    await openWords(page, context, browserName, '?long=1')
+    const one = await shown()
+    await pressWords(page, '?words=twin')
+    const other = await shown()
+    expect(one).toContain('on a string')
+    expect(other).toContain('on a nail')
+  })
+
+  test('a sheet with long words opens with the focus where a short line has it, and Enter presses nothing', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    const focused = () =>
+      page.evaluate(() => {
+        const at = document.activeElement as HTMLElement
+        return `${at.tagName} ${at.innerText}`
+      })
+    await openWords(page, context, browserName, '')
+    const short = await focused()
+    expect(short).toBe('H2 Tip this line')
+    await pressWords(page, '?words=longest')
+    expect(await focused()).toBe(short)
+    const nothingSent = watchSends(page)
+    await page.keyboard.press('Enter')
+    await nothingSent()
+    expect(await focused()).toBe(short)
+  })
+
+  test('a swipe or a drag over the words that ends on the button sends nothing', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await openWords(page, context, browserName, '?words=longest')
+    const nothingSent = watchSends(page)
+    const from = (await quote(page).boundingBox())!
+    const to = (await createButton(page).boundingBox())!
+    const x = from.x + from.width / 2
+    const end = to.y + to.height / 2
+    // The mouse: down on the words, up on the button, both ways.
+    for (const [start, stop] of [
+      [from.y + 20, end],
+      [end, from.y + 20],
+    ] as const) {
+      await page.mouse.move(x, start)
+      await page.mouse.down()
+      await page.mouse.move(x, stop, { steps: 8 })
+      await page.mouse.up()
+      await nothingSent()
+    }
+    if (browserName !== 'chromium') return
+    // A finger, through the browser's own touch protocol.
+    const cdp = await context.newCDPSession(page)
+    const swipe = async (start: number, stop: number) => {
+      const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', y: number) =>
+        cdp.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: type === 'touchEnd' ? [] : [{ x, y }],
+        })
+      await send('touchStart', start)
+      for (let i = 1; i <= 10; i++) {
+        await send('touchMove', start + ((stop - start) * i) / 10)
+        await page.waitForTimeout(16)
+      }
+      await send('touchEnd', stop)
+      await page.waitForTimeout(300)
+    }
+    const scrolled = () => quote(page).evaluate((el) => el.scrollTop)
+    await swipe(from.y + from.height - 10, from.y + 10)
+    const down = await scrolled()
+    expect(down).toBeGreaterThan(0)
+    await nothingSent()
+    // Back up through the words, and off them onto the button.
+    await swipe(from.y + 10, end)
+    expect(await scrolled()).toBeLessThan(down)
+    await nothingSent()
+    // And from the button up over the words.
+    await swipe(end, from.y + 10)
+    await nothingSent()
+  })
+
+  for (const [width, height] of [
+    [360, 640],
+    [390, 844],
+  ] as const)
+    test(`the open sheet changes under long words at ${width} by ${height}: the button and the reader’s place in the words stay`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await page.setViewportSize({ width, height })
+      const auth = await authenticator(page, context, browserName)
+      const show = async (query: string) => {
+        await page.goto(`/tomas/ledger${query}`)
+        await page
+          .locator('[data-line="4"]')
+          .evaluate((el) => (el as HTMLElement).click())
+        await pressTip(page)
+        await expect(quote(page)).toHaveAttribute('data-more', '')
+      }
+      const primary = sheet(page).locator('.qt-newcomer__actions .qt-button')
+      /** The button, and the first row the reader sees, halfway into the words. */
+      const places = async () => ({
+        button: await settledBox(primary.first()),
+        words: await quote(page).evaluate((el) => ({
+          top: el.getBoundingClientRect().top,
+          read: el.scrollTop,
+        })),
+      })
+      const readOn = () =>
+        quote(page).evaluate((el) =>
+          el.scrollTo(0, Math.floor((el.scrollHeight - el.clientHeight) / 2))
+        )
+
+      // The offer comes late.
+      await show('?words=longest&offer=held')
+      await expect(sheet(page).locator('[data-unread]')).toHaveCount(1)
+      await readOn()
+      let before = await places()
+      expect(before.words.read).toBeGreaterThan(40)
+      await letOfferGo(page)
+      await expect(sheet(page)).toContainText('$5 of practice money')
+      expect(await places()).toEqual(before)
+
+      // The passkey is cancelled: a sentence comes above the button.
+      await auth.cancelNext()
+      await createPasskey(page)
+      const none = sheet(page).getByText(
+        'No account was made. Nothing was sent.'
+      )
+      await expect(none).toBeVisible()
+      expect(await places()).toEqual(before)
+      await expect(none).toBeInViewport({ ratio: 1 })
+
+      // Nobody answers the next one: more words, and other buttons under it.
+      await auth.ignoreNext()
+      await createPasskey(page)
+      await expect(sheet(page).getByText(/^Still waiting\./)).toBeVisible({
+        timeout: 10_000,
+      })
+      // The button is busy now. It gives the 8 px its taller neighbours take, as
+      // over a short line; on the small screen the sentence can take more.
+      const asked = await places()
+      expect(asked.words).toEqual(before.words)
+      if (height > 800)
+        expect(before.button!.y - asked.button!.y).toBeCloseTo(8, 0)
+      else await expect(primary.first()).toBeInViewport({ ratio: 1 })
+      await sheet(page).getByRole('button', { name: 'Cancel' }).tap()
+      await expect(none).toBeVisible()
+      expect(await places()).toEqual(before)
+      expect(await prompts(page)).toEqual(['create', 'create'])
+
+      // Offline, then Try again: the sentence goes, and the words get its room.
+      await show('?words=longest&prepare=offline')
+      await expect(sheet(page)).toContainText(
+        'You are offline. Nothing was sent.'
+      )
+      await readOn()
+      before = await places()
+      await sheet(page).getByRole('button', { name: 'Try again' }).tap()
+      await expect(createButton(page)).toBeVisible()
+      // Its longer words can take two rows in a wide font: it grows upward,
+      // and its lower edge stays.
+      const after = await places()
+      expect(after.words).toEqual(before.words)
+      expect(after.button!.y + after.button!.height).toBeCloseTo(
+        before.button!.y + before.button!.height,
+        1
+      )
+      // Every word can still be read.
+      await quote(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
+      await expect.poll(() => endIsRead(page)).toBe(true)
+      expect(await prompts(page)).toEqual([])
+    })
+
+  test('a reading font that comes late moves no button, and the end is still read', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    let letFontGo = () => {}
+    const held = new Promise<void>((resolve) => (letFontGo = resolve))
+    await page.route('**/fonts/literata-latin-normal.woff2?late', async (r) => {
+      await held
+      await r.continue()
+    })
+    await openWords(page, context, browserName, '?words=longest')
+    // A face much wider than the one the words stand in until it is here.
+    await page.addStyleTag({
+      content: `@font-face { font-family: Late; font-display: swap; size-adjust: 112%;
+          src: url('/fonts/literata-latin-normal.woff2?late') format('woff2'); font-weight: 400 700; }
+        .qt-newcomer__line { font-family: Late, Arial !important; }`,
+    })
+    const tall = () => quote(page).evaluate((el) => el.scrollHeight)
+    const before = await settledBox(createButton(page))
+    const first = await tall()
+    letFontGo()
+    await expect.poll(tall).toBeGreaterThan(first)
+    expect(await settledBox(createButton(page))).toEqual(before)
+    await expect(quote(page)).toHaveAttribute('tabindex', '0')
+    await quote(page).evaluate((el) => el.scrollTo(0, el.scrollHeight))
+    await expect.poll(() => endIsRead(page)).toBe(true)
+  })
+
+  test('on a wide screen the words stand in the face the article has loaded, and the button keeps its place', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    // This sheet is in the middle: a face that came late would change its
+    // height and move the button.
+    await openWords(page, context, browserName, '?words=twin', {
+      width: 1440,
+      height: 900,
+    })
+    const face = (of: Locator) =>
+      of.evaluate((el) => {
+        const { fontFamily, fontStyle, fontWeight } = getComputedStyle(el)
+        const first = (names: string) =>
+          names.split(',')[0]!.replaceAll(/["']/g, '').trim()
+        return {
+          fontFamily,
+          fontStyle,
+          fontWeight,
+          here: [...document.fonts].some(
+            (font) =>
+              first(font.family) === first(fontFamily) &&
+              font.style === fontStyle &&
+              font.status === 'loaded'
+          ),
+          allHere: document.fonts.check(
+            `${fontStyle} ${fontWeight} 20px ${fontFamily}`,
+            el.textContent ?? ''
+          ),
+        }
+      })
+    const before = await createButton(page).boundingBox()
+    const inSheet = await face(quote(page))
+    expect(inSheet).toMatchObject({ here: true, allHere: true })
+    expect(await face(page.locator('[data-line="4"]'))).toEqual(inSheet)
+    await page.evaluate(() => document.fonts.ready)
+    expect(await settledBox(createButton(page))).toEqual(before)
+  })
+
+  for (const [name, text, style] of [
+    ['with text at 200%', 200, ''],
+    // Every face has letters taller than this row.
+    ['in a face taller than its row', 100, 'line-height: 1.1 !important;'],
+  ] as const)
+    test(`a line of one row ${name} has no fade, no scroll and no keyboard stop`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await openWords(page, context, browserName, '?words=row', {
+        width: 320,
+        height: 640,
+        text,
+      })
+      if (style)
+        await page.addStyleTag({ content: `.qt-newcomer__line { ${style} }` })
+      await expect(quote(page)).toHaveText('It rained.')
+      expect(
+        await quote(page).evaluate(
+          (el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)
+        )
+      ).toBeCloseTo(1, 1)
+      // Where the row begins within a pixel changes how its box is rounded.
+      for (const px of [0, 0.25, 0.5, 0.75]) {
+        await quote(page).evaluate((line, px) => {
+          line.style.marginBlockStart = `${px}px`
+          line.dispatchEvent(new Event('scroll'))
+        }, px)
+        await drawnFrame(page)
+        for (const mark of ['data-more', 'tabindex', 'role', 'aria-label'])
+          await expect(quote(page), `${mark}, at ${px}`).not.toHaveAttribute(
+            mark
+          )
+      }
+      expect(await endIsRead(page)).toBe(true)
+    })
+
+  test('a line that fits is whole, with no scroll and no keyboard stop', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await openWords(page, context, browserName, '')
+    await expect(quote(page)).toHaveText(LINE)
+    await expect(quote(page)).not.toHaveAttribute('tabindex')
+    await expect(quote(page)).not.toHaveAttribute('role')
+    await expect(quote(page)).not.toHaveAttribute('data-more')
+    expect(await endIsRead(page)).toBe(true)
+    // Larger text while the sheet is open: now it scrolls, and says so.
+    await page.addStyleTag({
+      content: '.qt-newcomer__line { font-size: 5rem !important; }',
+    })
+    await expect(quote(page)).toHaveAttribute('tabindex', '0')
+    await expect(quote(page)).toHaveAttribute('data-more', '')
   })
 })
 

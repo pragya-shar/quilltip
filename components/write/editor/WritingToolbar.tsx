@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, type RefObject } from 'react'
 import type { Editor } from '@tiptap/core'
 import type { Transaction } from '@tiptap/pm/state'
 import { IconButton } from '@/system/components/IconButton'
+import { forgetPress } from '@/system/inputModality'
 import { AddImageIcon, LinkIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
 import { wordCount } from '@/lib/drafts/documentText'
@@ -418,6 +419,11 @@ function closeMenus(toolbar: HTMLElement) {
     )
 }
 
+/** A press on a tool leaves the focus in the text: what is typed next goes
+ * there, and its first space presses nothing. */
+const keepFocus = (event: { preventDefault: () => void }) =>
+  event.preventDefault()
+
 /** The writing tools, above the keyboard, with the word and minute count. */
 export function WritingToolbar({
   editor,
@@ -467,6 +473,7 @@ export function WritingToolbar({
           label="Add an image"
           className="qt-write__tool"
           unavailable={imageBlocked ?? !editable}
+          onMouseDown={keepFocus}
           onClick={onImage}
         />
         <IconButton
@@ -474,12 +481,19 @@ export function WritingToolbar({
           label="Add a link"
           className="qt-write__tool"
           unavailable={!editable}
-          onClick={onLink}
+          onMouseDown={keepFocus}
+          onClick={() => {
+            // A press from the text: its sheet gives the focus back to the
+            // text as it closes, not to the button.
+            if (editor?.view.hasFocus()) forgetPress()
+            onLink()
+          }}
         />
         <button
           type="button"
           className="qt-write__chip"
           aria-pressed={focus}
+          onMouseDown={keepFocus}
           onClick={() => onFocus(!focus)}
         >
           Focus
