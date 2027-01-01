@@ -224,9 +224,10 @@ beforeEach(() => {
   page = NOBODY
   vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
   paymentsStore.setSession(null)
-  const now = performance.now.bind(performance)
+  // Only the case moves it: real time would use up the room before a hold ends.
+  const start = performance.now()
   clock = 0
-  vi.spyOn(performance, 'now').mockImplementation(() => now() + clock)
+  vi.spyOn(performance, 'now').mockImplementation(() => start + clock)
 })
 afterEach(async () => {
   await act(async () => root.unmount())
