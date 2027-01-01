@@ -1854,7 +1854,7 @@ function watchSends(page: Page) {
 }
 
 test.describe('the chosen words in the sheet', () => {
-  for (const [name, width, height, text] of [
+  for (const [name, width, height, text, words = 'longest', length = 0] of [
     ['320', 320, 640, 100],
     ['360', 360, 640, 100],
     ['390', 390, 844, 100],
@@ -1862,20 +1862,27 @@ test.describe('the chosen words in the sheet', () => {
     ['a phone on its side', 740, 360, 100],
     ['320 with text at 200%', 320, 640, 200],
     ['390 with text at 200%', 390, 844, 200],
-  ] as const)
+    ['390, 1,489 characters', 390, 844, 100, 'real', 1489],
+    ['390, 5,000 characters', 390, 844, 100, 'most', 5000],
+    ['320 with text at 200%, 1,489 characters', 320, 640, 200, 'real', 1489],
+    ['320 with text at 200%, 5,000 characters', 320, 640, 200, 'most', 5000],
+  ] as [string, number, number, number, string?, number?][])
     test(`the longest words can be read to the end, and the button stays where it is, at ${name}`, async ({
       page,
       context,
       browserName,
     }) => {
-      await openWords(page, context, browserName, '?words=longest', {
+      await openWords(page, context, browserName, `?words=${words}`, {
         width,
         height,
         text,
       })
       const nothingSent = watchSends(page)
       // Every word of it, and the reader can tell that more is under it.
-      await expect(quote(page)).toHaveText(/^She wrote .* the book for good\.$/)
+      const shown = await quote(page).innerText()
+      expect(shown).toBe(await chosenOnPage(page))
+      if (length) expect(shown).toHaveLength(length)
+      else expect(shown).toMatch(/^She wrote .* the book for good\.$/)
       await expect(quote(page)).toHaveAttribute('data-more', '')
       expect(await endIsRead(page)).toBe(false)
       const rows = await quote(page).evaluate(
@@ -1904,6 +1911,11 @@ test.describe('the chosen words in the sheet', () => {
       const left = () =>
         quote(page).evaluate(
           (el) => el.scrollHeight - el.clientHeight - el.scrollTop
+        )
+      // A very long line: most of the way at once, the last of it by wheel.
+      if (length)
+        await quote(page).evaluate((el) =>
+          el.scrollTo(0, el.scrollHeight - el.clientHeight - 600)
         )
       while ((await left()) > 1) {
         await page.mouse.wheel(0, Math.min(await left(), 700))
