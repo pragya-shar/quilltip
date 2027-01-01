@@ -29,9 +29,13 @@
  *   leave as the finger lands (Safari gives a pressed link or button no
  *   focus): the header's own, or the text's that alone kept it drawn (the
  *   editor's bar, components/write/write.css).
+ * - As the on-screen keyboard goes it shows (`keepHeader`), and stays
+ *   through the page's own scrolls until the reader's next scroll. A scroll
+ *   of theirs that is under way goes on, and hides it.
  */
 
 import { HEADER_ROOM_NEEDED, writeHeaderRoom } from './headerRoom'
+import { HEADER_STAYS } from './headerStays'
 export const DOWN_PX = 8
 /** With no `scrollend` event: how long the page must stay still after a
  * scroll event for the reader's gesture to end. */
@@ -59,6 +63,8 @@ export function createHeaderOnScroll(y = 0) {
   let selecting = false
   let focused = false
   let held = false
+  // Shown until the reader's next scroll, whatever the page scrolls itself.
+  let stays = false
   // Whether the reader has touched the page: a scroll before that is the
   // page's own, opening where it opens.
   let begun = false
@@ -70,6 +76,7 @@ export function createHeaderOnScroll(y = 0) {
     input(way: Way) {
       begun = true
       held = false
+      stays = false
       gesture = true
       awaiting = way
     },
@@ -100,6 +107,13 @@ export function createHeaderOnScroll(y = 0) {
       held = on
       if (on && !focused) shown = true
     },
+    /** What kept it drawn is over: it shows until the reader scrolls. A
+     * scroll of theirs that has come and goes on (a flick's glide) decides
+     * as before. */
+    stay() {
+      shown = true
+      stays = !(gesture && awaiting === null)
+    },
     /** A line of the page needs the header's room. Returns whether it has
      * it now. */
     giveRoom({ y, height }: Pick<HeaderScroll, 'y' | 'height'>): boolean {
@@ -118,7 +132,8 @@ export function createHeaderOnScroll(y = 0) {
       seenY = y
       const dy = y - lastY
       if (y <= 0 || y >= max - 1) shown = true
-      else if (begun && !held && dy > DOWN_PX && y > height) shown = false
+      else if (begun && !held && !stays && dy > DOWN_PX && y > height)
+        shown = false
       // Up, from the last scroll event: the same step that ends the wait
       // for the gesture's own scroll, so a gesture can never end (a scroll
       // end in the same frame) before its first step up has been judged.
@@ -408,6 +423,15 @@ export function watchHeader(
       if (!model.giveRoom(at)) return
       publish(false)
       event.preventDefault()
+    },
+    { signal: stop.signal }
+  )
+  node.addEventListener(
+    HEADER_STAYS,
+    () => {
+      reveal()
+      model.stay()
+      publish(true)
     },
     { signal: stop.signal }
   )
