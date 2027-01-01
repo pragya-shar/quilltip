@@ -5,6 +5,7 @@ import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
 import { getSchema, getText, getTextSerializersFromSchema } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
+import { toReadArticle } from '../../components/read/readModel'
 import { estimateReadingMinutes } from '../../lib/reading-time'
 import { api } from '../../convex/_generated/api'
 import { publishDraft } from './publishDraft'
@@ -28,28 +29,89 @@ const minutesOf = async (
     ({ readMinutes }) => readMinutes
   )
 
-test('a published article without a stored estimate is counted from its text', async () => {
-  const t = convexTest(schema, modules)
-  await t.run(async (ctx) => {
-    const authorId = await ctx.db.insert('users', {
-      email: 'legacy@example.test',
-      username: 'legacy-writer',
-      createdAt: 1,
-      updatedAt: 1,
+/** `words` words in paragraphs of fifty. */
+const story = (words: number) => ({
+  type: 'doc',
+  content: Array.from({ length: Math.ceil(words / 50) }, (_, at) => ({
+    type: 'paragraph',
+    content: [
+      {
+        type: 'text',
+        text: Array(Math.min(50, words - at * 50))
+          .fill('lantern')
+          .join(' '),
+      },
+    ],
+  })),
+})
+
+test.each([
+  ['is too low', 1298, 1, 7],
+  ['is missing', 1298, undefined, 7],
+  ['is too high', 150, 99, 1],
+  ['is right', 450, 3, 3],
+])(
+  'an article whose stored number of minutes %s tells the minutes of its text on every page',
+  async (_, words, readTime, minutes) => {
+    const t = convexTest(schema, modules)
+    const username = 'keeper'
+    const slug = 'the-lantern'
+    const id = await t.run(async (ctx) => {
+      const authorId = await ctx.db.insert('users', {
+        email: 'keeper@example.test',
+        username,
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      return ctx.db.insert('articles', {
+        title: 'The lantern',
+        slug,
+        content: story(words),
+        searchContent: 'The lantern',
+        published: true,
+        publishedAt: 1,
+        authorId,
+        authorUsername: username,
+        readTime,
+        createdAt: 1,
+        updatedAt: 1,
+      })
     })
-    await ctx.db.insert('articles', {
-      title: 'Legacy minutes',
-      slug: 'legacy-minutes',
-      content: body(1298),
-      published: true,
-      publishedAt: 1,
-      authorId,
-      authorUsername: 'legacy-writer',
-      createdAt: 1,
-      updatedAt: 1,
+    const day = 24 * 60 * 60 * 1000
+    const today = await t.query(api.today.opening, { at: 2 * day })
+    const found = await t.query(api.search.find, { q: 'lantern' })
+    const article = await t.query(api.articles.getArticleBySlug, {
+      username,
+      slug,
     })
-  })
-  expect(await minutesOf(t, 'legacy-writer')).toEqual([7])
+    expect({
+      today: today.opening?.readMinutes,
+      search: found.articles.map((row) => row.readMinutes),
+      writer: await minutesOf(t, username),
+      article: toReadArticle(article!).readTime,
+    }).toEqual({
+      today: minutes,
+      search: [minutes],
+      writer: [minutes],
+      article: `${minutes} min read`,
+    })
+    // The stored number stays as it is, for a page that is already open.
+    expect((await t.run((ctx) => ctx.db.get(id)))?.readTime).toBe(readTime)
+  }
+)
+
+test('an article read without its text tells no minutes', () => {
+  const read = {
+    _id: 'a1',
+    slug: 'the-lantern',
+    title: 'The lantern',
+    readTime: 6,
+    author: { username: 'keeper' },
+  }
+  expect(toReadArticle(read).readTime).toBeNull()
+  expect(toReadArticle({ ...read, content: story(450) }).readTime).toBe(
+    '3 min read'
+  )
 })
 
 test('saved draft edits set the reading estimate on the writer page, and published articles stay fixed', async () => {

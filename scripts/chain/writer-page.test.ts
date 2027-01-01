@@ -50,6 +50,7 @@ async function writer(
           publishedAt: a.publishedAt,
           authorId,
           authorUsername: 'noor',
+          // An earlier count: the page tells the minutes of the text.
           readTime: 9,
           createdAt: a.publishedAt ?? 1,
           updatedAt: a.publishedAt ?? 1,
@@ -90,7 +91,7 @@ describe('the writer page read', () => {
     expect(page!.articles[0]).toMatchObject({
       href: '/noor/new',
       first: 'The keeper climbed the stairs of new.',
-      readMinutes: 9,
+      readMinutes: 1,
     })
     expect(page!.more).toBe(false)
   })

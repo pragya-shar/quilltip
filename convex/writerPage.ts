@@ -108,8 +108,7 @@ export const page = query({
         title: article.title.trim(),
         href: `/${encodeURIComponent(username)}/${encodeURIComponent(article.slug)}`,
         first: lead ? firstSentence(lead) : '',
-        readMinutes:
-          article.readTime ?? estimateArticleReadingMinutes(article.content),
+        readMinutes: estimateArticleReadingMinutes(article.content),
         publishedAt: article.publishedAt,
         ...(credit ? { by: creditBy(credit) } : {}),
         updatedAt: article.updatedAt,

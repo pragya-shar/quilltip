@@ -336,7 +336,7 @@ function writerView() {
     title: read.title,
     href: read.href,
     first: LINES.opening,
-    minutes: '6 min',
+    minutes: '3 min',
     published: 'Nov 26',
     publishedIso: '2026-11-26',
     version: { updatedAt: ARTICLE.updatedAt, contentVersion: 1 },

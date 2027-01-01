@@ -374,8 +374,7 @@ export const opening = query({
       if (!writer || !username) continue
       const author = { name: writer.name?.trim() || username, username }
       const href = `/${encodeURIComponent(username)}/${encodeURIComponent(article.slug)}`
-      const readMinutes =
-        article.readTime ?? estimateArticleReadingMinutes(article.content)
+      const readMinutes = estimateArticleReadingMinutes(article.content)
       if (!opening) {
         opening = {
           articleId: article._id,

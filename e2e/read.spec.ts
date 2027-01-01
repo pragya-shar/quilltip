@@ -407,7 +407,7 @@ test('the article reads in full with its title, byline and end', async ({
     'href',
     '/tomas'
   )
-  await expect(page.getByText('6 min read')).toBeVisible()
+  await expect(page.getByText('3 min read')).toBeVisible()
   await expect(page.locator('#read-body')).toContainText(LINES.late)
   await expect(page.locator('#read-body h2#h-the-line')).toHaveText('The line')
   await expect(

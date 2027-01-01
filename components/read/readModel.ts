@@ -8,6 +8,7 @@ import {
   type ReadingSources,
 } from '@/lib/tiptap/sanitizeReadingDoc'
 import { shownCoverImage } from '@/lib/tiptap/articleImage'
+import { estimateArticleReadingMinutes } from '@/lib/reading-time'
 
 /**
  * What the reading view shows of a published article: plain data the server
@@ -40,7 +41,7 @@ export type ReadArticle = {
      * the browser signs a tip to this address only. Public. */
     payTo: string | null
   }
-  /** "6 min read". */
+  /** "6 min read", counted from the text; null where the read gave none. */
   readTime: string | null
   /** "Nov 26" this year, "Nov 26, 2025" before. */
   published: string | null
@@ -122,7 +123,8 @@ export type PublishedArticle = {
   /** The smaller copy of the cover, for phones, where there is one. */
   coverSmall?: string | null
   publishedAt?: number | null
-  readTime?: number | null
+  /** The text, as the editor saved it. */
+  content?: unknown
   updatedAt?: number
   contentVersion?: number
   author: {
@@ -194,10 +196,9 @@ export function toReadArticle(
           safeImageSrc(article.author.avatar, sources)),
       payTo: article.author.stellarAddress ?? null,
     },
-    readTime:
-      article.readTime && article.readTime > 0
-        ? `${Math.round(article.readTime)} min read`
-        : null,
+    readTime: article.content
+      ? `${estimateArticleReadingMinutes(article.content)} min read`
+      : null,
     published: article.publishedAt
       ? publishedLabel(article.publishedAt, now)
       : null,
