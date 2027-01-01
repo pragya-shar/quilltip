@@ -402,6 +402,177 @@ describe('a first place that waits while another tab signs out with a full store
   })
 })
 
+// The mark of a sign-out is as long as the count of all clears. An empty list
+// gives up 30 characters: 28 and two digits. So from the hundredth clear on,
+// the whole count does not fit beside a full store.
+const CLEARS = [99, 999]
+describe('the first sign-out after many clears of the reading history', () => {
+  /** A reader with that many clears, an empty list and a full store. */
+  async function afterClears(count: number, room = 0) {
+    const other = await otherTab()
+    signedInAs('user-a|s1')
+    localStorage.setItem(RESET_MARK, String(count))
+    localStorage.setItem(READING_PLACE_KEY, '[]')
+    localStorage.setItem('unrelated', 'x'.repeat(600))
+    await load()
+    return { other, fill: () => full(room) }
+  }
+  const cases = CLEARS.flatMap((count) =>
+    ENDS.map((end) => [count, end] as const)
+  )
+
+  it.each(cases)(
+    'ends the wait of a first place (%i, %s)',
+    async (count, end) => {
+      const { other, fill } = await afterClears(count)
+      await move(1200)
+      fill()
+      other.press()
+      // Another page of the site gives up room, and the sign-in is still there.
+      localStorage.removeItem('unrelated')
+      await ends[end]()
+      emptyHistory()
+      expect(readingGeneration()).toBeGreaterThan(count)
+    }
+  )
+
+  it.each(cases)(
+    'stops the old tab at the press, also for what is read next (%i, %s)',
+    async (count, end) => {
+      const { other, fill } = await afterClears(count)
+      await move(1200)
+      fill()
+      const { ended } = other.press()
+      localStorage.removeItem('unrelated')
+      await ends[end]()
+      await readOn(2200)
+      emptyHistory()
+      await noAnswer()
+      expect(await ended).toBe('this-device')
+      await readOn(3000)
+      emptyHistory()
+    }
+  )
+
+  it.each(CLEARS.flatMap((count) => [0, 1, 2, 3].map((room) => [count, room])))(
+    'stops a tab that had not moved (%i, room for %i characters)',
+    async (count, room) => {
+      const { other, fill } = await afterClears(count!, room)
+      fill()
+      other.press()
+      localStorage.removeItem('unrelated')
+      await readOn(1200)
+      await readOn(2200)
+      emptyHistory()
+    }
+  )
+
+  it.each(CLEARS)(
+    'stops the old tab when another account takes over (%i)',
+    async (count) => {
+      const { other, fill } = await afterClears(count)
+      await move(1200)
+      fill()
+      other.clear(true)
+      localStorage.removeItem('unrelated')
+      await readOn(2200)
+      await readOn(3000)
+      emptyHistory()
+    }
+  )
+
+  it.each(CLEARS)(
+    'the page that goes on after a sign-in still saves (%i)',
+    async (count) => {
+      const { fill } = await afterClears(count)
+      fill()
+      clearBrowserReadingAtSignOut(null, { continuing: true })
+      localStorage.removeItem('unrelated')
+      await readOn(1200)
+      await readOn(2200)
+      expect(placed()).toEqual(['lamp'])
+    }
+  )
+
+  it('each later sign-out changes the mark again, with no list to give up', async () => {
+    const other = await otherTab()
+    localStorage.setItem(RESET_MARK, '100')
+    localStorage.setItem(SIGN_OUT_MARK, '1')
+    localStorage.setItem('unrelated', 'x'.repeat(600))
+    for (const generation of [101, 102]) {
+      limit = Infinity
+      await load()
+      full()
+      other.clear()
+      expect(readingGeneration()).toBe(generation)
+      limit = Infinity
+      await readOn(1200)
+      await readOn(2200)
+      emptyHistory()
+      await leave()
+    }
+  })
+
+  it.each(CLEARS)(
+    'a store that takes nothing keeps its marks (%i)',
+    async (count) => {
+      const { other, fill } = await afterClears(count)
+      localStorage.removeItem(READING_PLACE_KEY)
+      fill()
+      const { answer, ended } = other.press()
+      expect(localStorage.getItem(RESET_MARK)).toBe(String(count))
+      expect(localStorage.getItem(SIGN_OUT_MARK)).toBeNull()
+      // The sign-in gives up its room, and the sign-out tries again.
+      answer()
+      await ended
+      localStorage.removeItem('unrelated')
+      await readOn(1200)
+      await readOn(2200)
+      emptyHistory()
+    }
+  )
+
+  it.each(CLEARS)(
+    'Undo in an old tab puts nothing back (%i)',
+    async (count) => {
+      const { other, fill } = await afterClears(count)
+      await readOn(1200)
+      const removed = removePlace('lamp')!
+      offerUndo({
+        reading: true,
+        title: 'Removed',
+        description: 'The lamp',
+        undo: () => restorePlace(removed),
+      })
+      fill()
+      other.press()
+      localStorage.removeItem('unrelated')
+      // A guest's article has a list of its own again.
+      localStorage.setItem(READING_PLACE_KEY, '[]')
+      undoFromKey(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+      emptyHistory()
+    }
+  )
+
+  it.each(CLEARS)('a newer account keeps its place (%i)', async (count) => {
+    const { other, fill } = await afterClears(count)
+    await leave()
+    fill()
+    const { answer, ended } = other.press()
+    limit = Infinity
+    signedInAs('user-b|s2')
+    await load('door')
+    await readOn(1300)
+    const generation = readingGeneration()
+    answer()
+    await ended
+    await readOn(2300)
+    expect(placed()).toEqual(['door'])
+    expect(opened()).toEqual(['door'])
+    expect(readingGeneration()).toBe(generation)
+  })
+})
+
 describe('the tab where the reader has not moved yet', () => {
   it.each(WAYS)(
     'stays stopped from the press on, which made the room itself (%s)',

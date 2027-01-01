@@ -95,9 +95,13 @@ export function clearReadingPlaces(
   const next = readingGeneration() + 1
   const invalidate = () => {
     // Always advance the original counter too, even if storage is full.
-    const marked = !endOtherTabs || advance(SIGN_OUT_KEY, next)
-    if (endOtherTabs && marked) lastSignOut = next
-    return advance(RESET_KEY, next) && marked
+    let marked = !endOtherTabs || advance(SIGN_OUT_KEY, next)
+    const counted = advance(RESET_KEY, next)
+    // After many clears the count can be too long for the room that is left.
+    // A sign-out only has to change its mark: the other counter is the count.
+    if (!marked) marked = advance(SIGN_OUT_KEY, counter(SIGN_OUT_KEY) + 1)
+    if (endOtherTabs && marked) lastSignOut = counter(SIGN_OUT_KEY)
+    return counted && marked
   }
   const reset = invalidate()
   for (const key of [READING_PLACE_KEY, LEGACY_PROGRESS_KEY]) {
