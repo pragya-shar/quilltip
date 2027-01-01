@@ -13,6 +13,7 @@ import {
   untilAfterItCame,
   watchPrimary,
 } from './helpers/cameByItself'
+import { drawnFrame } from './helpers/drawnFrame'
 import { webAuthnAsFunction } from './helpers/webAuthn'
 import { notWhole, setInAWideFont } from './helpers/wideFont'
 
@@ -2270,6 +2271,44 @@ test.describe('the chosen words in the sheet', () => {
     await page.evaluate(() => document.fonts.ready)
     expect(await settledBox(createButton(page))).toEqual(before)
   })
+
+  for (const [name, text, style] of [
+    ['with text at 200%', 200, ''],
+    // Every face has letters taller than this row.
+    ['in a face taller than its row', 100, 'line-height: 1.1 !important;'],
+  ] as const)
+    test(`a line of one row ${name} has no fade, no scroll and no keyboard stop`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await openWords(page, context, browserName, '?words=row', {
+        width: 320,
+        height: 640,
+        text,
+      })
+      if (style)
+        await page.addStyleTag({ content: `.qt-newcomer__line { ${style} }` })
+      await expect(quote(page)).toHaveText('It rained.')
+      expect(
+        await quote(page).evaluate(
+          (el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)
+        )
+      ).toBeCloseTo(1, 1)
+      // Where the row begins within a pixel changes how its box is rounded.
+      for (const px of [0, 0.25, 0.5, 0.75]) {
+        await quote(page).evaluate((line, px) => {
+          line.style.marginBlockStart = `${px}px`
+          line.dispatchEvent(new Event('scroll'))
+        }, px)
+        await drawnFrame(page)
+        for (const mark of ['data-more', 'tabindex', 'role', 'aria-label'])
+          await expect(quote(page), `${mark}, at ${px}`).not.toHaveAttribute(
+            mark
+          )
+      }
+      expect(await endIsRead(page)).toBe(true)
+    })
 
   test('a line that fits is whole, with no scroll and no keyboard stop', async ({
     page,

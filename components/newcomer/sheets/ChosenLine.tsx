@@ -20,7 +20,7 @@ export function ChosenLine({ text }: { text: string }) {
   const [more, setMore] = useState(false)
   useLayoutEffect(() => {
     const line = box.current
-    const words = line?.firstElementChild
+    const words = line?.querySelector('span')
     if (!line || !words) return
     const read = () => {
       const row = parseFloat(getComputedStyle(line).lineHeight)
@@ -30,7 +30,9 @@ export function ChosenLine({ text }: { text: string }) {
         'data-long',
         words.getBoundingClientRect().height > (ROWS + 0.5) * row
       )
-      const hidden = line.scrollHeight - line.clientHeight
+      // By their rows, not by scrollHeight: that also counts letters' boxes
+      // taller than a row, and short words would then seem to have more.
+      const hidden = words.offsetHeight - line.clientHeight
       setScrolls(hidden > 1)
       setMore(hidden - line.scrollTop > 1)
     }
