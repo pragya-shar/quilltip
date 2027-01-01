@@ -39,15 +39,18 @@ import {
   type Visibility,
 } from '../../lib/auth/privateView'
 import { refreshKey } from '../../lib/auth/rejectedToken'
+import { balanceStop } from '../../lib/payments/balanceStop'
 import { earlierEnds } from '../../lib/payments/earlierEnds'
 import { pressTooOld } from '../../lib/payments/firstTipRequest'
 import { leftTips } from '../../lib/payments/leftTips'
 import { idsOf, pageOutbox, type OutboxEntry } from '../../lib/payments/outbox'
 import { pageLoad } from '../../lib/payments/pageLoad'
 import { PREPARE_KEY } from '../../lib/payments/reconcile'
+import { holdFigures } from '../../lib/payments/sameReader'
 import type { QueueSigner } from '../../lib/payments/send-queue'
 import {
   TAP_WAIT_MS,
+  figuresOf,
   paymentsStore,
   requestEngine,
 } from '../../lib/payments/store'
@@ -1738,6 +1741,133 @@ describe.each([
     expect(missed()).toEqual({ [id]: true })
     await send(id)
     await goesOrEnds()
+  })
+
+  describe('pressed in a new session of its reader that the server has not answered yet', () => {
+    const next = `${A.split('|')[0]}|session-9`
+    /** The token names it, and the engine still answers for the last one. */
+    const named = (pair: string) =>
+      act(async () => {
+        writeToken(pair)
+        paymentsStore.readSession()
+      })
+    /** As a passkey sign-in on this page leaves it: the last figures are held,
+     * so "Send" stands. */
+    const inBetween = async () => {
+      const id = await keeps()
+      const over = holdFigures(A.split('|')[0]!)
+      await named(next)
+      over()
+      const { owner } = paymentsStore.get()
+      const { balance } = figuresOf(paymentsStore.get())
+      expect([owner, balanceStop(balance!)]).toEqual([null, null])
+      return id
+    }
+    const waits = () =>
+      paymentsStore.get().waitingSends.map(({ requestId }) => requestId)
+
+    it('waits for the answer: one tip, or none where it was signed before', async () => {
+      const id = await inBetween()
+      await send(id)
+      await runs(1_000)
+      expect([waits(), missed()]).toEqual([[id], {}])
+      expect(server.calls).toEqual([])
+      await shows('current', next)
+      await goesOrEnds()
+    })
+
+    it('twice: the same press, with one end', async () => {
+      const id = await inBetween()
+      await send(id)
+      await runs(500)
+      await send(id)
+      expect(waits()).toEqual([id])
+      await shows('current', next)
+      await goesOrEnds()
+    })
+
+    it('and the answer takes longer than its limit: that press sends nothing, and it is said. The next one goes on', async () => {
+      const id = await inBetween()
+      await send(id)
+      await runs(TAP_WAIT_MS - 100)
+      expect(missed()).toEqual({})
+      await runs(100)
+      expect([waits(), missed()]).toEqual([[], { [id]: true }])
+      await shows('current', next)
+      await runs(11_000)
+      isKept(id)
+      expect(missed()).toEqual({ [id]: true })
+      await send(id)
+      await goesOrEnds()
+    })
+
+    it('and somebody else comes after that limit: it is not said to them, and no later session of its reader sends it', async () => {
+      const id = await inBetween()
+      await send(id)
+      await runs(TAP_WAIT_MS)
+      expect([waits(), missed()]).toEqual([[], { [id]: true }])
+      await named(B)
+      await shows('current', B)
+      await runs(5_000)
+      expect([missed(), told()]).toEqual([{}, []])
+      await named(next)
+      await shows('current', next)
+      await runs(11_000)
+      expect(missed()).toEqual({})
+      expect(count('tabs:submitTip')).toBe(0)
+      isKept(id)
+    })
+
+    it('and one more session comes before the answer: nothing is sent, and it is said', async () => {
+      const id = await inBetween()
+      await send(id)
+      const last = `${A.split('|')[0]}|session-10`
+      await named(last)
+      await shows('current', last)
+      await runs(11_000)
+      isKept(id)
+      expect(missed()).toEqual({ [id]: true })
+    })
+
+    it('and somebody else comes before the answer: nothing is sent, and nothing is said to them', async () => {
+      const id = await inBetween()
+      await send(id)
+      await named(B)
+      await shows('current', B)
+      await runs(5_000)
+      expect(waits()).toEqual([])
+      expect(count('tabs:submitTip')).toBe(0)
+      expect(missed()).toEqual({})
+      expect(told()).toEqual([])
+    })
+  })
+
+  it('pressed as the page already names somebody else: nothing is sent, and nothing is said to them or later to its reader', async () => {
+    const id = await keeps()
+    await act(async () => {
+      writeToken(B)
+      paymentsStore.readSession()
+    })
+    await send(id)
+    // The press is that session's: the engine answering for it takes it.
+    expect(paymentsStore.get().waitingSends).toMatchObject([
+      { requestId: id, pair: B },
+    ])
+    await shows('current', B)
+    await runs(5_000)
+    expect(paymentsStore.get().waitingSends).toEqual([])
+    expect([missed(), told()]).toEqual([{}, []])
+    const next = `${A.split('|')[0]}|session-9`
+    await act(async () => {
+      writeToken(next)
+      paymentsStore.readSession()
+    })
+    await shows('current', next)
+    await runs(11_000)
+    expect(missed()).toEqual({})
+    for (const call of ['tabs:prepareTip', 'tabs:submitTip'])
+      expect(count(call)).toBe(0)
+    isKept(id)
   })
 
   it('and the page looks at its session again before the engine takes the press: nothing is sent, and it is said', async () => {

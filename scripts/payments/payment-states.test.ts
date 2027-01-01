@@ -35,7 +35,6 @@ import {
   WRONG_ACCOUNT_AFTER_SIGNING,
   basketConfirmed,
   gateCopy,
-  quoteCopy,
   tabCloseConfirmed,
   CANCEL_LABEL,
   DONE_LABEL,
@@ -51,7 +50,6 @@ import {
   coreTipSplit,
   estimateLedgerTime,
   explorerTxUrl,
-  formatCentsQuote,
   formatDay,
   formatXlm,
   estimateSummary,
@@ -930,32 +928,7 @@ describe('amounts and dates', () => {
     expect(formatXlm('1.5')).toBe('–')
   })
 
-  test('the cents quote is optional and says the XLM is not real (#670)', () => {
-    expect(formatCentsQuote(50)).toBe('$0.50')
-    // The send buttons' dollar form: whole dollars carry no cents (#676).
-    expect(formatCentsQuote(500)).toBe('$5')
-    expect(formatCentsQuote(1250)).toBe('$12.50')
-    expect(formatCentsQuote(100)).toBe('$1')
-    expect(formatCentsQuote(12.4)).toBe('$0.12')
-    expect(formatCentsQuote(123456)).toBe('$1,234.56')
-    expect(formatCentsQuote(null)).toBeNull()
-    expect(formatCentsQuote(Number.NaN)).toBeNull()
-    expect(formatCentsQuote(0)).toBeNull()
-    expect(formatCentsQuote(0.4)).toBe('under-a-cent')
-    expect(quoteCopy('$5')).toBe('Worth about $5 if this were real XLM')
-    expect(quoteCopy('$12.50')).toBe('Worth about $12.50 if this were real XLM')
-    expect(quoteCopy('$0.12')).toBe('Worth about $0.12 if this were real XLM')
-    expect(quoteCopy('under-a-cent')).toBe(
-      'Worth under $0.01 if this were real XLM'
-    )
-    // The caption names where the exact amount shows; a tab tip has no
-    // wallet prompt, so its line does not mention the wallet.
-    expect(ESTIMATE.caption).toBe(
-      'Your wallet shows the exact amount before you approve.'
-    )
-    expect(ESTIMATE.tabCaption).toBe('The exact amount shows once you send.')
-    expect(ESTIMATE.tabCaption).not.toMatch(/wallet/i)
-    // No kit string states that testnet funds are real XLM.
+  test('no kit string says that testnet funds are real XLM (#670)', () => {
     const strings: string[] = []
     const add = (value: unknown): void => {
       if (typeof value === 'string') strings.push(value)
@@ -970,6 +943,7 @@ describe('amounts and dates', () => {
     }
     add(kitCopyModule)
     add(tabCopyModule)
+    expect(strings.length).toBeGreaterThan(100)
     expect(strings.filter((text) => /\bin real XLM\b/i.test(text))).toEqual([])
   })
 
@@ -1321,7 +1295,6 @@ describe('copy', () => {
       SESSION_KEY_COPY.revoke,
       SESSION_KEY_COPY.renew,
     ])
-    add(quoteCopy('under-a-cent'))
     for (const kind of [
       'checking',
       'signed-out',
@@ -1347,7 +1320,6 @@ describe('copy', () => {
       STEP_COPY.checking('{place}'),
       SESSION_KEY_COPY.expires('{date}'),
       SESSION_KEY_COPY.used('{used}', '{limit}'),
-      quoteCopy('{usd}'),
       WRONG_ACCOUNT_AFTER_SIGNING('{linked}').detail,
       gateCopy('other-account', { linked: '{linked}', address: '{wallet}' })
         .title,

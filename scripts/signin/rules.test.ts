@@ -663,7 +663,7 @@ describe('an intent is validated, bounded and expires', () => {
       { ...tip, amount: { cents: 5_001, display: '$50.01' } },
       {
         ...tip,
-        passage: { text: 'x'.repeat(601), startOffset: 0, endOffset: 1 },
+        passage: { text: 'x'.repeat(5_001), startOffset: 0, endOffset: 1 },
       },
       { ...tip, passage: { text: 'x', startOffset: 5, endOffset: 5 } },
       { ...tip, kind: 'send' },

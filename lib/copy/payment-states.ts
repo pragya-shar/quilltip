@@ -21,28 +21,10 @@ import type {
 // The testnet label's strings live in a module with no imports (#691).
 export { TESTNET_LABEL, TESTNET_LABEL_DETAIL } from './testnet-label'
 
-/**
- * The cents quote beside a testnet amount: what the same XLM would be worth
- * if it were real. The conditional keeps a first-time reader from taking
- * the testnet amount for real money (#670).
- */
-export function quoteCopy(usd: string | 'under-a-cent'): string {
-  return usd === 'under-a-cent'
-    ? 'Worth under $0.01 if this were real XLM'
-    : `Worth about ${usd} if this were real XLM`
-}
-
 export const ESTIMATE = {
   prefix: 'About',
   /** Before an estimate that rounds to 0: "Under 0.001 XLM". */
   under: 'Under',
-  /** Under an estimate when the payment goes through the wallet. */
-  caption: 'Your wallet shows the exact amount before you approve.',
-  /**
-   * Under an estimate while a tab can send it too: a tab tip has no wallet
-   * prompt, and its result states the exact amount once it is sent.
-   */
-  tabCaption: 'The exact amount shows once you send.',
 } as const
 
 /**

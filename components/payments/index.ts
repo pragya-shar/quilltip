@@ -3,7 +3,6 @@
  * Flows load it with `import()` when the reader starts a payment, so the
  * article page's first load stays small (scripts/perf).
  */
-export { AmountSummary } from './AmountSummary'
 export { ExplorerLink } from './ExplorerLink'
 export { PaymentNotice } from './PaymentNotice'
 export { PaymentStatusLabel } from './PaymentStatusLabel'

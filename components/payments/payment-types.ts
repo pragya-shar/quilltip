@@ -18,25 +18,12 @@ export type {
 export type { PaymentFailure } from '@/lib/payments/failures'
 
 import type { CopyBlock } from '@/lib/copy/payment-states'
-import type {
-  PaymentPhase,
-  TipsUnavailableReason,
-} from '@/lib/payments/ui-state'
+import type { TipsUnavailableReason } from '@/lib/payments/ui-state'
 
 export type PaymentTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
 
 /** A base-unit amount (stroops) as Convex stores it: a decimal string. */
 export type BaseUnits = string
-
-export type AmountLine = {
-  /** Visible label, for example "To the author" or an article title. */
-  label: string
-  amount: BaseUnits
-  /** A basket row's own state, for example `sent-to-registered`. */
-  status?: PaymentPhase
-  /** One short line under the row, for example why it cannot be sent. */
-  note?: string
-}
 
 export type NoticeAction = (
   | { label?: string; onClick: () => void; href?: never }

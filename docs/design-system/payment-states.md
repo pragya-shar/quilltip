@@ -61,9 +61,8 @@ shared components in `components/payments/` that render them.
 | --------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `WalletGate`          | Signed out, no wallet, not connected, locked, wrong network, unverified      | `state`, `onSignIn`, `onInstall`, `onConnect`, `onRecheck`, `onVerify` or `verifyHref`, `busy`, `help`                                                                                                                              |
 | `TransactionProgress` | Steps (prepare, approve, send, confirm), then the result panel               | `flow`, `source`, `audience`, `txHash`, `summary`, `onRetry`, `retryAllowed`, `startedByUser`, `onCancel`, `failure`, `slow`, `resultPlace`, `reference`, `helpHref`, `unlocksAround`, `doneAction`, `resultDetail`, `headingLevel` |
-| `AmountSummary`       | Total in XLM, testnet label, cents quote, breakdown and basket rows          | `total`, `breakdown`, `items` (each with optional `status` and `note`), `quoteCents`, `label`, `estimate`                                                                                                                           |
 | `PaymentNotice`       | Standing conditions and refusals (below)                                     | `kind` plus kind-specific fields; `action` (`onClick` or `href`, optional `label`, `emphasis`); `announce`                                                                                                                          |
-| `PaymentStatusLabel`  | One status in a history or basket row, for example "Settling"                | `phase`                                                                                                                                                                                                                             |
+| `PaymentStatusLabel`  | One status in a history row, for example "Settling"                          | `phase`                                                                                                                                                                                                                             |
 | `SessionKeyRow`       | One quick-tip key on the tab page: device, expiry, spend used, revoke, renew | `label`, `expiresAround`, `expired`, `revoked`, `used`, `limit`, `onRevoke`, `onRenew`                                                                                                                                              |
 | `XlmAmount`           | An inline XLM amount with tabular figures, kept on one line                  | `amount`, `estimate`                                                                                                                                                                                                                |
 | `ShortAddress`        | "GBZX…MADI", the full address in the tooltip                                 | `address`                                                                                                                                                                                                                           |
@@ -156,9 +155,6 @@ The kit follows the merged server; the spec text is unchanged here.
 | Any row under review or `needsReview`                    | `under-review`                                 |
 | Every row `CONFIRMED` or `MISMATCH` with reason `author` | `confirmed`, with the count of redirected rows |
 | Otherwise                                                | The batch record decides                       |
-
-Basket rows in `AmountSummary` take their own `status` (a
-`PaymentStatusLabel`) and a one-line `note`.
 
 ### Tab tips (`phaseFromTabTip`)
 
@@ -637,10 +633,9 @@ Notes:
 3. A batch is atomic: every row confirms or fails together. Each row is still
    verified on its own, so one row can be `sent-to-registered` while the rest
    are `confirmed`. `phaseFromBatch` gives the overall phase and the count for
-   the basket copy; show a `PaymentStatusLabel` per row through `items`.
-4. Items whose article cannot take tips get their one-line `note` and are
-   removed before prepare. A Core `NotRegistered` during a basket shows the
-   basket notice.
+   the basket copy; show a `PaymentStatusLabel` per row.
+4. Items whose article cannot take tips are removed before prepare. A Core
+   `NotRegistered` during a basket shows the basket notice.
 5. No server record: the indexed tab state confirms (`phaseFromTabOperation`).
    RPC `FAILED` is `failed`, a poll timeout is `expired`; both allow a retry.
 6. A deposit during a pending withdrawal cancels it. When the account was
@@ -684,53 +679,32 @@ Notes:
   figure that is stated as exact. Invalid input shows "–", never a wrong
   number. Inline amounts use `XlmAmount`, which keeps the unit on the same
   line.
-- **Secondary:** the cents quote, when the caller has one, after the testnet
-  label: "Worth about {usd} if this were real XLM", for example
-  "Worth about $5 if this were real XLM", "Worth about $12.50 if this were
-  real XLM", or "Worth under $0.01 if this were real XLM". It says what the
-  same amount would be worth as real XLM; it is not the price, and the
-  testnet amount has no value. `{usd}` is in the send buttons' form
-  (`formatCents`): whole dollars carry no cents, so one amount reads the
-  same across one screen (#676).
 - **Estimates:** before prepare returns, the XLM figure is a conversion from
-  the chosen cents. Pass `estimate`: every figure reads "About …". One
-  summary rounds as a whole, through `estimateSummary`: every figure at the
-  total's precision, two decimals from 1 XLM and three below it, half up,
-  and the first breakdown line is the shown total minus the other shown
-  lines, so the lines a reader adds give the total they see ("About 8.11
+  the chosen cents. Pass `estimate` to `XlmAmount`: it reads "About …".
+  Figures shown together round as a whole, through `estimateSummary`: every
+  figure at the total's precision, two decimals from 1 XLM and three below
+  it, half up, and the first part is the shown total minus the other shown
+  parts, so the parts a reader adds give the total they see ("About 8.11
   XLM" over "About 7.91 XLM" and "About 0.2 XLM"). A non-zero figure that
   rounds to 0 reads "Under 0.001 XLM" (or "Under 0.01 XLM" from 1 XLM). A
-  zero or missing amount, such as a basket before its price is known, shows
-  "–", never "About 0 XLM". The testnet label adds its detail, and the
-  caption says where the exact amount comes from:
-  "Your wallet shows the exact amount before you approve." While a tab can
-  send the same amount, which has no wallet prompt, pass
-  `estimateCaption={ESTIMATE.tabCaption}`:
-  "The exact amount shows once you send." Once prepare returns, show its
-  exact figures instead: never an estimate where an exact figure exists.
-  `coreTipSplit` mirrors the Core rule for that preview only: the fee is
-  `floor(gross × 250 / 10,000)` and the author side gets the remainder
-  (I-1). A 40-stroop tip splits 39 and 1.
-- **Breakdown:** pass the author share and the platform fee as values from
-  Convex (the prepare response) or the `Tipped` event, labelled "To the
-  author" and "Platform fee". The 97.5% belongs in the trust section, not in
-  every dialog.
-- **Co-author splits:** one breakdown row per recipient, in the registered
-  order, then the platform fee.
+  zero or missing amount shows "–", never "About 0 XLM". Once prepare
+  returns, show its exact figures instead: never an estimate where an exact
+  figure exists. `coreTipSplit` mirrors the Core rule for that preview only:
+  the fee is `floor(gross × 250 / 10,000)` and the author side gets the
+  remainder (I-1). A 40-stroop tip splits 39 and 1.
 - **Wallet balance:** pass what the wallet can spend (balance minus the
   account reserve) as `available`.
-- Figures use tabular numerals. Long amounts wrap below their label rather
-  than overflow.
+- Figures use tabular numerals.
 
 ## Testnet labelling
 
 - Every amount and every transaction link carries `TestnetLabel` ("Stellar
-  testnet"): `AmountSummary` always, a result with a summary or a link, the
-  checking step with a link, and notices that show an amount.
+  testnet"): a result with a summary or a link, the checking step with a
+  link, and notices that show an amount.
   A `refused` notice whose copy states an XLM amount (the tab's daily and
   device limits) passes `showsAmount`, so it carries the label too (#676).
-  `TestnetLabel detail` adds "Practice funds only" where a reader first meets
-  an amount: every estimate in `AmountSummary`.
+  `TestnetLabel detail` adds "Practice funds only" beside the balance on the
+  tab page (`TabBalance`).
 - Step sentences do not repeat the network ("Sending…"); result details name
   it where a payment is recorded.
 - Amounts read "XLM", not "test XLM": the label beside them carries the
@@ -783,8 +757,8 @@ apply on every surface.
   with axe (WCAG 2.2 AA tags), no horizontal overflow, the testnet label on
   every amount and link, keyboard order, focus while running and after a
   result, empty live regions on load, live-region text, reduced motion,
-  long amounts and errors, reflow at 640 px
-  (200 % zoom of 1280) and 320 px, text-spacing overrides, and dark mode.
+  long errors, reflow at 640 px (200 % zoom of 1280) and 320 px,
+  text-spacing overrides, and dark mode.
   On the dashboard surface, every state must render with the same colours in
   dark appearance as in light, and pass the contrast scan in both; a contrast
   axe cannot decide also fails. `e2e/tab-ui.spec.ts` and
@@ -801,8 +775,8 @@ apply on every surface.
    every render. Render `progress` with `TransactionProgress` whenever it is
    set, `condition` above it or in place of the start form, and the start
    form when `showStart` is true. Pass `canRetry` as `retryAllowed`.
-4. Show `AmountSummary` with `estimate` until prepare returns, then with the
-   values from the prepare response.
+4. Show an amount with `estimate` until prepare returns, then the values from
+   the prepare response.
 5. Pass `startedByUser` when the progress view mounts because the reader
    pressed the start button, never when it renders with the page.
 6. Pass the record as the `source`, with the live `step` from

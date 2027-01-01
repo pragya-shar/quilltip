@@ -78,7 +78,8 @@ export function prepareReadSignIn({
  *
  * A newcomer's press on a button that stated no price is not sign-in with the
  * tip lost: it waits for the price, and the sheet states it. If the code for
- * that does not come, the bar says that nothing was sent.
+ * that does not come, the bar says that nothing was sent. One that stated its
+ * price and cannot be kept for another reason is sign-in.
  */
 export function answerPress(
   asked: Parameters<typeof prepareReadSignIn>[0],
@@ -95,7 +96,7 @@ export function answerPress(
   }
   if (tip && newcomer?.open(tip, passage, article, toSignIn, release, signedIn))
     return
-  if (!tip && asked.kind === 'tip' && newcomer && !signedIn) {
+  if (!asked.ceiling && asked.kind === 'tip' && newcomer && !signedIn) {
     const missed = () => newcomer.say({ line: passage, words: NO_PRICE_YET })
     newcomer.open(null, passage, article, missed, release, false, asked)
     return
