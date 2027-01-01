@@ -23,6 +23,10 @@ const ADDRESS = 'https://local.convex.cloud'
 const NS = ADDRESS.replace(/[^a-zA-Z0-9]/g, '')
 const JWT_KEY = `__convexAuthJWT_${NS}`
 const REFRESH_KEY = `__convexAuthRefreshToken_${NS}`
+const STALE_ADDRESS = 'https://stale-deployment.convex.cloud'
+const STALE_NS = STALE_ADDRESS.replace(/[^a-zA-Z0-9]/g, '')
+const STALE_JWT_KEY = `__convexAuthJWT_${STALE_NS}`
+const STALE_REFRESH_KEY = `__convexAuthRefreshToken_${STALE_NS}`
 const RETURN_KEY = 'quilltip:return-line'
 
 const origStorage = globalThis.Storage
@@ -232,6 +236,7 @@ let roots: Root[] = []
 let clients: GatedConvexClient[] = []
 let loads: string[] = []
 let onReload: (() => void) | null = null
+let onSwap: (() => void) | null = null
 let nextAction: Array<() => Promise<unknown>> = []
 let refreshHandler: () => Promise<Response>
 let fetchSignOutBearers: string[] = []
@@ -264,6 +269,7 @@ beforeEach(async () => {
   clients = []
   loads = []
   onReload = null
+  onSwap = null
   nextAction = []
   fetchSignOutBearers = []
   window.history.replaceState(null, '', '/waitlist')
@@ -402,6 +408,7 @@ async function mountPage(
     client.swap = (fresh) => {
       swaps.push(fresh)
       clients.push(fresh)
+      onSwap?.()
       setClient(fresh)
     }
     return createElement(ConvexAuthProvider, {
@@ -420,12 +427,14 @@ async function mountPage(
     await vi.waitFor(() => expect(gate.handed).toBe(jwt(initialSub)), {
       timeout: 5_000,
     })
+    await vi.waitFor(() => expect(gate.config).toBeDefined(), {
+      timeout: 5_000,
+    })
   } else {
     await vi.waitFor(() => expect(seen.reset).not.toBeNull(), {
       timeout: 5_000,
     })
   }
-  await vi.waitFor(() => expect(gate.config).toBeDefined(), { timeout: 5_000 })
   return { gate, swaps, move, seen }
 }
 
@@ -488,7 +497,7 @@ describe('server-ended bound session via normal refresh (accountMove.ts)', () =>
     seedReaderState('guest-art', 'Guest Article', '/w/guest-art', 190)
 
     await act(async () => {
-      const result = await tab.move.checked(tab.gate, tab.gate.config!, {
+      const result = await tab.move.checked(tab.gate, [async () => null], {
         forceRefreshToken: true,
       })
       expect(result).toBeNull()
@@ -1079,18 +1088,16 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
     ).toEqual(['art-c'])
   })
 
-  it('cross-tab replacement by Account C right after reset stores userB|sB1 and before usePasswordReset checks storage preserves Account C’s reading data and session', async () => {
+  it('cross-tab replacement by Account C right after reset retires the page and before usePasswordReset checks storage preserves Account C’s reading data and session', async () => {
     const { seen } = await mountPage('userA|sA1', { path: '/signin/reset' })
     seedReaderState('art-a', 'Article A', '/w/art-a', 100)
 
-    // Immediately after @convex-dev/auth finishes storing userB|sB1's refresh
-    // token, simulate Tab 2 signing in as Account C and writing Article C
-    // before usePasswordReset resumes past its dynamic import.
-    const currentSet = Storage.prototype.setItem
+    // Immediately after enter() records userB|sB1 and retires the page on
+    // AccountMoved, simulate Tab 2 signing in as Account C and writing
+    // Article C before usePasswordReset resumes past its dynamic import.
     let injected = false
-    Storage.prototype.setItem = function (key: string, value: string) {
-      currentSet.call(this, key, value)
-      if (!injected && key === REFRESH_KEY && value === 'r1|sB1') {
+    onSwap = () => {
+      if (!injected) {
         injected = true
         storeRawSession('userC|sC1')
         clearReading.clearReadingPlaces('continue')
@@ -1098,15 +1105,11 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       }
     }
 
-    try {
-      nextAction.push(
-        async () => tokens('userB', 'sB1'),
-        async () => null
-      )
-      expect(await seen.reset!.setNewPassword(details)).toBe('done')
-    } finally {
-      Storage.prototype.setItem = currentSet
-    }
+    nextAction.push(
+      async () => tokens('userB', 'sB1'),
+      async () => null
+    )
+    expect(await seen.reset!.setNewPassword(details)).toBe('done')
 
     expect(injected).toBe(true)
     expect(storedPair()).toEqual([jwt('userC|sC1'), 'r1|sC1'])
@@ -1120,6 +1123,81 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
     expect(
       readingPlace.cookieIds(document.cookie, clearReading.FINISHED_COOKIE)
     ).toEqual(['art-c'])
+  })
+
+  it('stale deployment listed first in localStorage: same-account reset still reads the active deployment and clears reading positions and cookies', async () => {
+    // Seed a stale deployment's token FIRST in localStorage before the active
+    // deployment's session so any first-match scan would read the wrong entry.
+    rawSet.call(localStorage, STALE_JWT_KEY, jwt('staleUser|staleSess'))
+    rawSet.call(localStorage, STALE_REFRESH_KEY, 'r1|staleSess')
+
+    const { seen } = await mountPage('userA|sA1', { path: '/signin/reset' })
+    expect(localStorage.key(0)).toBe(STALE_JWT_KEY)
+    seedReaderState('art-a', 'Article A', '/w/art-a', 230)
+
+    let resolveSignOut!: () => void
+    let stateWhenSignOutStarts: ReturnType<typeof snapshotReaderState> | null =
+      null
+    nextAction.push(
+      async () => tokens('userA', 'sA2'),
+      () => {
+        stateWhenSignOutStarts = snapshotReaderState()
+        return new Promise<null>((resolve) => {
+          resolveSignOut = () => resolve(null)
+        })
+      }
+    )
+
+    const pending = seen.reset!.setNewPassword(details)
+    await vi.waitFor(() => expect(stateWhenSignOutStarts).not.toBeNull(), {
+      timeout: 5_000,
+    })
+    expect(stateWhenSignOutStarts).toEqual(EMPTY_READER_STATE)
+
+    resolveSignOut()
+    expect(await pending).toBe('done')
+    expect(storedPair()).toEqual([null, null])
+    expect(snapshotReaderState()).toEqual(EMPTY_READER_STATE)
+  })
+
+  it('stale deployment listed first in localStorage with same-account replacement on the active deployment preserves the newer session’s reading data', async () => {
+    // Even when a stale deployment listed first holds the old userA|sA1 token,
+    // replacing the active deployment with userA|sA9 must prevent clearing.
+    rawSet.call(localStorage, STALE_JWT_KEY, jwt('userA|sA1'))
+    rawSet.call(localStorage, STALE_REFRESH_KEY, 'r1|sA1')
+
+    const { seen } = await mountPage('userA|sA1', { path: '/signin/reset' })
+    expect(localStorage.key(0)).toBe(STALE_JWT_KEY)
+    seedReaderState('art-a', 'Article A', '/w/art-a', 140)
+
+    const currentSet = Storage.prototype.setItem
+    let injected = false
+    Storage.prototype.setItem = function (key: string, value: string) {
+      currentSet.call(this, key, value)
+      if (!injected && key === JWT_KEY && value === jwt('userA|sA2')) {
+        injected = true
+        storeRawSession('userA|sA9')
+        seedReaderState('art-a9', 'Article A9', '/w/art-a9', 390)
+      }
+    }
+
+    try {
+      nextAction.push(
+        async () => tokens('userA', 'sA2'),
+        async () => null
+      )
+      expect(await seen.reset!.setNewPassword(details)).toBe('done')
+    } finally {
+      Storage.prototype.setItem = currentSet
+    }
+
+    expect(injected).toBe(true)
+    expect(readingPlace.readPlaces().map((p) => p.articleId)).toContain(
+      'art-a9'
+    )
+    expect(
+      readingPlace.cookieIds(document.cookie, clearReading.OPENED_COOKIE)
+    ).toContain('art-a9')
   })
 
   it('cross-tab replacement by a newer session of the same account (userA|sA9) before usePasswordReset checks storage preserves the newer session’s reading data', async () => {

@@ -2,6 +2,7 @@
 
 import { useCallback, useRef, useState } from 'react'
 import { useAuthActions } from '@convex-dev/auth/react'
+import { useConvex } from 'convex/react'
 import { SIGN_OUT_SERVER_LIMIT_MS } from '@/shell/signOut/serverLimit'
 import { isMoved, useSignIn } from './useSignIn'
 import {
@@ -14,26 +15,6 @@ import {
   AUTH_MESSAGES,
   isNetwork as connectionLost,
 } from '@/lib/auth/authErrors'
-import { tokenSubject } from '@/lib/auth/tokenSubject'
-
-/** The `<userId>|<sessionId>` subject currently stored in `localStorage`, or null. */
-function storedSubject(url?: string): string | null {
-  try {
-    const storage = window.localStorage
-    if (url) {
-      const key = `__convexAuthJWT_${url.replace(/[^a-zA-Z0-9]/g, '')}`
-      return tokenSubject(storage.getItem(key))
-    }
-    for (let i = 0; i < storage.length; i++) {
-      const key = storage.key(i)
-      if (key && key.startsWith('__convexAuthJWT'))
-        return tokenSubject(storage.getItem(key))
-    }
-  } catch {
-    // Storage unavailable.
-  }
-  return null
-}
 
 export type ResetFailure = {
   uncertain?: boolean
@@ -69,6 +50,7 @@ const isNetwork = (error: unknown) =>
  * a time.
  */
 export function usePasswordReset() {
+  const convex = useConvex() as { url?: string }
   const signIn = useSignIn()
   const { signOut } = useAuthActions()
   const [pending, setPending] = useState(false)
@@ -119,10 +101,17 @@ export function usePasswordReset() {
   const setNewPassword = useCallback(
     (details: { email: string; code: string; password: string }) =>
       once(async (): Promise<ResetFailure | 'done'> => {
-        const priorSession = storedSubject()
         setSaving(true)
+        const clientUrl =
+          typeof convex.url === 'string' && convex.url ? convex.url : null
         let moved = false
+        let move: typeof import('@/lib/auth/accountMove') | null = null
+        let priorSession: string | null = null
         try {
+          move = await import('@/lib/auth/accountMove')
+          priorSession = clientUrl
+            ? move.storedSubject({ url: clientUrl })
+            : null
           await signIn('password', {
             email: details.email.trim(),
             code: details.code,
@@ -149,11 +138,15 @@ export function usePasswordReset() {
           import('@/shell/signOut/clearAtPress'),
         ])
         const resetSession = session.takeResetSession()
-        const currentStored = resetSession
-          ? storedSubject(resetSession.url)
-          : null
-        const endsOwnSession =
+        const activeUrl = clientUrl ?? resetSession?.url ?? null
+        const currentStored =
+          move && activeUrl ? move.storedSubject({ url: activeUrl }) : null
+        const sameDeployment =
           resetSession !== null &&
+          activeUrl !== null &&
+          resetSession.url === activeUrl
+        const endsOwnSession =
+          sameDeployment &&
           currentStored !== null &&
           (currentStored === resetSession.subject ||
             (priorSession !== null &&
@@ -213,7 +206,7 @@ export function usePasswordReset() {
         forgetResetEmail()
         return 'done'
       }),
-    [once, signIn, signOut]
+    [convex, once, signIn, signOut]
   )
 
   return { requestCode, setNewPassword, pending, saving }
