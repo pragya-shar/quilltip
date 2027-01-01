@@ -1122,7 +1122,15 @@ describe('read-only CLI', () => {
     ],
     [
       'tipEarnings:sharedTipsCount',
-      { paid: 12, withCoAuthors: 2, credited: 1, splitUnknown: 1 },
+      {
+        paid: 12,
+        withCoAuthors: 2,
+        credited: 1,
+        splitUnknown: 1,
+        dividedOtherwise: 1,
+        notCompared: 2,
+        waiting: 3,
+      },
     ],
   ])(
     'shows the counts of %s only when all are there, and nothing else',

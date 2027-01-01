@@ -452,19 +452,29 @@ describe('authorEarnings for v2 direct and batch tips', () => {
     const count = () => t.query(internal.tipEarnings.sharedTipsCount, {})
     await pay(0)
     await pay(2)
-    const none = { paid: 2, withCoAuthors: 1, credited: 0, splitUnknown: 0 }
+    const none = {
+      paid: 2,
+      withCoAuthors: 1,
+      credited: 0,
+      splitUnknown: 0,
+      dividedOtherwise: 0,
+      notCompared: 0,
+      waiting: 2,
+    }
     expect(await count()).toEqual(none)
     await sync(t)
-    expect(await count()).toEqual({ ...none, credited: 1 })
+    expect(await count()).toEqual({ ...none, credited: 1, waiting: 0 })
     // The stored split has two recipients, and this tip had three.
     await pay(3)
     const said = vi.spyOn(console, 'error').mockImplementation(() => {})
     await sync(t)
     expect(await count()).toEqual({
+      ...none,
       paid: 3,
       withCoAuthors: 2,
       credited: 1,
       splitUnknown: 1,
+      waiting: 0,
     })
     expect(said.mock.calls.flat().join()).toContain('TIP_SPLIT_UNKNOWN')
     said.mockRestore()

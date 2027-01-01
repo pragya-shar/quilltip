@@ -7,7 +7,13 @@
 // wrong division leaves every count and the sum as they are.
 import { describe, expect, it } from 'vitest'
 import { api, internal } from '../../convex/_generated/api'
-import { applyV2TipEarnings } from '../../convex/lib/v2Earnings'
+import type { Doc, Id } from '../../convex/_generated/dataModel'
+import {
+  applyV2TipEarnings,
+  hasV2TipsToCredit,
+  recipientShares,
+} from '../../convex/lib/v2Earnings'
+import { UNLISTED_ROW_LIMIT } from '../../convex/tipEarnings'
 import { AUTHOR, seedAddress, successResponse } from '../chain/fixtures'
 import {
   ARTICLE_KEY,
@@ -579,6 +585,9 @@ describe('the shares cannot be told yet, or never', () => {
       withCoAuthors: 0,
       credited: 0,
       splitUnknown: 1,
+      dividedOtherwise: 0,
+      notCompared: 0,
+      waiting: 0,
     })
     expect(
       await t.query(internal.tipEarnings.unlistedTipsCount, {})
@@ -743,5 +752,339 @@ describe('what one writer’s row works out from the share', () => {
     expect((await rowOf(t, tip.id))!.onChainGrossBaseUnits).toBe(
       GROSS.toString()
     )
+  })
+})
+
+describe('the operator’s count of tips divided otherwise than they were paid', () => {
+  const all = (t: T) => t.query(internal.tipEarnings.sharedTipsCount, {})
+  const count = async (t: T) => {
+    const { dividedOtherwise, notCompared, waiting } = await all(t)
+    return { dividedOtherwise, notCompared, waiting }
+  }
+  const RIGHT = { dividedOtherwise: 0, notCompared: 0, waiting: 0 }
+  const OTHERWISE = { ...RIGHT, dividedOtherwise: 1 }
+  const UNTOLD = { ...RIGHT, notCompared: 1 }
+  const ALONE: Shares = []
+
+  /** A tip that paid `shares`, and credited with them. */
+  async function credited(
+    shares = shared(3_000),
+    options: { gross?: bigint; passage?: boolean } = {}
+  ) {
+    const w = await world(shares)
+    const tip = await signedIn(w.t, w.s, w.key, options)
+    const paid = { writers: shares.length }
+    await read(w.t, tipped(tip, paid, { ledger: L + 2 }))
+    await creditedOnce(w.t)
+    return { ...w, tip }
+  }
+
+  const listed = (t: T, id: Id<'tips'>) =>
+    t.run((ctx) =>
+      ctx.db
+        .query('directTipCredits')
+        .withIndex('by_tip', (q) => q.eq('tipId', id))
+        .collect()
+    )
+
+  /** The list holds these rows of the tip instead of its own. */
+  async function rowsInstead(
+    t: T,
+    id: Id<'tips'>,
+    rows: Array<Pick<Doc<'directTipCredits'>, 'userId' | 'shareBaseUnits'>>
+  ) {
+    const old = await listed(t, id)
+    const { _id, _creationTime, ...row } = old[0]!
+    await t.run(async ({ db }) => {
+      for (const { _id } of old) await db.delete(_id)
+      for (const other of rows)
+        await db.insert('directTipCredits', { ...row, ...other })
+    })
+  }
+
+  /** As an earlier release credited it: with the shares of that moment. */
+  async function creditedWith(t: T, s: Seeded, id: Id<'tips'>, shares: Shares) {
+    const net = BigInt((await rowOf(t, id))!.netBaseUnits!)
+    await rowsInstead(
+      t,
+      id,
+      recipientShares(net, AUTHOR, shares).map(({ address, share }) => ({
+        userId: address === AUTHOR ? s.authorId : s.coauthorId,
+        shareBaseUnits: share.toString(),
+      }))
+    )
+  }
+
+  /** The wallet that an account proves from now on, or none. */
+  const proves = (t: T, userId: Id<'users'>, address?: string) =>
+    t.run((ctx) =>
+      ctx.db.patch(userId, {
+        stellarAddress: address,
+        stellarAddressVerifiedAt: undefined,
+        stellarAddressVerifiedNetwork: undefined,
+        ...(address ? VERIFIED : {}),
+      })
+    )
+
+  it('a tip credited as it was paid is in no number, also after the shares changed', async () => {
+    const { t, key } = await credited()
+    expect(await count(t)).toEqual(RIGHT)
+    await read(t, changed(key, shared(4_000), { ledger: L + 3 }))
+    expect(await count(t)).toEqual(RIGHT)
+  })
+
+  it('paid to the author alone, shared before the credit, credited to two', async () => {
+    const { t, s, key, tip } = await credited(ALONE)
+    expect(await count(t)).toEqual(RIGHT)
+    await read(t, changed(key, shared(3_000), { ledger: L + 3 }))
+    await creditedWith(t, s, tip.id, shared(3_000))
+    // No stored tip paid a co-author, and one is credited.
+    expect(await all(t)).toEqual({
+      ...OTHERWISE,
+      paid: 1,
+      withCoAuthors: 0,
+      credited: 0,
+      splitUnknown: 0,
+    })
+    // Nobody has the wallet of then. The rows alone prove it.
+    await proves(t, s.authorId, seedAddress(77))
+    expect(await count(t)).toEqual(OTHERWISE)
+    await proves(t, s.coauthorId, seedAddress(78))
+    expect(await count(t)).toEqual(OTHERWISE)
+  })
+
+  it('70 and 30 credited as 30 and 70: the same two amounts', async () => {
+    const even = { gross: BigInt(1_000_000) }
+    const { t, s, tip } = await credited(shared(3_000), even)
+    const amounts = async () =>
+      (await listed(t, tip.id)).map((row) => row.shareBaseUnits).sort()
+    const paid = await amounts()
+    await creditedWith(t, s, tip.id, shared(7_000))
+    expect(await amounts()).toEqual(paid)
+    expect(await count(t)).toEqual(OTHERWISE)
+    // One writer is enough, where the other cannot be compared.
+    await proves(t, s.authorId, seedAddress(77))
+    expect(await count(t)).toEqual(OTHERWISE)
+    await proves(t, s.coauthorId, seedAddress(78))
+    expect(await count(t)).toEqual(UNTOLD)
+  })
+
+  it.each<[string, Shares]>([
+    ['60 and 40', shared(4_000)],
+    ['all to the author', ALONE],
+  ])(
+    '70 and 30 credited as %s, whatever the wallets are today',
+    async (_name, shares) => {
+      const { t, s, tip } = await credited()
+      await creditedWith(t, s, tip.id, shares)
+      expect(await count(t)).toEqual(OTHERWISE)
+      await proves(t, s.coauthorId, seedAddress(78))
+      expect(await count(t)).toEqual(OTHERWISE)
+      await proves(t, s.authorId, seedAddress(77))
+      expect(await count(t)).toEqual(OTHERWISE)
+    }
+  )
+
+  it('a passage’s tip is compared too', async () => {
+    const { t, s, tip } = await credited(shared(3_000), { passage: true })
+    expect(await count(t)).toEqual(RIGHT)
+    await creditedWith(t, s, tip.id, shared(4_000))
+    expect(await count(t)).toEqual(OTHERWISE)
+  })
+
+  it('a co-author who proved the wallet after the credit has no row: not compared, and no fault', async () => {
+    const { t, s, key } = await world()
+    await proves(t, s.coauthorId)
+    const tip = await signedIn(t, s, key)
+    await read(t, tipped(tip, TWO, { ledger: L + 2 }))
+    await creditedOnce(t)
+    expect(await count(t)).toEqual(RIGHT)
+    await proves(t, s.coauthorId, COAUTHOR)
+    expect(await count(t)).toEqual(UNTOLD)
+  })
+
+  it('a writer who changed the wallet since, and a tip with no rows, are not compared', async () => {
+    const { t, s, tip } = await credited()
+    await proves(t, s.coauthorId, seedAddress(78))
+    expect(await count(t)).toEqual(UNTOLD)
+    await proves(t, s.coauthorId, COAUTHOR)
+    expect(await count(t)).toEqual(RIGHT)
+    await rowsInstead(t, tip.id, [])
+    expect(await count(t)).toEqual(UNTOLD)
+  })
+
+  it('a credited tip with no row is not compared, also when nobody proves its wallet today', async () => {
+    const { t, s, tip } = await credited(ALONE)
+    await rowsInstead(t, tip.id, [])
+    expect(await count(t)).toEqual(UNTOLD)
+    // Less is known now, so it must not leave the number.
+    await proves(t, s.authorId)
+    expect(await count(t)).toEqual(UNTOLD)
+  })
+
+  it('a co-author replaced by another with the same share is not proved: the amounts fit', async () => {
+    const { t, s, tip } = await credited()
+    const [author, coauthor] = await listed(t, tip.id)
+    await proves(t, s.readerId, seedAddress(79))
+    await rowsInstead(t, tip.id, [
+      { userId: s.authorId, shareBaseUnits: author!.shareBaseUnits },
+      { userId: s.readerId, shareBaseUnits: coauthor!.shareBaseUnits },
+    ])
+    expect(await count(t)).toEqual(UNTOLD)
+  })
+
+  it('where the events do not say the split, only too many rows or too much money prove it', async () => {
+    const { t, s, key, tip } = await credited()
+    await t.run(async ({ db }) => {
+      const article = await db
+        .query('chainArticles')
+        .withIndex('by_article_key', (q) => q.eq('articleKey', key))
+        .unique()
+      await db.delete(article!._id)
+    })
+    expect(await count(t)).toEqual(UNTOLD)
+    const rows = (...shares: string[]) =>
+      shares.map((shareBaseUnits, i) => ({
+        userId: [s.authorId, s.coauthorId, s.readerId][i]!,
+        shareBaseUnits,
+      }))
+    await rowsInstead(t, tip.id, rows('585001', '390000'))
+    expect(await count(t)).toEqual(UNTOLD)
+    await rowsInstead(t, tip.id, rows('100', '100', '100'))
+    expect(await count(t)).toEqual(OTHERWISE)
+    await rowsInstead(t, tip.id, rows('975001', '1'))
+    expect(await count(t)).toEqual(OTHERWISE)
+  })
+
+  it('an event with no count of its writers proves nothing', async () => {
+    const { t, tip } = await credited()
+    await t.run(async ({ db }) => {
+      await db.patch(tip.id, { onChainSplitCount: undefined })
+      const event = (await db
+        .query('chainEvents')
+        .withIndex('by_type_ledger', (q) => q.eq('type', 'tipped'))
+        .unique())!
+      const { split_count, ...data } = event.data
+      expect(split_count).toBe(2)
+      await db.patch(event._id, { data })
+    })
+    expect(await count(t)).toEqual(UNTOLD)
+  })
+
+  it('a writer who took over the wallet of another writer of the tip: a false alarm', async () => {
+    const { t, s } = await credited()
+    await proves(t, s.coauthorId, seedAddress(78))
+    await proves(t, s.authorId, COAUTHOR)
+    // The list is right. The author's wallet of today was paid the other share.
+    expect(await count(t)).toEqual(OTHERWISE)
+  })
+
+  it('one person with two wallets in the split who links the second one later: a false alarm', async () => {
+    const { t, s, key } = await world()
+    await proves(t, s.coauthorId)
+    const tip = await signedIn(t, s, key)
+    await read(t, tipped(tip, TWO, { ledger: L + 2 }))
+    await creditedOnce(t)
+    expect(await count(t)).toEqual(RIGHT)
+    await proves(t, s.authorId, COAUTHOR)
+    expect(await count(t)).toEqual(OTHERWISE)
+  })
+
+  it('each tip is in one number, and one held for review or of an earlier epoch in none', async () => {
+    const { t, s, key, tip } = await credited()
+    const second = await signedIn(t, s, key)
+    await read(t, tipped(second, TWO, { ledger: L + 3 }))
+    await creditedOnce(t)
+    await creditedWith(t, s, tip.id, shared(4_000))
+    await rowsInstead(t, second.id, [])
+    const one = { ...OTHERWISE, notCompared: 1 }
+    expect(await count(t)).toEqual(one)
+    const patch = (id: Id<'tips'>, fields: Partial<Doc<'tips'>>) =>
+      t.run((ctx) => ctx.db.patch(id, fields))
+    await patch(tip.id, { earningsSkipReason: 'needs_review' })
+    expect(await count(t)).toEqual(UNTOLD)
+    await patch(second.id, { chainEpoch: 'testnet-before' })
+    expect(await count(t)).toEqual(RIGHT)
+  })
+
+  it('what waits is what the sync has to credit, of an earlier epoch too', async () => {
+    const { t, s, key } = await world()
+    const toCredit = () => t.run((ctx) => hasV2TipsToCredit(ctx))
+    const at = { ledger: L + 3 }
+    const tip = await signedIn(t, s, key)
+    await checkByHash(t, tip, TWO, at)
+    const old = await signedIn(t, s, key)
+    await checkByHash(t, old, TWO, { ...at, tx: 2 })
+    await t.run((ctx) => ctx.db.patch(old.id, { chainEpoch: 'testnet-before' }))
+    await indexerAt(t, L + 1)
+    expect(await count(t)).toEqual({ ...RIGHT, waiting: 2 })
+    // The sync marks the old one. The other waits for its event.
+    await sync(t)
+    expect(await count(t)).toEqual({ ...RIGHT, waiting: 1 })
+    expect(await toCredit()).toBe(true)
+    await read(t, tipped(tip, TWO, at))
+    await creditedOnce(t)
+    expect(await count(t)).toEqual(RIGHT)
+    expect(await toCredit()).toBe(false)
+  })
+
+  describe('gives no count past a limit', () => {
+    const NO_COUNT = 'Incomplete tip count. No count.'
+    type Kind = 'stored tips' | 'list rows' | 'credited tips' | 'waiting tips'
+
+    /** `n` copies of what one tip to the author alone left behind. */
+    const copies = (t: T, id: Id<'tips'>, kind: Kind, n: number) =>
+      t.run(async ({ db }) => {
+        if (kind === 'stored tips') {
+          const { _id, _creationTime, ...event } = (await db
+            .query('chainEvents')
+            .withIndex('by_type_ledger', (q) => q.eq('type', 'tipped'))
+            .first())!
+          for (let i = 0; i < n; i++) await db.insert('chainEvents', event)
+        } else if (kind === 'list rows') {
+          const { _id, _creationTime, ...row } = (await db
+            .query('directTipCredits')
+            .first())!
+          for (let i = 0; i < n; i++) await db.insert('directTipCredits', row)
+        } else {
+          const { _id, _creationTime, ...tip } = (await db.get(id))!
+          if (kind === 'waiting tips') delete tip.earningsAppliedAt
+          for (let i = 0; i < n; i++) await db.insert('tips', tip)
+        }
+      })
+
+    it.each<Kind>([
+      'stored tips',
+      'list rows',
+      'credited tips',
+      'waiting tips',
+    ])('of %s', async (kind) => {
+      const { t, tip } = await credited(ALONE)
+      await copies(t, tip.id, kind, UNLISTED_ROW_LIMIT - 1)
+      await expect(all(t)).resolves.toMatchObject({
+        paid: kind === 'stored tips' ? UNLISTED_ROW_LIMIT : 1,
+        waiting: kind === 'waiting tips' ? UNLISTED_ROW_LIMIT - 1 : 0,
+      })
+      await copies(t, tip.id, kind, 1)
+      await expect(all(t)).rejects.toThrow(NO_COUNT)
+    })
+
+    it('of 7 MiB read', async () => {
+      const { t } = await credited(ALONE)
+      const long = (n: number) =>
+        t.run(async ({ db }) => {
+          const { _id, _creationTime, ...event } = (await db
+            .query('chainEvents')
+            .withIndex('by_type_ledger', (q) => q.eq('type', 'tipped'))
+            .first())!
+          const data = { split_count: 0, rest: 'x'.repeat(1_000_000) }
+          for (let i = 0; i < n; i++)
+            await db.insert('chainEvents', { ...event, data })
+        })
+      await long(7)
+      await expect(all(t)).resolves.toMatchObject({ paid: 8 })
+      await long(1)
+      await expect(all(t)).rejects.toThrow(NO_COUNT)
+    })
   })
 })
