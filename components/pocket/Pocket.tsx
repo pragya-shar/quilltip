@@ -327,6 +327,7 @@ export function Pocket({ headingLevel = 3 }: { headingLevel?: 2 | 3 }) {
       )}
       <ActivitySection
         activity={activity}
+        balance={balance}
         moves={earnings.moves}
         thanks={thanks}
         headingLevel={headingLevel}

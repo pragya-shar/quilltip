@@ -21,7 +21,6 @@ const ALLOWED: Record<string, string[]> = {
     'Your balance has not unlocked on Stellar testnet yet. Try again in a few minutes.',
   ],
   'a limit Quilltip sets itself': [
-    'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.',
     'The approval came back too late. Try again and approve within a few minutes.',
   ],
   'how far an estimate can move': [

@@ -6,7 +6,7 @@ import { focusDestination } from '@/system/inputModality'
 import { noteThanksSeen } from '@/components/today/thanksSeen'
 import { noteTipsSeen } from '@/components/today/tipsSeen'
 import type { ThanksView } from '@/lib/payments/thanks'
-import type { ActivityItem } from '@/lib/pocket/types'
+import type { ActivityItem, BalanceView } from '@/lib/pocket/types'
 import { warmSheet } from '@/shell/sheets/preload'
 import type { ActivityList } from './activityModel'
 import { PocketActivityRow } from './PocketActivityRow'
@@ -21,11 +21,14 @@ import { useSeen } from './useSeen'
  */
 export function PocketActivityList({
   list,
+  balance,
   thanks,
   level,
   now,
 }: {
   list: ActivityList
+  /** Whether a tip kept unsent can still go out. */
+  balance: BalanceView
   /** Whether the list's tips were thanked. */
   thanks: ThanksView
   level: 3 | 4
@@ -88,6 +91,7 @@ export function PocketActivityList({
                 item={item}
                 now={now}
                 thanks={thanks.of(item.id)}
+                balance={balance}
               />
             </li>
           ))}
