@@ -309,16 +309,50 @@ for (const { kind, keyId } of KINDS) {
         )
         results.push({
           reason: (outcome as { reason?: string }).reason,
+          prepare: calls.prepare,
           submit: calls.submit,
           saved: calls.saved,
           moved,
         })
       }
+      // Each was prepared first, so the server has compared the press with the
+      // reader's other tips by then.
+      const stopped = { prepare: 1, submit: 0, saved: 0, moved: BigInt(0) }
       expect(results).toEqual([
-        { reason: 'below_limit', submit: 0, saved: 0, moved: BigInt(0) },
-        { reason: 'above_limit', submit: 0, saved: 0, moved: BigInt(0) },
+        { reason: 'below_limit', ...stopped },
+        { reason: 'above_limit', ...stopped },
       ])
     })
+
+    // The price moved by more than the bounds allow, and this browser has seen
+    // it. It still asks for the prepare: only the server knows of another tip.
+    for (const [way, by, reason] of [
+      ['rose', 1.3, 'below_limit'],
+      ['fell', 1 / 1.3, 'above_limit'],
+    ] as const)
+      it(`the price ${way} since the press, and another tip came between: the server's refusal ends it, not the price; nothing is signed`, async () => {
+        const pressed = 0.121279
+        notePrice(READER, pressed * by, Date.now() - 1_000)
+        const entry = () => entryOf({ priceUsd: pressed })
+        const crossed = await send(keyId, entry(), () => {
+          throw refusal('TAB_TIP_CROSSED')
+        })
+        expect(crossed.outcome).toMatchObject({
+          kind: 'refused',
+          code: 'TAB_TIP_CROSSED',
+        })
+        // The same press with no tip between is the price's own stop.
+        const alone = await send(keyId, entry(), (fair) => ({
+          ...fair,
+          amount: centsToBaseUnits(CENTS, pressed * by),
+        }))
+        expect(alone.outcome).toMatchObject({ kind: 'stopped', reason })
+        for (const { calls, moved } of [crossed, alone]) {
+          expect(calls).toMatchObject({ prepare: 1, submit: 0, saved: 0 })
+          expect(calls.bases).toEqual([])
+          expect(moved).toBe(BigInt(0))
+        }
+      })
 
     it('refuses a prepare to another writer before signing; nothing moves', async () => {
       const { outcome, calls, moved } = await send(

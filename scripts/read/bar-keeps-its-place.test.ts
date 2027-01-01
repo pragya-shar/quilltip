@@ -3222,6 +3222,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
     ['TAB_DAILY_LIMIT', KEEP],
     ['TAB_ABOVE_TIP_MAX', ANOTHER],
     ['TAB_OVER_KEY_LIMIT', ANOTHER],
+    ['NOT_SENT', KEEP],
   ] as const
 
   describe('the button that only leaves is judged by when the press went down', () => {
@@ -3262,6 +3263,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
     const BACK = [
       ['TAB_TIP_PENDING', KEEP],
       ['TAB_GIFT_TOPPING_UP', KEEP],
+      ['NOT_SENT', KEEP],
     ] as const
     // Today's limit is the control: tipping stays closed after the leave.
     for (const [code, words] of [...BACK, LEAVES[2]])

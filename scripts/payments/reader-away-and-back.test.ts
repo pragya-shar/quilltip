@@ -2448,3 +2448,54 @@ it.each([
     expect(books()).toMatchObject({ accepted: 1, stored: [] })
   }
 )
+
+// Its article is not on the page as it ends, and the button that comes back is
+// of another session: it knows nothing of this tip. So the row for earlier tips
+// says it.
+it('a tip from before its reader signed in again, sent from Balance and stopped there as another tip came between: the bar of its article says so as it opens again, and nothing about a charge. Its next press is one tip', async () => {
+  withBar = true
+  await opens()
+  await runs(2_000)
+  server.late = { prepare: 4_000, sign: 0, submit: 100 }
+  await tap()
+  await runs(500)
+  await shows('current', A_AGAIN)
+  await runs(4_000)
+  const [waits] = stored()
+  expect(waits).toMatchObject({ waiting: true })
+  // The reader leaves the article, and presses "Send" in Balance.
+  withBar = false
+  act(() => {
+    for (const id of ['control', 'other']) paymentsActions.unregister(id)
+  })
+  const closes = paymentsActions.watch('reader')
+  await draw()
+  expect(button()).toBeNull()
+  server.late.prepare = 1_000
+  server.refuses = 'TAB_TIP_CROSSED'
+  server.proves = { tipRevision: numberNow() }
+  await act(async () => paymentsActions.sendWaiting(waits!.requestId))
+  await runs(300)
+  // Balance is closed before the answer comes.
+  await act(async () => {
+    closes()
+    earlierEnds.leftBalance()
+  })
+  await draw()
+  await runs(3_000)
+  expect(books()).toMatchObject({ accepted: 0, stored: [] })
+  withBar = true
+  await draw()
+  await runs(2_000)
+  expect(host.textContent).toContain(PRESS_SENT_NOTHING)
+  expect(host.textContent).not.toMatch(/charged|try again/i)
+  await runs(60_000, 500)
+  expect(host.textContent).toContain(PRESS_SENT_NOTHING)
+  expect(books()).toMatchObject({ accepted: 0, stored: [] })
+  expect(count('tabs:submitTip')).toBe(0)
+  server.refuses = null
+  await tap()
+  await runs(3_000)
+  expect(books()).toMatchObject({ accepted: 1, stored: [] })
+  expect(host.textContent).not.toContain(PRESS_SENT_NOTHING)
+})

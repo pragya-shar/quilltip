@@ -73,8 +73,12 @@ let server: {
   release(args: Close, count: number): ReleaseAnswer | Promise<ReleaseAnswer>
 }
 let calls: { prepare: Prepare[]; submit: Submit[]; release: Close[] }
-/** What the device's key does with a prepared tip. */
-let device: () => { kind: 'signed' } | { kind: 'stop'; reason: string }
+/** What the device's key does with a prepared tip. `save` keeps a voucher on
+ * the entry, as the flow does before it sends one. */
+let device: (
+  save: (prepareId: string) => boolean,
+  prepareId: string
+) => { kind: 'signed' } | { kind: 'stop' | 'retry_prepare'; reason: string }
 
 const prepared = (
   { requestId }: { requestId: string },
@@ -182,12 +186,18 @@ beforeEach(async () => {
           sendBalanceTip(entry, keyId, {
             ...deps,
             sign: async ({ prepareId }) => {
-              const answer = device()
+              const voucher = (id: string) =>
+                ({
+                  prepareId: id,
+                  receipt: { clientRef: id },
+                  signature: 's',
+                }) as never
+              const save = (id: string) =>
+                deps.saveSubmit(entry.requestId, voucher(id))
+              const answer = device(save, prepareId)
               if (answer.kind !== 'signed') return answer as never
               signed.push(prepareId)
-              const receipt = { clientRef: prepareId }
-              const submit = { prepareId, receipt, signature: 's' }
-              return { kind: 'signed', submit } as never
+              return { kind: 'signed', submit: voucher(prepareId) } as never
             },
             commit: async () => {},
           }),
@@ -447,6 +457,30 @@ describe('a press that is no tip any more', () => {
     expect(await done(tip)).toEqual({ status: 'checking' })
     expect(inOutbox()).toEqual([tip.requestId])
     expect(calls.submit).toHaveLength(1)
+  })
+
+  // No path of today saves a voucher and then asks for a prepare once more. If
+  // one ever does, the voucher may have left: the proof of another tip does not
+  // end this one.
+  it('a voucher that was saved stays not known, also if a later prepare is refused with that proof', async () => {
+    const saves: boolean[] = []
+    device = (save, prepareId) => {
+      saves.push(save(prepareId))
+      return { kind: 'retry_prepare', reason: 'unknown_leaf' }
+    }
+    server.prepare = (args, count) => {
+      if (count === 1) return prepared(args)
+      throw refusal('TAB_TIP_CROSSED', {
+        tipRevision: at(7),
+        earlierTipSent: true,
+      })
+    }
+    const tip = press()
+    expect(await done(tip)).toEqual({ status: 'checking' })
+    expect(saves).toEqual([true])
+    expect(calls.prepare).toHaveLength(2)
+    expect(calls.submit).toEqual([])
+    expect(inOutbox()).toEqual([calls.prepare[1]!.requestId])
   })
 
   it.each([
