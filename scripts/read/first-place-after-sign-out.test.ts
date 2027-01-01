@@ -809,7 +809,9 @@ describe('a sign-out that could tell nothing at the press', () => {
     async (way) => {
       await pressed(way)
       localStorage.removeItem('unrelated')
-      await readOn(1200)
+      await move(1200)
+      await ends['the wait is over']()
+      expect(placed()).toEqual(['lamp'])
       await heard(
         READING_PLACE_KEY,
         null,
@@ -879,13 +881,16 @@ describe('a sign-out that could tell nothing at the press', () => {
     }
   )
 
-  /** What another person reads after this, with all the room they need. */
+  /** What another person reads after this, with all the room they need. Their
+   * page stays: the tabs share one window here, and a page that goes would be
+   * the page of the sign-out too. */
   async function readsTheDoor() {
     limit = Infinity
     taken = false
     await leave()
     await load('door')
-    await readOn(1300)
+    await move(1300)
+    await ends['the wait is over']()
     expect(placed()).toEqual(['door'])
     return readingGeneration()
   }
@@ -1016,6 +1021,20 @@ describe('a sign-out that could tell nothing at the press', () => {
       await everyEvent()
       expect(placed()).toEqual(['lamp'])
       expect(readingGeneration()).toBe(generation)
+    }
+  )
+
+  it.each(WAYS)(
+    'clears once and no more where the press has told all tabs (%s)',
+    async (way) => {
+      const other = await otherTab()
+      signedInAs('user-a|s1')
+      const generation = readingGeneration()
+      const { answer, ended } = other[way]()
+      expect(readingGeneration()).toBe(generation + 1)
+      answer()
+      await ended
+      expect(readingGeneration()).toBe(generation + 1)
     }
   )
 
