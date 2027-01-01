@@ -451,6 +451,7 @@ describe('the same place in an edited article', () => {
     ['failed', 'change amount'],
     ['failed', 'retry'],
     ['failed', 'queued retry'],
+    ['found', 'retry'],
     ['unconfirmed', 'tip again'],
     ['unconfirmed', 'tip again and press together'],
   ] as const)(
@@ -476,12 +477,22 @@ describe('the same place in an edited article', () => {
       box.leaveAtSignOut()
       for (const key of ['was', 'prepare:p-was'])
         server.states.set(key, { state: 'unknown', why: 'not-yet' })
-      const result = {
-        phase: outcome,
-        amount: tipAmount(100),
-        requestId: 'other',
-        ...(outcome === 'failed' ? { code: NOT_SENT } : {}),
-      }
+      const result =
+        outcome === 'found'
+          ? {
+              phase: outcome,
+              receipt: {
+                writerName: 'A writer',
+                amount: tipAmount(100),
+                targetLabel: null,
+              },
+            }
+          : {
+              phase: outcome,
+              amount: tipAmount(100),
+              requestId: 'other',
+              ...(outcome === 'failed' ? { code: NOT_SENT } : {}),
+            }
       engineMemoryForTest().tips = {
         pair: A,
         all: { line: { phase: result, chosen: null } },
@@ -544,6 +555,102 @@ describe('the same place in an edited article', () => {
       await ends('line', 'sent')
       expect(server.calls.prepare).toHaveLength(1)
       expect(server.calls.submit).toHaveLength(1)
+    }
+  )
+
+  // The server has said yes but its subscription has not caught up.
+  // Sending a second tip must not send the first one's voucher again.
+  const twoPressesOnly = () => {
+    const preparedIds = server.calls.prepare.map(
+      ({ requestId }) => 'p-' + requestId
+    )
+    expect(new Set(preparedIds).size).toBe(2)
+    expect(server.signed).toEqual(preparedIds)
+    const submitted = server.calls.submit.map(({ prepareId }) =>
+      preparedIds.indexOf(String(prepareId))
+    )
+    expect(submitted, 'which prepared tips were submitted').toEqual([0, 1])
+  }
+
+  it('keeps the answer for an article tip while the balance read is late', async () => {
+    await ready()
+    await press()
+    await ends('whole', 'sent')
+    expect(server.calls.submit).toHaveLength(1)
+    await act(async () => control().reset())
+    await ends('whole', 'idle')
+    await press()
+    await ends('whole', 'sent')
+    twoPressesOnly()
+  })
+
+  // The bar keeps its answer. A second control on this very page sends
+  // for the same words. Until it hears back, neither may send a third.
+  it.each(['sent', 'unconfirmed', 'found'] as const)(
+    'holds for another control on this page after %s',
+    async (phase) => {
+      await begin()
+      const earlier =
+        phase === 'found'
+          ? {
+              phase,
+              receipt: {
+                writerName: 'A writer',
+                amount: tipAmount(100),
+                targetLabel: null,
+              },
+            }
+          : { phase, requestId: 'other', amount: tipAmount(100) }
+      engineMemoryForTest().tips = {
+        pair: A,
+        all: { line: { phase: earlier, chosen: null } },
+      }
+      await mount()
+      await until(() => expect(control('line')?.ready).toBe(true))
+      const beside = await show('Line B')
+      const edited = await show('Line C')
+      let answer = (_: object) => {}
+      server.prepare = () =>
+        new Promise<object>((resolve) => (answer = resolve))
+      await press(beside)
+      await until(() => expect(server.calls.prepare).toHaveLength(1))
+      const first = server.calls.prepare[0] as Args
+      try {
+        expect(control('line').state).toEqual(earlier)
+        const button = control('line')
+        await act(async () => {
+          if (phase === 'sent') button.reset()
+          else if (phase === 'unconfirmed') {
+            void button.tipAgain!()
+            await button.tip()
+          } else await button.tip()
+        })
+        expect(control('line').state).toEqual({
+          phase: 'checking',
+          requestId: first.requestId,
+          amount: tipAmount(100),
+        })
+        expect(control(edited).state.phase).toBe('idle')
+        await press('line')
+        expect(entries().map((e) => e.requestId)).toEqual([first.requestId])
+        expect(server.signed).toEqual([])
+      } finally {
+        server.prepare = null
+        answer(prepared(first))
+        await ends(beside, 'sent')
+      }
+      await ends('line', 'sent')
+      expect(control('line').state).toMatchObject({
+        requestId: first.requestId,
+      })
+      expect(server.calls.prepare).toHaveLength(1)
+      expect(server.calls.submit).toHaveLength(1)
+      await act(async () => control('line').reset())
+      await ends('line', 'idle')
+      await press('line')
+      await ends('line', 'sent')
+      expect(server.calls.prepare).toHaveLength(2)
+      twoPressesOnly()
     }
   )
 

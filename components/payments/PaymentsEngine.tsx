@@ -1185,13 +1185,24 @@ export function PaymentsEngine() {
       // An early exit only: each job checks the binding again when it
       // starts (the queue's mayStart), which is the guard.
       if (!paymentsActions.bound(pair)) return
-      for (const entry of unansweredEntries(ownEntries, session))
-        if (!entry.waiting) queue.enqueue(entry)
+      for (const entry of unansweredEntries(ownEntries, session)) {
+        if (entry.waiting) continue
+        // A second press changes the outbox before the subscription has
+        // necessarily seen the first receipt. A positive answer already
+        // reached this account. Keep reconciling it without resubmitting.
+        if (
+          entry.submit &&
+          kept.jobs.key === jobsKey &&
+          kept.jobs.jobs[entry.requestId]?.status === 'sent'
+        )
+          continue
+        queue.enqueue(entry)
+      }
     }
     resume()
     const id = window.setInterval(resume, RESUME_EVERY_MS)
     return () => window.clearInterval(id)
-  }, [device, ownEntries, recent, queue, pair]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [device, ownEntries, recent, queue, pair, jobsKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A press on Send for a waiting tip: sent once, now, for its reader.
   const waitingSends = useStoreValue((s) => s.waitingSends)
@@ -1939,8 +1950,8 @@ export function PaymentsEngine() {
           )
         : undefined)
   }, [underWay, session, jobs])
-  const pendingNow = useRef(pendingFor)
-  pendingNow.current = pendingFor
+  const pendingNow = useRef({ pendingFor, jobs })
+  pendingNow.current = { pendingFor, jobs }
   useEffect(() => {
     if (!pair) return
     setTipState((all) => {
@@ -2084,22 +2095,29 @@ export function PaymentsEngine() {
     })
   }, [online, setTipState])
 
-  // Dismissing this page's answer never clears another load's hold.
-  // Read the latest entry even for a press on an older controller.
+  // Another control on this page can have sent a tip for these words
+  // while this control still showed a result. Wait for its answer too.
+  // An answer can reach the page before its entry leaves the outbox.
   const afterResult = useCallback((target: TipTarget): TipPhase => {
-    const entry = pendingNow.current(target)
-    return entry?.leftover ? checkingOf(entry) : { phase: 'idle' }
+    const latest = pendingNow.current
+    const entry = latest.pendingFor(target)
+    return entry && !ENDED.has(latest.jobs[entry.requestId]?.status ?? '')
+      ? checkingOf(entry)
+      : { phase: 'idle' }
   }, [])
   const heldAtPress = useCallback(
     (id: string, target: TipTarget) => {
       const phase = afterResult(target)
       if (phase.phase !== 'checking') return false
-      // Preserve a receipt or an uncertainty notice until dismissed.
+      // Keep Sent or an uncertainty notice until dismissed. A receipt
+      // found for a different tip already offers a new press.
       // A retryable control, though, must return to Checking immediately.
       const before = phases.current[id]
       if (
         !before ||
-        ['failed', 'idle', 'offline', 'needs-funds'].includes(before.phase)
+        ['failed', 'found', 'idle', 'offline', 'needs-funds'].includes(
+          before.phase
+        )
       ) {
         phases.current[id] = phase
         setTipState((all) => ({
