@@ -4,7 +4,6 @@ import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import schema from '../../convex/schema'
 import { api } from '../../convex/_generated/api'
-import type { Id } from '../../convex/_generated/dataModel'
 
 const modules = import.meta.glob('../../convex/**/*.ts')
 
@@ -57,30 +56,15 @@ async function setup() {
         updatedAt: 1,
       })
     )
-  const own = await article('own', ownCover)
+  await article('own', ownCover)
   const other = await article('other', otherCover)
   return {
     t,
-    own,
     other,
     author: testReader(t, authorId),
     reader: testReader(t, readerId),
   }
 }
-
-const coverOf = (
-  rows: { _id: Id<'articles'>; coverImage?: string }[],
-  id: Id<'articles'>
-) => rows.find((row) => row._id === id)?.coverImage
-
-test('the reading room page sends no cover from another host (#633)', async () => {
-  const { t, own, other } = await setup()
-  const rows = await t.query(api.articles.loadReadingRoomSearchPage, {
-    ids: [own, other],
-  })
-  expect(coverOf(rows, own)).toBe(ownCover)
-  expect(coverOf(rows, other)).toBeUndefined()
-})
 
 test("the article page's data, live query included, holds no outside cover (#633)", async () => {
   // getArticleBySlug is the article page's server read and its live query;

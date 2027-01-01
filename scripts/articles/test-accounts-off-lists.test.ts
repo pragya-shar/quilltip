@@ -324,16 +324,13 @@ test('the list of topics counts no test article', async () => {
   ])
 })
 
-test('cards and writer names asked for by article ID leave test accounts out', async () => {
+test('writer names asked for by article ID leave test accounts out', async () => {
   const t = newTest()
   const { testIds, realIds } = await shelves(t, { tests: 4 })
   // A few ids at a time.
   for (const id of [...testIds, ...realIds]) {
     const listed = realIds.includes(id) ? 1 : 0
     const ids = [id]
-    expect(
-      await t.query(api.articles.loadReadingRoomSearchPage, { ids })
-    ).toHaveLength(listed)
     expect(
       await t.query(api.articles.loadReadingRoomWriterOptions, { ids })
     ).toHaveLength(listed)

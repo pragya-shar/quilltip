@@ -1,4 +1,4 @@
-import { ConvexError, v } from 'convex/values'
+import { ConvexError, v, type Infer } from 'convex/values'
 import { articleProfileCopies } from './lib/profileCopies'
 import { verifiedTipFilter } from './lib/verifiedTips'
 import {
@@ -12,16 +12,10 @@ import {
   isArticleLocked,
 } from '../lib/articles/publishedLock'
 import type { Doc, Id } from './_generated/dataModel'
-import {
-  query,
-  mutation,
-  internalMutation,
-  type QueryCtx,
-} from './_generated/server'
+import { query, mutation, internalMutation } from './_generated/server'
 import { getAuthUserId } from './lib/liveSession'
 import { READING_ROOM_HYDRATION_SIZE } from '../lib/articles/readingRoomSearchBatch'
 import { estimateArticleReadingMinutes } from '../lib/reading-time'
-import { enrichWithUser, type PublicUser } from './lib/enrich'
 import {
   readingRoomRankValidator,
   syncReadingRoomArticle,
@@ -137,34 +131,30 @@ const readingRoomFilters = {
   bookmarkIds: v.optional(v.array(v.string())),
 }
 
-async function loadReadingRoomArticle(
-  ctx: QueryCtx,
-  id: Id<'articles'>,
-  authors: Map<Id<'users'>, PublicUser | null>
-) {
-  const article = await ctx.db.get(id)
-  if (!article?.published || !isArticleListingReady(article)) return null
-  if (!authors.has(article.authorId)) {
-    authors.set(article.authorId, await enrichWithUser(ctx, article.authorId))
-  }
-  return {
-    ...withShownCover(withoutPrivateFields(article)),
-    // Cards are public: only a finished upload (#679).
-    ...storageForViewer(article, false),
-    readTime: estimateArticleReadingMinutes(article.content),
-    author: authors.get(article.authorId) ?? null,
-  }
-}
-
-type ReadingRoomCard = NonNullable<
-  Awaited<ReturnType<typeof loadReadingRoomArticle>>
->
+/** A card of the old Reading Room, as `loadReadingRoomSearchPage` gave it. */
+const readingRoomCard = schema.tables.articles.validator
+  .omit('writerNotes', 'authorAvatar')
+  .extend({
+    _id: v.id('articles'),
+    _creationTime: v.number(),
+    readTime: v.number(),
+    author: v.union(
+      v.object({
+        id: v.id('users'),
+        username: v.string(),
+        name: v.optional(v.string()),
+        avatar: v.optional(v.string()),
+      }),
+      v.null()
+    ),
+  })
 
 /**
- * The next three have no page: the Reading Room they served is gone. Each read
- * every published article in full for any caller. They answer an empty list,
- * in the shape a tab opened long ago expects, and read nothing. Remove them
- * when they are no longer called.
+ * `listArticles`, `scanReadingRoomSearch`, `loadReadingRoomSearchPage` and
+ * `listBrowseAuthors` have no page: the Reading Room they served is gone. They
+ * read articles in full for any caller. They answer an empty list, in the
+ * shape a tab opened long ago expects, and read nothing. Remove them when they
+ * are no longer called.
  */
 export const listArticles = query({
   args: {
@@ -180,7 +170,7 @@ export const listArticles = query({
   handler: async (_ctx, args) => {
     const { page, limit } = normalizeBrowsePage(args)
     return {
-      articles: [] as ReadingRoomCard[],
+      articles: [] as Infer<typeof readingRoomCard>[],
       total: 0,
       page,
       limit,
@@ -202,36 +192,8 @@ export const scanReadingRoomSearch = query({
 
 export const loadReadingRoomSearchPage = query({
   args: { ids: v.array(v.id('articles')) },
-  returns: v.array(
-    schema.tables.articles.validator
-      .omit('writerNotes', 'authorAvatar')
-      .extend({
-        _id: v.id('articles'),
-        _creationTime: v.number(),
-        readTime: v.number(),
-        author: v.union(
-          v.object({
-            id: v.id('users'),
-            username: v.string(),
-            name: v.optional(v.string()),
-            avatar: v.optional(v.string()),
-          }),
-          v.null()
-        ),
-      })
-  ),
-  handler: async (ctx, { ids }) => {
-    if (ids.length > READING_ROOM_HYDRATION_SIZE)
-      throw new Error('Too many article IDs')
-    const hidden = await loadTestAccountIds(ctx)
-    const authors = new Map<Id<'users'>, PublicUser | null>()
-    const articles = []
-    for (const id of ids) {
-      const article = await loadReadingRoomArticle(ctx, id, authors)
-      if (article && !hidden.has(article.authorId)) articles.push(article)
-    }
-    return articles
-  },
+  returns: v.array(readingRoomCard),
+  handler: async () => [],
 })
 
 export const loadReadingRoomWriterOptions = query({
@@ -471,6 +433,10 @@ export const getArticleBySlug = query({
 
     return {
       ...shown,
+      // The account's own, as in `author`: the copies on the article can be
+      // earlier ones.
+      authorUsername: author.username,
+      authorName: author.name,
       // The smaller copy of the cover readers get, where there is one.
       coverSmall: shown.coverImage ? await smallCover(ctx, article) : null,
       ...storageForViewer(article, isOwner),
@@ -576,6 +542,10 @@ export const getArticleById = query({
       ...(isAuthor
         ? withoutPrivateFields(article)
         : withShownCover(withoutPrivateFields(article))),
+      // The account's own, as in `author`: the copies on the article can be
+      // earlier ones.
+      authorUsername: author?.username ?? '',
+      authorName: author?.name,
       ...storageForViewer(article, isAuthor),
       ...(isAuthor ? { writerNotes: article.writerNotes } : {}),
       author: author

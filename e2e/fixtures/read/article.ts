@@ -155,6 +155,7 @@ export const ARTICLE = {
   content: CONTENT,
   coverImage: null,
   publishedAt: Date.UTC(2026, 10, 26),
+  // An earlier count: the page tells the minutes of the text, which are 3.
   readTime: 6,
   updatedAt: Date.UTC(2026, 10, 26),
   contentVersion: 1,

@@ -39,6 +39,7 @@ import {
 } from './fixtures'
 
 import { expectRedispatchChangesNothing } from './redispatch'
+import { tablesRead } from './fixtures/tablesRead'
 const modules = import.meta.glob('../../convex/**/*.ts')
 
 const TESTNET = 'Test SDF Network ; September 2015'
@@ -1596,6 +1597,37 @@ describe('getTokenMetadata', () => {
       await t.query(api.nftsV2.getTokenMetadata, { tokenId: 0 })
     ).toBeNull()
   })
+
+  it("gives the account's present handle, and hides an article whose account is gone", async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    await indexMint(t)
+    const read = () => t.query(api.nftsV2.getTokenMetadata, { tokenId: 0 })
+    // The copy on the article is of an earlier save.
+    await t.run(({ db }) => db.patch(s.authorId, { username: 'renamed' }))
+    const shown = await read()
+    expect(shown).toMatchObject({ available: true, authorUsername: 'renamed' })
+    expect(JSON.stringify(shown)).not.toContain('"writer"')
+
+    await t.run(({ db }) => db.delete(s.authorId))
+    expect((await t.run(({ db }) => db.get(s.articleId)))?.published).toBe(true)
+    expect(await read()).toEqual({
+      tokenId: 0,
+      network: 'TESTNET',
+      contractId: NFT,
+      available: false,
+      title: null,
+      excerpt: null,
+      authorUsername: null,
+      slug: null,
+      credit: null,
+      contentHash: null,
+      contentVersion: null,
+      arweaveId: null,
+      minterAddress: AUTHOR,
+      mintedAt: (T0S + 10) * 1000,
+    })
+  })
 })
 
 describe('v1 rows', () => {
@@ -1656,19 +1688,6 @@ describe('v1 rows', () => {
       owner: COLLECTOR,
       ownerInfo: null,
     })
-
-    const owned = await as(t, s.collectorId).query(api.nfts.getNFTsByOwner, {
-      ownerId: s.collectorId,
-    })
-    expect(
-      owned.map((n) => [n.tokenId, n.contractVersion, n.recordLabel]).sort()
-    ).toEqual([
-      ['0', 'v2', null],
-      ['QUILL-v1', 'v1', 'v1 record'],
-    ])
-    expect(
-      await t.query(api.nfts.getNFTsByOwner, { ownerId: s.authorId })
-    ).toHaveLength(0)
   })
 
   it('keep a v1 record labelled when no v2 NFT exists', async () => {
@@ -1683,40 +1702,6 @@ describe('v1 rows', () => {
       recordLabel: 'v1 record',
       tokenId: 'QUILL-v1',
     })
-  })
-
-  it('return an article cover only from an allowed image source', async () => {
-    const own = 'https://own-name-123.convex.cloud'
-    vi.stubEnv('CONVEX_CLOUD_URL', own)
-    const t = convexTest(schema, modules)
-    const s = await seed(t)
-    await seedV1(t, s)
-    const covers = async () => [
-      ...(
-        await as(t, s.collectorId).query(api.nfts.getNFTsByOwner, {
-          ownerId: s.collectorId,
-        })
-      ).map((n) => n.article?.coverImage),
-      ...(
-        await as(t, s.collectorId).query(api.nfts.getNFTsByOwnerPaginated, {
-          ownerId: s.collectorId,
-        })
-      ).nfts.map((n) => n.article?.coverImage),
-      ...(
-        await t.query(api.nfts.getUserMintedNFTsPaginated, {
-          userId: s.authorId,
-        })
-      ).nfts.map((n) => n.article?.coverImage),
-    ]
-
-    await t.run(({ db }) =>
-      db.patch(s.articleId, { coverImage: 'https://example.com/cover.png' })
-    )
-    expect(await covers()).toEqual([undefined, undefined, undefined])
-
-    const stored = `${own}/api/storage/0123abcd`
-    await t.run(({ db }) => db.patch(s.articleId, { coverImage: stored }))
-    expect(await covers()).toEqual([stored, stored, stored])
   })
 
   it('name the holder only where the holder is a writer with a published article', async () => {
@@ -1746,41 +1731,8 @@ describe('v1 rows', () => {
     const byReader = await shown()
     expect(byReader).toMatchObject({ owner: COLLECTOR, ownerInfo: null })
     expect(byReader).not.toHaveProperty('minterInfo')
-    const listed = await t.query(api.nfts.getUserMintedNFTs, {
-      userId: s.authorId,
-    })
-    const paged = await t.query(api.nfts.getUserMintedNFTsPaginated, {
-      userId: s.authorId,
-    })
-    expect([listed[0]!._id, paged.nfts[0]!._id]).toEqual([row._id, row._id])
-    for (const told of [byReader, listed, paged])
-      for (const secret of ['collector', s.collectorId])
-        expect(JSON.stringify(told)).not.toContain(secret)
-
-    // Nobody else can list what the reader holds, or read who holds it.
-    const lists = async (by: { query: typeof t.query }) => [
-      (await by.query(api.nfts.getNFTsByOwner, { ownerId: s.collectorId })).map(
-        (n) => n._id
-      ),
-      (
-        await by.query(api.nfts.getNFTsByOwnerPaginated, {
-          ownerId: s.collectorId,
-        })
-      ).nfts.map((n) => n._id),
-    ]
-    const holders = async () => [
-      (await t.query(api.nfts.getUserMintedNFTs, { userId: s.authorId }))[0]!
-        .currentOwnerInfo,
-      (
-        await t.query(api.nfts.getUserMintedNFTsPaginated, {
-          userId: s.authorId,
-        })
-      ).nfts[0]!.currentOwnerInfo,
-    ]
-    for (const other of [t, as(t, s.authorId)])
-      expect(await lists(other)).toEqual([[], []])
-    expect(await lists(as(t, s.collectorId))).toEqual([[row._id], [row._id]])
-    expect(await holders()).toEqual([null, null])
+    for (const secret of ['collector', s.collectorId])
+      expect(JSON.stringify(byReader)).not.toContain(secret)
 
     // A draft does not make the reader's name public. An article does.
     const own = await t.run(({ db }) =>
@@ -1800,53 +1752,59 @@ describe('v1 rows', () => {
     expect(await shown()).toMatchObject({
       ownerInfo: { username: 'collector', stellarAddress: COLLECTOR },
     })
-    expect(await lists(t)).toEqual([[row._id], [row._id]])
-    expect(await holders()).toMatchObject([
-      { username: 'collector' },
-      { username: 'collector' },
-    ])
   })
 
-  it('list what an account made for itself, or for a writer with a published article', async () => {
+  it('stand in none of the four lists without a page, which read nothing', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
-    const row = await indexMint(t)
-    const made = async (by: { query: typeof t.query }) => [
-      (await by.query(api.nfts.getUserMintedNFTs, { userId: s.authorId })).map(
-        (n) => n._id
-      ),
-      (
-        await by.query(api.nfts.getUserMintedNFTsPaginated, {
-          userId: s.authorId,
-        })
-      ).nfts.map((n) => n._id),
-    ]
-    const own = as(t, s.collectorId)
-    await t.run(({ db }) =>
-      db.patch(row._id, {
-        ownerAddress: COLLECTOR,
-        currentOwner: s.collectorId,
+    await seedV1(t, s)
+    await indexMint(t)
+    const empty = { nfts: [], total: 0, totalPages: 0 }
+    // The writer has a published article, so the lists were open to anybody.
+    for (const caller of [t, as(t, s.authorId), as(t, s.collectorId)]) {
+      const tables = await tablesRead(async () => {
+        for (const id of [undefined, s.authorId, s.collectorId]) {
+          expect(
+            await caller.query(api.nfts.getNFTsByOwner, { ownerId: id })
+          ).toEqual([])
+          expect(
+            await caller.query(api.nfts.getUserMintedNFTs, { userId: id })
+          ).toEqual([])
+        }
+        for (const [asked, given] of [
+          [{}, { page: 1, limit: 9 }],
+          [
+            { page: 3, limit: 6 },
+            { page: 3, limit: 6 },
+          ],
+          [
+            { page: 0, limit: 500 },
+            { page: 1, limit: 50 },
+          ],
+        ] as const) {
+          expect(
+            await caller.query(api.nfts.getNFTsByOwnerPaginated, {
+              ownerId: s.authorId,
+              ...asked,
+            })
+          ).toEqual({ ...empty, ...given })
+          expect(
+            await caller.query(api.nfts.getUserMintedNFTsPaginated, {
+              userId: s.authorId,
+              ...asked,
+            })
+          ).toEqual({ ...empty, ...given })
+        }
       })
+      expect(tables).toEqual([])
+    }
+    // The control: the rows are there, and a read by article finds one.
+    const read = await tablesRead(async () =>
+      expect(
+        await t.query(api.nfts.getNFTByArticle, { articleId: s.articleId })
+      ).toMatchObject({ isMinted: true })
     )
-    const minters = async () => [
-      (await own.query(api.nfts.getNFTsByOwner, {}))[0]!.minter,
-      (
-        await own.query(api.nfts.getNFTsByOwnerPaginated, {
-          ownerId: s.collectorId,
-        })
-      ).nfts[0]!.minter,
-    ]
-    const both = [[row._id], [row._id]]
-    expect(await made(t)).toEqual(both)
-    expect(await minters()).toMatchObject([
-      { username: 'writer' },
-      { username: 'writer' },
-    ])
-
-    await t.run(({ db }) => db.patch(s.articleId, { published: false }))
-    for (const other of [t, own]) expect(await made(other)).toEqual([[], []])
-    expect(await made(as(t, s.authorId))).toEqual(both)
-    expect(await minters()).toEqual([null, null])
+    expect(read).toContain('articleNFTs')
   })
 
   it('answer for an unpublished article to its author only', async () => {
@@ -1878,16 +1836,6 @@ describe('v1 rows', () => {
       owner: COLLECTOR,
       ownerInfo: null,
     })
-    expect(
-      (
-        await as(t, s.collectorId).query(api.nfts.getNFTsByOwner, {
-          ownerId: s.collectorId,
-        })
-      ).map((n) => n._id)
-    ).toEqual([row._id])
-    expect(
-      await t.query(api.nfts.getNFTsByOwner, { ownerId: s.authorId })
-    ).toHaveLength(0)
   })
 
   it('tell nothing of an unrelated reader whose id is left in the currentOwner cache', async () => {
@@ -1901,26 +1849,15 @@ describe('v1 rows', () => {
         currentOwner: s.nowalletId,
       })
     )
-    const collector = as(t, s.collectorId)
-    const minted = { userId: s.authorId }
-    const held = { ownerId: s.collectorId }
-    const told = [
-      await t.query(api.nfts.getNFTByArticle, { articleId: s.articleId }),
-      await t.query(api.nfts.getUserMintedNFTs, minted),
-      await t.query(api.nfts.getUserMintedNFTsPaginated, minted),
-      await collector.query(api.nfts.getNFTsByOwner, held),
-      await collector.query(api.nfts.getNFTsByOwnerPaginated, held),
-    ].map((answer) => JSON.stringify(answer))
-    for (const answer of told) {
-      expect(answer).toContain(row._id)
-      expect(answer).toContain(COLLECTOR)
+    for (const caller of [t, as(t, s.collectorId), as(t, s.nowalletId)]) {
+      const told = JSON.stringify(
+        await caller.query(api.nfts.getNFTByArticle, { articleId: s.articleId })
+      )
+      expect(told).toContain(row._id)
+      expect(told).toContain(COLLECTOR)
       for (const secret of [s.nowalletId, 'nowallet'])
-        expect(answer).not.toContain(secret)
+        expect(told).not.toContain(secret)
     }
-    // The row is not in that reader's own list either.
-    expect(
-      await as(t, s.nowalletId).query(api.nfts.getNFTsByOwner, {})
-    ).toEqual([])
   })
 })
 

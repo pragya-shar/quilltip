@@ -5,6 +5,7 @@ import { expect, test } from 'vitest'
 import schema from '../../convex/schema'
 import { getSchema, getText, getTextSerializersFromSchema } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
+import { toReadArticle } from '../../components/read/readModel'
 import { estimateReadingMinutes } from '../../lib/reading-time'
 import { api } from '../../convex/_generated/api'
 import { publishDraft } from './publishDraft'
@@ -20,37 +21,100 @@ const body = (words: number) => ({
   ],
 })
 
-test.each([undefined, 1, 99])(
-  'legacy published cards ignore a missing or stale estimate (%s)',
-  async (readTime) => {
+const minutesOf = async (
+  t: ReturnType<typeof convexTest<typeof schema.tables>>,
+  username: string
+) =>
+  (await t.query(api.writerPage.page, { username }))?.articles.map(
+    ({ readMinutes }) => readMinutes
+  )
+
+/** `words` words in paragraphs of fifty. */
+const story = (words: number) => ({
+  type: 'doc',
+  content: Array.from({ length: Math.ceil(words / 50) }, (_, at) => ({
+    type: 'paragraph',
+    content: [
+      {
+        type: 'text',
+        text: Array(Math.min(50, words - at * 50))
+          .fill('lantern')
+          .join(' '),
+      },
+    ],
+  })),
+})
+
+test.each([
+  ['is too low', 1298, 1, 7],
+  ['is missing', 1298, undefined, 7],
+  ['is too high', 150, 99, 1],
+  ['is right', 450, 3, 3],
+])(
+  'an article whose stored number of minutes %s tells the minutes of its text on every page',
+  async (_, words, readTime, minutes) => {
     const t = convexTest(schema, modules)
+    const username = 'keeper'
+    const slug = 'the-lantern'
     const id = await t.run(async (ctx) => {
       const authorId = await ctx.db.insert('users', {
-        email: 'legacy@example.test',
-        username: 'legacy-writer',
+        email: 'keeper@example.test',
+        username,
         createdAt: 1,
         updatedAt: 1,
       })
       return ctx.db.insert('articles', {
-        title: 'Legacy minutes',
-        slug: 'legacy-minutes',
-        content: body(1298),
+        title: 'The lantern',
+        slug,
+        content: story(words),
+        searchContent: 'The lantern',
         published: true,
+        publishedAt: 1,
         authorId,
-        authorUsername: 'legacy-writer',
+        authorUsername: username,
         readTime,
         createdAt: 1,
         updatedAt: 1,
       })
     })
-    const [card] = await t.query(api.articles.loadReadingRoomSearchPage, {
-      ids: [id],
+    const day = 24 * 60 * 60 * 1000
+    const today = await t.query(api.today.opening, { at: 2 * day })
+    const found = await t.query(api.search.find, { q: 'lantern' })
+    const article = await t.query(api.articles.getArticleBySlug, {
+      username,
+      slug,
     })
-    expect(card?.readTime).toBe(7)
+    expect({
+      today: today.opening?.readMinutes,
+      search: found.articles.map((row) => row.readMinutes),
+      writer: await minutesOf(t, username),
+      article: toReadArticle(article!).readTime,
+    }).toEqual({
+      today: minutes,
+      search: [minutes],
+      writer: [minutes],
+      article: `${minutes} min read`,
+    })
+    // The stored number stays as it is, for a page that is already open.
+    expect((await t.run((ctx) => ctx.db.get(id)))?.readTime).toBe(readTime)
   }
 )
 
-test('saved draft edits set the reading estimate on the card, and published articles stay fixed', async () => {
+test('an article read without its text tells no minutes', () => {
+  const read = {
+    _id: 'a1',
+    slug: 'the-lantern',
+    title: 'The lantern',
+    readTime: 6,
+    author: { username: 'keeper' },
+  }
+  expect(toReadArticle(read).readTime).toBeNull()
+  expect(toReadArticle({ ...read, content: story(450) }).readTime).toBe(
+    '3 min read'
+  )
+})
+
+test('saved draft edits set the reading estimate on the writer page, and published articles stay fixed', async () => {
   const t = convexTest(schema, modules)
   const authorId = await t.run((ctx) =>
     ctx.db.insert('users', {
@@ -76,11 +140,10 @@ test('saved draft edits set the reading estimate on the card, and published arti
     title,
     content: body(201),
   })
-  const card = async () =>
-    (await t.query(api.articles.loadReadingRoomSearchPage, { ids: [id] }))[0]
-  expect(await card()).toBeUndefined()
+  const minutes = () => minutesOf(t, 'reading-time-writer')
+  expect(await minutes()).toEqual([])
   await publishDraft(author, id)
-  expect((await card())?.readTime).toBe(2)
+  expect(await minutes()).toEqual([2])
   await expect(
     author.mutation(api.articles.saveDraft, {
       id,
@@ -91,7 +154,7 @@ test('saved draft edits set the reading estimate on the card, and published arti
   expect(
     (await author.query(api.articles.getArticleById, { id }))?.readTime
   ).toBe(2)
-  expect((await card())?.readTime).toBe(2)
+  expect(await minutes()).toEqual([2])
 })
 
 test('formatted fragments, rich blocks and hard breaks match editor word boundaries', async () => {

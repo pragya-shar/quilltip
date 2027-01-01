@@ -52,6 +52,7 @@ import {
 import { creditOf } from './lib/articleCredit'
 import { CREDITED_PAYEE } from './lib/creditedPayee'
 import { consumeFixedWindow } from './lib/fixedWindowLimit'
+import { presentationName } from './lib/profileCopies'
 import { applyFailure, loadTipRows } from './lib/chain/submissionStore'
 import {
   cachedCoreConfig,
@@ -397,6 +398,8 @@ export const receipt = query({
     const gross = BigInt(row.grossBaseUnits ?? '0')
     // Core's rule: 2.5% to the platform, floored; the writer gets the rest.
     const { fee, net } = feeAndNet(gross)
+    // The account's own name: the copy on the tip can be an earlier one.
+    const writer = await ctx.db.get(row.authorId)
     return {
       submissionId: submission._id,
       network: 'TESTNET',
@@ -416,7 +419,7 @@ export const receipt = query({
       },
       writerName: (await creditOf(ctx, row.articleId))
         ? CREDITED_PAYEE
-        : (row.authorName ?? ''),
+        : (presentationName(writer?.name || writer?.username) ?? ''),
       line:
         first.table === 'highlightTips'
           ? (row as Doc<'highlightTips'>).highlightText
