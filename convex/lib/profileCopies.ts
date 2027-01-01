@@ -1,4 +1,5 @@
 import { ConvexError } from 'convex/values'
+import type { Doc } from '../_generated/dataModel'
 import { LEGACY_KEY_CEILING } from '../../lib/profile/storedFieldLimits'
 import {
   PROFILE_AVATAR_MAX_LENGTH,
@@ -20,6 +21,17 @@ export function presentationAvatar(value: string | undefined) {
   return value !== undefined && value.length <= PROFILE_AVATAR_MAX_LENGTH
     ? value
     : undefined
+}
+
+/**
+ * Who a tip names as paid: the account's name as it is now, or its handle when
+ * it has none. Null without an account, never an empty text.
+ */
+export function accountName(
+  account: Pick<Doc<'users'>, 'name' | 'username'> | null
+): string | null {
+  const name = account?.name?.trim() || account?.username.trim()
+  return presentationName(name) || null
 }
 
 /** A repeated link copy preserves the stored handle exactly within its ceiling. */

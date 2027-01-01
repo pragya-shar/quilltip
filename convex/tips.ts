@@ -1,4 +1,5 @@
 import { historyTips } from './lib/moneyViews'
+import { accountsOnce } from './lib/enrich'
 import { getTipArticleSummary } from './lib/tipArticleSummary'
 import { v } from 'convex/values'
 import { internalQuery, query } from './_generated/server'
@@ -32,6 +33,7 @@ import {
   registeredTotals,
   withTipper,
   tipperKey,
+  withWriterNow,
 } from './lib/tipReads'
 
 /**
@@ -149,12 +151,20 @@ export const getUserSentTips = query({
       .withIndex('by_tipper', (q) => q.eq('tipperId', userId))
       .order('desc')
       .take(LIST_LIMIT)
+    const accountOf = accountsOnce(ctx)
+    const named = await Promise.all(
+      tips.map((tip) => withWriterNow(tip, accountOf))
+    )
 
     return await Promise.all(
-      (await historyTips(ctx, tips, 'sent')).map(async (tip) => ({
+      (await historyTips(ctx, named, 'sent')).map(async (tip) => ({
         ...ownTipRow(tip),
         contractVersion: contractVersionOf(tip),
-        sourceArticle: await getTipArticleSummary(ctx, tip.articleId),
+        sourceArticle: await getTipArticleSummary(
+          ctx,
+          tip.articleId,
+          accountOf
+        ),
       }))
     )
   },

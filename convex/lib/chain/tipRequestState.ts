@@ -18,6 +18,7 @@ import type { HighlightInput } from './tipPrepare'
 import type { QueryCtx } from '../../_generated/server'
 import { creditOf } from '../articleCredit'
 import { CREDITED_PAYEE } from '../creditedPayee'
+import { accountName } from '../profileCopies'
 import {
   BY_WITHDRAWAL,
   pressRowOf,
@@ -244,10 +245,11 @@ async function acceptedFacts(
     articleId: receipt.articleId,
     amountCents: receipt.amountCents ?? owner.amountCents ?? null,
     passage: line,
-    // Who is paid: Quilltip for a text it put up itself.
+    // Who is paid: Quilltip for a text it put up itself, else the account by
+    // its name now. The copy on the tip can be an earlier one.
     writerName: (await creditOf(ctx, receipt.articleId))
       ? CREDITED_PAYEE
-      : (owner.authorName ?? null),
+      : accountName(await ctx.db.get(owner.authorId)),
     articleTitle: owner.articleTitle ?? null,
   }
 }
@@ -600,7 +602,7 @@ export async function recentOutcomes(
     const article = articles.get(item.articleId)
     const accountId = row?.authorId ?? article?.authorId
     const payee = accountId ? await ctx.db.get(accountId) : null
-    const payeeName = row?.authorName ?? payee?.name ?? payee?.username ?? null
+    const payeeName = accountName(payee)
     const source = article && 'source' in article ? article.source : null
     const author =
       source &&

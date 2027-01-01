@@ -157,6 +157,60 @@ describe('checkTipRequests', () => {
     expect(await paid()).toBe('writer')
   })
 
+  it('names the account as it is now, as the recent tips do, and nobody without an account', async () => {
+    const t = convexTest(schema, modules)
+    const s = await seed(t)
+    const p = await prepare(t, s, { requestId: 'lost-1' })
+    await submit(t, s, p)
+    const reader = as(t, s.readerId)
+    const told = async () => {
+      const [answer] = await reader.mutation(api.tabs.checkTipRequests, {
+        requestIds: ['lost-1'],
+      })
+      const recent = await reader.query(api.tabs.recentTipOutcomes, {})
+      return {
+        asked:
+          answer?.state === 'accepted' ? answer.receipt.writerName : answer,
+        recent: recent?.outcomes.map((o) => [
+          o.state,
+          o.writerName,
+          o.payeeName,
+          o.writerHandle,
+        ]),
+      }
+    }
+    const change = (fields: { name?: string; username?: string }) =>
+      t.run(({ db }) => db.patch(s.authorId, fields))
+
+    expect(await told()).toEqual({
+      asked: 'writer',
+      recent: [['accepted', 'writer', 'writer', 'writer']],
+    })
+    await change({ name: 'Name Now', username: 'handle-now' })
+    expect(await told()).toEqual({
+      asked: 'Name Now',
+      recent: [['accepted', 'Name Now', 'Name Now', 'handle-now']],
+    })
+    for (const name of [undefined, '', '  ']) {
+      await change({ name })
+      expect(await told()).toEqual({
+        asked: 'handle-now',
+        recent: [['accepted', 'handle-now', 'handle-now', 'handle-now']],
+      })
+    }
+    // Null, which the page reads as "the writer". An empty text it would show.
+    await t.run(({ db }) => db.delete(s.authorId))
+    expect(await told()).toEqual({
+      asked: null,
+      recent: [['accepted', null, null, null]],
+    })
+    // The tip itself keeps what it was made with.
+    expect(await t.run(({ db }) => db.get(p.prepareId))).toMatchObject({
+      authorName: 'writer',
+      tabReceiptId: expect.any(String),
+    })
+  })
+
   it('answers open inside the window, closed only after the window and its margin', async () => {
     const t = convexTest(schema, modules)
     const s = await seed(t)
