@@ -801,6 +801,7 @@ describe('the same place in an edited article', () => {
       const old = entry({
         requestId: 'removed',
         load: 'earlier',
+        amountCents: 300,
         passage: { text: 'Line B', startOffset: 40, endOffset: 46 },
         submit: {
           ...{ prepareId: 'p-removed', receipt: {}, signature: 'before' },
