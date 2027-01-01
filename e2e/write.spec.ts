@@ -3778,6 +3778,89 @@ test.describe('a press on the writing tools', () => {
     await expect(body(page)).toBeFocused()
   })
 
+  /** The sheet of Add a link, opened by a press with the caret before
+   * ` one.` in `A short one.` */
+  const openLink = async (page: Page, touch: boolean) => {
+    await startDraft(page)
+    await typeInBody(page, 'A short one.')
+    for (let i = 0; i < ' one.'.length; i++)
+      await page.keyboard.press('ArrowLeft')
+    await drawn(page)
+    const button = page.getByRole('button', { name: 'Add a link' })
+    await (touch ? button.tap() : button.click())
+    const sheet = page.getByRole('dialog', { name: 'Add a link' })
+    await expect(sheet.getByLabel('Link address')).toBeFocused()
+    await settledBox(sheet.getByRole('button', { name: 'Add link' }))
+    return sheet
+  }
+  /** The sheet has left the page and has given the focus back, to the text or
+   * to a button: it does that a moment after it has gone. */
+  const sheetGone = async (page: Page) => {
+    await expect(page.locator('dialog[open]')).toHaveCount(0)
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.tagName), {
+        message: 'the focus comes back after the sheet',
+      })
+      .not.toBe('BODY')
+    await afterFocusCheck(page)
+  }
+
+  for (const how of ['Escape', 'its close button', 'a press outside it'])
+    test(`Add a link, left without a link by ${how}: the next words are where the caret was`, async ({
+      page,
+    }, info) => {
+      const touch = !!info.project.use.hasTouch
+      const sheet = await openLink(page, touch)
+      if (how === 'Escape') await page.keyboard.press('Escape')
+      else if (how === 'its close button') {
+        const close = sheet.getByRole('button', { name: 'Close' })
+        await (touch ? close.tap() : close.click())
+      } else {
+        // The corner of the page: no sheet reaches it.
+        expect(
+          await page.evaluate(
+            () => document.elementFromPoint(8, 8)?.tagName ?? ''
+          )
+        ).toBe('DIALOG')
+        await (touch ? page.touchscreen.tap(8, 8) : page.mouse.click(8, 8))
+      }
+      await sheetGone(page)
+      await page.keyboard.type(' and plain')
+      expect(await typed(page)).toBe('A short and plain one.')
+      await expect(body(page)).toBeFocused()
+      await expect(body(page).locator('a')).toHaveCount(0)
+    })
+
+  test('Add a link by a press: the next words come after the link', async ({
+    page,
+  }, info) => {
+    const sheet = await openLink(page, !!info.project.use.hasTouch)
+    await page.keyboard.type('example.com')
+    await page.keyboard.press('Enter')
+    await expect(sheet).toHaveCount(0)
+    await sheetGone(page)
+    await expect(body(page).locator('a')).toHaveCount(1)
+    const linked = await typed(page)
+    expect(linked).toMatch(/^A short.*example\.com\/? one\.$/)
+    await page.keyboard.type(' and plain')
+    expect(await typed(page)).toBe(linked.replace(/ one\.$/, ' and plain one.'))
+    await expect(body(page)).toBeFocused()
+  })
+
+  test('with Tab and Enter, a link sheet left without a link gives the focus back to its button', async ({
+    page,
+  }) => {
+    await startDraft(page)
+    await typeInBody(page, 'A short one.')
+    const button = page.getByRole('button', { name: 'Add a link' })
+    await button.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByLabel('Link address')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await sheetGone(page)
+    await expect(button).toBeFocused()
+  })
+
   test('Focus leaves the writer in the text', async ({ page }, info) => {
     await startDraft(page)
     await typeInBody(page, 'A short one.')
