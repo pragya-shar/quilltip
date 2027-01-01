@@ -1689,6 +1689,34 @@ describe('a press that saw no number', () => {
 })
 
 describe('an id whose tip was accepted', () => {
+  it('answers the same tip after its writer took another name, with the name as it is now', async () => {
+    const w = await world()
+    const p = await w.make()
+    const sent = await w.send(p)
+    const asked = async () => {
+      const told = []
+      // The press itself, and a later one that offers this tip again.
+      for (const by of [
+        { press: p.press },
+        { press: newPress(), ...offers(p) },
+      ]) {
+        const answer = await w.ask({ id: p.id, ...by })
+        if (!('accepted' in answer)) throw new Error('prepared again')
+        const { receiptId, writerName } = answer.receipt
+        told.push([answer.requestId, receiptId, writerName])
+      }
+      return told
+    }
+    const answer = (writerName: string) =>
+      Array(2).fill([p.id, sent.receiptId, writerName])
+    const before = await w.rows()
+    expect(await asked()).toEqual(answer('writer'))
+    await w.t.run(({ db }) => db.patch(w.s.authorId, { name: 'Name Now' }))
+    expect(await asked()).toEqual(answer('Name Now'))
+    expect(await w.rows()).toEqual(before)
+    expect(await w.tips()).toEqual(['ACCEPTED'])
+  })
+
   it('answers the press itself, and one that names it, with the receipt', async () => {
     const w = await world()
     const p = await w.make()

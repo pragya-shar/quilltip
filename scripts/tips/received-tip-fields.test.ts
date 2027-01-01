@@ -22,6 +22,7 @@ import {
 } from '../../lib/account/tipActivity'
 import { AUTHOR, TIPPER } from '../chain/fixtures'
 import { testReader } from '../chain/fixtures/liveCaller'
+import { readsByTable } from '../chain/fixtures/tablesRead'
 
 vi.mock('@/components/payments/payments.css', () => ({}))
 vi.mock('@/components/payments/testnet-label.css', () => ({}))
@@ -420,6 +421,14 @@ for (const table of TABLES)
       })
     })
 
+/** The reader's own list of sent tips, newest first. */
+const sent = (w: World, table: Table) => {
+  const me = testReader(w.t, w.reader)
+  return table === 'tips'
+    ? me.query(api.tips.getUserSentTips, {})
+    : me.query(api.highlightTips.getByTipper, {})
+}
+
 test.each(TABLES)(
   '%s: the reader’s own list has the whole row but the operator’s note and the share it came from',
   async (table) => {
@@ -429,21 +438,70 @@ test.each(TABLES)(
       reviewNote: `${PRIVATE}reviewNote`,
       sourceShareId: expect.any(String),
     })
-    const me = testReader(w.t, w.reader)
-    const [mine] =
-      table === 'tips'
-        ? await me.query(api.tips.getUserSentTips, {})
-        : await me.query(api.highlightTips.getByTipper, {})
+    const [mine] = await sent(w, table)
     const row = (await w.t.run(({ db }) => db.get(id))) as Doc<Table>
     const { reviewNote: _note, sourceShareId: _share, ...own } = row
     expect(mine).toEqual({
       ...own,
+      // The writer's own, as the account has them: here a name and no photo.
+      authorName: 'Tomás Reyes',
+      authorAvatar: undefined,
       sourceArticle: {
         title: 'The Ferry',
         slug: 'the-ferry',
         authorUsername: 'tomas',
       },
     })
+  }
+)
+
+test.each(TABLES)(
+  '%s: the reader’s own list names the writer as the account does now, and nobody without an account',
+  async (table) => {
+    const w = await world()
+    const { id, stored } = await insert(w, table, KINDS[1]!)
+    const copies = {
+      authorName: `${PRIVATE}authorName`,
+      authorAvatar: `${PRIVATE}authorAvatar`,
+    }
+    expect(stored).toMatchObject(copies)
+    const shown = async () => {
+      const [mine] = await sent(w, table)
+      for (const copy of Object.values(copies))
+        expect(JSON.stringify(mine)).not.toContain(copy)
+      return [mine!.authorName, mine!.authorAvatar]
+    }
+    const change = (fields: { name?: string; avatar?: string }) =>
+      w.t.run(({ db }) => db.patch(w.writer, fields))
+
+    const avatar = 'https://example.test/tomas.png'
+    await change({ name: 'Tomás Now', avatar })
+    expect(await shown()).toEqual(['Tomás Now', avatar])
+    await change({ name: undefined, avatar: undefined })
+    expect(await shown()).toEqual(['tomas', undefined])
+    await w.t.run(({ db }) => db.delete(w.writer))
+    expect(await shown()).toEqual([undefined, undefined])
+    // Only what is told changed, and no stored tip.
+    expect(await w.t.run(({ db }) => db.get(id))).toMatchObject(copies)
+  }
+)
+
+test.each(TABLES)(
+  '%s: the reader’s own list reads the account of a writer once',
+  async (table) => {
+    const w = await world()
+    const reads = async () => {
+      const { users } = await readsByTable(() => sent(w, table))
+      return users
+    }
+    await insert(w, table, KINDS[1]!)
+    expect(await sent(w, table)).toHaveLength(1)
+    const one = await reads()
+    expect(one).toBeGreaterThan(0)
+    await insert(w, table, KINDS[1]!, 2)
+    await insert(w, table, KINDS[3]!, 3)
+    expect(await sent(w, table)).toHaveLength(3)
+    expect(await reads()).toBe(one)
   }
 )
 

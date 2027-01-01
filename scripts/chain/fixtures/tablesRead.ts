@@ -10,9 +10,19 @@ type Host = {
 export async function tablesRead(
   run: () => Promise<unknown>
 ): Promise<string[]> {
+  return Object.keys(await readsByTable(run))
+}
+
+/** The same, with how often each table was asked. */
+export async function readsByTable(
+  run: () => Promise<unknown>
+): Promise<Record<string, number>> {
   const host = globalThis as unknown as { Convex: Host }
   const real = host.Convex
-  const tables = new Set<string>()
+  const reads: Record<string, number> = {}
+  const add = (table: string) => {
+    reads[table] = (reads[table] ?? 0) + 1
+  }
   const note = (op: string, args: string) => {
     if (op === '1.0/queryStream' || op === '1.0/queryPage') {
       const { source } = (
@@ -20,10 +30,10 @@ export async function tablesRead(
           query: { source: { indexName?: string; tableName?: string } }
         }
       ).query
-      tables.add((source.tableName ?? source.indexName!).split('.')[0]!)
+      add((source.tableName ?? source.indexName!).split('.')[0]!)
     }
     if (op === '1.0/get')
-      tables.add((JSON.parse(args) as { id: string }).id.replace(/^\d+/, ''))
+      add((JSON.parse(args) as { id: string }).id.replace(/^\d+/, ''))
   }
   host.Convex = new Proxy(real, {
     get(target, name) {
@@ -40,5 +50,5 @@ export async function tablesRead(
   } finally {
     host.Convex = real
   }
-  return [...tables]
+  return reads
 }

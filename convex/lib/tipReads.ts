@@ -34,7 +34,8 @@ import { v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { DatabaseReader } from '../_generated/server'
 import { currentChainEpoch } from './chain/env'
-import { enrichWithUser, type PublicUser } from './enrich'
+import { enrichWithUser, type AccountOf, type PublicUser } from './enrich'
+import { accountName, presentationAvatar } from './profileCopies'
 
 export type TipRow = Doc<'tips'> | Doc<'highlightTips'>
 export type ContractVersion = 'v1' | 'v2'
@@ -224,6 +225,22 @@ export function ownTipFields(tip: TipRow) {
     onChainAuthorAddress: tip.onChainAuthorAddress ?? null,
     verifiedAt: tip.verifiedAt,
     updatedAt: tip.updatedAt,
+  }
+}
+
+/**
+ * A tip with its writer's name and photo as the account has them now: the
+ * copies on the row can be earlier ones. Without the account, neither.
+ */
+export async function withWriterNow<T extends TipRow>(
+  tip: T,
+  accountOf: AccountOf
+): Promise<T> {
+  const writer = await accountOf(tip.authorId)
+  return {
+    ...tip,
+    authorName: accountName(writer) ?? undefined,
+    authorAvatar: presentationAvatar(writer?.avatar),
   }
 }
 
