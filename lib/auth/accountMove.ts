@@ -28,6 +28,7 @@
  * A retired page never takes a token again. A token whose account does not
  * read, or a stored session that cannot be read, counts as another account.
  */
+import { stopReadingHere, stopReadingWhen } from '@/hooks/read/clearReading'
 import { hasAuthToken, readableStorage } from '@/shell/prePaint'
 import { clearBrowserReadingAtSignOut } from '@/shell/signOut/clearAtPress'
 import { markRetirement } from '@/shell/signOut/retirement'
@@ -232,6 +233,8 @@ function retire(
     stopMonitoring()
     if (tabSettled?.kind === 'in') tabSettled = null
   }
+  if (gate.bound) stopReadingHere()
+  else if (page === gate) stopReadingWhen(null)
   refuseOwnSession(gate)
   clearLegacyTips()
   // The connection ends now, before anything else of the page can act on
@@ -380,6 +383,16 @@ export const storedAccount = (gate: Pick<Gate, 'url'>) =>
 export const storedSubject = (gate: Pick<Gate, 'url'>) =>
   tokenSubject(storedToken(gate))
 
+function watchReadingEnd(gate: Gate) {
+  stopReadingWhen(() => {
+    if (gate.retired) return Boolean(gate.bound)
+    if (!gate.bound) return false
+    const stored = storedToken(gate)
+    if (stored === undefined || stored === gate.handed) return false
+    return tokenAccount(stored) !== gate.bound
+  })
+}
+
 /**
  * The one decision for every observer (another tab's write, a sign-in here
  * that answered, the page shown again): a page holding an account is
@@ -421,6 +434,7 @@ export function reconcile(gate: Gate, fromWatcher = false): boolean {
       sessionIdOfJwt(stored) !== tabSettled.sessionId
     )
       tabSettled = null
+    if (page === gate) watchReadingEnd(gate)
     gate.setAuth(...gate.config)
   }
   return false
@@ -641,7 +655,10 @@ function watch(gate: Gate) {
   const originalClose = gate.close.bind(gate)
   gate.close = () => {
     closed = true
-    if (!gate.retired) removeObserver()
+    if (!gate.retired) {
+      removeObserver()
+      if (page === gate) stopReadingWhen(null)
+    }
     return originalClose()
   }
   const subject = () => (gate.retired ? null : tokenSubject(gate.handed))
@@ -652,6 +669,11 @@ function watch(gate: Gate) {
     client.action = observeEnd(subject, client.action.bind(client))
   }
   page = gate
+  // Every reading save asks this before writing so a suspended tab that wakes
+  // with its timer or pagehide before `storage`/`visibilitychange` still stops
+  // in memory without touching storage. Unreadable storage (`undefined`) is no
+  // answer, never "over".
+  watchReadingEnd(gate)
   // Through the client's own listener, the page's first (components/
   // providers/AuthSessionProvider.tsx): before the auth library's, or the
   // app's, can act on the change and send.
@@ -788,6 +810,7 @@ async function checkedWithHold(
       )
         tabSettled = null
       gate.handed = stored
+      if (page === gate && !gate.retired) watchReadingEnd(gate)
       return stored
     }
     // A bound page whose fetcher now returns nothing: reconcile only acts if
@@ -817,7 +840,9 @@ async function checkedWithHold(
     if (fromEnded && nextPair) sessionEnds.awaitingServer(nextPair, token)
     monitorToken(token)
   }
+  const changed = token !== gate.handed
   gate.handed = token
+  if (changed && page === gate && !gate.retired) watchReadingEnd(gate)
   // If Convex's tryToReauthenticate stopped the socket before throwing on an
   // offline refresh, setConfig's resumeSocket() is a no-op on a 'stopped'
   // socket. Call tryRestart() in the next task (after setConfig has called
