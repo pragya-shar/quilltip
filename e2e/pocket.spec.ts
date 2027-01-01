@@ -8,7 +8,7 @@ import {
 import { drawnFrame } from './helpers/drawnFrame'
 import { everySentence } from './helpers/everySentence'
 import { pressAsItChanges } from './helpers/heldPress'
-import { goesWithItsReader } from './helpers/signInOfASheet'
+import { goesWithItsReader, signInBecomes } from './helpers/signInOfASheet'
 import {
   FONTS,
   FONTS_WITH_AMOUNTS,
@@ -7373,6 +7373,44 @@ test.describe('receipts and money sheets', () => {
     await page.clock.runFor(SELF_CLOSE_HOLD_MS - 50)
     await press(send)
     expect(await sends(page)).toEqual([])
+    await page.clock.runFor(100)
+    await press(send)
+    await expect.poll(() => sends(page)).toHaveLength(1)
+    await page.clock.runFor(200)
+    await page.clock.resume()
+    await expect(receipt).toHaveCount(0)
+    expect(await sends(page)).toHaveLength(1)
+  })
+
+  // The receipt leaves the page while the sign-in is checked, and comes back
+  // with Send at a moment that the reader did not choose. In the app, with a
+  // reader who has no balance: e2e/auth-open-sheets.spec.ts.
+  test('Send in a receipt that was covered while the sign-in was checked takes no press for a second', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.clock.install()
+    const receipt = await openWaiting(page)
+    // The receipt's own hold, as it opens, is over.
+    await page.waitForTimeout(SETTLE_MS + 50)
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500)
+    expect(await signInBecomes(page, 'checking')).toMatchObject({
+      text: '',
+      checked: true,
+    })
+    await page.clock.runFor(SETTLE_MS + 50)
+    expect(await signInBecomes(page, 'current')).toMatchObject({
+      checked: false,
+    })
+    const send = sendOf(page)
+    await expect(send).toBeVisible()
+    await drawnFrame(page)
+    await press(send)
+    expect(await sends(page)).toEqual([])
+    await page.clock.runFor(SELF_CLOSE_HOLD_MS - 50)
+    await press(send)
+    expect(await sends(page)).toEqual([])
+    await says(page, WAITING_TIP.send)
     await page.clock.runFor(100)
     await press(send)
     await expect.poll(() => sends(page)).toHaveLength(1)
