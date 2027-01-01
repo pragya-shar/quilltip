@@ -18,6 +18,7 @@ const LINE = window.innerHeight / 3
 let y = 0
 
 let height = 4000
+let shiftedBy = 0
 /** What stands above the text and below it. */
 let around = 900
 let laidOut: () => void = () => {}
@@ -49,7 +50,7 @@ async function open(
   const body = document.createElement('div')
   body.getBoundingClientRect = () => ({ top: -y, height }) as DOMRect
   const sentence = document.createRange()
-  const box = () => ({ top: sentenceAt - y, height: 40 })
+  const box = () => ({ top: sentenceAt + shiftedBy - y, height: 40 })
   sentence.getBoundingClientRect = () => box() as DOMRect
   const done = vi.fn()
   const told: [top: boolean, still: boolean][] = []
@@ -87,6 +88,7 @@ beforeEach(() => {
   ).IS_REACT_ACT_ENVIRONMENT = true
   localStorage.clear()
   height = 4000
+  shiftedBy = 0
   around = 900
   // The first observer is the one that lives as long as the page.
   const callbacks: (() => void)[] = []
@@ -583,6 +585,84 @@ describe('the scroll the browser brings back', () => {
       for (let i = 0; i < 3; i++)
         await new Promise((done) => requestAnimationFrame(done))
     }
+
+    describe('a change in the text after returning to a sentence', () => {
+      const gap = 46
+      const readAgain = async () => {
+        await open(0, 1600 + LINE + gap, {
+          gap,
+          visited: { ratio: 0.5, offset: 0.4 },
+        })
+        laidOut()
+        expect(y).toBe(1600)
+      }
+      const grow = (above: number) => {
+        height += 60
+        shiftedBy += above
+        // WebKit can lay out the text again without a scroll event.
+        laidOut()
+      }
+
+      it('keeps the gap when two lines appear above without scrolling', async () => {
+        await readAgain()
+        const before = place()
+        grow(60)
+        await frames()
+        expect(y).toBe(1660)
+        expect(place()).toEqual(before)
+        // Only one correction. The reader can move on with the scrollbar.
+        scrollTo(2050)
+        await frames()
+        expect(y).toBe(2050)
+      })
+
+      it('leaves the page alone when the new lines are below', async () => {
+        await readAgain()
+        const calls = vi.mocked(window.scrollTo).mock.calls.length
+        grow(0)
+        await frames()
+        expect(window.scrollTo).toHaveBeenCalledTimes(calls)
+        expect(y).toBe(1600)
+      })
+
+      it.each(['wheel', 'touchmove', 'keydown', 'pointerdown', 'focusin'])(
+        'respects %s before the new lines appear',
+        async (input) => {
+          await readAgain()
+          window.dispatchEvent(new Event(input))
+          grow(60)
+          await frames()
+          expect(y).toBe(1600)
+        }
+      )
+
+      it.each(['wheel', 'touchmove', 'keydown', 'pointerdown', 'focusin'])(
+        'respects %s before the next frame',
+        async (input) => {
+          await readAgain()
+          grow(60)
+          window.dispatchEvent(new Event(input))
+          await frames()
+          expect(y).toBe(1600)
+        }
+      )
+
+      it('leaves a forgotten place alone', async () => {
+        await readAgain()
+        grow(60)
+        clearReadingPlaces()
+        await frames()
+        expect(y).toBe(1600)
+      })
+
+      it('stops following the sentence once the hold ends', async () => {
+        await readAgain()
+        await new Promise((done) => setTimeout(done, 1050))
+        grow(60)
+        await frames()
+        expect(y).toBe(1600)
+      })
+    })
 
     it('goes back to it, once', async () => {
       await loaded()

@@ -210,6 +210,7 @@ export function useReadingPosition(
     }
     noteScroll()
     let stay: (() => void) | undefined
+    let returnHold: typeof stay
     let holdTimer: ReturnType<typeof setTimeout> | undefined
     // Whether Back closes a sheet with this step: it gives its focus back.
     let closing = false
@@ -389,6 +390,10 @@ export function useReadingPosition(
       const first = height === undefined
       height = root?.getBoundingClientRect().height
       if (first) return
+      // A font can move the sentence without scrolling the page. Use the
+      // same one correction as for a scroll, only on this return, never
+      // on a step in history or after the reader moved.
+      if (there && stay && stay === returnHold && !moved && !restoring) stay()
       relaid = true
       cancelAnimationFrame(relaidFrame)
       relaidFrame = requestAnimationFrame(() => {
@@ -453,6 +458,7 @@ export function useReadingPosition(
             restore()
           }
         )
+      returnHold = stay
       onRestored?.()
     }
     function cancelRestore() {
@@ -470,6 +476,8 @@ export function useReadingPosition(
       frame = requestAnimationFrame(() => {
         frame = 0
         if (!restoring || !current(true)) return
+        // Focus may have moved before this frame.
+        if (announced && (!stay || stay !== returnHold)) return cancelRestore()
         const node = body()
         const bounds = node?.getBoundingClientRect()
         if (!node || !bounds?.height) return
