@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, type RefObject } from 'react'
 import type { Editor } from '@tiptap/core'
 import type { Transaction } from '@tiptap/pm/state'
 import { IconButton } from '@/system/components/IconButton'
+import { forgetPress } from '@/system/inputModality'
 import { AddImageIcon, LinkIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
 import { wordCount } from '@/lib/drafts/documentText'
@@ -480,7 +481,13 @@ export function WritingToolbar({
           label="Add a link"
           className="qt-write__tool"
           unavailable={!editable}
-          onClick={onLink}
+          onMouseDown={keepFocus}
+          onClick={() => {
+            // A press from the text: its sheet gives the focus back to the
+            // text as it closes, not to the button.
+            if (editor?.view.hasFocus()) forgetPress()
+            onLink()
+          }}
         />
         <button
           type="button"
