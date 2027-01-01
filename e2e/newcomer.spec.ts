@@ -1770,9 +1770,8 @@ const createButton = (page: Page) =>
   sheet(page).getByRole('button', { name: /Create a passkey and tip \$1/ })
 
 /** The sheet open for the line of `query`. */
-async function pressWords(page: Page, query: string, literata = false) {
+async function pressWords(page: Page, query: string) {
   await page.goto(`/tomas/ledger${query}`)
-  if (literata) await setReadingFace(page)
   // Chosen without a tap: the middle of a long line can be under the tip bar.
   await page
     .locator('[data-line="4"]')
@@ -1799,14 +1798,13 @@ async function pressWords(page: Page, query: string, literata = false) {
 const chosenOnPage = (page: Page) =>
   page.locator('[data-line="4"]').evaluate((el) => el.textContent)
 
-/** The same, at this size of screen and text. `literata`: in the product's own
- * face. This page has none, and draws the words in the system's serif. */
+/** The same, at this size of screen and text. */
 async function openWords(
   page: Page,
   context: BrowserContext,
   browserName: string,
   query: string,
-  { width = 360, height = 640, text = 100, literata = false } = {}
+  { width = 360, height = 640, text = 100 } = {}
 ) {
   await page.setViewportSize({ width, height })
   await authenticator(page, context, browserName)
@@ -1818,7 +1816,7 @@ async function openWords(
         document.head.append(style)
       })
     }, text)
-  await pressWords(page, query, literata)
+  await pressWords(page, query)
 }
 
 /** Where the last words of the quote are: `true` when each corner of their
@@ -1868,6 +1866,40 @@ function watchSends(page: Page) {
 }
 
 test.describe('the chosen words in the sheet', () => {
+  test('the page and the sheet are drawn in Literata, as an article is', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    await page.goto('/tomas/ledger')
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...document.fonts]
+            .filter((font) => /^["']?Literata Fixture["']?$/.test(font.family))
+            .map((font) => font.status)
+        )
+      )
+      .toEqual(['loaded'])
+    await openWords(page, context, browserName, '?words=twin')
+    const rows = () =>
+      page.evaluate(() =>
+        ['[data-line="4"]', '.qt-newcomer__line'].map((name) => {
+          const words = document.createRange()
+          words.selectNodeContents(document.querySelector(name)!)
+          return [...words.getClientRects()].map(({ width, height }) => [
+            width,
+            height,
+          ])
+        })
+      )
+    // The same letters as the font's own file draws: no other serif has them.
+    const drawn = await rows()
+    await setReadingFace(page)
+    await drawnFrame(page)
+    expect(await rows()).toEqual(drawn)
+  })
+
   for (const [name, width, height, text, words = 'longest', length = 0] of [
     ['320', 320, 640, 100],
     ['360', 360, 640, 100],
@@ -2268,7 +2300,6 @@ test.describe('the chosen words in the sheet', () => {
     await openWords(page, context, browserName, '?words=twin', {
       width: 1440,
       height: 900,
-      literata: true,
     })
     const face = (of: Locator) =>
       of.evaluate((el) => {
@@ -2313,8 +2344,6 @@ test.describe('the chosen words in the sheet', () => {
         width: 320,
         height: 640,
         text,
-        // The system's serif fits its row at any text size.
-        literata: true,
       })
       if (style)
         await page.addStyleTag({ content: `.qt-newcomer__line { ${style} }` })

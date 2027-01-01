@@ -82,7 +82,7 @@ const css = [...outputs.keys()]
 // A stamp per start, so a browser never keeps an older build's files.
 const stamp = Date.now().toString(36)
 const html = (title) =>
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title>${css.map((n) => `<link rel="stylesheet" href="/${n}?v=${stamp}">`).join('')}</head><body><div id="root"></div><script type="module" src="/${entry}?v=${stamp}"></script></body></html>`
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><title>${title}</title><link rel="preload" href="/fonts/literata-latin-normal.woff2" as="font" type="font/woff2" crossorigin>${css.map((n) => `<link rel="stylesheet" href="/${n}?v=${stamp}">`).join('')}</head><body><div id="root"></div><script type="module" src="/${entry}?v=${stamp}"></script></body></html>`
 
 // The icon sprite, as the app serves it (app/icons.svg/route.ts).
 const sprite = buildIconSprite()
