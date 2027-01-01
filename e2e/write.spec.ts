@@ -3700,6 +3700,22 @@ test.describe('a press on the writing tools', () => {
       [...el.querySelectorAll('p')].map((p) => p.textContent).join('')
     )
 
+  /** `A short one.`, with the caret before ` one.` */
+  const insideSentence = async (page: Page) => {
+    await typeInBody(page, 'A short one.')
+    await afterFocusCheck(page)
+    for (let i = 0; i < ' one.'.length; i++)
+      await page.keyboard.press('ArrowLeft')
+    await drawn(page)
+    expect(
+      await page.evaluate(() => {
+        const at = getSelection()!
+        return at.focusNode?.textContent?.slice(at.focusOffset)
+      }),
+      'what stands after the caret'
+    ).toBe(' one.')
+  }
+
   for (const [what, file, says] of [
     ['a picture that goes in', shelf, null],
     ['a picture that is refused', torn, another],
@@ -3753,10 +3769,7 @@ test.describe('a press on the writing tools', () => {
       info.project.use.hasTouch ? button.tap() : button.click()
     await signIn(context, 'u1')
     await startDraft(page)
-    await typeInBody(page, 'A short one.')
-    for (let i = 0; i < ' one.'.length; i++)
-      await page.keyboard.press('ArrowLeft')
-    await drawn(page)
+    await insideSentence(page)
     const arrive = await holdUpload(page)
     await choose(page, () => press(add(page)), shelf)
     await expect(
@@ -3782,10 +3795,7 @@ test.describe('a press on the writing tools', () => {
    * ` one.` in `A short one.` */
   const openLink = async (page: Page, touch: boolean) => {
     await startDraft(page)
-    await typeInBody(page, 'A short one.')
-    for (let i = 0; i < ' one.'.length; i++)
-      await page.keyboard.press('ArrowLeft')
-    await drawn(page)
+    await insideSentence(page)
     const button = page.getByRole('button', { name: 'Add a link' })
     await (touch ? button.tap() : button.click())
     const sheet = page.getByRole('dialog', { name: 'Add a link' })
