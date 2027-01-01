@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../../system/system.css'
 import '../../../shell/shell.css'
+import '../system/fixture.css'
 import './fixture.css'
 import { ToastRegion } from '../../../system/components/ToastRegion'
 import { AppShell } from '../../../shell/AppShell'
@@ -501,6 +502,14 @@ function showTiming() {
   }
   box.textContent = `from the press: ${parts.join(' · ')}`
 }
+
+// Literata before the first draw, so each case counts its rows in the face an
+// article has. A page that cannot load it stays empty.
+await Promise.all(
+  ["'Literata Fixture'", "'Literata Fixture Ext'"].map((face) =>
+    document.fonts.load(`20px ${face}`, 'Aś')
+  )
+)
 
 createRoot(document.getElementById('root')!).render(
   <BalanceSourceContext.Provider value={useFixtureBalance}>
