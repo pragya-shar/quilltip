@@ -1517,7 +1517,8 @@ test('the scan reports a text that is too weak and one it cannot decide, each wi
     </main></html>`)
   expect(await contrastScan(page, 'main')).toEqual([
     'color-contrast, too weak (#999999 on #ffffff; 2.84 of 4.5:1; with main): #weak',
-    'color-contrast, not decided (bgGradient; #111111 on unknown; with #shaded): #shaded',
+    // On a gradient the scan names neither colour.
+    'color-contrast, not decided (bgGradient; with #shaded): #shaded',
   ])
 })
 
