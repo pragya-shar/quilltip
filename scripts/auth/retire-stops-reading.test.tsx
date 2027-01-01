@@ -35,6 +35,8 @@ const origStorage = globalThis.Storage
 const origLocalStorage = globalThis.localStorage
 const origSessionStorage = globalThis.sessionStorage
 const origLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+const origAddWindow = window.addEventListener.bind(window)
+const origAddDocument = document.addEventListener.bind(document)
 
 type ReadingPlaceMod = typeof import('@/hooks/read/readingPlace')
 type ClearReadingMod = typeof import('@/hooks/read/clearReading')
@@ -68,40 +70,41 @@ function fakeLocks() {
 
 let limit = Infinity
 let throwGetForKey: string | null = null
+const storageData = new WeakMap<object, Map<string, string>>()
 
-function usedOf(store: Storage): number {
+/** Counts stored characters from the stand-in's own raw backing map so a
+ * throwing `getItem` on one key hits only the page's read, never quota checks. */
+function usedOf(store: object): number {
+  const own = storageData.get(store)
+  if (!own) return 0
   let sum = 0
-  for (let i = 0; i < store.length; i++) {
-    const k = store.key(i)!
-    sum += k.length + (store.getItem(k)?.length ?? 0)
-  }
+  for (const [k, v] of own) sum += k.length + v.length
   return sum
 }
 
 /** Prototype-backed Storage class with a configurable character quota and
  * optional read-throw hook (simulates real browser Storage.prototype). */
 function freshStorageClass() {
-  const data = new WeakMap<object, Map<string, string>>()
   class FakeStorage {
     constructor() {
-      data.set(this, new Map())
+      storageData.set(this, new Map())
     }
     get length() {
-      return data.get(this)!.size
+      return storageData.get(this)!.size
     }
     key(n: number) {
-      return [...data.get(this)!.keys()][n] ?? null
+      return [...storageData.get(this)!.keys()][n] ?? null
     }
     getItem(k: string) {
       const key = String(k)
       if ((this as unknown) === localStorage && throwGetForKey === key)
         throw new DOMException('Blocked', 'SecurityError')
-      return data.get(this)!.get(key) ?? null
+      return storageData.get(this)!.get(key) ?? null
     }
     setItem(k: string, v: string) {
       const key = String(k)
       const val = String(v)
-      const own = data.get(this)!
+      const own = storageData.get(this)!
       const old = own.get(key)
       const before = old === undefined ? 0 : key.length + old.length
       const after = key.length + val.length
@@ -114,10 +117,10 @@ function freshStorageClass() {
       own.set(key, val)
     }
     removeItem(k: string) {
-      data.get(this)!.delete(String(k))
+      storageData.get(this)!.delete(String(k))
     }
     clear() {
-      data.get(this)!.clear()
+      storageData.get(this)!.clear()
     }
   }
   return FakeStorage
@@ -297,18 +300,16 @@ beforeEach(async () => {
     }
     throw new Error(`Unexpected fetch in retire-stops-reading test: ${url}`)
   }) as typeof fetch)
-  const addW = window.addEventListener.bind(window)
   vi.spyOn(window, 'addEventListener').mockImplementation(
     (type: string, listener: EventListenerOrEventListenerObject, options?) => {
       addedWindow.push([type, listener, options])
-      addW(type, listener, options)
+      origAddWindow(type, listener, options)
     }
   )
-  const addD = document.addEventListener.bind(document)
   vi.spyOn(document, 'addEventListener').mockImplementation(
     (type: string, listener: EventListenerOrEventListenerObject, options?) => {
       addedDocument.push([type, listener, options])
-      addD(type, listener, options)
+      origAddDocument(type, listener, options)
     }
   )
   vi.spyOn(ConvexReactClient.prototype, 'action').mockImplementation((() => {
@@ -319,30 +320,37 @@ beforeEach(async () => {
 }, 20_000)
 
 afterEach(async () => {
-  vi.useRealTimers()
-  limit = Infinity
-  throwGetForKey = null
-  clearReading.stopReadingWhen?.(null)
-  for (const gate of clients) gate.retired = true
-  for (const root of roots) await act(async () => root.unmount())
-  roots = []
-  await Promise.all(clients.map((gate) => gate.close().catch(() => {})))
-  clients = []
-  clearCookies()
-  clearReading.clearVisits()
-  clearReading.clearReturnTop()
-  document.body.innerHTML = ''
-  vi.unstubAllEnvs()
-  vi.restoreAllMocks()
-  if (origLocks) Object.defineProperty(navigator, 'locks', origLocks)
-  else Reflect.deleteProperty(navigator, 'locks')
-  defineStorageGlobals(origStorage, origLocalStorage, origSessionStorage)
-  for (const [type, listener, options] of addedWindow)
-    window.removeEventListener(type, listener, options)
-  addedWindow = []
-  for (const [type, listener, options] of addedDocument)
-    document.removeEventListener(type, listener, options)
-  addedDocument = []
+  try {
+    limit = Infinity
+    throwGetForKey = null
+    clearReading?.stopReadingWhen?.(null)
+    for (const gate of clients) gate.retired = true
+    for (const root of roots) await act(async () => root.unmount())
+    roots = []
+    const closing = Promise.all(
+      clients.map((gate) => gate.close().catch(() => {}))
+    )
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(50)
+    await closing
+    clients = []
+    clearCookies()
+    clearReading?.clearVisits?.()
+    clearReading?.clearReturnTop?.()
+    document.body.innerHTML = ''
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+    if (origLocks) Object.defineProperty(navigator, 'locks', origLocks)
+    else Reflect.deleteProperty(navigator, 'locks')
+    defineStorageGlobals(origStorage, origLocalStorage, origSessionStorage)
+    for (const [type, listener, options] of addedWindow)
+      window.removeEventListener(type, listener, options)
+    addedWindow = []
+    for (const [type, listener, options] of addedDocument)
+      document.removeEventListener(type, listener, options)
+    addedDocument = []
+  }
 })
 
 /** Mounts a real article page with `ConvexAuthProvider`, `AuthSessionProvider`,
@@ -413,16 +421,17 @@ async function mountArticlePage(
       clients.push(fresh)
       setClient(fresh)
     }
-    return createElement(
-      ConvexAuthProvider,
-      { client, storage: localStorage },
-      createElement(
-        AuthSessionProvider,
-        { client },
-        createElement(ArticleWithSignIn, { article }),
-        createElement(SignOutWatch)
-      )
-    )
+    return createElement(ConvexAuthProvider, {
+      client,
+      storage: localStorage,
+      children: createElement(AuthSessionProvider, {
+        client,
+        children: [
+          createElement(ArticleWithSignIn, { key: 'article', article }),
+          createElement(SignOutWatch, { key: 'watch' }),
+        ],
+      }),
+    })
   }
 
   const root = createRoot(document.getElementById('host')!)
@@ -715,9 +724,27 @@ describe('retiring or suspended old article tab stops its reading in memory (acc
     })
     expect(oldTab.gate.retired).toBe(true)
     await act(async () => oldTab.root.unmount())
+    roots = []
+    await Promise.all(clients.map((gate) => gate.close().catch(() => {})))
+    clients = []
+    for (const [type, listener, options] of addedWindow)
+      window.removeEventListener(type, listener, options)
+    addedWindow = []
+    for (const [type, listener, options] of addedDocument)
+      document.removeEventListener(type, listener, options)
+    addedDocument = []
 
-    // Next person opens a fresh article page (fresh module heap, like a new
-    // tab or post-reload page) and scrolls to save their own place.
+    // Next person opens a full new page load (fresh window/Storage.prototype,
+    // fresh sessionStorage, and fresh module heap sharing the browser's
+    // localStorage data, as in a real reload or new tab).
+    const browserEntries = [...(storageData.get(localStorage)?.entries() ?? [])]
+    const NextStorage = freshStorageClass()
+    const nextLocal = new NextStorage()
+    const nextSession = new NextStorage()
+    for (const [k, v] of browserEntries) storageData.get(nextLocal)!.set(k, v)
+    rawSet = NextStorage.prototype.setItem
+    rawRemove = NextStorage.prototype.removeItem
+    defineStorageGlobals(NextStorage, nextLocal, nextSession)
     vi.resetModules()
     ;[readingPlace, clearReading, progressMod] = await Promise.all([
       import('@/hooks/read/readingPlace'),
