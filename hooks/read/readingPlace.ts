@@ -172,6 +172,24 @@ export function placesReadable() {
   }
 }
 
+/**
+ * Whether a place may wait here to be stored: a sign-out in another tab must
+ * be able to end that. It tells the other tabs by a mark in this store
+ * (`clearReading.ts`). Where the store is full, it gets the room for that mark
+ * only by removing this list, so the list is there, if empty, before a first
+ * place waits. False where even that does not fit: nothing would tell this tab
+ * of a sign-out then, and the place must not be stored once there is room.
+ */
+export function placeMayWait(): boolean {
+  try {
+    if (localStorage.getItem(READING_PLACE_KEY) === null)
+      localStorage.setItem(READING_PLACE_KEY, '[]')
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** An older browser can already have two different sets of 20.
  * Reconcile at entry to Shelf and the article, never in the scroll loop. */
 export function resumePlaces() {

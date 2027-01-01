@@ -2,6 +2,7 @@
 
 import { useCallback, useRef, useState } from 'react'
 import { useAuthActions } from '@convex-dev/auth/react'
+import { useConvex } from 'convex/react'
 import { SIGN_OUT_SERVER_LIMIT_MS } from '@/shell/signOut/serverLimit'
 import { isMoved, useSignIn } from './useSignIn'
 import {
@@ -49,6 +50,7 @@ const isNetwork = (error: unknown) =>
  * a time.
  */
 export function usePasswordReset() {
+  const convex = useConvex() as { url?: string }
   const signIn = useSignIn()
   const { signOut } = useAuthActions()
   const [pending, setPending] = useState(false)
@@ -100,8 +102,16 @@ export function usePasswordReset() {
     (details: { email: string; code: string; password: string }) =>
       once(async (): Promise<ResetFailure | 'done'> => {
         setSaving(true)
+        const clientUrl =
+          typeof convex.url === 'string' && convex.url ? convex.url : null
         let moved = false
+        let move: typeof import('@/lib/auth/accountMove') | null = null
+        let priorSession: string | null = null
         try {
+          move = await import('@/lib/auth/accountMove')
+          priorSession = clientUrl
+            ? move.storedSubject({ url: clientUrl })
+            : null
           await signIn('password', {
             email: details.email.trim(),
             code: details.code,
@@ -123,12 +133,48 @@ export function usePasswordReset() {
         } finally {
           setSaving(false)
         }
-        const session = await import('@/shell/signOut/session')
+        // Nobody was signed in, and nobody is: there is nothing to end here.
+        if (!moved && move?.resetLeftSignedOut()) {
+          forgetResetEmail()
+          return 'done'
+        }
+        const [
+          session,
+          { clearBrowserReadingAtSignOut },
+          { finishSignOutClear },
+        ] = await Promise.all([
+          import('@/shell/signOut/session'),
+          import('@/shell/signOut/clearAtPress'),
+          import('@/hooks/read/clearReading'),
+        ])
         const resetSession = session.takeResetSession()
+        const activeUrl = clientUrl ?? resetSession?.url ?? null
+        const currentStored =
+          move && activeUrl ? move.storedSubject({ url: activeUrl }) : null
+        const sameDeployment =
+          resetSession !== null &&
+          activeUrl !== null &&
+          resetSession.url === activeUrl
+        // Only where somebody was signed in.
+        const endsOwnSession =
+          priorSession !== null &&
+          sameDeployment &&
+          currentStored !== null &&
+          (currentStored === resetSession.subject ||
+            (currentStored === priorSession &&
+              priorSession.split('|')[0] ===
+                resetSession.subject.split('|')[0]))
         try {
           session.recordSignOutTurn(window.localStorage)
         } catch {
           // Storage unavailable.
+        }
+        if (endsOwnSession) {
+          try {
+            clearBrowserReadingAtSignOut(window.localStorage)
+          } catch {
+            // Storage unavailable.
+          }
         }
         // End the reset's own session over plain HTTP too so it never stays
         // alive on the server when `retire(gate)` already closed the socket
@@ -168,10 +214,21 @@ export function usePasswordReset() {
         // Retire the page's client alongside signOut so no client-side return
         // to /signin reuses a bound client (lib/auth/accountMove.ts).
         session.signedOut()
+        // The sign-in is gone and has made room: say so to the other tabs where
+        // the clear above found none. Not where a newer sign-in is stored: the
+        // places are its reader's by now. After the retirement, which removes
+        // the sign-in from before the reset where no server answered.
+        if (
+          endsOwnSession &&
+          move &&
+          activeUrl &&
+          move.storedSubject({ url: activeUrl }) === null
+        )
+          finishSignOutClear()
         forgetResetEmail()
         return 'done'
       }),
-    [once, signIn, signOut]
+    [convex, once, signIn, signOut]
   )
 
   return { requestCode, setNewPassword, pending, saving }

@@ -31,7 +31,7 @@
 import { hasAuthToken, readableStorage } from '@/shell/prePaint'
 import { clearBrowserReadingAtSignOut } from '@/shell/signOut/clearAtPress'
 import { markRetirement } from '@/shell/signOut/retirement'
-import { marked } from '@/shell/signOut/state'
+import { isSigningOut, marked } from '@/shell/signOut/state'
 import {
   browserSessionStorage,
   clearLegacyTipStorage,
@@ -144,6 +144,12 @@ export function takeResetSession(): {
   lastResetSession = null
   return taken
 }
+
+/** Whether this page's most recent reset changed the password of an account
+ * without signing anybody in (`enter`). */
+let resetStoredNothing = false
+
+export const resetLeftSignedOut = () => resetStoredNothing
 
 /** A sign-in return augmented with the authoritative account id from that
  * `auth:signIn` server answer when known and non-overlapping. */
@@ -687,6 +693,29 @@ function ownNewest(gate: Gate, held: string): string {
     : held
 }
 
+/** Cross-tab reading sign-out counter written by `clearReadingPlaces`
+ * (`hooks/read/clearReading.ts`: `'sign-out'` / `'continue'`, never `'history'`). */
+const READING_SIGN_OUT_KEY = 'quilltip:reading-sign-out:v1'
+
+function readingSignOutCount(storage: Pick<Storage, 'getItem'> | null): number {
+  try {
+    const n = Number(storage?.getItem(READING_SIGN_OUT_KEY))
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0
+  } catch {
+    return 0
+  }
+}
+
+function hasNewerSignOutTurn(
+  gate: Gate,
+  storage: Pick<Storage, 'getItem'> | null
+): boolean {
+  const settled = readSettledTurn(storage)
+  if (settled?.kind !== 'out') return false
+  const boundTurn = gateBoundTurn.get(gate) ?? null
+  return boundTurn === null || compareTurns(settled, boundTurn) > 0
+}
+
 /** The connection's token fetch, checked: the provider's fetcher, then
  * the account rule. Keeps what the provider gave, to fetch again with. */
 export async function checked(
@@ -715,6 +744,10 @@ async function checkedWithHold(
   // `Action(auth:signIn)`, which would run our sign-in under the other
   // account's session and end it.
   if (!gate.bound && (gate.signInActionDepth ?? 0) > 0) return null
+  const boundBefore = gate.bound
+  const ownSubjectBefore = tokenSubject(gate.handed)
+  const storedBefore = storedSubject(gate)
+  const signOutBefore = readingSignOutCount(readableStorage())
   const held = await nextConfig[0](args)
   if (gate.retired) return gate.retiring ?? null
   if (!gate.bound && (gate.signInActionDepth ?? 0) > 0) return null
@@ -726,6 +759,22 @@ async function checkedWithHold(
       markRetirement(window.localStorage)
       clearBrowserReadingAtSignOut(window.localStorage)
       clearLegacyTips(window.localStorage)
+    } else if (
+      !fromEnded &&
+      args.forceRefreshToken &&
+      Boolean(boundBefore) &&
+      ownSubjectBefore !== null &&
+      storedBefore === ownSubjectBefore &&
+      storedToken(gate) === '' &&
+      !isSigningOut() &&
+      !hasNewerSignOutTurn(gate, readableStorage()) &&
+      readingSignOutCount(readableStorage()) === signOutBefore
+    ) {
+      // A bound session genuinely ended on the server and cleared by this
+      // normal refresh (not a transient network error, not a guest, not
+      // replaced by another account/session, and not already signed out or
+      // cleared by another tab while this refresh was in flight).
+      clearBrowserReadingAtSignOut(window.localStorage)
     }
     // If the auth library's in-memory token became null (for example an older
     // session's refresh returned `{ tokens: null }` while our removeItem guard
@@ -1046,8 +1095,17 @@ export async function enter<T>(
   }
   gate.signInAccount = undefined
   let resetRetired: Promise<never> | null = null
+  // Nobody is signed in here: the reset changes the password and no more. Its
+  // session is ended before any of it is stored, so no tab takes this browser
+  // for one that was signed in, and a guest's reading places stay.
+  const guestReset =
+    flow === 'reset-verification' &&
+    !gate.retired &&
+    !gate.bound &&
+    storedToken(gate) === ''
   if (flow === 'reset-verification') {
     lastResetSession = null
+    resetStoredNothing = false
     resetRetired = new Promise<never>((_resolve, reject) => {
       flight.onResetRetired = () =>
         reject(new TypeError('Connection lost while resetting password'))
@@ -1185,9 +1243,11 @@ export async function enter<T>(
                 : null
             const sessionId = sessionIdOfJwt(jwt)
             const subject = tokenSubject(jwt)
-            if (gate.retired) {
-              // The page already gave way after the hold: drop late reset
-              // tokens so nothing is written to storage, and end the session.
+            if (gate.retired || guestReset) {
+              // The page already gave way after the hold, or nobody is signed
+              // in: drop the reset's tokens so nothing is written to storage,
+              // and end the session.
+              resetStoredNothing = guestReset
               if (jwt) await endDroppedSession(gate.url, jwt)
               return {}
             }

@@ -72,6 +72,14 @@ function advance(key: string, next: number) {
   }
 }
 
+// A sign-out here found no room for its mark: other tabs do not know of it.
+let untold = false
+
+/** Once more, where the sign-out has made room since (shell/signOut). */
+export function finishSignOutClear() {
+  if (untold) clearReadingPlaces('sign-out')
+}
+
 /**
  * Forgets every reading place in this browser: the store, the legacy
  * scroll positions and both cookies. The shell calls it on sign-out.
@@ -87,9 +95,13 @@ export function clearReadingPlaces(
   const next = readingGeneration() + 1
   const invalidate = () => {
     // Always advance the original counter too, even if storage is full.
-    const marked = !endOtherTabs || advance(SIGN_OUT_KEY, next)
-    if (endOtherTabs && marked) lastSignOut = next
-    return advance(RESET_KEY, next) && marked
+    let marked = !endOtherTabs || advance(SIGN_OUT_KEY, next)
+    const counted = advance(RESET_KEY, next)
+    // After many clears the count can be too long for the room that is left.
+    // A sign-out only has to change its mark: the other counter is the count.
+    if (!marked) marked = advance(SIGN_OUT_KEY, counter(SIGN_OUT_KEY) + 1)
+    if (endOtherTabs && marked) lastSignOut = counter(SIGN_OUT_KEY)
+    return counted && marked
   }
   const reset = invalidate()
   for (const key of [READING_PLACE_KEY, LEGACY_PROGRESS_KEY]) {
@@ -107,7 +119,9 @@ export function clearReadingPlaces(
     }
   }
   // The first write can fail at quota. Removing the two lists frees space.
-  return reset || invalidate()
+  const told = reset || invalidate()
+  if (endOtherTabs) untold = !told
+  return told
 }
 
 /** A position can still be queued in a second tab when history is cleared. */
