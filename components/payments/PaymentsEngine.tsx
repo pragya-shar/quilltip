@@ -1871,8 +1871,7 @@ export function PaymentsEngine() {
   // (after a reload, or a remount that kept nothing) starts at "checking":
   // a press never makes a second tip for it while the first is not known.
   // A tip waiting for its reader's press is not in flight: no hold.
-  useEffect(() => {
-    if (!pair) return
+  const pendingFor = useMemo(() => {
     const pending = new Map<string, OutboxEntry>()
     for (const entry of unansweredEntries(underWay, session))
       if (
@@ -1894,25 +1893,29 @@ export function PaymentsEngine() {
           ),
           entry
         )
-    if (pending.size === 0) return
+    // Sign-out and account changes erase the words while an earlier
+    // tip may still need an answer. Hold by article and both offsets.
+    // Never attribute its receipt to the words shown now.
+    return (target: TipTarget) =>
+      pending.get(targetKey(target)) ??
+      (target.kind === 'passage'
+        ? pending.get(
+            targetKey({
+              ...target,
+              passage: { ...target.passage, text: '' },
+            })
+          )
+        : undefined)
+  }, [underWay, session, jobs])
+  const pendingNow = useRef(pendingFor)
+  pendingNow.current = pendingFor
+  useEffect(() => {
+    if (!pair) return
     setTipState((all) => {
       let changed = false
       const next = { ...all }
       for (const [id, reg] of Object.entries(registrations)) {
-        const { target } = reg
-        // Sign-out and account changes erase the words while an earlier
-        // tip may still need an answer. Hold that tip by article and both
-        // offsets. Never attribute its receipt to the words shown now.
-        const entry =
-          pending.get(targetKey(target)) ??
-          (target.kind === 'passage'
-            ? pending.get(
-                targetKey({
-                  ...target,
-                  passage: { ...target.passage, text: '' },
-                })
-              )
-            : undefined)
+        const entry = pendingFor(reg.target)
         const t = all[id]
         if (!entry) continue
         // An answer for one earlier tip can leave another at this place.
@@ -1934,7 +1937,7 @@ export function PaymentsEngine() {
       }
       return changed ? next : all
     })
-  }, [registrations, underWay, recent, jobs, pair, setTipState]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [registrations, pendingFor, jobs, pair, setTipState])
 
   // Job reports move a control from sending or checking to its end. A
   // press refused because the price rose before its prepare ends as the
@@ -2049,6 +2052,34 @@ export function PaymentsEngine() {
     })
   }, [online, setTipState])
 
+  // Dismissing this page's answer never clears another load's hold.
+  // Read the latest entry even for a press on an older controller.
+  const afterResult = useCallback((target: TipTarget): TipPhase => {
+    const entry = pendingNow.current(target)
+    return entry?.leftover ? checkingOf(entry) : { phase: 'idle' }
+  }, [])
+  const heldAtPress = useCallback(
+    (id: string, target: TipTarget) => {
+      const phase = afterResult(target)
+      if (phase.phase !== 'checking') return false
+      // Preserve a receipt or an uncertainty notice until dismissed.
+      // A retryable control, though, must return to Checking immediately.
+      const before = phases.current[id]
+      if (
+        !before ||
+        ['failed', 'idle', 'offline', 'needs-funds'].includes(before.phase)
+      ) {
+        phases.current[id] = phase
+        setTipState((all) => ({
+          ...all,
+          [id]: { phase, chosen: all[id]?.chosen ?? null },
+        }))
+      }
+      return true
+    },
+    [afterResult, setTipState]
+  )
+
   const controllers = useMemo(() => {
     const out: Record<string, TipController> = {}
     for (const [id, reg] of Object.entries(registrations)) {
@@ -2094,6 +2125,7 @@ export function PaymentsEngine() {
         if (!paymentsActions.bound(pair)) return
         paymentsActions.clearMissed(id)
         if (!pair || !ready || unavailable) return
+        if (heldAtPress(id, reg.target)) return
         const current = phases.current[id] ?? { phase: 'idle' as const }
         const b = balanceRef.current
         if (cents === null) {
@@ -2171,7 +2203,7 @@ export function PaymentsEngine() {
               ...all,
               [id]: {
                 chosen: next,
-                phase: awaitsJob(prev) ? prev : { phase: 'idle' },
+                phase: awaitsJob(prev) ? prev : afterResult(reg.target),
               },
             }
           })
@@ -2183,14 +2215,15 @@ export function PaymentsEngine() {
           // through the surface's ordinary press.
           const now = phases.current[id] ?? { phase: 'idle' as const }
           if (now.phase !== 'unconfirmed') return
-          phases.current[id] = { phase: 'idle' }
-          setPhase({ phase: 'idle' })
+          const next = afterResult(reg.target)
+          phases.current[id] = next
+          setPhase(next)
         },
         reset: () =>
           setTipState((all) => {
             const prev = all[id]
             if (!prev || awaitsJob(prev.phase)) return all
-            return { ...all, [id]: { ...prev, phase: { phase: 'idle' } } }
+            return { ...all, [id]: { ...prev, phase: afterResult(reg.target) } }
           }),
         ready,
         warming: !ready && balance.status !== 'signed-out',
@@ -2211,6 +2244,8 @@ export function PaymentsEngine() {
     pair,
     publicTerms,
     setTipState,
+    afterResult,
+    heldAtPress,
   ])
 
   useEffect(() => {
@@ -2230,7 +2265,22 @@ export function PaymentsEngine() {
       const controller = controllers[id]
       if (!controller?.ready) continue
       const tap = paymentsActions.takeTap(id, pair)
-      if (!tap || !pair || controller.unavailable) continue
+      if (!tap) {
+        // The store can drop the press itself if another tab's entry
+        // arrived while it waited. Show the same hold as a direct retry.
+        const queued = queuedTaps[id]
+        if (
+          pair &&
+          queued?.pair === pair &&
+          paymentsStore.get().missedTaps[id] === 'earlier' &&
+          controller.target &&
+          targetKey(queued.target) === targetKey(controller.target)
+        )
+          heldAtPress(id, queued.target)
+        continue
+      }
+      if (!pair || controller.unavailable) continue
+      if (heldAtPress(id, tap.target)) continue
       const cents = sendablePressedAmount(
         tap.cents,
         controller.amounts.map((a) => a.cents)

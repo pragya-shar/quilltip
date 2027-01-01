@@ -16,6 +16,7 @@ import {
   forgetEngineMemory,
 } from '@/components/payments/PaymentsEngine'
 import { earlierEnds } from '@/lib/payments/earlierEnds'
+import { tipAmount } from '@/lib/payments/money'
 import { leftChoiceOf, leftTips } from '@/lib/payments/leftTips'
 import { createOutbox, type OutboxEntry } from '@/lib/payments/outbox'
 import { pageLoad } from '@/lib/payments/pageLoad'
@@ -427,6 +428,109 @@ describe('the same place in an edited article', () => {
       expect(phase(edited)).toBe('idle')
       expect(entries()).toEqual([])
       expect(server.calls.submit).toEqual([])
+    }
+  )
+
+  // A result stays on this page across an engine remount. The same
+  // words also have a different tip, from another load, still unanswered.
+  it.each([
+    ['sent', 'reset'],
+    ['failed', 'change amount'],
+    ['failed', 'retry'],
+    ['failed', 'queued retry'],
+    ['unconfirmed', 'tip again'],
+    ['unconfirmed', 'tip again and press together'],
+  ] as const)(
+    'keeps checking beside a retained %s result on %s',
+    async (outcome, action) => {
+      await begin()
+      // A press waiting for the engine can predate a second tab's entry.
+      // If that entry were visible already the shell would reject the tap.
+      if (action === 'queued retry') {
+        await shellController('line').tip()
+        expect(paymentsStore.get().queuedTaps.line).toBeDefined()
+      }
+      const box = createOutbox()
+      const submit = { prepareId: 'p-was', receipt: {}, signature: 'before' }
+      box.put(
+        entry({
+          passage: { text: 'Line A', startOffset: 40, endOffset: 46 },
+          load: 'earlier',
+          submit: submit as never,
+        }),
+        true
+      )
+      box.leaveAtSignOut()
+      for (const key of ['was', 'prepare:p-was'])
+        server.states.set(key, { state: 'unknown', why: 'not-yet' })
+      const result = {
+        phase: outcome,
+        amount: tipAmount(100),
+        requestId: 'other',
+        ...(outcome === 'failed' ? { code: NOT_SENT } : {}),
+      }
+      engineMemoryForTest().tips = {
+        pair: A,
+        all: { line: { phase: result, chosen: null } },
+      }
+      await mount()
+      await until(() => expect(control('line')?.ready).toBe(true))
+      if (action === 'queued retry') {
+        await until(() =>
+          expect(paymentsStore.get().missedTaps.line).toBe('earlier')
+        )
+      } else {
+        expect(control('line').state).toEqual(result)
+        await act(async () => {
+          const button = control('line')
+          switch (action) {
+            case 'reset':
+              button.reset()
+              break
+            case 'change amount':
+              button.setAmount(200)
+              break
+            case 'retry':
+              await button.tip()
+              break
+            case 'tip again':
+              await button.tipAgain!()
+              break
+            case 'tip again and press together':
+              void button.tipAgain!()
+              await button.tip()
+              break
+          }
+        })
+      }
+      await until(() =>
+        expect(control('line').state).toMatchObject({
+          phase: 'checking',
+          earlier: true,
+          requestId: 'was',
+        })
+      )
+      expect(paymentsStore.get().queuedTaps.line).toBeUndefined()
+      if (action === 'change amount')
+        expect(control('line').amount?.cents).toBe(200)
+      await press('line')
+      expect(server.calls.prepare).toEqual([])
+      expect(server.signed).toEqual([])
+      expect(server.calls.submit).toEqual([])
+      expect(entries().map((e) => e.requestId)).toEqual(['was'])
+
+      // Only an answer for the outstanding tip frees this button.
+      for (const key of ['was', 'prepare:p-was'])
+        server.states.set(key, { state: 'closed' })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await ends('line', 'idle')
+      expect(server.calls.prepare).toEqual([])
+      await press('line')
+      await ends('line', 'sent')
+      expect(server.calls.prepare).toHaveLength(1)
+      expect(server.calls.submit).toHaveLength(1)
     }
   )
 
