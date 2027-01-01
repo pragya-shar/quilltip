@@ -1761,7 +1761,11 @@ describe('v1 rows', () => {
     await indexMint(t)
     const empty = { nfts: [], total: 0, totalPages: 0 }
     // The writer has a published article, so the lists were open to anybody.
-    for (const caller of [t, as(t, s.authorId), as(t, s.collectorId)]) {
+    for (const caller of [
+      t,
+      testReader(t, s.authorId),
+      testReader(t, s.collectorId),
+    ]) {
       const tables = await tablesRead(async () => {
         for (const id of [undefined, s.authorId, s.collectorId]) {
           expect(
@@ -1849,7 +1853,11 @@ describe('v1 rows', () => {
         currentOwner: s.nowalletId,
       })
     )
-    for (const caller of [t, as(t, s.collectorId), as(t, s.nowalletId)]) {
+    for (const caller of [
+      t,
+      testReader(t, s.collectorId),
+      testReader(t, s.nowalletId),
+    ]) {
       const told = JSON.stringify(
         await caller.query(api.nfts.getNFTByArticle, { articleId: s.articleId })
       )
