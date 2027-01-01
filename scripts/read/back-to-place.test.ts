@@ -488,8 +488,9 @@ describe('the scroll the browser brings back', () => {
 
   it('on a step inside the visit, does not move the reader or their place', async () => {
     const scrolled = await readOn(2000)
+    // Saved by a timer of its own, set just after the one that says "at rest".
+    await vi.waitFor(() => expect(place()?.offset).toBe(0.5))
     const before = place()
-    expect(before?.offset).toBe(0.5)
     step()
     scrollTo(700)
     expect(y).toBe(2000)
