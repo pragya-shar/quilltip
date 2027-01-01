@@ -1358,6 +1358,23 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       expect(clearReading.readingGeneration()).toBe(generation)
     })
 
+    it('leaves a guest’s new reading place untouched when another tab ended that sign-in, this page has not heard of it, and no server answers', async () => {
+      const { pending } = await resetWithFullStore()
+      // No storage event: a page that slept can wake with its timer first.
+      clearRawSession()
+      limit = Infinity
+      seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+      const generation = clearReading.readingGeneration()
+      expect(await pending).toBe('done')
+      expect(snapshotReaderState()).toMatchObject({
+        places: ['guest-book'],
+        progress: ['guest-book'],
+        opened: ['guest-book'],
+        finished: ['guest-book'],
+      })
+      expect(clearReading.readingGeneration()).toBe(generation)
+    }, 15_000)
+
     it('leaves a guest’s new reading place untouched when the answer comes after the reset has ended', async () => {
       const { pending, answer } = await resetWithFullStore()
       limit = 0
