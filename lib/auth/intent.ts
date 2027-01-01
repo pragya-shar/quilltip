@@ -114,9 +114,14 @@ type Fields<K extends SignInIntent['kind']> = Omit<
   'kind' | typeof BUILT
 >
 
-/** Larger than any real intent; anything bigger is refused. */
-export const INTENT_MAX_BYTES = 4096
-const TEXT_MAX = 600
+/** The longest passage, as the page's selection
+ * (hooks/read/selectedPassage.ts) and the server (convex/highlights.ts,
+ * `MAX_HIGHLIGHT_TEXT`) take it. */
+const TEXT_MAX = 5_000
+/** Larger than any real intent, in characters; anything bigger is refused.
+ * The longest passage always fits: JSON writes one character of it as six at
+ * most, and there are 4,096 for all the rest. */
+const INTENT_MAX = 4_096 + 6 * TEXT_MAX
 const ID_MAX = 64
 /** The largest tip a resumed intent may carry, in cents. */
 const AMOUNT_MAX_CENTS = 50_00
@@ -305,7 +310,7 @@ export function saveIntent(
   const valid = parseIntent(intent)
   if (!valid) return false
   const text = JSON.stringify({ v: 1, savedAt: now, intent: valid } as Stored)
-  if (text.length > INTENT_MAX_BYTES) return false
+  if (text.length > INTENT_MAX) return false
   try {
     storage()?.setItem(INTENT_KEY, text)
     return true
@@ -327,8 +332,7 @@ function readStored(now: number): Stored | null {
   if (text === null) return null
   let stored: unknown
   try {
-    stored =
-      text.length > INTENT_MAX_BYTES ? null : (JSON.parse(text) as unknown)
+    stored = text.length > INTENT_MAX ? null : (JSON.parse(text) as unknown)
   } catch {
     stored = null
   }
