@@ -1326,6 +1326,53 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       expect(clearReading.readingGeneration()).toBe(generation)
     })
 
+    it('leaves a guest’s new reading place untouched when another tab ended that sign-in after ten vain tries', async () => {
+      const { pending, answer } = await resetWithFullStore()
+      const heard = (key: string, oldValue: string, newValue: string | null) =>
+        act(async () => {
+          window.dispatchEvent(
+            new StorageEvent('storage', {
+              key,
+              oldValue,
+              newValue,
+              storageArea: localStorage,
+            })
+          )
+        })
+      for (let i = 0; i < 10; i++) await heard('shorter now', 'xx', 'x')
+      expect(mark()).toBeNull()
+      const old = localStorage.getItem(JWT_KEY)!
+      clearRawSession()
+      await heard(JWT_KEY, old, null)
+      limit = Infinity
+      seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+      const generation = clearReading.readingGeneration()
+      answer()
+      expect(await pending).toBe('done')
+      expect(snapshotReaderState()).toMatchObject({
+        places: ['guest-book'],
+        progress: ['guest-book'],
+        opened: ['guest-book'],
+        finished: ['guest-book'],
+      })
+      expect(clearReading.readingGeneration()).toBe(generation)
+    })
+
+    it('leaves a guest’s new reading place untouched when the answer comes after the reset has ended', async () => {
+      const { pending, answer } = await resetWithFullStore()
+      limit = 0
+      expect(await pending).toBe('done')
+      expect(storedPair()).toEqual([null, null])
+      expect(mark()).toBeNull()
+      limit = Infinity
+      seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+      const generation = clearReading.readingGeneration()
+      answer()
+      await settle()
+      expect(snapshotReaderState().places).toEqual(['guest-book'])
+      expect(clearReading.readingGeneration()).toBe(generation)
+    }, 15_000)
+
     it('leaves the places of a newer sign-in in another tab', async () => {
       const { pending, answer } = await resetWithFullStore()
       limit = Infinity

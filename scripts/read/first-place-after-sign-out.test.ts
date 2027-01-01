@@ -881,6 +881,36 @@ describe('a sign-out that could tell nothing at the press', () => {
     }
   )
 
+  /** As many events without room as it takes: no more tries before the answer. */
+  async function triesInVain() {
+    for (let i = 0; i < 10; i++) await heard('shorter now', 'xx', 'x')
+    expect(localStorage.getItem(SIGN_OUT_MARK)).toBeNull()
+  }
+
+  it.each(WAYS)(
+    'after ten vain tries only the last one is left, as the sign-in goes (%s)',
+    async (way) => {
+      const { answer, ended } = await pressed(way)
+      await triesInVain()
+      // There is room now, and the old tab stores its place. Nobody tries.
+      await giveUpRoom()
+      await readOn(1200)
+      await heard(
+        READING_PLACE_KEY,
+        null,
+        localStorage.getItem(READING_PLACE_KEY)
+      )
+      expect(placed()).toEqual(['lamp'])
+      expect(localStorage.getItem(SIGN_OUT_MARK)).toBeNull()
+      answer()
+      await ended
+      expect(localStorage.getItem(SIGN_OUT_MARK)).not.toBeNull()
+      emptyHistory()
+      await readOn(2200)
+      emptyHistory()
+    }
+  )
+
   /** What another person reads after this, with all the room they need. Their
    * page stays: the tabs share one window here, and a page that goes would be
    * the page of the sign-out too. */
@@ -937,6 +967,23 @@ describe('a sign-out that could tell nothing at the press', () => {
     'clears nothing of a guest once another tab has ended that sign-in (%s)',
     async (way) => {
       const { answer, ended } = await pressed(way)
+      const old = localStorage.getItem(TOKEN)
+      localStorage.removeItem(TOKEN)
+      localStorage.removeItem(REFRESH)
+      await heard(TOKEN, old, null)
+      const generation = await readsTheDoor()
+      answer()
+      await ended
+      await everyEvent()
+      theDoorStays(generation)
+    }
+  )
+
+  it.each(WAYS)(
+    'nor once another tab has ended it after ten vain tries (%s)',
+    async (way) => {
+      const { answer, ended } = await pressed(way)
+      await triesInVain()
       const old = localStorage.getItem(TOKEN)
       localStorage.removeItem(TOKEN)
       localStorage.removeItem(REFRESH)
