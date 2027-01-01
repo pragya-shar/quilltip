@@ -418,9 +418,9 @@ test('by keys a line opens and closes with the focus on it', async ({
 // list has answered again (shell/sheets/useKeptAnswer.ts). The second press
 // closes nothing and opens nothing, and the sheet comes back with the same
 // lines. The place that a line names is asked for again, as at the first time.
-for (const [covered, views] of [
-  ['while the sign-in is checked', ['checking']],
-  ['until its list has answered again', ['checking', 'current']],
+for (const [covered, views, why] of [
+  ['while the sign-in is checked', ['checking'], 'Checking your sign-in.'],
+  ['until its list has answered again', ['checking', 'current'], 'Loading.'],
 ] as const)
   test(`a double press on the button that opens the sheet, covered ${covered}, leaves it open and as it was`, async ({
     page,
@@ -496,8 +496,9 @@ for (const [covered, views] of [
       expect(await sheet.locator('[data-sheet-checked]').count()).toBe(1)
     }
 
-    // The sign-in still stands and the list answers: the same sheet.
-    expect(await signInBecomes(page, 'current')).toEqual(away)
+    // The sign-in still stands and the list answers: the same sheet. Covered
+    // for more than a second by now, it says why (shell/sheets/CheckedBody.tsx).
+    expect(await signInBecomes(page, 'current')).toEqual({ ...away, text: why })
     await page.evaluate(() =>
       (window as unknown as { answerWords: () => void }).answerWords()
     )

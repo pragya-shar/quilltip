@@ -7427,6 +7427,8 @@ test.describe('receipts and money sheets', () => {
     await says(page, WAITING_TIP.asked)
     await page.keyboard.press('Escape')
     await expect(receipt).toHaveCount(0)
+    // A close holds the next pointer press on the page (system/pressGuard.ts).
+    await page.waitForTimeout(PRESS_HOLD_MS + 50)
     await press(waitingRow(page).getByRole('button').first())
     await says(page, WAITING_TIP.asked)
     await expect(sendOf(page)).toHaveCount(0)
