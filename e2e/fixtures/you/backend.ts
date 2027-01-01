@@ -28,6 +28,8 @@ export type YouState = {
   /** Handles other people hold. */
   taken: string[]
   latencyMs: number
+  /** How long the answer about a handle takes; null: none comes yet. */
+  handleMs: number | null
   /** The next call of this function fails (once). */
   failNext: string | null
   /** The next photo upload fails (once). */
@@ -46,6 +48,7 @@ function fresh(): YouState {
     user: { name: 'Kim Moreau', username: 'kim', bio: '', avatar: null },
     taken: ['noor'],
     latencyMs: 300,
+    handleMs: 0,
     failNext: null,
     failUpload: false,
     calls: [],
@@ -96,6 +99,9 @@ const refuse = (message: string): never => {
   throw Object.assign(new Error(message), { data: message })
 }
 
+/** Handles asked about while the answer takes time, and whether it is there. */
+const asked = new Map<string, boolean>()
+
 export function query(name: string, args: Record<string, unknown>): unknown {
   const user = state.user
   switch (name) {
@@ -114,6 +120,16 @@ export function query(name: string, args: Record<string, unknown>): unknown {
     case 'handles:checkHandle': {
       if (!user) return undefined
       const handle = String(args.handle).trim()
+      if (state.handleMs !== 0 && !asked.get(handle)) {
+        if (state.handleMs !== null && !asked.has(handle)) {
+          asked.set(handle, false)
+          setTimeout(() => {
+            asked.set(handle, true)
+            save()
+          }, state.handleMs)
+        }
+        return undefined
+      }
       if (handle === user.username) return { status: 'current' }
       const message = handleFormatError(handle)
       if (message) return { status: 'invalid', message }
