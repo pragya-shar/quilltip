@@ -136,6 +136,12 @@ const HAS_WORDS: [string, TipControlPhase, string | null, string][] = [
     'Open Balance',
   ],
   [
+    'an unconfirmed earlier tip',
+    { phase: 'unconfirmed', amount: one, earlier: true },
+    'We can’t confirm an earlier tip. Check Balance.',
+    'Open Balance',
+  ],
+  [
     'an earlier receipt, of another amount',
     {
       phase: 'found',
