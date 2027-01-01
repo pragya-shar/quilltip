@@ -62,7 +62,7 @@ async function receiptCode() {
   const { paymentsActions } = await import('@/lib/payments/storeActions')
   const { pageOutbox } = await import('@/lib/payments/outbox')
   const { sendingItemOf } = await import('@/lib/payments/views')
-  const { formatMoney, formatTokenAmount } =
+  const { formatMoney, formatTokenAmount, money } =
     await import('@/lib/payments/money')
   // Every press is taken at once: its tip is written to be sent, the list
   // shows it on its way, and the receipt closes for that.
@@ -80,6 +80,12 @@ async function receiptCode() {
     status: 'ready' as const,
     device: 'ready' as const,
     deviceReady: true,
+    limits: {
+      perTip: money(500),
+      dailyLeft: money(2_000),
+      minTip: money(4),
+      defaultTip: money(100),
+    },
     settlement: { enabled: true, expectedWithinMs: 60_000 },
   }
   const source = {

@@ -37,6 +37,6 @@ export function useWaitingState(
     none
   )
   return requestId !== null && balance
-    ? waitingState({ balance, list, listed, press })
+    ? waitingState({ tip: item, balance, list, listed, press })
     : null
 }
