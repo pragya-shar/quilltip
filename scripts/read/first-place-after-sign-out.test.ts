@@ -880,6 +880,19 @@ describe('a page that ends its own reading, in memory only', () => {
     expect(placed()).toEqual(['door', 'lamp'])
   })
 
+  it('takes a check that throws as no answer', async () => {
+    const check = vi.fn(() => {
+      throw new Error('Blocked')
+    })
+    stopReadingWhen(check)
+    await load()
+    await readOn(1200)
+    await readOn(2200)
+    expect(check).toHaveBeenCalled()
+    expect(placed()).toEqual(['lamp'])
+    expect(readPlaces()[0]!.percent).toBeGreaterThan(0.5)
+  })
+
   it('an article opened later is a new reading, and one opened in between is not', async () => {
     let over = true
     stopReadingWhen(() => over)

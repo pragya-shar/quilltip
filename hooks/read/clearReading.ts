@@ -56,6 +56,14 @@ function noticeSignOut() {
 
 // What the account check of this page asks (`stopReadingWhen`).
 let over: (() => boolean) | null = null
+function isOver() {
+  try {
+    return over?.() === true
+  } catch {
+    // No answer: a reader keeps their place.
+    return false
+  }
+}
 
 /**
  * Ends the reading of every article that is open in this page. In memory only,
@@ -81,7 +89,7 @@ export function readingStopped() {
   const opened = turn
   return () => {
     noticeSignOut()
-    if (opened === turn && over?.()) stopReadingHere()
+    if (opened === turn && isOver()) stopReadingHere()
     return opened !== turn
   }
 }
