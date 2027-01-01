@@ -3,7 +3,7 @@
  * A tip, or a line to keep, pressed signed out on a long passage. As many
  * characters as the page lets a reader choose, and the server takes, go
  * through sign-in; and the bar says that there was no price only when its
- * button stated none.
+ * button stated none. With an account, one character more sends nothing.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChosenLine } from '@/components/read/LineEngine'
@@ -15,6 +15,10 @@ import {
   markIntentSignedIn,
   takeIntent,
 } from '@/lib/auth/intent'
+import { tipPassage } from '@/convex/lib/chain/tabLedger'
+import { createOutbox } from '@/lib/payments/outbox'
+import { createSendQueue } from '@/lib/payments/send-queue'
+import { sendBalanceTip } from '@/lib/payments/tip'
 
 vi.hoisted(() => {
   process.env.NEXT_PUBLIC_CONVEX_URL = 'https://long-passage.invalid'
@@ -40,6 +44,8 @@ vi.mock('@/shell/firstTipBar', async (original) => ({
 vi.mock('@/components/read/FirstTipHandoff', () => ({ default: () => null }))
 vi.mock('@/components/read/FirstTipView', () => ({ default: () => null }))
 
+const { PRESS_SENT_NOTHING, refusalWords } =
+  await import('@/components/read/refusalWords')
 const { NO_PRICE_YET } = await import('@/components/read/noPriceWords')
 const { answerPress } = await import('@/components/read/signInPress')
 const { pressReady } = await import('@/components/read/firstTipParts')
@@ -199,6 +205,94 @@ describe('the bar of a reader with no account', () => {
     expect(say).not.toHaveBeenCalled()
     expect(release).toHaveBeenCalledTimes(1)
     expect(next).toHaveBeenCalledTimes(1)
+  })
+})
+
+// A tap chooses a whole sentence, however long; a selection by hand ends at
+// the limit.
+describe('a reader with an account, on a sentence of', () => {
+  /** What the server's own check of the line says to these words. */
+  async function refusedFor(text: string) {
+    const content = [{ type: 'paragraph', content: [{ type: 'text', text }] }]
+    try {
+      await tipPassage(
+        { slug: 'ledger', content: { type: 'doc', content } } as never,
+        { text, startOffset: 0, endOffset: text.length }
+      )
+      return null
+    } catch (error) {
+      return error as Error
+    }
+  }
+  /** One press through the real queue, whose prepare is refused so. */
+  async function pressed(refusal: Error) {
+    const ends: { status: string; code?: string }[] = []
+    const binding = { userId: 'u1', readerAddress: 'GREADER' }
+    const signer = {
+      scope: binding,
+      send: (...[entry, keyId, deps]: Parameters<typeof sendBalanceTip>) =>
+        sendBalanceTip(entry, keyId, { ...deps, sign, commit: async () => {} }),
+    }
+    const sign = vi.fn()
+    const submitTip = vi.fn()
+    const outbox = createOutbox()
+    const queue = createSendQueue(binding, {
+      context: () => ({ binding, signer, keyId: 1 }) as never,
+      outbox,
+      convex: { prepareTip: () => Promise.reject(refusal), submitTip } as never,
+      newRequestId: () => 'another',
+      report: (_id, job) => void ends.push(job),
+      lock: async (_name, run) => ({ ran: true, value: await run() }),
+      locksSupported: () => true,
+    })
+    const entry = {
+      requestId: 'req-1',
+      userId: 'u1',
+      articleId: 'a1',
+      passage: null,
+      amountCents: 100,
+      estimate: '0',
+      priceUsd: 0.1,
+      priceToken: 'CTOKEN',
+      payTo: 'GWRITERPAYEE',
+      createdAt: Date.now(),
+      meta: { articleTitle: 'The ledger', writerName: 'Tomás', href: PATH },
+    }
+    outbox.put(entry)
+    queue.enqueue(entry)
+    await queue.idle()
+    expect(sign).not.toHaveBeenCalled()
+    expect(submitTip).not.toHaveBeenCalled()
+    expect(outbox.list('u1')).toEqual([])
+    expect(ends).toMatchObject([{ status: 'failed' }])
+    return refusalWords(ends[0]!.code!, {
+      amount: '$1',
+      writer: 'Tomás',
+      canAdd: false,
+      canSetUp: false,
+    })
+  }
+
+  it('5,000: the server takes the line', async () => {
+    const { text } = tapped(sentence(5_000)) as ChosenLine
+    expect(await refusedFor(text)).toBeNull()
+  })
+
+  it('5,001: nothing is signed or sent, and the bar says that, and no word of a price', async () => {
+    const { text } = tapped(sentence(5_001)) as ChosenLine
+    const refusal = await refusedFor(text)
+    expect(refusal).toMatchObject({ data: { code: 'INVALID_PREPARE' } })
+    expect(await pressed(refusal!)).toEqual({
+      words: PRESS_SENT_NOTHING,
+      leave: 'Keep reading',
+    })
+  })
+
+  it('control: a refusal with words of its own keeps them on the same way', async () => {
+    const limit = Object.assign(new Error('limit'), {
+      data: { code: 'TAB_DAILY_LIMIT', message: null },
+    })
+    expect((await pressed(limit)).words).toMatch(/^You have reached today’s/)
   })
 })
 

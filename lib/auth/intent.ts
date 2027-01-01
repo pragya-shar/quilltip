@@ -115,8 +115,8 @@ type Fields<K extends SignInIntent['kind']> = Omit<
 >
 
 /** The longest passage, as the page's selection
- * (hooks/read/selectedPassage.ts) and the server (convex/highlights.ts,
- * `MAX_HIGHLIGHT_TEXT`) take it. */
+ * (hooks/read/selectedPassage.ts) and the server
+ * (convex/lib/chain/tipPrepare.ts, `MAX_HIGHLIGHT_TEXT`) take it. */
 const TEXT_MAX = 5_000
 /** Larger than any real intent, in characters; anything bigger is refused.
  * The longest passage always fits: JSON writes one character of it as six at

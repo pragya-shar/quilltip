@@ -99,7 +99,8 @@ export default function ReceiptBody({
   // to what stood there before. A receipt with no Send holds nothing as it
   // opens. Send can also go at any moment: a tap on its way to it presses
   // nothing of what stands there then. A sentence that changes by itself
-  // holds Send alone: Close and the scrim stay where they were.
+  // holds Send alone: every other control, as Close, the scrim or "Read more",
+  // takes a tap at once.
   const body = useSettlingPresses<HTMLDivElement>(
     sendable ? `send|${presses}` : checking ? `check|${presses}` : 'read',
     sendable ? SETTLE_MS : 0,

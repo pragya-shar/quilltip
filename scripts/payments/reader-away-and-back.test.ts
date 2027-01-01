@@ -1801,6 +1801,23 @@ describe.each([
       await goesOrEnds()
     })
 
+    it('and somebody else comes after that limit: it is not said to them, and no later session of its reader sends it', async () => {
+      const id = await inBetween()
+      await send(id)
+      await runs(TAP_WAIT_MS)
+      expect([waits(), missed()]).toEqual([[], { [id]: true }])
+      await named(B)
+      await shows('current', B)
+      await runs(5_000)
+      expect([missed(), told()]).toEqual([{}, []])
+      await named(next)
+      await shows('current', next)
+      await runs(11_000)
+      expect(missed()).toEqual({})
+      expect(count('tabs:submitTip')).toBe(0)
+      isKept(id)
+    })
+
     it('and one more session comes before the answer: nothing is sent, and it is said', async () => {
       const id = await inBetween()
       await send(id)
@@ -1823,6 +1840,34 @@ describe.each([
       expect(missed()).toEqual({})
       expect(told()).toEqual([])
     })
+  })
+
+  it('pressed as the page already names somebody else: nothing is sent, and nothing is said to them or later to its reader', async () => {
+    const id = await keeps()
+    await act(async () => {
+      writeToken(B)
+      paymentsStore.readSession()
+    })
+    await send(id)
+    // The press is that session's: the engine answering for it takes it.
+    expect(paymentsStore.get().waitingSends).toMatchObject([
+      { requestId: id, pair: B },
+    ])
+    await shows('current', B)
+    await runs(5_000)
+    expect(paymentsStore.get().waitingSends).toEqual([])
+    expect([missed(), told()]).toEqual([{}, []])
+    const next = `${A.split('|')[0]}|session-9`
+    await act(async () => {
+      writeToken(next)
+      paymentsStore.readSession()
+    })
+    await shows('current', next)
+    await runs(11_000)
+    expect(missed()).toEqual({})
+    for (const call of ['tabs:prepareTip', 'tabs:submitTip'])
+      expect(count(call)).toBe(0)
+    isKept(id)
   })
 
   it('and the page looks at its session again before the engine takes the press: nothing is sent, and it is said', async () => {

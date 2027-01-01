@@ -7,8 +7,8 @@
  * (`hooks/addMoney/useSettlingPresses`), and the button itself holds a press
  * made as it comes, however long the receipt took to draw
  * (`components/pocket/SendPress`). A press the reader means, after the hold,
- * sends once. What only leaves, Close and the scrim, is not held when the
- * receipt's sentence changes by itself.
+ * sends once. What only leaves, Close, the scrim and "Read more", is not held
+ * when the receipt's sentence changes by itself.
  */
 import { act, createElement as h, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -354,6 +354,15 @@ describe('the sentence of an open receipt changes by itself', () => {
       await changed(900_000, waits)
       await tapOn(host.querySelector('dialog')!, 900_000 + 5_020)
       expect([scrim, sent]).toEqual([1, []])
+    })
+
+    it('and so does "Read more", which leaves for the article', async () => {
+      await changed(1_100_000, waits)
+      await tapOn(
+        host.querySelector('.qt-pocket__article a')!,
+        1_100_000 + 5_020
+      )
+      expect([closed, sent]).toEqual([1, []])
     })
   })
 
