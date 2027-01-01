@@ -7382,6 +7382,52 @@ test.describe('receipts and money sheets', () => {
     expect(await sends(page)).toHaveLength(1)
   })
 
+  // The receipt is taller with Send in it, so Close can leave its place under
+  // a finger that is on its way to it. Nothing else may stand there then.
+  test('a tap on its way to Close as Send comes by itself sends nothing and opens nothing', async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const receipt = await openWaiting(page, '&stop=closing&linked')
+    const close = receipt.getByRole('button', { name: 'Close', exact: true })
+    const more = receipt.getByRole('link', { name: 'Read more' })
+    const places = async () => ({
+      close: (await close.boundingBox())!,
+      more: (await more.boundingBox())!,
+    })
+    const before = await places()
+    const x = before.close.x + before.close.width / 2
+    const y = before.close.y + before.close.height / 2
+    const address = page.url()
+    await page.waitForTimeout(SETTLE_MS + 50)
+    await page.evaluate(() => window.setStop(null))
+    await expect(sendOf(page)).toBeVisible()
+    await settled(page)
+    const after = await places()
+    const under = await page.evaluate(
+      ([left, top]) => {
+        const control = document
+          .elementFromPoint(left!, top!)
+          ?.closest('a, button, [role="button"]')
+        return control
+          ? (control.getAttribute('aria-label') ?? control.textContent)
+          : null
+      },
+      [x, y]
+    )
+    // The figures, for whoever reads the run.
+    info.annotations.push({
+      type: 'Close, before and after Send comes',
+      description: JSON.stringify({ before, after, under }),
+    })
+    expect([null, 'Close']).toContain(under)
+    if (hasTouch()) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+    await expect(receipt).toHaveCount(under === 'Close' ? 0 : 1)
+    expect(page.url()).toBe(address)
+    expect(await sends(page)).toEqual([])
+  })
+
   // The receipt leaves the page while the sign-in is checked, and comes back
   // with Send at a moment that the reader did not choose. In the app, with a
   // reader who has no balance: e2e/auth-open-sheets.spec.ts.
