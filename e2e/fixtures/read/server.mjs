@@ -24,12 +24,13 @@ const system = path.join(root, 'e2e/fixtures/system')
 const { renderReadingHtml } = await import(
   path.join(root, 'lib/tiptap/renderReadingHtml.ts')
 )
-const { CONTENT, WORDS_CONTENT, ARTICLE_PATH, WRITER } = await import(
-  path.join(here, 'article.ts')
-)
+const { CONTENT, LONG_CONTENT, WORDS_CONTENT, ARTICLE_PATH, WRITER } =
+  await import(path.join(here, 'article.ts'))
 const body = renderReadingHtml(CONTENT).html
 const wordsBody = renderReadingHtml(WORDS_CONTENT).html
-if (!body || !wordsBody) throw new Error('The fixture article did not render')
+const longBody = renderReadingHtml(LONG_CONTENT).html
+if (!body || !wordsBody || !longBody)
+  throw new Error('The fixture article did not render')
 
 const result = await Bun.build({
   entrypoints: [path.join(here, 'page.tsx')],
@@ -147,6 +148,8 @@ const pageOf = (body) =>
 const page = pageOf(body)
 /** `?body=words`: the article with the lines of `WORDS`. */
 const wordsPage = pageOf(wordsBody)
+/** `?body=long`: the article with a sentence of 1,489 characters. */
+const longPage = pageOf(longBody)
 
 // `?early=1`: the page as the server sends it before the scripts run. The
 // dock's tip button is in the HTML with the amount the first paint states,
@@ -381,7 +384,9 @@ Bun.serve({
           ? earlyPage
           : url.searchParams.get('body') === 'words'
             ? wordsPage
-            : page,
+            : url.searchParams.get('body') === 'long'
+              ? longPage
+              : page,
         {
           headers: { 'Content-Type': 'text/html; charset=utf-8' },
         }

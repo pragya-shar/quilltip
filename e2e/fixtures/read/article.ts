@@ -112,6 +112,20 @@ export const CONTENT = {
   ],
 }
 
+/** One sentence of 1,489 characters, as long as the longest in the Quilltip
+ * Library: a tap chooses the whole of it. */
+export const LONG_SENTENCE = `${'She counted what was left in the tin, and wrote it under the day, '.repeat(22)}and only then did she close the book.`
+
+/** The same article, and that sentence after its first lines (`?body=long`). */
+export const LONG_CONTENT = {
+  type: 'doc',
+  content: [
+    ...CONTENT.content.slice(0, 2),
+    p(text(LONG_SENTENCE)),
+    ...CONTENT.content.slice(2),
+  ],
+}
+
 /** Words a writer is taken to (`#w-…`). The sentence stands twice. */
 export const WORDS = {
   heading: 'What it cost',

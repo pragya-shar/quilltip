@@ -25,6 +25,8 @@ import { notSentTip, scenario } from './scenarios'
  *                         the balance), `none` (no balance), `short` (a cent
  *                         less than the tip), `off` (tips are off).
  *                         `setStop()` changes it, null for an open one.
+ *   ?linked               its article has an address, so its receipt has
+ *                         "Read more"
  *   window.__sends()      the tips a press asked to send, in order
  *   ?place=               where it stands at first (`moveWaiting`)
  *   window.moveWaiting()  what the list does with it: `waits`, `sending`,
@@ -68,7 +70,11 @@ export function waitingTipFixture(params: URLSearchParams, now: number) {
     estimate: '1',
     createdAt: Date.now(),
     waiting: true,
-    meta: { articleTitle: 'An article', writerName: 'A writer', href: null },
+    meta: {
+      articleTitle: 'An article',
+      writerName: 'A writer',
+      href: params.has('linked') ? '/a-writer/an-article' : null,
+    },
   }
   if (answer !== null && session) {
     outbox.put(kept)
