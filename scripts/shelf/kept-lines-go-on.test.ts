@@ -172,6 +172,25 @@ test('when no kept line opens any more the Shelf is empty, and nothing more is a
   ])
 })
 
+test('when the last line shown is taken away, the older ones come', async () => {
+  stored = ['Newest.', ...gone(19), 'Older.']
+  await open()
+  expect(texts()).toEqual(['Newest.'])
+  drawn = []
+  // The server gives the same page again, now without the line.
+  answers.set('0:20', {
+    ...(answers.get('0:20') as object),
+    page: [],
+  })
+  await answer()
+  expect(texts()).toEqual(['Older.'])
+  expect(asked).toEqual([
+    [0, 20],
+    [20, 50],
+  ])
+  expect(saidEmpty()).toBe(false)
+})
+
 test('a reader with no kept line, and one who is signed out, have an empty Shelf at once', async () => {
   await open()
   expect(now()).toMatchObject({ status: 'ready', items: [] })
