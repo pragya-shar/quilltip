@@ -241,8 +241,10 @@ afterEach(async () => {
   taken = false
   stopReadingWhen(null)
   await leave()
-  // A sign-out that a case left without an answer ends with the case.
+  // A sign-out that a case left without an answer ends with the case, and then
+  // its page goes: what it still does at that moment is not for the next case.
   await noAnswer()
+  window.dispatchEvent(new Event('pagehide'))
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -775,6 +777,7 @@ describe('a sign-out that could tell nothing at the press', () => {
       const other = await otherTab()
       signedInAs('user-a|s1')
       localStorage.setItem(SIGNED_IN_MARKER, '1')
+      localStorage.setItem('unrelated', 'x'.repeat(600))
       await load()
       full()
       const { answer, ended } = other[way]()
