@@ -23,6 +23,7 @@ import {
   readingGeneration,
   readingWasCleared,
   READING_PLACE_KEY,
+  placeMayWait,
   placesReadable,
   resumePlaces,
   readPlaces,
@@ -166,6 +167,8 @@ export function useReadingPosition(
     let pending: ReadingPosition | undefined
     /** That place is for `onStay`. */
     let staying = false
+    /** That place may be stored (`placeMayWait`). Else this visit keeps it. */
+    let storable = false
     let imageTimer: ReturnType<typeof setTimeout> | undefined
     let imageWaitExpired = false
     let restoredWhileWaiting = false
@@ -269,11 +272,12 @@ export function useReadingPosition(
         // Save the canonical place first. A late scroll cannot add a
         // twenty-first id when the view is already on the next article.
         if (location.pathname === path) {
-          onSave?.(pending)
+          if (storable) onSave?.(pending)
+          else onStay?.(pending)
           if (visit()?.alone) noteVisit({ alone: undefined })
         }
         if (onSave) watching = hasPlace(readPlaces())
-        if (!onSave || watching) saveReadingProgress(pending)
+        if (storable && (!onSave || watching)) saveReadingProgress(pending)
       }
       pending = undefined
       moved = false
@@ -372,8 +376,13 @@ export function useReadingPosition(
       if ((relaid || other) && !moved && !jumped) return
       const next = positionIn(id, bounds, window.innerHeight)
       if (!next) return
-      staying = fromEnd && next.ratio >= FINISHED_AT
-      if (!staying) fromEnd = false
+      const stays = fromEnd && next.ratio >= FINISHED_AT
+      if (!stays) {
+        fromEnd = false
+        // Once for each wait. A place for `onStay` is not stored at all.
+        if (!pending || staying) storable = placeMayWait()
+      }
+      staying = stays
       pending = next
       clearTimeout(saveTimer)
       saveTimer = setTimeout(save, 150)

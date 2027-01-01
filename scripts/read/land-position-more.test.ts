@@ -215,6 +215,25 @@ describe('at the end where the page landed', () => {
     scrollTo(END)
     expect(saved()).toEqual({ percent: 1, finished: true })
   })
+  it('one who reads up within the wait of that place is stored there', () => {
+    localStorage.removeItem(READING_PLACE_KEY)
+    open('#s-12-2')
+    again(END)
+    input()
+    act(() => {
+      scroll = END - 60
+      window.dispatchEvent(new Event('scroll'))
+      vi.advanceTimersByTime(20)
+      expect(localStorage.length).toBe(0)
+      scroll = 1200
+      window.dispatchEvent(new Event('scroll'))
+    })
+    // This place waits to be stored, so a sign-out elsewhere can end it.
+    expect(localStorage.getItem(READING_PLACE_KEY)).toBe('[]')
+    wait(400)
+    expect(saved().percent).toBeCloseTo(readTo(1200), 3)
+    expect(saved().finished).toBe(false)
+  })
   it('Home within the wait of that place finishes nothing', () => {
     open('#s-12-2')
     again(END)

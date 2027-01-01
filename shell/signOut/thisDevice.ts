@@ -13,6 +13,7 @@ import { tokenSubject } from '@/lib/auth/tokenSubject'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { signInSession } from '@/lib/auth/session'
 import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
+import { finishSignOutClear } from '@/hooks/read/clearReading'
 import { hasAuthToken } from '../prePaint'
 import { clearBrowserReadingAtSignOut } from './clearAtPress'
 import { markSignedIn, type MarkerStorage } from './state'
@@ -244,6 +245,8 @@ async function endOnce(
   clearBrowserReadingAtSignOut(storage)
   if (storage && hasAuthToken(storage)) markSignedIn(storage)
   forgetAllRememberedWallets(storage)
+  // As in `signOutOnce` (./session): at once, and when the sign-in is gone.
+  finishSignOutClear()
   const answered = signOut ? await settlesWithin(signOut, limitMs) : false
   const erased = await eraseUnderRefreshLock(
     storage,
@@ -253,6 +256,7 @@ async function endOnce(
   )
   forgetAllRememberedWallets(storage)
   if (!erased) return false
+  if (storage && !hasAuthToken(storage)) finishSignOutClear()
   eraseAgainOnLeave(storage, undefined, startedWith)
   signedOutOfSavedTips(storage, tips)
   if (!answered) {

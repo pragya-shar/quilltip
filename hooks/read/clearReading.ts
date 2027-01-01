@@ -72,6 +72,14 @@ function advance(key: string, next: number) {
   }
 }
 
+// A sign-out here found no room for its mark: other tabs do not know of it.
+let untold = false
+
+/** Once more, where the sign-out has made room since (shell/signOut). */
+export function finishSignOutClear() {
+  if (untold) clearReadingPlaces('sign-out')
+}
+
 /**
  * Forgets every reading place in this browser: the store, the legacy
  * scroll positions and both cookies. The shell calls it on sign-out.
@@ -107,7 +115,9 @@ export function clearReadingPlaces(
     }
   }
   // The first write can fail at quota. Removing the two lists frees space.
-  return reset || invalidate()
+  const told = reset || invalidate()
+  if (endOtherTabs) untold = !told
+  return told
 }
 
 /** A position can still be queued in a second tab when history is cleared. */
