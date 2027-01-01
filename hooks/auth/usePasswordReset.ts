@@ -14,6 +14,26 @@ import {
   AUTH_MESSAGES,
   isNetwork as connectionLost,
 } from '@/lib/auth/authErrors'
+import { tokenSubject } from '@/lib/auth/tokenSubject'
+
+/** The `<userId>|<sessionId>` subject currently stored in `localStorage`, or null. */
+function storedSubject(url?: string): string | null {
+  try {
+    const storage = window.localStorage
+    if (url) {
+      const key = `__convexAuthJWT_${url.replace(/[^a-zA-Z0-9]/g, '')}`
+      return tokenSubject(storage.getItem(key))
+    }
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i)
+      if (key && key.startsWith('__convexAuthJWT'))
+        return tokenSubject(storage.getItem(key))
+    }
+  } catch {
+    // Storage unavailable.
+  }
+  return null
+}
 
 export type ResetFailure = {
   uncertain?: boolean
@@ -99,6 +119,7 @@ export function usePasswordReset() {
   const setNewPassword = useCallback(
     (details: { email: string; code: string; password: string }) =>
       once(async (): Promise<ResetFailure | 'done'> => {
+        const priorSession = storedSubject()
         setSaving(true)
         let moved = false
         try {
@@ -123,12 +144,33 @@ export function usePasswordReset() {
         } finally {
           setSaving(false)
         }
-        const session = await import('@/shell/signOut/session')
+        const [session, { clearBrowserReadingAtSignOut }] = await Promise.all([
+          import('@/shell/signOut/session'),
+          import('@/shell/signOut/clearAtPress'),
+        ])
         const resetSession = session.takeResetSession()
+        const currentStored = resetSession
+          ? storedSubject(resetSession.url)
+          : null
+        const endsOwnSession =
+          resetSession !== null &&
+          currentStored !== null &&
+          (currentStored === resetSession.subject ||
+            (priorSession !== null &&
+              currentStored === priorSession &&
+              priorSession.split('|')[0] ===
+                resetSession.subject.split('|')[0]))
         try {
           session.recordSignOutTurn(window.localStorage)
         } catch {
           // Storage unavailable.
+        }
+        if (endsOwnSession) {
+          try {
+            clearBrowserReadingAtSignOut(window.localStorage)
+          } catch {
+            // Storage unavailable.
+          }
         }
         // End the reset's own session over plain HTTP too so it never stays
         // alive on the server when `retire(gate)` already closed the socket

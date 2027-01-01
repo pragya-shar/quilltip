@@ -31,7 +31,7 @@
 import { hasAuthToken, readableStorage } from '@/shell/prePaint'
 import { clearBrowserReadingAtSignOut } from '@/shell/signOut/clearAtPress'
 import { markRetirement } from '@/shell/signOut/retirement'
-import { marked } from '@/shell/signOut/state'
+import { isSigningOut, marked } from '@/shell/signOut/state'
 import {
   browserSessionStorage,
   clearLegacyTipStorage,
@@ -687,6 +687,29 @@ function ownNewest(gate: Gate, held: string): string {
     : held
 }
 
+/** Cross-tab reading sign-out counter written by `clearReadingPlaces`
+ * (`hooks/read/clearReading.ts`: `'sign-out'` / `'continue'`, never `'history'`). */
+const READING_SIGN_OUT_KEY = 'quilltip:reading-sign-out:v1'
+
+function readingSignOutCount(storage: Pick<Storage, 'getItem'> | null): number {
+  try {
+    const n = Number(storage?.getItem(READING_SIGN_OUT_KEY))
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0
+  } catch {
+    return 0
+  }
+}
+
+function hasNewerSignOutTurn(
+  gate: Gate,
+  storage: Pick<Storage, 'getItem'> | null
+): boolean {
+  const settled = readSettledTurn(storage)
+  if (settled?.kind !== 'out') return false
+  const boundTurn = gateBoundTurn.get(gate) ?? null
+  return boundTurn === null || compareTurns(settled, boundTurn) > 0
+}
+
 /** The connection's token fetch, checked: the provider's fetcher, then
  * the account rule. Keeps what the provider gave, to fetch again with. */
 export async function checked(
@@ -715,6 +738,10 @@ async function checkedWithHold(
   // `Action(auth:signIn)`, which would run our sign-in under the other
   // account's session and end it.
   if (!gate.bound && (gate.signInActionDepth ?? 0) > 0) return null
+  const boundBefore = gate.bound
+  const ownSubjectBefore = tokenSubject(gate.handed)
+  const storedBefore = storedSubject(gate)
+  const signOutBefore = readingSignOutCount(readableStorage())
   const held = await nextConfig[0](args)
   if (gate.retired) return gate.retiring ?? null
   if (!gate.bound && (gate.signInActionDepth ?? 0) > 0) return null
@@ -726,6 +753,22 @@ async function checkedWithHold(
       markRetirement(window.localStorage)
       clearBrowserReadingAtSignOut(window.localStorage)
       clearLegacyTips(window.localStorage)
+    } else if (
+      !fromEnded &&
+      args.forceRefreshToken &&
+      Boolean(boundBefore) &&
+      ownSubjectBefore !== null &&
+      storedBefore === ownSubjectBefore &&
+      storedToken(gate) === '' &&
+      !isSigningOut() &&
+      !hasNewerSignOutTurn(gate, readableStorage()) &&
+      readingSignOutCount(readableStorage()) === signOutBefore
+    ) {
+      // A bound session genuinely ended on the server and cleared by this
+      // normal refresh (not a transient network error, not a guest, not
+      // replaced by another account/session, and not already signed out or
+      // cleared by another tab while this refresh was in flight).
+      clearBrowserReadingAtSignOut(window.localStorage)
     }
     // If the auth library's in-memory token became null (for example an older
     // session's refresh returned `{ tokens: null }` while our removeItem guard
