@@ -3664,6 +3664,10 @@ test.describe('a press on the writing tools', () => {
     file: { name: string; mimeType: string; buffer: Buffer }
   ) => {
     const chooser = page.waitForEvent('filechooser')
+    // A key reaches the page by its own way, and can pass the word that the
+    // test takes the chooser. A question goes the way of that word, after it:
+    // once it is answered, the page has heard both.
+    await page.evaluate(() => null)
     await press()
     await (await chooser).setFiles(file)
   }
