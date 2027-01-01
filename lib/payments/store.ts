@@ -121,7 +121,7 @@ export type PaymentsState = {
    * amount is not offered): nothing was sent, and the control says so
    * until its next press. `'earlier'`: dropped because of an earlier tip of
    * the same reader, which may have gone through. */
-  missedTaps: Record<string, true | 'earlier'>
+  missedTaps: Record<string, Exclude<TipController['missed'], false>>
   watches: { reader: number; writer: number; earnings: number }
   /** Mounted payments shells (the root layout mounts one). */
   shells: number

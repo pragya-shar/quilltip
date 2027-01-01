@@ -21,7 +21,7 @@ import {
   type OutboxEntry,
 } from './outbox'
 import { pageLoad } from './pageLoad'
-import { mayBecomeTip } from './pressAfterResult'
+import { mayBecomeTip, walletChangeOnly } from './pressAfterResult'
 import { reservedTips } from './reservedTips'
 import {
   CLEARED,
@@ -59,7 +59,13 @@ const maySend = ({ pair, at }: QueuedTap) =>
   mayBecomeTip(readerOf(pair) ?? '', at)
 
 /** What a control says of a tap that was not sent (`missedTaps`). */
-const missedFor = (tap: QueuedTap) => maySend(tap) || 'earlier'
+const missedFor = (tap: QueuedTap): true | 'earlier' | 'wallet' => {
+  if (maySend(tap)) return true
+  const reader = readerOf(tap.pair)
+  return reader && walletChangeOnly(reader, tap.at, '', '')
+    ? 'wallet'
+    : 'earlier'
+}
 
 /** Drops a queued tap that may not be sent any more (it waited past
  * `TAP_WAIT_MS`, say), and marks it missed. */

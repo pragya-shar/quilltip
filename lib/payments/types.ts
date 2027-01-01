@@ -581,8 +581,9 @@ export type TipController = {
    * True until the control is pressed again. A control blocked for another
    * reason keeps that reason instead. `'earlier'`: it was dropped because an
    * earlier tip of this reader had no result when it was made. That tip may
-   * have gone through, so "nothing sent" would be read as its failure. */
-  missed: boolean | 'earlier'
+   * have gone through, so "nothing sent" would be read as its failure.
+   * 'wallet': only the linked wallet changed under the press. */
+  missed: boolean | 'earlier' | 'wallet'
   /** Null when this reader can tip here from the balance. */
   unavailable: UnavailableReason | null
   /**

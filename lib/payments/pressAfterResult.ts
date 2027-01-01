@@ -39,7 +39,20 @@ import { paymentsStore, readerOf } from './store'
  * the sending that ended (`sendingOf`; null: only its id is known). In this
  * page's memory alone.
  */
-const ends = new Map<string, { at: number; ids: Map<string, string | null> }>()
+// Both an answer and a wallet change stop an older press. Only an
+// answer is evidence of a previous tip. Keep that time across relinks.
+const emptyEnd = () => ({
+  at: -Infinity,
+  tipAt: -Infinity,
+  ids: new Map<string, string | null>(),
+})
+const ends = new Map<string, ReturnType<typeof emptyEnd>>()
+
+export function noteWalletChange(reader: string): void {
+  const known = ends.get(reader) ?? emptyEnd()
+  known.at = Date.now()
+  ends.set(reader, known)
+}
 
 /**
  * One sending of a tip, by what its entry was given at the press and keeps: an
@@ -62,12 +75,15 @@ export function noteResult(
   ids: readonly string[],
   entry?: OutboxEntry
 ): void {
-  const known = ends.get(reader) ?? { at: -Infinity, ids: new Map() }
+  const known = ends.get(reader) ?? emptyEnd()
   const ended = entry ? sendingOf(entry) : null
   const again = ids.some(
     (id) => known.ids.has(id) && (ended === null || known.ids.get(id) === ended)
   )
-  if (!again) known.at = Date.now()
+  if (!again) {
+    known.at = Date.now()
+    known.tipAt = known.at
+  }
   for (const id of ids)
     if (ended !== null || !known.ids.has(id)) known.ids.set(id, ended)
   ends.set(reader, known)
@@ -208,6 +224,26 @@ export function endedUnderPress(
     onItsWay(reader, left) ||
     firstTipStood(reader, at, down) ||
     firstTipStood(reader, at, up)
+  )
+}
+
+/** Wording only, after a press has already been stopped. If either
+ * snapshot or this page knows of an earlier tip, keep its warning. */
+export function walletChangeOnly(
+  reader: string,
+  at: number,
+  down: string | null,
+  up: string | null
+): boolean {
+  const last = ends.get(reader)
+  if (!last || at > last.at || at <= last.tipAt || down === null || up === null)
+    return false
+  return (
+    !onItsWay(reader, [...pageOutbox().list(reader), ...reservedTips()]) &&
+    !onItsWay(reader, tipsIn(down)) &&
+    !onItsWay(reader, tipsIn(up)) &&
+    !firstTipStood(reader, at, down) &&
+    !firstTipStood(reader, at, up)
   )
 }
 

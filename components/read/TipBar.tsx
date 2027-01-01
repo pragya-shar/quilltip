@@ -183,8 +183,14 @@ const NO_PENDING: readonly (readonly string[])[] = []
 const MISSED_SAID = 'Nothing was sent. Tap to tip again.'
 const EARLIER_SAID =
   'No new tip was sent. An earlier tip may have gone through. Tap to tip again.'
-const saidFor = (missed: boolean | 'earlier') =>
-  missed === 'earlier' ? EARLIER_SAID : missed ? MISSED_SAID : ''
+const saidFor = (missed: TipController['missed']) =>
+  missed === 'wallet'
+    ? 'Your linked wallet changed. This press sent nothing.'
+    : missed === 'earlier'
+      ? EARLIER_SAID
+      : missed
+        ? MISSED_SAID
+        : ''
 /** The pair this browser's sign-in token names now, read again (a render
  * can carry an older one). */
 const pairNow = () => {
@@ -247,8 +253,12 @@ const MISSED_WORDS = 'Nothing sent. Tap to tip'
 /** And after a press that an earlier tip stopped: that one may have gone
  * through, so the button does not say that nothing was sent. */
 const EARLIER_WORDS = 'No new tip. Tap to tip'
-const wordsFor = (missed: boolean | 'earlier') =>
-  missed === 'earlier' ? EARLIER_WORDS : MISSED_WORDS
+const wordsFor = (missed: TipController['missed']) =>
+  missed === 'wallet'
+    ? 'Wallet changed. Tip'
+    : missed === 'earlier'
+      ? EARLIER_WORDS
+      : MISSED_WORDS
 
 /**
  * The controller the bar draws before the money layer has loaded: the
@@ -259,7 +269,7 @@ const wordsFor = (missed: boolean | 'earlier') =>
  */
 function firstPaintTip(
   firstPaint: TipFirstPaint,
-  missed: boolean | 'earlier'
+  missed: TipController['missed']
 ): TipController {
   const offer = firstPaint.offer?.amount ?? null
   return {
@@ -845,6 +855,14 @@ export function TipBar({
       ? !mayStill(kept)
       : !!(stood || down) && (names(pair) || names(was))
     if (stopped) newcomer?.look()
+    if (
+      stopped &&
+      pair &&
+      pair === was &&
+      pair === pairNow() &&
+      live?.changedWallet?.(kept.at, down, stood)
+    )
+      return 'wallet'
     return stopped
   }
   /** Whether a kept press may still become a tip, by what stood at both of
@@ -2332,6 +2350,7 @@ export function TipBar({
     (typeof deviceWay == 'string' ||
       stopLine ||
       (firstTipHere && early.missed === 'earlier'))
+  const missedHere = early.missed || (tip.missed === 'wallet' && 'wallet')
   useEffect(
     () => {
       // A miss while a line stands is said once the button shows, and only
@@ -2358,12 +2377,12 @@ export function TipBar({
         other
           ? ''
           : (stoodHere && early.missed === 'earlier' && now) ||
-            saidFor(early.missed)
+            saidFor(missedHere)
       )
     },
     // A build without the first-tip path has no such line.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    FIRST_TIP ? [early.missed, lineHere] : [early.missed]
+    FIRST_TIP ? [missedHere, lineHere] : [missedHere]
   )
   // The price pause met at a press: that press's refusal gives way to the
   // pause's own words (nothing sent, not charged), said once.
