@@ -1378,11 +1378,11 @@ describe.each([
     await says({ session: OTHER_WALLET })
     // Before this browser knows whether it has a key for the new one either.
     const { queuedTaps, missedTaps } = paymentsStore.get()
-    expect([queuedTaps, missedTaps]).toEqual([{}, { whole: 'earlier' }])
+    expect([queuedTaps, missedTaps]).toEqual([{}, { whole: 'wallet' }])
     await act(async () => isRead())
     await settles()
     expect(server.calls.prepare).toEqual([])
-    expect(paymentsStore.get().missedTaps).toEqual({ whole: 'earlier' })
+    expect(paymentsStore.get().missedTaps).toEqual({ whole: 'wallet' })
   })
 
   it('but the first wallet that a reader links ends no press', async () => {

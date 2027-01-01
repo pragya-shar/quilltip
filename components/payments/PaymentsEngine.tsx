@@ -86,6 +86,7 @@ import {
   forgetResults,
   noteResult,
   noteSent,
+  noteWalletChange,
 } from '@/lib/payments/pressAfterResult'
 import {
   buildTokenContractId,
@@ -1163,7 +1164,7 @@ export function PaymentsEngine() {
     const relinked = !!before?.address && before.address !== wallet
     if (relinked) {
       // No tip ended, but what its reader pressed for did.
-      noteResult(userId, [])
+      noteWalletChange(userId)
       paymentsActions.letGoPresses()
     }
     kept.wallet = {
