@@ -108,7 +108,7 @@ export function shareCents(row: TipRow, share: bigint): number {
  * links credit nobody; earnings already credited are not changed.
  */
 async function userForAddress(
-  ctx: MutationCtx,
+  ctx: QueryCtx,
   row: TipRow,
   address: string
 ): Promise<Doc<'users'> | null> {
@@ -117,6 +117,42 @@ async function userForAddress(
   if (verifiedStellarAddress(expected, network) === address) return expected
   const holders = await verifiedHolders(ctx, address, network)
   return holders.length === 1 ? holders[0]! : null
+}
+
+/**
+ * What the contract paid for a credited tip, or null when the stored events do
+ * not say how it was divided: each share, and the share of each account. An
+ * account stands for the wallet it proves today, so one that changed its wallet
+ * since the tip is not here. `accounts` keeps each answer for the next tip of
+ * the same writers.
+ */
+export async function paidShares(
+  ctx: QueryCtx,
+  row: TipRow,
+  accounts: Map<string, Id<'users'> | null>
+): Promise<{
+  shares: bigint[]
+  ofAccount: Map<Id<'users'>, bigint>
+} | null> {
+  const net = parseBaseUnits(row.netBaseUnits)
+  const author = row.onChainAuthorAddress
+  if (net === null || !author) return null
+  const split = await splitAtTip(ctx, row, author)
+  if (split.state !== 'known') return null
+  const shares: bigint[] = []
+  const ofAccount = new Map<Id<'users'>, bigint>()
+  for (const { address, share } of recipientShares(net, author, split.splits)) {
+    if (share <= BigInt(0)) continue
+    shares.push(share)
+    const key = `${row.authorId} ${address}`
+    let account = accounts.get(key)
+    if (account === undefined) {
+      account = (await userForAddress(ctx, row, address))?._id ?? null
+      accounts.set(key, account)
+    }
+    if (account) ofAccount.set(account, share)
+  }
+  return { shares, ofAccount }
 }
 
 async function articleTitle(ctx: MutationCtx, row: TipRow): Promise<string> {

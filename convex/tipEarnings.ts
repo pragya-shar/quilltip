@@ -7,7 +7,11 @@ import {
   type QueryCtx,
 } from './_generated/server'
 import { readChainEnv } from './lib/chain/env'
-import { SYNC_SOURCES, syncV2TipEarningsBatch } from './lib/v2Earnings'
+import {
+  SYNC_SOURCES,
+  paidShares,
+  syncV2TipEarningsBatch,
+} from './lib/v2Earnings'
 
 /**
  * Credits v2 direct and batch tips that became `CONFIRMED` or `MISMATCH` to
@@ -147,17 +151,61 @@ export const unlistedTipsCount = internalQuery({
   },
 })
 
+type ListedShare = { userId: Id<'users'>; share: bigint }
+
 /**
- * For an operator (internal, counts only): direct tips of this epoch that paid
- * co-authors. Before `lib/chain/tipSplit.ts` they were credited with the split
- * of the moment of the credit, which can differ from the one they were paid
- * with.
+ * Whether the list holds what the contract paid for a tip. `false` is proved,
+ * also when another writer of the tip cannot be compared. Null: nothing proves
+ * a difference, and something cannot be told.
+ */
+function listedAsPaid(
+  listed: ListedShare[],
+  tip: { net: bigint; writers: number | undefined },
+  paid: Awaited<ReturnType<typeof paidShares>>
+): boolean | null {
+  // More rows than writers paid, or more money: whoever they are today.
+  const sum = listed.reduce((total, { share }) => total + share, BigInt(0))
+  if (sum > tip.net) return false
+  if (tip.writers !== undefined && listed.length > tip.writers) return false
+  if (!paid) return null
+
+  const shares = [...paid.shares]
+  const unlisted = new Map(paid.ofAccount)
+  let told = true
+  for (const { userId, share } of listed) {
+    // A share that nobody was paid.
+    const at = shares.indexOf(share)
+    if (at < 0) return false
+    shares.splice(at, 1)
+    // Two shares that were swapped have the same amounts.
+    const own = unlisted.get(userId)
+    if (own === undefined) told = false
+    else if (own !== share) return false
+    unlisted.delete(userId)
+  }
+  return told && unlisted.size === 0 ? true : null
+}
+
+/**
+ * For an operator (internal, counts only): how the direct tips of this epoch
+ * were divided. Before `lib/chain/tipSplit.ts` they were credited with the
+ * split of the moment of the credit, which can differ from the one they were
+ * paid with.
  *
  * - `paid`: stored `tipped` events, tips made outside the app included.
  * - `withCoAuthors`: of those, with more than one recipient.
  * - `credited`: of those with co-authors, whose tip is in the earnings.
  * - `splitUnknown`: paid tips that credited nobody, because the stored events
  *   do not say how they were divided. Nothing credits them later.
+ * - `dividedOtherwise`: credited tips, also those that paid the author alone,
+ *   whose rows in the writers' lists are proved not to be what the contract
+ *   paid.
+ * - `notCompared`: credited tips with no such proof, where something cannot be
+ *   told: the events do not say the split, a writer has no row, or a writer
+ *   with a row proves no wallet today that the tip paid. A writer who proved
+ *   the wallet after the credit has no row, and that is right.
+ * - `waiting`: paid tips of every epoch that the sync has not handled yet. At
+ *   zero it has nothing to credit.
  *
  * It throws, with no count, past the limits of `unlistedTipsCount`.
  */
@@ -168,19 +216,38 @@ export const sharedTipsCount = internalQuery({
     withCoAuthors: v.number(),
     credited: v.number(),
     splitUnknown: v.number(),
+    dividedOtherwise: v.number(),
+    notCompared: v.number(),
+    waiting: v.number(),
   }),
   handler: async (ctx) => {
     const { chainEpoch } = readChainEnv()
     const { budget, within } = countLimits(ctx)
-    const counts = { paid: 0, withCoAuthors: 0, credited: 0, splitUnknown: 0 }
+    const counts = {
+      paid: 0,
+      withCoAuthors: 0,
+      credited: 0,
+      splitUnknown: 0,
+      dividedOtherwise: 0,
+      notCompared: 0,
+      waiting: 0,
+    }
 
     let events = 0
+    const writersPaid = new Map<string, number>()
     for await (const event of ctx.db
       .query('chainEvents')
       .withIndex('by_type_ledger', (q) => q.eq('type', 'tipped'))) {
       await within(++events)
       if (event.chainEpoch !== chainEpoch) continue
       counts.paid++
+      // The author alone is a count of 0. With no count, how many is unknown.
+      const recipients: unknown = event.data?.split_count
+      if (typeof recipients === 'number')
+        writersPaid.set(
+          `${event.txHash} ${event.clientRef}`,
+          Math.max(1, recipients)
+        )
       if (!(event.data?.split_count > 0)) continue
       counts.withCoAuthors++
       for (const table of ['tips', 'highlightTips'] as const) {
@@ -198,22 +265,46 @@ export const sharedTipsCount = internalQuery({
     }
     await budget()
 
+    let rows = 0
+    const listed = new Map<string, ListedShare[]>()
+    for await (const { tipId, userId, shareBaseUnits } of ctx.db.query(
+      'directTipCredits'
+    )) {
+      await within(++rows)
+      const row = { userId, share: BigInt(shareBaseUnits) }
+      listed.set(tipId, [...(listed.get(tipId) ?? []), row])
+    }
+    await budget()
+
+    const accounts = new Map<string, Id<'users'> | null>()
     let tips = 0
     for (const { table, paidStatus } of SYNC_SOURCES)
       for await (const tip of ctx.db
         .query(table)
         .withIndex('by_version_status_earnings', (q) =>
-          q
-            .eq('contractVersion', 'v2')
-            .eq('status', paidStatus)
-            .gt('earningsAppliedAt', 0)
+          q.eq('contractVersion', 'v2').eq('status', paidStatus)
         )) {
         await within(++tips)
-        if (
-          tip.chainEpoch === chainEpoch &&
-          tip.earningsSkipReason === 'split_unknown'
+        // The sync's own question: it has no epoch in it.
+        if (tip.earningsAppliedAt === undefined) {
+          counts.waiting++
+          continue
+        }
+        if (tip.chainEpoch !== chainEpoch) continue
+        if (tip.earningsSkipReason === 'split_unknown') counts.splitUnknown++
+        if (tip.earningsSkipReason !== undefined) continue
+        const same = listedAsPaid(
+          listed.get(tip._id) ?? [],
+          {
+            net: BigInt(tip.netBaseUnits ?? 0),
+            writers: writersPaid.get(`${tip.stellarTxId} ${tip.clientRef}`),
+          },
+          await paidShares(ctx, tip, accounts)
         )
-          counts.splitUnknown++
+        if (same === false) counts.dividedOtherwise++
+        if (same === null) counts.notCompared++
+        // It read events to know the split, and they can be long.
+        if (tip.onChainSplitCount !== 0) await budget()
       }
     await budget()
     return counts

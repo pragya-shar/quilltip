@@ -469,6 +469,9 @@ const NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {
     'withCoAuthors',
     'credited',
     'splitUnknown',
+    'dividedOtherwise',
+    'notCompared',
+    'waiting',
   ],
   'chain/tabReconcile:countAccountContracts': [
     'tabContract',
