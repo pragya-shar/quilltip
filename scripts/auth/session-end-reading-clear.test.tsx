@@ -990,6 +990,46 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       expect(localStorage.getItem(stateMod.SIGNED_IN_MARKER)).toBeNull()
     })
 
+    it('tells no other tab where the store is full, nor once it has room again', async () => {
+      const { seen } = await mountPage(null, {
+        path: '/signin/reset',
+        watch: true,
+      })
+      seedReaderState('art-prev', 'Prev Article', '/w/art-prev', 180)
+      localStorage.setItem('unrelated', 'x'.repeat(600))
+      const before = snapshotReaderState()
+      const marks = () =>
+        ['quilltip:reading-reset:v1', 'quilltip:reading-sign-out:v1'].map(
+          (key) => localStorage.getItem(key)
+        )
+      const marked = marks()
+      const stopped = clearReading.readingStopped()
+      limit = used()
+      nextAction.push(async () => tokens('userA', 'sA1'))
+      expect(await seen.reset!.setNewPassword(details)).toBe('done')
+
+      // Another tab gives up room and stores a place, and then this page goes:
+      // what a sign-out that could tell nobody would wait for.
+      limit = Infinity
+      localStorage.removeItem('unrelated')
+      await act(async () => {
+        for (const [key, oldValue, newValue] of [
+          ['unrelated', 'x'.repeat(600), null],
+          [clearReading.READING_PLACE_KEY, null, '[]'],
+        ] as const)
+          window.dispatchEvent(
+            new StorageEvent('storage', { key, oldValue, newValue })
+          )
+        window.dispatchEvent(new Event('pagehide'))
+      })
+      await settle()
+      expect(marks()).toEqual(marked)
+      expect(stopped()).toBe(false)
+      expect(snapshotReaderState()).toEqual(before)
+      expect(storedPair()).toEqual([null, null])
+      expect(localStorage.getItem(stateMod.SIGNED_IN_MARKER)).toBeNull()
+    })
+
     it('leaves the sign-in of somebody else alone that another tab stores meanwhile, and their places', async () => {
       const { seen } = await mountPage(null, { path: '/signin/reset' })
       nextAction.push(async () => {
