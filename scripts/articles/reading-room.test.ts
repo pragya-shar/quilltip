@@ -116,7 +116,7 @@ test('the four reads of the old Reading Room take the arguments of an open tab, 
   expect(paged).toContain('articles')
 })
 
-test("no public answer holds a writer's note, and a draft has no page and no row", async () => {
+test("the article and the writer page hold no writer's note, and a draft has no page and no row", async () => {
   const t = convexTest(schema, modules)
   const username = 'river-writer'
   const shown = await t.run(async (ctx) => {
