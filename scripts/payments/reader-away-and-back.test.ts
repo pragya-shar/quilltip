@@ -63,7 +63,10 @@ import { lineActsFirst, noKeep } from '../read/lineActsFirst'
 import { freshWebLocks } from './freshLocks'
 import { numberNow } from './otherTips'
 import { pressNow } from './pressNow'
+import { refusingStorage } from './refusingStorage'
 import { A, A_AGAIN, B, writeToken } from './sessionToken'
+
+const storage = refusingStorage()
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -272,7 +275,9 @@ vi.mock('convex/react', async () => {
             wallet,
           }
           server.rows.set(args.requestId, row)
-          if (row.wallet !== asks) throw await otherWallet()
+          // One that is closed is answered as that, whose wallet it ever was.
+          if (row.state !== 'closed' && row.wallet !== asks)
+            throw await otherWallet()
           await after(server.late.prepare, null)
           // One of a session that ended: its press goes on under a new id.
           if (row.state === 'open' && row.pair !== server.pair)
@@ -289,9 +294,18 @@ vi.mock('convex/react', async () => {
         }
         if (name === 'tabs:submitTip') {
           if (server.submits === 'lost') return new Promise(() => {})
-          if (server.submits) throw refusal(server.submits)
+          if (server.submits && server.submits !== 'unanswered')
+            throw refusal(server.submits)
           const row = byId(args.prepareId)
           server.story.push(`submit for ${row?.wallet}`)
+          // It compares the wallet again, for a voucher it has not taken yet.
+          if (
+            row?.state === 'open' &&
+            row.wallet !== (server.wallet ?? `G${server.pair.split('|')[0]}`)
+          ) {
+            server.story.push('stale')
+            throw refusal('TAB_STALE_PREPARE')
+          }
           if (row?.state !== 'accepted') {
             if (row?.state !== 'open' || row.pair !== server.pair)
               throw refusal('TAB_PREPARE_EXPIRED')
@@ -302,6 +316,7 @@ vi.mock('convex/react', async () => {
           // The balance lists it as its answer comes, and does so too when
           // that answer is lost.
           row.listed ??= Date.now() + Math.min(server.late.submit, 10_000)
+          if (server.submits === 'unanswered') return new Promise(() => {})
           return after(server.late.submit, {
             receiptId: `receipt-${row.prepareId}`,
             receipt: { amount: '7853700' },
@@ -2693,123 +2708,222 @@ it('a tip from before its reader signed in again, sent from Balance and stopped 
   expect(host.textContent).not.toContain(PRESS_SENT_NOTHING)
 })
 
-describe('another wallet is linked in another tab while a tip of the bar is on its way', () => {
-  const NEW = 'GNEW'
-  const OLD = `G${A.split('|')[0]}`
-  const told = async () => {
-    server.toldWallet = NEW
-    server.story.push(`told of ${NEW}`)
-    await draw()
-  }
-  const pressed = async () => {
-    withBar = true
-    await opens()
-    await runs(2_000)
-    await tap()
-    await runs(100)
-    server.wallet = NEW
-  }
-  /** The page stays open for longer than its tips take to run again. */
-  const nothingWent = async (story: string[]) => {
-    await runs(25_000)
-    expect(server.story).toEqual(story)
-    expect(books()).toMatchObject({ signed: 0, accepted: 0 })
-    expect(host.textContent).toContain(PRESS_SENT_NOTHING)
-    expect(host.textContent).not.toMatch(/charged|try again/i)
-    expect(button()!.textContent).toContain('Keep reading')
-  }
-  /** A new press by its reader is one tip, from the wallet that is linked. */
-  const nextIsOneFromTheNew = async () => {
-    server.reach = 0
-    server.story = []
-    await tap()
-    await runs(1_500)
-    expect(server.story).toEqual([])
-    await tap()
-    await runs(3_000)
-    expect(server.story).toEqual([
-      `prepare for ${NEW}`,
-      `sign for ${NEW}`,
-      `submit for ${NEW}`,
-    ])
-    await runs(25_000)
-    expect(server.story).toHaveLength(3)
-    expect(accepted().map(([, { wallet }]) => wallet)).toEqual([NEW])
-  }
-
-  it('the page hears of it before the refusal: that press sends nothing, and the bar says so', async () => {
-    server.reach = 300
-    await pressed()
-    await told()
-    await nothingWent([`prepare for ${OLD}`, `told of ${NEW}`, 'refused'])
-    await nextIsOneFromTheNew()
-  })
-
-  it('the refusal comes first: the same', async () => {
-    server.reach = 300
-    await pressed()
-    await runs(1_000)
-    expect(server.story).toEqual([`prepare for ${OLD}`, 'refused'])
-    await told()
-    await nothingWent([`prepare for ${OLD}`, 'refused', `told of ${NEW}`])
-    await nextIsOneFromTheNew()
-  })
-
-  it('a finger that is down on the button meanwhile sends nothing as it comes up, and the next press is one tip', async () => {
-    withBar = true
-    await opens()
-    await runs(2_000)
-    await act(async () => {
-      button()!.dispatchEvent(
-        new PointerEvent('pointerdown', { bubbles: true })
-      )
-    })
-    await runs(200)
-    server.wallet = NEW
-    await told()
-    await usable()
-    await act(async () => {
-      button()!.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
-      button()!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, detail: 1 })
-      )
-    })
-    await runs(12_000)
-    expect(server.story).toEqual([`told of ${NEW}`])
-    await tap()
-    await runs(3_000)
-    expect(server.story.slice(1)).toEqual([
-      `prepare for ${NEW}`,
-      `sign for ${NEW}`,
-      `submit for ${NEW}`,
-    ])
-  })
-
-  it('the tip had been prepared for the wallet before: that press sends nothing, and the bar says so', async () => {
-    server.late.prepare = 500
-    await pressed()
-    await told()
-    await nothingWent([`prepare for ${OLD}`, `told of ${NEW}`])
-  })
-
-  it('a signed one that may have left is never called unsent: it goes again as it was signed, and the bar says how it ends', async () => {
-    server.submits = 'lost'
-    await pressed()
-    await runs(1_000)
-    await told()
-    server.submits = null
-    for (let second = 0; second < 40; second++) {
-      await runs(1_000)
-      expect(host.textContent).not.toContain(PRESS_SENT_NOTHING)
-      expect(host.textContent).not.toMatch(/charged|try again/i)
+describe.each([
+  ['', 0],
+  [', and storage refuses once to put it aside', 1],
+])(
+  'another wallet is linked in another tab while a tip of the bar is on its way%s',
+  (_storage, nth) => {
+    beforeEach(() => storage.refuse(nth))
+    afterEach(() => storage.refuse(0))
+    /** The page put the tip aside once, and storage refused that or took it. */
+    const wasPutAside = () => {
+      expect(storage.marks.asked).toBeGreaterThan(0)
+      expect(storage.marks.refused).toBe(nth)
     }
-    expect(server.story).toEqual([
-      `prepare for ${OLD}`,
-      `sign for ${OLD}`,
-      `told of ${NEW}`,
-      `submit for ${OLD}`,
-    ])
-    expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
-    expect(host.textContent).toContain('Sent $1')
-  })
-})
+    const NEW = 'GNEW'
+    const OLD = `G${A.split('|')[0]}`
+    const told = async () => {
+      server.toldWallet = NEW
+      server.story.push(`told of ${NEW}`)
+      await draw()
+    }
+    const pressed = async () => {
+      withBar = true
+      await opens()
+      await runs(2_000)
+      await tap()
+      await runs(100)
+      server.wallet = NEW
+    }
+    /** The page stays open for longer than its tips take to run again. */
+    const nothingWent = async (story: string[]) => {
+      await runs(25_000)
+      expect(server.story).toEqual(story)
+      expect(books()).toMatchObject({ signed: 0, accepted: 0 })
+      expect(host.textContent).toContain(PRESS_SENT_NOTHING)
+      expect(host.textContent).not.toMatch(/charged|try again/i)
+      expect(button()!.textContent).toContain('Keep reading')
+    }
+    /** A new press by its reader is one tip, from the wallet that is linked. */
+    const nextIsOneFromTheNew = async () => {
+      server.reach = 0
+      server.story = []
+      await tap()
+      await runs(1_500)
+      expect(server.story).toEqual([])
+      await tap()
+      await runs(3_000)
+      expect(server.story).toEqual([
+        `prepare for ${NEW}`,
+        `sign for ${NEW}`,
+        `submit for ${NEW}`,
+      ])
+      await runs(25_000)
+      expect(server.story).toHaveLength(3)
+      expect(accepted().map(([, { wallet }]) => wallet)).toEqual([NEW])
+    }
+
+    it('the page hears of it before the refusal: that press sends nothing, and the bar says so', async () => {
+      server.reach = 300
+      await pressed()
+      await told()
+      await nothingWent([`prepare for ${OLD}`, `told of ${NEW}`, 'refused'])
+      wasPutAside()
+      await nextIsOneFromTheNew()
+    })
+
+    it('the refusal comes first: the same', async () => {
+      server.reach = 300
+      await pressed()
+      await runs(1_000)
+      expect(server.story).toEqual([`prepare for ${OLD}`, 'refused'])
+      await told()
+      await nothingWent([`prepare for ${OLD}`, 'refused', `told of ${NEW}`])
+      // That tip had its end before: nothing was there to put aside.
+      expect(storage.marks.asked).toBe(0)
+      await nextIsOneFromTheNew()
+    })
+
+    it('a finger that is down on the button meanwhile sends nothing as it comes up, and the next press is one tip', async () => {
+      withBar = true
+      await opens()
+      await runs(2_000)
+      await act(async () => {
+        button()!.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true })
+        )
+      })
+      await runs(200)
+      server.wallet = NEW
+      await told()
+      await usable()
+      await act(async () => {
+        button()!.dispatchEvent(
+          new PointerEvent('pointerup', { bubbles: true })
+        )
+        button()!.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 1 })
+        )
+      })
+      await runs(12_000)
+      expect(server.story).toEqual([`told of ${NEW}`])
+      await tap()
+      await runs(3_000)
+      expect(server.story.slice(1)).toEqual([
+        `prepare for ${NEW}`,
+        `sign for ${NEW}`,
+        `submit for ${NEW}`,
+      ])
+    })
+
+    it('the tip had been prepared for the wallet before: that press sends nothing, and the bar says so', async () => {
+      server.late.prepare = 500
+      await pressed()
+      await told()
+      await nothingWent([`prepare for ${OLD}`, `told of ${NEW}`])
+    })
+
+    it('the voucher is made while the page hears of it: it never leaves, and the bar says so', async () => {
+      server.late = { prepare: 50, sign: 1_500, submit: 100 }
+      withBar = true
+      await opens()
+      await runs(2_000)
+      await tap()
+      await runs(600)
+      expect(server.story).toEqual([`prepare for ${OLD}`, `sign for ${OLD}`])
+      server.wallet = NEW
+      await told()
+      await runs(25_000)
+      expect(server.story).toEqual([
+        `prepare for ${OLD}`,
+        `sign for ${OLD}`,
+        `told of ${NEW}`,
+      ])
+      expect(books()).toMatchObject({ signed: 1, accepted: 0 })
+      expect(host.textContent).toContain(PRESS_SENT_NOTHING)
+      expect(host.textContent).not.toMatch(/charged|try again/i)
+      wasPutAside()
+    })
+
+    it('a press on "Send" in Balance then is one tip, from the new wallet', async () => {
+      server.reach = 300
+      await pressed()
+      await told()
+      await runs(25_000)
+      server.reach = 0
+      server.story = []
+      server.late.prepare = 50
+      const [waits] = pageOutbox().list(A.split('|')[0]!)
+      wasPutAside()
+      expect(waits?.waiting).toBe(true)
+      await act(async () => paymentsActions.sendWaiting(waits!.requestId))
+      await runs(3_000)
+      expect(server.story).toEqual([
+        `prepare for ${NEW}`,
+        `sign for ${NEW}`,
+        `submit for ${NEW}`,
+      ])
+      expect(accepted().map(([, { wallet }]) => wallet)).toEqual([NEW])
+    })
+
+    it('a signed one that arrived is never called unsent: with its answer lost, the bar says how it ends', async () => {
+      server.submits = 'unanswered'
+      withBar = true
+      await opens()
+      await runs(2_000)
+      await tap()
+      await runs(1_000)
+      expect(accepted()).toHaveLength(1)
+      server.wallet = NEW
+      await told()
+      server.submits = null
+      for (let second = 0; second < 40; second++) {
+        await runs(1_000)
+        expect(host.textContent).not.toContain(PRESS_SENT_NOTHING)
+        expect(host.textContent).not.toMatch(/charged|try again/i)
+      }
+      // It is asked about, and never put aside.
+      expect(storage.marks.asked).toBe(0)
+      expect(server.story.filter((what) => what.includes(NEW))).toEqual([
+        `told of ${NEW}`,
+      ])
+      expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+      expect(host.textContent).toContain('Sent $1')
+    })
+
+    it('a signed one that never arrived is refused by the server, and goes no other way: the next press is one tip from the new wallet', async () => {
+      server.submits = 'lost'
+      await pressed()
+      await runs(1_000)
+      await told()
+      server.submits = null
+      for (let second = 0; second < 40; second++) {
+        await runs(1_000)
+        expect(host.textContent).not.toContain(PRESS_SENT_NOTHING)
+        expect(host.textContent).not.toContain('Sent $1')
+      }
+      expect(server.story).toEqual([
+        `prepare for ${OLD}`,
+        `sign for ${OLD}`,
+        `told of ${NEW}`,
+        `submit for ${OLD}`,
+        'stale',
+      ])
+      expect(storage.marks.asked).toBe(0)
+      expect(books()).toMatchObject({ signed: 1, accepted: 0, stored: [] })
+      expect(host.textContent).toContain('You were not charged')
+      server.story = []
+      await tap()
+      await runs(25_000)
+      // The id of the closed one makes no tip; the same press asks once more.
+      expect(server.story).toEqual([
+        `prepare for ${NEW}`,
+        `prepare for ${NEW}`,
+        `sign for ${NEW}`,
+        `submit for ${NEW}`,
+      ])
+      expect(accepted().map(([, { wallet }]) => wallet)).toEqual([NEW])
+    })
+  }
+)

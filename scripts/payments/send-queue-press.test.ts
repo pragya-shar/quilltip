@@ -59,6 +59,8 @@ let told: ToldTip[]
 let rule: ReturnType<typeof createPressRule>
 let queue: SendQueue
 let outbox: ReturnType<typeof createOutbox>
+/** Storage refuses the next write, and takes those after it. */
+let refusesNext: boolean
 let reports: [string, JobStatus][]
 let signed: string[]
 /** The server's number, and what each kind of call answers. */
@@ -168,9 +170,16 @@ beforeEach(async () => {
     told: (tip) => told.push(tip) > 0,
   })
   const data = new Map<string, string>()
+  refusesNext = false
   outbox = createOutbox({
     getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => void data.set(key, value),
+    setItem: (key, value) => {
+      if (refusesNext) {
+        refusesNext = false
+        throw new Error('full')
+      }
+      data.set(key, value)
+    },
   })
   const ask = <K extends keyof typeof calls>(kind: K, args: object) =>
     calls[kind].push(args as never)
@@ -885,7 +894,7 @@ describe('a later press of the same tip has the entry of its id', () => {
 })
 
 describe('a tip put aside for its reader after it was queued', () => {
-  const lineUp = async (over: Partial<OutboxEntry>) => {
+  const lineUp = async (over: Partial<OutboxEntry>, refuses = false) => {
     const held = later<PrepareAnswer>()
     const first = press()
     server.prepare = (args) =>
@@ -896,7 +905,9 @@ describe('a tip put aside for its reader after it was queued', () => {
     outbox.put(behind)
     // The engine hands over the entry as it was before the change.
     queue.enqueue(behind)
-    outbox.update('behind', over)
+    refusesNext = refuses
+    expect(outbox.update('behind', over)).toBe(!refuses)
+    expect(refusesNext).toBe(false)
     held.answer(prepared(first))
     await queue.idle()
     return first
@@ -910,17 +921,23 @@ describe('a tip put aside for its reader after it was queued', () => {
     ])
   })
 
-  it('is never asked for, signed or ended by the queue: it stays for the press of its reader', async () => {
-    const first = await lineUp({ waiting: true })
-    expect(calls.prepare.map(({ requestId }) => requestId)).toEqual([
-      first.requestId,
-    ])
-    expect(signed).toEqual([`p-${first.requestId}`])
-    expect(reports.filter(([id]) => id === 'behind')).toEqual([])
-    expect(
-      outbox.list('user-a').filter(({ requestId }) => requestId === 'behind')
-    ).toMatchObject([{ waiting: true }])
-  })
+  it.each([
+    ['', false],
+    [', also when storage refuses that once', true],
+  ])(
+    'is never asked for, signed or ended by the queue: it stays for the press of its reader%s',
+    async (_storage, refuses) => {
+      const first = await lineUp({ waiting: true }, refuses)
+      expect(calls.prepare.map(({ requestId }) => requestId)).toEqual([
+        first.requestId,
+      ])
+      expect(signed).toEqual([`p-${first.requestId}`])
+      expect(reports.filter(([id]) => id === 'behind')).toEqual([])
+      expect(
+        outbox.list('user-a').filter(({ requestId }) => requestId === 'behind')
+      ).toMatchObject([{ waiting: true }])
+    }
+  )
 
   it('a signed one that may have left has no such mark, and is sent again as it was signed', async () => {
     const submit = { prepareId: 'p-behind', receipt: {}, signature: 's' }

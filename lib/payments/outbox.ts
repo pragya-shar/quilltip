@@ -129,6 +129,11 @@ export type OutboxEntry = {
   leftover?: true
 }
 
+/** One press of a tip: a kept tip that is sent again is another one. */
+export const pressOf = (entry: OutboxEntry): string =>
+  entry.press?.id ??
+  `${entry.originId ?? entry.requestId} ${entry.pressedAt ?? entry.createdAt}`
+
 /** Pressed on the load with this mark, and not taken over since. */
 export const pressedOn = (entry: OutboxEntry, mark: string): boolean =>
   entry.load === mark && !entry.taken
@@ -197,7 +202,9 @@ export type Outbox = {
   put(entry: OutboxEntry, requireStorage?: boolean): boolean
   /**
    * True only when storage holds the change. A signed submit and its
-   * request ID are never changed in memory alone.
+   * request ID are never changed in memory alone. A tip that is put aside
+   * (`waiting`) stays so on this page, also when storage refuses that, until
+   * its reader presses again.
    */
   update(requestId: string, patch: Partial<OutboxEntry>): boolean
   /** Says in the entry that no page sends it any more, in the words that the
@@ -305,6 +312,26 @@ export function createOutbox(
 ): Outbox {
   /** What a page that cannot store them still knows, by name. */
   const memory: Record<string, OutboxEntry[]> = { [KEY]: [], [EARLIER_KEY]: [] }
+  /**
+   * The presses whose tip this page put aside (`waiting`), and whether it had a
+   * voucher then. Storage can refuse that one write and take the next, and what
+   * it holds is read before `memory`: the tip would go out by itself after all.
+   * By press, so that a new one of the same tip is free. Never stored: no other
+   * load sends the tip.
+   */
+  const aside = new Map<string, boolean>()
+  const isAside = (entry: OutboxEntry) => {
+    const signed = aside.get(pressOf(entry))
+    // Signed only since: that voucher may have left, and only the server's
+    // answer ends it.
+    return signed !== undefined && (signed || !entry.submit)
+  }
+  const withAside = (entries: OutboxEntry[]) =>
+    entries.some((entry) => !entry.waiting && isAside(entry))
+      ? entries.map((entry) =>
+          isAside(entry) ? { ...entry, waiting: true as const } : entry
+        )
+      : entries
   let version = 0
   const listeners = new Set<() => void>()
 
@@ -320,7 +347,7 @@ export function createOutbox(
     // A value that cannot be read: the next write replaces it.
     return entriesIn(raw, clock())
   }
-  const read = (key: string) => storedEntries(key) ?? memory[key]!
+  const read = (key: string) => withAside(storedEntries(key) ?? memory[key]!)
   const change = (
     key: string,
     edit: (entries: OutboxEntry[]) => OutboxEntry[] | null,
@@ -329,9 +356,11 @@ export function createOutbox(
     const stored = storedEntries(key)
     if (requireStorage && !stored) return false
     const before = stored ?? memory[key]!
-    const after = edit(before)
-    if (!after) return false
-    if (after === before) return stored !== null
+    const edited = edit(before)
+    if (!edited) return false
+    if (edited === before) return stored !== null
+    // A mark that storage refused goes with the next write that it takes.
+    const after = withAside(edited)
     let kept = false
     if (stored && store) {
       try {
@@ -443,13 +472,17 @@ export function createOutbox(
         },
         requireStorage
       ),
-    update: (requestId, patch) =>
-      patchIn(
-        placeOf(requestId),
+    update: (requestId, patch) => {
+      const key = placeOf(requestId)
+      const was = read(key).find((entry) => entry.requestId === requestId)
+      if (was && patch.waiting) aside.set(pressOf(was), !!was.submit)
+      return patchIn(
+        key,
         requestId,
         patch,
         Boolean(patch.submit || patch.requestId)
-      ),
+      )
+    },
     takeOver: (requestId) =>
       placeOf(requestId) === KEY
         ? patchIn(KEY, requestId, { taken: true }, true)
