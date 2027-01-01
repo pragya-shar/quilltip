@@ -94,6 +94,20 @@ export function visit(): Readonly<Visit> | null {
   return kept.visit
 }
 
+/** Another article can start a new visit before an old page returns from
+ * the back/forward cache. Remove only the entries that have expired. */
+export function pruneVisits() {
+  if (kept.visit && !valid(kept.visit.id, prefix())) kept.visit = null
+  try {
+    const current = stored()
+    if (current.length)
+      sessionStorage.setItem(VISITS_KEY, JSON.stringify(current))
+    else sessionStorage.removeItem(VISITS_KEY)
+  } catch {
+    // The generation check still applies without access to storage.
+  }
+}
+
 /**
  * Adds to this entry's visit, which begins with its first note. The router's
  * own fields stay on the entry's state, so the router takes this for its own
