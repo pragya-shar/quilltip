@@ -262,6 +262,8 @@ let onSwap: (() => void) | null = null
 let nextAction: Array<() => Promise<unknown>> = []
 let refreshHandler: () => Promise<Response>
 let fetchSignOutBearers: string[] = []
+/** Called as the server is asked over HTTP to end a session. */
+let onSessionEnd: (() => void) | null = null
 
 beforeEach(async () => {
   limit = Infinity
@@ -295,6 +297,7 @@ beforeEach(async () => {
   onSwap = null
   nextAction = []
   fetchSignOutBearers = []
+  onSessionEnd = null
   window.history.replaceState(null, '', '/waitlist')
   vi.spyOn(window.location, 'reload').mockImplementation(() => {
     loads.push('reload')
@@ -318,6 +321,7 @@ beforeEach(async () => {
       if (body.path === 'auth:signOut') {
         const auth = new Headers(init?.headers).get('Authorization') ?? ''
         fetchSignOutBearers.push(auth.replace(/^Bearer\s+/i, ''))
+        onSessionEnd?.()
         return new Response(
           JSON.stringify({ status: 'success', value: null }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -401,7 +405,12 @@ const settle = () => new Promise((done) => setTimeout(done, 25))
 
 async function mountPage(
   initialSub: string | null,
-  options: { path?: string; refreshToken?: string | null } = {}
+  options: {
+    path?: string
+    refreshToken?: string | null
+    /** With the shell's watch, which clears after a sign-out it has seen. */
+    watch?: boolean
+  } = {}
 ) {
   if (options.path) window.history.replaceState(null, '', options.path)
   if (initialSub) storeRawSession(initialSub, options.refreshToken)
@@ -411,6 +420,7 @@ async function mountPage(
   const { ConvexAuthProvider } = await import('@convex-dev/auth/react')
   const { usePasswordReset } = await import('@/hooks/auth/usePasswordReset')
   const move = await import('@/lib/auth/accountMove')
+  const { SignOutWatch } = await import('@/shell/SignOutWatch')
 
   const gate = new Client(ADDRESS, {
     webSocketConstructor: FakeSocket as unknown as typeof WebSocket,
@@ -437,7 +447,10 @@ async function mountPage(
     return createElement(ConvexAuthProvider, {
       client,
       storage: localStorage,
-      children: createElement(Harness),
+      children: [
+        createElement(Harness, { key: 'harness' }),
+        options.watch && createElement(SignOutWatch, { key: 'watch' }),
+      ],
     })
   }
   const host = document.createElement('div')
@@ -916,28 +929,93 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
     expect(fetchSignOutBearers).toContain(jwt('userB|sB1'))
   })
 
-  it('a reset that began signed out ends its own session and leaves every reading place and cookie as it was', async () => {
-    const { seen } = await mountPage(null, { path: '/signin/reset' })
-    seedReaderState('art-prev', 'Prev Article', '/w/art-prev', 180)
-    const before = snapshotReaderState()
-    const generation = clearReading.readingGeneration()
-    expect(before.places).toEqual(['art-prev'])
+  describe('that began signed out', () => {
+    it('signs nobody in here: nothing of its session is stored, and every reading place and cookie stays', async () => {
+      const stored = vi.spyOn(Storage.prototype, 'setItem')
+      const { gate, seen } = await mountPage(null, { path: '/signin/reset' })
+      seedReaderState('art-prev', 'Prev Article', '/w/art-prev', 180)
+      const before = snapshotReaderState()
+      const generation = clearReading.readingGeneration()
+      expect(before.places).toEqual(['art-prev'])
 
-    let held: (string | null)[] | null = null
-    nextAction.push(
-      async () => tokens('userA', 'sA1'),
-      async () => {
+      let held: (string | null)[] | null = null
+      onSessionEnd = () => {
         held = storedPair()
-        return null
       }
-    )
+      nextAction.push(async () => tokens('userA', 'sA1'))
 
-    expect(await seen.reset!.setNewPassword(details)).toBe('done')
-    // It did sign in here for a moment.
-    expect(held).toEqual([jwt('userA|sA1'), 'r1|sA1'])
-    expect(storedPair()).toEqual([null, null])
-    expect(snapshotReaderState()).toEqual(before)
-    expect(clearReading.readingGeneration()).toBe(generation)
+      expect(await seen.reset!.setNewPassword(details)).toBe('done')
+      // The server ends the session, which this browser never held.
+      expect(held).toEqual([null, null])
+      expect(fetchSignOutBearers).toEqual([jwt('userA|sA1')])
+      // No other tab hears of a sign-in either.
+      expect(
+        stored.mock.calls
+          .map(([key]) => key)
+          .filter(
+            (key) =>
+              key.startsWith('__convexAuth') ||
+              key === stateMod.SIGNED_IN_MARKER
+          )
+      ).toEqual([])
+      expect(storedPair()).toEqual([null, null])
+      expect(gate.bound).toBeUndefined()
+      expect(gate.retired).toBeFalsy()
+      expect(snapshotReaderState()).toEqual(before)
+      expect(clearReading.readingGeneration()).toBe(generation)
+    })
+
+    it('keeps the reading places also where the server confirms its session at once', async () => {
+      const { gate, seen } = await mountPage(null, {
+        path: '/signin/reset',
+        watch: true,
+      })
+      seedReaderState('art-prev', 'Prev Article', '/w/art-prev', 180)
+      const before = snapshotReaderState()
+
+      nextAction.push(
+        async () => tokens('userA', 'sA1'),
+        // Only a reset that stored its session signs out here. The page has
+        // heard by then that it is signed in, and the watch has marked it.
+        async () => {
+          await vi.waitFor(() => expect(gate.config).toBeDefined())
+          await act(async () => gate.config![1]!(true))
+          return null
+        }
+      )
+      expect(await seen.reset!.setNewPassword(details)).toBe('done')
+      await vi.dynamicImportSettled()
+      for (let i = 0; i < 6; i++) await settle()
+      expect(snapshotReaderState()).toEqual(before)
+      expect(localStorage.getItem(stateMod.SIGNED_IN_MARKER)).toBeNull()
+    })
+
+    it('leaves the sign-in of somebody else alone that another tab stores meanwhile, and their places', async () => {
+      const { seen } = await mountPage(null, { path: '/signin/reset' })
+      nextAction.push(async () => {
+        storeRawSession('userB|sB1')
+        seedReaderState('art-b', 'Article B', '/w/art-b', 90)
+        return tokens('userA', 'sA1')
+      })
+      expect(await seen.reset!.setNewPassword(details)).toBe('done')
+      await settle()
+      expect(storedPair()).toEqual([jwt('userB|sB1'), 'r1|sB1'])
+      expect(snapshotReaderState().places).toEqual(['art-b'])
+      expect(fetchSignOutBearers).toEqual([jwt('userA|sA1')])
+    })
+
+    it('is done also where the server cannot be asked to end its session', async () => {
+      const { seen } = await mountPage(null, { path: '/signin/reset' })
+      seedReaderState('art-prev', 'Prev Article', '/w/art-prev', 180)
+      const before = snapshotReaderState()
+      onSessionEnd = () => {
+        throw new TypeError('Failed to fetch')
+      }
+      nextAction.push(async () => tokens('userA', 'sA1'))
+      expect(await seen.reset!.setNewPassword(details)).toBe('done')
+      expect(storedPair()).toEqual([null, null])
+      expect(snapshotReaderState()).toEqual(before)
+    })
   })
 
   // The store is full, and the browser has no reading list yet that could make

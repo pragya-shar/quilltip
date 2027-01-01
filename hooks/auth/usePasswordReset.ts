@@ -133,13 +133,19 @@ export function usePasswordReset() {
         } finally {
           setSaving(false)
         }
-        // The code that clears the reading places loads only where somebody was
-        // signed in. Every wait here keeps the page signed in for longer, and
-        // `SignOutWatch` clears them too once it has seen that.
-        const [session, atPress, reading] = await Promise.all([
+        // Nobody was signed in, and nobody is: there is nothing to end here.
+        if (!moved && move?.resetLeftSignedOut()) {
+          forgetResetEmail()
+          return 'done'
+        }
+        const [
+          session,
+          { clearBrowserReadingAtSignOut },
+          { finishSignOutClear },
+        ] = await Promise.all([
           import('@/shell/signOut/session'),
-          priorSession === null ? null : import('@/shell/signOut/clearAtPress'),
-          priorSession === null ? null : import('@/hooks/read/clearReading'),
+          import('@/shell/signOut/clearAtPress'),
+          import('@/hooks/read/clearReading'),
         ])
         const resetSession = session.takeResetSession()
         const activeUrl = clientUrl ?? resetSession?.url ?? null
@@ -149,8 +155,7 @@ export function usePasswordReset() {
           resetSession !== null &&
           activeUrl !== null &&
           resetSession.url === activeUrl
-        // Only where somebody was signed in: for a reset that began signed out
-        // this form clears nothing itself.
+        // Only where somebody was signed in.
         const endsOwnSession =
           priorSession !== null &&
           sameDeployment &&
@@ -166,7 +171,7 @@ export function usePasswordReset() {
         }
         if (endsOwnSession) {
           try {
-            atPress?.clearBrowserReadingAtSignOut(window.localStorage)
+            clearBrowserReadingAtSignOut(window.localStorage)
           } catch {
             // Storage unavailable.
           }
@@ -219,7 +224,7 @@ export function usePasswordReset() {
           activeUrl &&
           move.storedSubject({ url: activeUrl }) === null
         )
-          reading?.finishSignOutClear()
+          finishSignOutClear()
         forgetResetEmail()
         return 'done'
       }),

@@ -145,6 +145,12 @@ export function takeResetSession(): {
   return taken
 }
 
+/** Whether this page's most recent reset changed the password of an account
+ * without signing anybody in (`enter`). */
+let resetStoredNothing = false
+
+export const resetLeftSignedOut = () => resetStoredNothing
+
 /** A sign-in return augmented with the authoritative account id from that
  * `auth:signIn` server answer when known and non-overlapping. */
 export type SignedInResult<T> = T & { signedInAccount?: string }
@@ -1089,8 +1095,17 @@ export async function enter<T>(
   }
   gate.signInAccount = undefined
   let resetRetired: Promise<never> | null = null
+  // Nobody is signed in here: the reset changes the password and no more. Its
+  // session is ended before any of it is stored, so no tab takes this browser
+  // for one that was signed in, and a guest's reading places stay.
+  const guestReset =
+    flow === 'reset-verification' &&
+    !gate.retired &&
+    !gate.bound &&
+    storedToken(gate) === ''
   if (flow === 'reset-verification') {
     lastResetSession = null
+    resetStoredNothing = false
     resetRetired = new Promise<never>((_resolve, reject) => {
       flight.onResetRetired = () =>
         reject(new TypeError('Connection lost while resetting password'))
@@ -1228,9 +1243,11 @@ export async function enter<T>(
                 : null
             const sessionId = sessionIdOfJwt(jwt)
             const subject = tokenSubject(jwt)
-            if (gate.retired) {
-              // The page already gave way after the hold: drop late reset
-              // tokens so nothing is written to storage, and end the session.
+            if (gate.retired || guestReset) {
+              // The page already gave way after the hold, or nobody is signed
+              // in: drop the reset's tokens so nothing is written to storage,
+              // and end the session.
+              resetStoredNothing = guestReset
               if (jwt) await endDroppedSession(gate.url, jwt)
               return {}
             }
