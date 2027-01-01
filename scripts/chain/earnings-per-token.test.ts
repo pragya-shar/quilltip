@@ -1807,6 +1807,7 @@ describe('the count of rows that name another token', () => {
         onChainTokenContractId: USDC_SAC,
         grossBaseUnits: '2000000',
         netBaseUnits: '1950000',
+        onChainSplitCount: 0,
         onChainAuthorAddress: WRITER,
         expectedAuthorAddress: WRITER,
         chainEpoch: EPOCH,

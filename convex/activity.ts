@@ -19,7 +19,6 @@ import { textVersion, wordsAnchor } from '../lib/passages/textVersion'
 import { wordsBefore } from '../lib/passages/wordsBefore'
 import { wordsNow as placeOf } from '../lib/passages/wordsNow'
 import { roundCents, tabShareCents } from './lib/authorEarnings'
-import { walletTipsEnabled } from './lib/chain/tipPrepare'
 import { unpaidCents } from './lib/chain/balanceFigures'
 import {
   CREDITED_PAYEE,
@@ -103,7 +102,9 @@ export type ActivityEntry = {
   /** Reader only. The public transaction can identify the paying account. */
   txHash: string | null
   /** The exact token amounts, for the detail view. `token` is null for a
-   * token contract this deployment does not know (`tokenCodeOf`). */
+   * token contract this deployment does not know (`tokenCodeOf`). For a
+   * writer's part of a shared direct tip `gross` is an estimate
+   * (`directEntryOf`). */
   baseUnits: { token: TipTokenCode | null; gross: string; net: string }
 }
 
@@ -815,7 +816,17 @@ export const wordsNow = query({
   },
 })
 
-/** A writer's credited share of a direct tip's net, as a list entry. */
+/**
+ * A writer's credited share of a direct tip's net, as a list entry.
+ *
+ * Only the share is a figure of the ledger (`baseUnits.net`, and `netCents` as
+ * it was credited). Core takes one fee from the whole tip and names no gross
+ * and no fee for one writer. Where the tip was shared, `baseUnits.gross`,
+ * `amountCents` and `feeCents` are worked out from the share: estimates of
+ * this writer's part. The gross is rounded down, so those of one tip can add
+ * up to less than the tip, by less than one base unit for each writer. Never
+ * add them into a total, and never call them exact.
+ */
 function directEntryOf(
   credit: Doc<'directTipCredits'>,
   row: Doc<'tips'> | Doc<'highlightTips'>,
@@ -870,15 +881,15 @@ function directEntryOf(
  * first: one entry per `directTipCredits` row, with this writer's share, so
  * each writer of a split article sees their own part. A standard paginated
  * source; the writer's screen merges it with `mine` by time
- * (lib/payments/mergeWriterLists.ts). Empty while `WALLET_TIPS_ENABLED` is
- * off, so the screen shows what `mine` alone shows.
+ * (lib/payments/mergeWriterLists.ts). `WALLET_TIPS_ENABLED` refuses new
+ * wallet tips; what a wallet paid stays listed, as the earnings count it.
  */
 export const mineDirect = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
     const empty = { page: [], isDone: true, continueCursor: '' }
     const me = await caller(ctx)
-    if (!me || !walletTipsEnabled()) return empty
+    if (!me) return empty
     const opts = {
       ...args.paginationOpts,
       numItems: Math.min(Math.max(1, args.paginationOpts.numItems), 50),

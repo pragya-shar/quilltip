@@ -68,7 +68,7 @@ type WalletUser = Pick<
  * do not hide a verified holder. Two are enough to know there is more than
  * one.
  */
-async function verifiedHolders(
+export async function verifiedHolders(
   ctx: QueryCtx,
   address: string,
   passphrase: string

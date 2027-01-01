@@ -455,6 +455,21 @@ const NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {
     'payoutsOfNoAccount',
     'payoutsWithoutRecord',
   ],
+  'tipEarnings:unlistedTipsCount': [
+    'writers',
+    'counted',
+    'listed',
+    'writersShort',
+    'missing',
+    'writersOver',
+    'tipsWithoutRow',
+  ],
+  'tipEarnings:sharedTipsCount': [
+    'paid',
+    'withCoAuthors',
+    'credited',
+    'splitUnknown',
+  ],
   'chain/tabReconcile:countAccountContracts': [
     'tabContract',
     'otherContract',
@@ -466,6 +481,8 @@ const NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {
 const WHOLE_ONLY: ReadonlySet<string> = new Set([
   'chain/tabPairOwners:count',
   'earnings:movedWalletsCount',
+  'tipEarnings:unlistedTipsCount',
+  'tipEarnings:sharedTipsCount',
 ])
 
 const LIST_FIELDS: Readonly<Record<string, readonly string[]>> = {
