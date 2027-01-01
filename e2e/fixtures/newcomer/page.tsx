@@ -94,6 +94,11 @@ const WORDS: Record<string, string> = {
   arabic: `${'كتبت اسم النهر واسم الطريق الذي بجانبه وأسماء كل من مشى هناك معها في السنوات التي سبقت بناء الجسر، '.repeat(4)}ثم أغلقت الدفتر إلى الأبد.`,
   japanese: `${'彼女は川の名前と、そのそばの道の名前と、橋ができる前にそこを一緒に歩いた人たちの名前を書いた。'.repeat(5)}そして帳面を閉じた。`,
   unbroken: `https://northwind.example/${'ledger-and-river-'.repeat(20)}the-end`,
+  // Short ones, each with its own last mark; two with both directions in them.
+  asked: '“Who kept the key?” she asked, and nobody in the house could say…',
+  arabicAsked: 'هل أغلقت الدفتر؟',
+  arabicMixed: 'قالت: “It was not a budget.” ثم أغلقت الدفتر!',
+  mixed: 'She wrote الدفتر on the cover, and under it: “ours”.',
 }
 const LINES = [
   'My grandmother kept a ledger in the drawer under the bread.',

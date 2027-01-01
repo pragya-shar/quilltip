@@ -1781,6 +1781,10 @@ async function pressWords(page: Page, query: string) {
   await settledBox(createButton(page))
 }
 
+/** The chosen line as the article has it. */
+const chosenOnPage = (page: Page) =>
+  page.locator('[data-line="4"]').evaluate((el) => el.textContent)
+
 /** The same, at this size of screen and text. */
 async function openWords(
   page: Page,
@@ -1933,7 +1937,9 @@ test.describe('the chosen words in the sheet', () => {
     }) => {
       await openWords(page, context, browserName, query)
       const nothingSent = watchSends(page)
-      expect((await quote(page).innerText()).endsWith(last)).toBe(true)
+      const words = await quote(page).innerText()
+      expect(words).toBe(await chosenOnPage(page))
+      expect(words.endsWith(last)).toBe(true)
       expect(
         await quote(page).evaluate((el) => ({
           sideways: el.scrollWidth > el.clientWidth,
@@ -1965,6 +1971,38 @@ test.describe('the chosen words in the sheet', () => {
       await expect(quote(page)).toBeFocused()
       expect(await createButton(page).boundingBox()).toEqual(before)
       await nothingSent()
+    })
+
+  for (const [name, query, last, rtl] of [
+    ['a question in quote marks', '?words=asked', '…', false],
+    ['an Arabic question', '?words=arabicAsked', '؟', true],
+    ['Arabic with English in it', '?words=arabicMixed', '!', true],
+    ['English with Arabic in it', '?words=mixed', '.', false],
+  ] as const)
+    test(`${name}: the sheet shows the words of the page, with the last mark at their end`, async ({
+      page,
+      context,
+      browserName,
+    }) => {
+      await openWords(page, context, browserName, query)
+      const words = await quote(page).innerText()
+      expect(words).toBe(await chosenOnPage(page))
+      expect(words.endsWith(last)).toBe(true)
+      await expect(quote(page)).not.toHaveAttribute('data-more')
+      expect(await endIsRead(page)).toBe(true)
+      // The mark is after the letter before it, in the way the words run.
+      expect(
+        await quote(page).evaluate((line) => {
+          const text = line.querySelector('span')!.firstChild as Text
+          const left = (at: number) => {
+            const range = document.createRange()
+            range.setStart(text, at)
+            range.setEnd(text, at + 1)
+            return range.getBoundingClientRect().left
+          }
+          return left(text.length - 1) < left(text.length - 2)
+        })
+      ).toBe(rtl)
     })
 
   test('two lines with the same first three rows are told apart without a scroll', async ({
