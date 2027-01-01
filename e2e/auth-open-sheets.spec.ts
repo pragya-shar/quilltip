@@ -825,9 +825,9 @@ test('offline while the sign-in is checked: nothing in the open receipt; when it
     { timeout: 15_000 }
   )
   await page.touchscreen.tap(...(await back.jsonValue())!)
-  // By key too. The receipt has a hold of its own, as its sentence changes,
-  // and that one is for fingers: this press only what came back can stop.
-  await readMore.focus()
+  // By key too: no hold that is for fingers alone can stop this press, only
+  // that of what came back. The link is there, or the tap has led away.
+  await readMore.focus({ timeout: 2_000 })
   await page.keyboard.press('Enter')
   const downs = () =>
     page.evaluate(() => (window as unknown as { __downs: Down[] }).__downs)
