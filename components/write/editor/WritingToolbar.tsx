@@ -7,6 +7,7 @@ import { IconButton } from '@/system/components/IconButton'
 import { forgetPress } from '@/system/inputModality'
 import { AddImageIcon, LinkIcon } from '@/system/icons'
 import { Dock } from '@/shell/Dock'
+import { keepHeader } from '@/shell/headerStays'
 import { wordCount } from '@/lib/drafts/documentText'
 import {
   SHOW_LIMIT_FROM,
@@ -237,6 +238,9 @@ function useBarsFit(
       if (applied.tools && !next.tools) closeMenus(toolbar)
       if (next.keyboard && !applied.keyboard)
         revealUntil = performance.now() + REVEAL_MS
+      // The keyboard goes: the top bar stays, though the text, which kept it
+      // drawn, has lost the focus.
+      if (root && applied.keyboard && !next.keyboard) keepHeader(root)
       applied = next
       toolbar.style.transform = next.lift ? `translateY(${-next.lift}px)` : ''
       if (bar)

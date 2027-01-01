@@ -8851,6 +8851,121 @@ test.describe('the editor with the on-screen keyboard up', () => {
     await expect(toolbar).not.toHaveAttribute('style', /translate/)
   })
 
+  for (const moves of [0, 60])
+    test(`the keyboard put away ${moves ? 'while the page scrolls itself down' : 'where the page stays'}: the top bar stays, one press on Publish opens its sheet, and a scroll down hides the bar`, async ({
+      page,
+    }, info) => {
+      test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+      await fakeKeyboard(page)
+      await startDraft(page)
+      const root = page.locator('.qt-write')
+      const header = page.locator('.qt-pushed__header')
+      const drawnAt = () =>
+        header.evaluate((node) => Math.round(node.getBoundingClientRect().top))
+      await typeInBody(page, [...forty, ...forty].join('\n'))
+      await page.evaluate(() => window.scrollTo(0, 0))
+      await body(page).locator('p').nth(2).tap()
+      await keyboard(page, 300)
+      await expect(root).toHaveAttribute('data-keyboard', '')
+      // Down in the draft, far from its end: the page follows the caret.
+      for (let i = 0; i < 24; i++) await page.keyboard.press('ArrowDown')
+      await expect(header).toHaveAttribute('data-hidden')
+      expect(await drawnAt()).toBeGreaterThanOrEqual(0)
+      // Where Publish stands in each frame from here on.
+      await page.evaluate(() => {
+        const publish = [
+          ...document.querySelectorAll('.qt-pushed__header button'),
+        ].find((button) => button.textContent === 'Publish')!
+        const places: number[] = []
+        Object.assign(window, { __places: places })
+        const look = () => {
+          const { top } = publish.getBoundingClientRect()
+          if (places.at(-1) !== Math.round(top)) places.push(Math.round(top))
+          requestAnimationFrame(look)
+        }
+        look()
+      })
+      // The keyboard's own key: the text loses the focus, the visible part
+      // grows back, and the page may move under both.
+      await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+      await keyboard(page, null)
+      await expect(root).not.toHaveAttribute('data-keyboard')
+      if (moves)
+        await page.evaluate(
+          (by) => window.scrollBy({ top: by, behavior: 'instant' }),
+          moves
+        )
+      // Longer than its slide away.
+      await page.waitForTimeout(400)
+      expect(await drawnAt()).toBeGreaterThanOrEqual(0)
+      // No press lands on a button that moved under it.
+      expect(
+        await page.evaluate(
+          () => (window as unknown as { __places: number[] }).__places
+        )
+      ).toHaveLength(1)
+      const publish = (await page
+        .getByRole('button', { name: 'Publish' })
+        .boundingBox())!
+      await page.touchscreen.tap(
+        publish.x + publish.width / 2,
+        publish.y + publish.height / 2
+      )
+      const sheet = page.getByRole('dialog', { name: 'Publish' })
+      await expect(sheet).toBeVisible()
+      await settle(page)
+      await page.keyboard.press('Escape')
+      await expect(sheet).toHaveCount(0)
+      // The sheet gave the focus back to Publish, which keeps the bar too.
+      await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+      expect(await drawnAt()).toBeGreaterThanOrEqual(0)
+      // The writer's own scroll down hides it, as on any page.
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('touchmove'))
+        window.scrollBy({ top: 120, behavior: 'instant' })
+      })
+      await expect.poll(drawnAt).toBeLessThan(0)
+    })
+
+  test('the keyboard goes while the writer’s flick still glides down: the top bar leaves with it', async ({
+    page,
+  }, info) => {
+    test.skip(!info.project.use.hasTouch, 'a phone’s keyboard')
+    await fakeKeyboard(page)
+    await startDraft(page)
+    const header = page.locator('.qt-pushed__header')
+    await typeInBody(page, [...forty, ...forty].join('\n'))
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await body(page).locator('p').nth(2).tap()
+    await keyboard(page, 300)
+    await expect(page.locator('.qt-write')).toHaveAttribute('data-keyboard', '')
+    const from = await page.evaluate(async () => {
+      ;(document.activeElement as HTMLElement).blur()
+      window.dispatchEvent(new Event('touchmove'))
+      // The glide: it goes on after the keyboard has gone.
+      const moved = new Promise((resolve) =>
+        window.addEventListener('scroll', resolve, { once: true })
+      )
+      window.scrollBy({ top: 600, behavior: 'smooth' })
+      await moved
+      return window.scrollY
+    })
+    await keyboard(page, null)
+    await expect(page.locator('.qt-write')).not.toHaveAttribute('data-keyboard')
+    await expect
+      .poll(() =>
+        header.evaluate((node) => Math.round(node.getBoundingClientRect().top))
+      )
+      .toBeLessThan(0)
+    const now = await page.evaluate(() => ({
+      y: window.scrollY,
+      end: document.documentElement.scrollHeight - window.innerHeight,
+    }))
+    // It was the glide, and not the page's end or a scroll before it.
+    expect(now.y).toBeGreaterThan(from + 100)
+    expect(now.y).toBeLessThan(now.end - 100)
+  })
+
   test('under a status bar the top bar takes its inset once: its controls do not move when it sticks', async ({
     page,
   }, info) => {

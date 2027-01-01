@@ -370,6 +370,7 @@ pushed screen on a phone; never `role=banner`.
 3. **The scrollbar.** Dragging a classic scrollbar (one that takes room beside the page) is the reader's scroll, so the header comes back when it is dragged up. Overlay scrollbars (macOS by default, phones) send the page no press. There the header comes back at the top, at the end, or on the next wheel or touch.
 4. **Never by script.** A place restored, an anchor landing or a `scrollTo` has no gesture, so it never brings the header back over the line it placed.
 5. **Focus.** Focus moved into the hidden header shows it at once, and the page does not move.
+6. **The on-screen keyboard goes.** The editor asks the header to stay (`keepHeader`, `shell/headerStays.ts`): the page's own scroll then does not hide it, and the writer's next scroll down does. So does one under way, such as a flick that still glides.
 
 ## Sheets, dialogs and focus
 
