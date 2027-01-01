@@ -7406,6 +7406,7 @@ test.describe('receipts and money sheets', () => {
     await expect(send).toBeVisible()
     await drawnFrame(page)
     await press(send)
+    expect(await sends(page)).toEqual([])
     await page.clock.runFor(SELF_CLOSE_HOLD_MS - 50)
     await press(send)
     expect(await sends(page)).toEqual([])
