@@ -996,6 +996,21 @@ describe('a sign-out that could tell nothing at the press', () => {
     }
   )
 
+  it.each(WAYS)(
+    'nor where it has not heard of that end, and no server answers (%s)',
+    async (way) => {
+      const { ended } = await pressed(way)
+      // No storage event: a page that slept can wake with its timer first.
+      localStorage.removeItem(TOKEN)
+      localStorage.removeItem(REFRESH)
+      const generation = await readsTheDoor()
+      await noAnswer()
+      await ended
+      await everyEvent()
+      theDoorStays(generation)
+    }
+  )
+
   it.each(
     WAYS.flatMap((way) =>
       ['told', 'not told'].map((how) => [way, how] as const)

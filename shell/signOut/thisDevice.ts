@@ -254,7 +254,8 @@ async function endOnce(
   // As in `signOutOnce` (./session).
   const others = tellOtherTabs(() => storedSession(storage))
   const answered = signOut ? await settlesWithin(signOut, limitMs) : false
-  others.gone()
+  if (answered) others.gone()
+  else if (!storedSession(storage)) others.stop()
   const erased = await eraseUnderRefreshLock(
     storage,
     undefined,

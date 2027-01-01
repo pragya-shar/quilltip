@@ -225,8 +225,11 @@ async function signOutOnce(
       }),
     ])
     clearTimeout(timer)
-    // Before the wait for the lock: somebody else can sign in meanwhile.
-    others.gone()
+    // Before the wait for the lock: somebody else can sign in meanwhile. With
+    // no answer nothing is erased here yet, so a sign-in that is gone was ended
+    // in another tab, and a guest can be reading by now.
+    if (answered) others.gone()
+    else if (!storedSession(storage)) others.stop()
     // Even a resolved SDK call erases outside the refresh lock. Verify
     // the original session is gone before claiming either kind of success.
     const erased = await eraseUnderRefreshLock(
