@@ -13,13 +13,13 @@ import { tokenSubject } from '@/lib/auth/tokenSubject'
 import { forgetLostPasskey } from '@/lib/passkey/lostPasskey'
 import { signInSession } from '@/lib/auth/session'
 import { forgetAllRememberedWallets } from '@/lib/wallet/remembered-wallet'
-import { finishSignOutClear } from '@/hooks/read/clearReading'
 import { hasAuthToken } from '../prePaint'
 import { clearBrowserReadingAtSignOut } from './clearAtPress'
 import { markSignedIn, type MarkerStorage } from './state'
 import { noteSignedOutThisDevice, noteTipsLeft } from './note'
 import { savedTipsHere, signedOutOfSavedTips } from './savedTipNote'
 import { SIGN_OUT_SERVER_LIMIT_MS } from './serverLimit'
+import { tellOtherTabs } from './tellOtherTabs'
 
 export {
   NOTE_FRESH_MS,
@@ -123,10 +123,16 @@ export async function eraseUnderRefreshLock(
   storage: MarkerStorage | null,
   waitMs = REFRESH_LOCK_WAIT_MS,
   locks: LockManager | null = browserLocks(),
-  startedWith?: string | null
+  startedWith?: string | null,
+  /** Called in the task of the erase, before another tab can act on it. */
+  erased?: () => void
 ): Promise<boolean> {
   if (!storage) return false
-  const erase = () => eraseStoredSession(storage, startedWith)
+  const erase = () => {
+    const done = eraseStoredSession(storage, startedWith)
+    if (done) erased?.()
+    return done
+  }
   if (!locks) return erase()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), waitMs)
@@ -245,18 +251,20 @@ async function endOnce(
   clearBrowserReadingAtSignOut(storage)
   if (storage && hasAuthToken(storage)) markSignedIn(storage)
   forgetAllRememberedWallets(storage)
-  // As in `signOutOnce` (./session): at once, and when the sign-in is gone.
-  finishSignOutClear()
+  // As in `signOutOnce` (./session).
+  const others = tellOtherTabs(() => storedSession(storage))
   const answered = signOut ? await settlesWithin(signOut, limitMs) : false
+  others.gone()
   const erased = await eraseUnderRefreshLock(
     storage,
     undefined,
     undefined,
-    startedWith
+    startedWith,
+    others.gone
   )
+  others.stop()
   forgetAllRememberedWallets(storage)
   if (!erased) return false
-  if (storage && !hasAuthToken(storage)) finishSignOutClear()
   eraseAgainOnLeave(storage, undefined, startedWith)
   signedOutOfSavedTips(storage, tips)
   if (!answered) {

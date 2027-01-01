@@ -40,7 +40,6 @@ import {
   clearLegacyTipStorage,
 } from '@/lib/tip/legacyTipStorage'
 import { hasAuthToken } from '../prePaint'
-import { finishSignOutClear } from '@/hooks/read/clearReading'
 import { clearBrowserReadingAtSignOut } from './clearAtPress'
 import {
   SIGN_OUT_SERVER_LIMIT_MS,
@@ -50,6 +49,7 @@ import {
   noteSignedOutThisDevice,
 } from './thisDevice'
 import { noteTipsLeft } from './note'
+import { tellOtherTabs } from './tellOtherTabs'
 import {
   dropSavedTips,
   savedTipsHere,
@@ -203,7 +203,7 @@ async function signOutOnce(
   target?.addEventListener('pagehide', forget)
   forget()
   // In the same task: an article in another tab must not take the room first.
-  finishSignOutClear()
+  const others = tellOtherTabs(() => storedSession(storage))
   try {
     // With the session still held: the server can act on this browser's
     // behalf. Bounded and best effort; never with an expired session.
@@ -225,17 +225,18 @@ async function signOutOnce(
       }),
     ])
     clearTimeout(timer)
+    // Before the wait for the lock: somebody else can sign in meanwhile.
+    others.gone()
     // Even a resolved SDK call erases outside the refresh lock. Verify
     // the original session is gone before claiming either kind of success.
     const erased = await eraseUnderRefreshLock(
       storage,
       undefined,
       undefined,
-      startedWith
+      startedWith,
+      others.gone
     )
     if (!erased) return 'unverified'
-    // Not where a newer sign-in is stored: the places are its reader's by now.
-    if (storage && !hasAuthToken(storage)) finishSignOutClear()
     signedOutOfSavedTips(storage, tips)
     if (!answered) {
       eraseAgainOnLeave(storage, undefined, startedWith)
@@ -244,6 +245,7 @@ async function signOutOnce(
     await settleSignedOut(storage, run, { unfinished })
     return answered ? 'confirmed' : 'this-device'
   } finally {
+    others.stop()
     forget()
     target?.removeEventListener('pagehide', forget)
     setSigningOut(false)

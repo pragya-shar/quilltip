@@ -28,6 +28,7 @@ import { clearVisits, visit, VISITS_KEY } from '@/hooks/read/visit'
 import { readReadingProgress } from '@/lib/articles/readingProgress'
 import { REMEMBERED_WALLET_PREFIX } from '@/lib/wallet/remembered-wallet'
 import { clearBrowserReadingAtSignOut } from '@/shell/signOut/clearAtPress'
+import { SIGNED_IN_MARKER } from '@/shell/signOut/state'
 
 vi.mock('@/hooks/read/useResumedIntent', () => ({
   useResumedIntent: () => null,
@@ -56,6 +57,8 @@ const placed = () => readPlaces().map((place) => place.articleId)
  * a removal always works.
  */
 let limit = Infinity
+/** Whatever gives up room, somebody else has taken it already. */
+let taken = false
 const real = globalThis.localStorage
 const used = () => {
   let sum = 0
@@ -72,7 +75,7 @@ const limited = new Proxy(real, {
         const old = real.getItem(key)
         const before = old === null ? 0 : key.length + old.length
         const after = key.length + value.length
-        if (after > before && used() - before + after > limit)
+        if (after > before && (taken || used() - before + after > limit))
           throw new DOMException('Full', 'QuotaExceededError')
         real.setItem(key, value)
       }
@@ -235,8 +238,11 @@ beforeEach(() => {
 })
 afterEach(async () => {
   limit = Infinity
+  taken = false
   stopReadingWhen(null)
   await leave()
+  // A sign-out that a case left without an answer ends with the case.
+  await noAnswer()
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -637,6 +643,396 @@ describe('the tab where the reader has not moved yet', () => {
   })
 })
 
+// Nothing was told: the store had no list to give up and no room for a mark.
+// Later another page of the site gives up room, and the sign-out still waits.
+// No page here mounts the shell's own watch (shell/SignOutWatch.tsx): where its
+// cleanup matters, the case calls it (`settleSignedOut`).
+describe('a sign-out that could tell nothing at the press', () => {
+  /** Who holds the lock that a token refresh takes. */
+  let refreshing: Promise<void> | null = null
+  const original = Object.getOwnPropertyDescriptor(navigator, 'locks')
+  beforeEach(() => {
+    refreshing = null
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: async (
+          name: string,
+          options: unknown,
+          run?: () => unknown
+        ) => {
+          const work = (run ?? options) as () => unknown
+          if (name === '__convexAuthRefreshToken') await refreshing
+          return work()
+        },
+      },
+    })
+  })
+  afterEach(() => {
+    if (original) Object.defineProperty(navigator, 'locks', original)
+    else Reflect.deleteProperty(navigator, 'locks')
+  })
+  const turns = () => act(async () => vi.advanceTimersByTimeAsync(0))
+
+  /** What another tab hears of a change to the store. */
+  const heard = (
+    key: string,
+    oldValue: string | null,
+    newValue: string | null
+  ) =>
+    act(async () => {
+      window.dispatchEvent(
+        new StorageEvent('storage', { key, oldValue, newValue })
+      )
+    })
+  async function giveUpRoom() {
+    const old = localStorage.getItem('unrelated')
+    localStorage.removeItem('unrelated')
+    await heard('unrelated', old, null)
+  }
+
+  /** An old article, a full store with no list, and the press elsewhere. */
+  async function pressed(way: (typeof WAYS)[number]) {
+    const other = await otherTab()
+    signedInAs('user-a|s1')
+    localStorage.setItem('unrelated', 'x'.repeat(600))
+    await load()
+    full()
+    const press = other[way]()
+    expect(localStorage.getItem(SIGN_OUT_MARK)).toBeNull()
+    expect(localStorage.getItem(SIGNED_IN_MARKER)).toBeNull()
+    return press
+  }
+
+  /** Another person signs in, in a tab of their own, by the real entry. */
+  async function signsIn(sub: string) {
+    vi.resetModules()
+    const { enter } = await import('@/lib/auth/accountMove')
+    const gate = {
+      url: 'https://example.convex.cloud',
+      retired: false,
+      bound: null,
+      settleSignInQueue: [] as ((res: unknown) => Promise<unknown>)[],
+    }
+    const signIn = async () => {
+      const settle = gate.settleSignInQueue.shift()!
+      const answer = { token: jwt(sub), refreshToken: `${sub}-refresh` }
+      const kept = (await settle({ tokens: answer })) as { tokens?: unknown }
+      if (!kept.tokens) return { signingIn: false }
+      localStorage.setItem(TOKEN, answer.token)
+      localStorage.setItem(REFRESH, answer.refreshToken)
+      return { signingIn: true }
+    }
+    const visits = sessionStorage.getItem(VISITS_KEY)
+    history.replaceState({ __NA: true }, '', '/signin')
+    const entered = enter(gate as never, signIn, 'password', {
+      flow: 'signIn',
+    } as never)
+    history.replaceState({ __NA: true }, '', '/kim/lamp')
+    await act(async () => void (await entered))
+    if (visits !== null) sessionStorage.setItem(VISITS_KEY, visits)
+    expect(localStorage.getItem(TOKEN)).toBe(jwt(sub))
+  }
+
+  it.each(WAYS.flatMap((way) => ENDS.map((end) => [way, end] as const)))(
+    'stops the old tab once there is room, while the server is silent (%s, %s)',
+    async (way, end) => {
+      await pressed(way)
+      await giveUpRoom()
+      await move(1200)
+      await ends[end]()
+      emptyHistory()
+      await readOn(2200)
+      emptyHistory()
+    }
+  )
+
+  it.each(WAYS)(
+    'leaves nothing for a newer account where the marker never fitted (%s)',
+    async (way) => {
+      const { answer, ended } = await pressed(way)
+      await giveUpRoom()
+      await readOn(1200)
+      let done!: () => void
+      refreshing = new Promise((free) => (done = free))
+      answer()
+      await turns()
+      expect(localStorage.getItem(TOKEN)).toBeNull()
+      await signsIn('user-b|s2')
+      await readOn(2200)
+      emptyHistory()
+      done()
+      await ended
+      await readOn(3000)
+      emptyHistory()
+      expect(localStorage.getItem(TOKEN)).toBe(jwt('user-b|s2'))
+    }
+  )
+
+  it.each(WAYS)(
+    'nor where another tab has settled the sign-out and taken the marker (%s)',
+    async (way) => {
+      const other = await otherTab()
+      signedInAs('user-a|s1')
+      localStorage.setItem(SIGNED_IN_MARKER, '1')
+      await load()
+      full()
+      const { answer, ended } = other[way]()
+      expect(localStorage.getItem(SIGN_OUT_MARK)).toBeNull()
+      let done!: () => void
+      refreshing = new Promise((free) => (done = free))
+      answer()
+      await turns()
+      vi.resetModules()
+      const third = await import('@/shell/signOut/session')
+      const visits = sessionStorage.getItem(VISITS_KEY)
+      await act(async () => void (await third.settleSignedOut(localStorage)))
+      if (visits !== null) sessionStorage.setItem(VISITS_KEY, visits)
+      expect(localStorage.getItem(SIGNED_IN_MARKER)).toBeNull()
+      // The old page waits for its reload, and the reader is still there.
+      await giveUpRoom()
+      await readOn(1200)
+      await readOn(2200)
+      await signsIn('user-b|s2')
+      emptyHistory()
+      done()
+      await ended
+      emptyHistory()
+    }
+  )
+
+  it.each(WAYS)(
+    'takes back a place that the old tab stored in between, and stops it (%s)',
+    async (way) => {
+      await pressed(way)
+      localStorage.removeItem('unrelated')
+      await readOn(1200)
+      await heard(
+        READING_PLACE_KEY,
+        null,
+        localStorage.getItem(READING_PLACE_KEY)
+      )
+      emptyHistory()
+      await readOn(2200)
+      emptyHistory()
+    }
+  )
+
+  it.each(WAYS)(
+    'tells as it ends on this device, with no answer (%s)',
+    async (way) => {
+      const { ended } = await pressed(way)
+      await noAnswer()
+      await ended
+      expect(localStorage.getItem(TOKEN)).toBeNull()
+      expect(localStorage.getItem(SIGN_OUT_MARK)).not.toBeNull()
+      limit = Infinity
+      await readOn(1200)
+      await readOn(2200)
+      emptyHistory()
+    }
+  )
+
+  it.each(WAYS)('tells as its own page goes (%s)', async (way) => {
+    await pressed(way)
+    localStorage.removeItem('unrelated')
+    await readOn(1200)
+    emptyHistory()
+    await readOn(2200)
+    emptyHistory()
+  })
+
+  it.each(WAYS)(
+    'goes on trying while that sign-in is renewed (%s)',
+    async (way) => {
+      await pressed(way)
+      const old = localStorage.getItem(TOKEN)!
+      real.setItem(TOKEN, old.slice(0, -1))
+      await heard(TOKEN, old, old.slice(0, -1))
+      await giveUpRoom()
+      await readOn(1200)
+      emptyHistory()
+    }
+  )
+
+  it.each(WAYS)(
+    'tries ten times at most before the answer (%s)',
+    async (way) => {
+      const { answer, ended } = await pressed(way)
+      await leave()
+      const removed = vi.spyOn(real, 'removeItem')
+      const tries = () =>
+        removed.mock.calls.filter(([key]) => key === READING_PLACE_KEY).length
+      await heard('longer now', 'x', 'xx')
+      expect(tries()).toBe(0)
+      for (let i = 0; i < 30; i++) await heard('shorter now', 'xx', 'x')
+      expect(tries()).toBe(10)
+      expect(localStorage.getItem(SIGN_OUT_MARK)).toBeNull()
+      // And once as the sign-in goes, which makes the room.
+      answer()
+      await ended
+      expect(tries()).toBe(11)
+      expect(localStorage.getItem(SIGN_OUT_MARK)).not.toBeNull()
+    }
+  )
+
+  /** What another person reads after this, with all the room they need. */
+  async function readsTheDoor() {
+    limit = Infinity
+    taken = false
+    await leave()
+    await load('door')
+    await readOn(1300)
+    expect(placed()).toEqual(['door'])
+    return readingGeneration()
+  }
+  async function everyEvent() {
+    await heard('unrelated', 'x'.repeat(600), null)
+    await heard(
+      READING_PLACE_KEY,
+      '[]',
+      localStorage.getItem(READING_PLACE_KEY)
+    )
+    await heard(RESET_MARK, null, localStorage.getItem(RESET_MARK))
+    await ends['the page goes']()
+  }
+  function theDoorStays(generation: number) {
+    expect(placed()).toEqual(['door'])
+    expect(opened()).toEqual(['door'])
+    expect(readReadingProgress().map(({ id }) => id)).toEqual(['door'])
+    expect(readingGeneration()).toBe(generation)
+  }
+
+  it.each(
+    WAYS.flatMap((way) =>
+      ['heard of', 'not heard of'].map((how) => [way, how] as const)
+    )
+  )(
+    'clears nothing of a newer account that signed in before the answer (%s, %s)',
+    async (way, how) => {
+      const { answer, ended } = await pressed(way)
+      limit = Infinity
+      signedInAs('user-b|s2')
+      const generation = await readsTheDoor()
+      if (how === 'heard of') await everyEvent()
+      theDoorStays(generation)
+      answer()
+      await ended
+      await everyEvent()
+      theDoorStays(generation)
+      await readOn(2300)
+      expect(readPlaces()[0]!.percent).toBeGreaterThan(0.5)
+    }
+  )
+
+  it.each(WAYS)(
+    'clears nothing of a guest once another tab has ended that sign-in (%s)',
+    async (way) => {
+      const { answer, ended } = await pressed(way)
+      const old = localStorage.getItem(TOKEN)
+      localStorage.removeItem(TOKEN)
+      localStorage.removeItem(REFRESH)
+      await heard(TOKEN, old, null)
+      const generation = await readsTheDoor()
+      answer()
+      await ended
+      await everyEvent()
+      theDoorStays(generation)
+    }
+  )
+
+  it.each(
+    WAYS.flatMap((way) =>
+      ['told', 'not told'].map((how) => [way, how] as const)
+    )
+  )(
+    'clears nothing of a guest who reads during the wait for the lock (%s, %s)',
+    async (way, how) => {
+      const { answer, ended } = await pressed(way)
+      taken = how === 'not told'
+      let done!: () => void
+      refreshing = new Promise((free) => (done = free))
+      answer()
+      await turns()
+      const generation = await readsTheDoor()
+      if (how === 'told') await everyEvent()
+      done()
+      await ended
+      await everyEvent()
+      theDoorStays(generation)
+    }
+  )
+
+  it.each(WAYS)(
+    'tries no more after its end, where it never found room (%s)',
+    async (way) => {
+      const { answer, ended } = await pressed(way)
+      taken = true
+      answer()
+      await ended
+      expect(localStorage.getItem(SIGN_OUT_MARK)).toBeNull()
+      const generation = await readsTheDoor()
+      await everyEvent()
+      await noAnswer()
+      await everyEvent()
+      theDoorStays(generation)
+      await readOn(2300)
+      expect(readPlaces()[0]!.percent).toBeGreaterThan(0.5)
+    }
+  )
+
+  it.each(WAYS)(
+    'clears nothing of a guest where no sign-in was stored at the press (%s)',
+    async (way) => {
+      const other = await otherTab()
+      localStorage.setItem('unrelated', 'x'.repeat(600))
+      await load()
+      full()
+      const { answer, ended } = other[way]()
+      const generation = await readsTheDoor()
+      answer()
+      await ended
+      await everyEvent()
+      theDoorStays(generation)
+    }
+  )
+
+  it.each(WAYS)(
+    'nor after one that could not be confirmed (%s)',
+    async (way) => {
+      const { ended } = await pressed(way)
+      const keep = vi.spyOn(real, 'removeItem').mockImplementation(() => {
+        throw new DOMException('Blocked', 'SecurityError')
+      })
+      await noAnswer()
+      expect(await ended).toBe(way === 'press' ? 'unverified' : false)
+      keep.mockRestore()
+      limit = Infinity
+      await readOn(1200)
+      const generation = readingGeneration()
+      await everyEvent()
+      expect(placed()).toEqual(['lamp'])
+      expect(readingGeneration()).toBe(generation)
+    }
+  )
+
+  it.each(WAYS)(
+    'asks the store for nothing where the press has told all tabs (%s)',
+    async (way) => {
+      const other = await otherTab()
+      signedInAs('user-a|s1')
+      other[way]()
+      expect(localStorage.getItem(SIGN_OUT_MARK)).not.toBeNull()
+      const asked = (['getItem', 'setItem', 'removeItem', 'key'] as const).map(
+        (name) => vi.spyOn(real, name)
+      )
+      await heard('unrelated', 'x', null)
+      await heard(READING_PLACE_KEY, null, '[]')
+      for (const spy of asked) expect(spy).not.toHaveBeenCalled()
+    }
+  )
+})
+
 describe('Undo in an old tab', () => {
   it.each([0, 26, 29])(
     'puts nothing back after a sign-out with room for %i characters',
@@ -894,14 +1290,13 @@ describe('a page that ends its own reading, in memory only', () => {
   })
 
   it('an article opened later is a new reading, and one opened in between is not', async () => {
-    let over = true
-    stopReadingWhen(() => over)
+    stopReadingWhen(() => true)
     await load()
     await readOn(1200)
     await readOn(2200)
     noPlace()
     await leave()
-    over = false
+    // The one yes has ended what was open. It is not asked again.
     await load('door')
     await readOn(1200)
     expect(placed()).toEqual(['door'])

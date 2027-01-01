@@ -106,9 +106,10 @@ function advance(key: string, next: number) {
 // A sign-out here found no room for its mark: other tabs do not know of it.
 let untold = false
 
-/** Once more, where the sign-out has made room since (shell/signOut). */
-export function finishSignOutClear() {
-  if (untold) clearReadingPlaces('sign-out')
+/** Once more, where there can be room since (shell/signOut/tellOtherTabs.ts).
+ * True where the other tabs know of the sign-out. */
+export function finishSignOutClear(): boolean {
+  return !untold || clearReadingPlaces('sign-out')
 }
 
 /**
