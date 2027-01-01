@@ -47,9 +47,11 @@ const LONG = 'A sheet that is longer than the screen. '.repeat(40)
 let runs: string[] = []
 let sent = 0
 let under = 0
+let left = 0
 let atMount: boolean[] = []
 
-/** A body with a step of its own, typed words, a link and a button that sends. */
+/** A body with a step of its own, typed words, a link, a button that sends and
+ * one that only leaves. */
 function PrivateBody({ props, open }: SheetBodyProps<{ name?: string }>) {
   const [step, setStep] = useState(1)
   const root = useRef<HTMLDivElement>(null)
@@ -69,13 +71,28 @@ function PrivateBody({ props, open }: SheetBodyProps<{ name?: string }>) {
     h('p', null, LONG),
     h('input', { 'aria-label': 'Note' }),
     h('button', { type: 'button', onClick: () => setStep((n) => n + 1) }, 'On'),
-    h('button', { type: 'button', id: 'send', onClick: () => sent++ }, 'Send')
+    h('button', { type: 'button', id: 'send', onClick: () => sent++ }, 'Send'),
+    h(
+      'button',
+      { type: 'button', 'data-leaves': '', onClick: () => left++ },
+      h('span', null, 'Not now')
+    )
   )
 }
 
 /** A body whose action stands in the sheet's footer, outside the body. */
 const FooterBody = ({ footer }: SheetBodyProps<unknown>) =>
-  footer ? createPortal(h('button', null, `Pay ${SECRET}`), footer) : null
+  footer
+    ? createPortal(
+        h(
+          Fragment,
+          null,
+          h('button', { id: 'pay', onClick: () => sent++ }, `Pay ${SECRET}`),
+          h('button', { 'data-leaves': '', onClick: () => left++ }, 'Not now')
+        ),
+        footer
+      )
+    : null
 
 type Stand = {
   view: Visibility
@@ -193,15 +210,35 @@ const click = (on: Element, detail = 1) =>
   on.dispatchEvent(
     new MouseEvent('click', { bubbles: true, cancelable: true, detail })
   )
-const key = (type: string, on: Element, repeat = false) =>
+const key = (type: string, on: Element, repeat = false, name = 'Enter') =>
   on.dispatchEvent(
     new KeyboardEvent(type, {
       bubbles: true,
       cancelable: true,
-      key: 'Enter',
+      key: name,
       repeat,
     })
   )
+const tap = (on: Element) => {
+  pointer('pointerdown', on)
+  pointer('pointerup', on)
+  click(on)
+}
+/** By finger, by key, by an assistive press with neither. */
+const PRESSES: [string, (on: Element) => void][] = [
+  ['a tap', tap],
+  [
+    'Enter',
+    (on) => {
+      key('keydown', on)
+      click(on, 0)
+      key('keyup', on)
+    },
+  ],
+  ['an assistive press', (on) => click(on, 0)],
+]
+/** The window loses the focus: whatever comes up now is not heard here. */
+const leaveWindow = () => window.dispatchEvent(new FocusEvent('blur'))
 
 beforeEach(() => {
   vi.useFakeTimers({
@@ -212,6 +249,7 @@ beforeEach(() => {
   runs = []
   sent = 0
   under = 0
+  left = 0
   atMount = []
   const host = document.createElement('div')
   document.body.append(host)
@@ -293,6 +331,16 @@ describe('while the sign-in is checked', () => {
     await become(HERE)
     await open()
     button('Send')!.focus()
+    await become(CHECKED)
+    expect(document.activeElement).toBe(title())
+    await become(HERE)
+    expect(document.activeElement).toBe(title())
+  })
+
+  it('the focus of an action in the footer goes to the title too', async () => {
+    await become(HERE)
+    await open('own-footer')
+    document.querySelector<HTMLElement>('#pay')!.focus()
     await become(CHECKED)
     expect(document.activeElement).toBe(title())
     await become(HERE)
@@ -534,14 +582,17 @@ describe('a press as the sheet comes back', () => {
   }
   const send = () => document.querySelector('#send')!
 
-  it.each([0, 1, 500, 999])('a tap at %i ms sends nothing', async (ms) => {
-    await back()
-    await wait(ms)
-    pointer('pointerdown', send())
-    pointer('pointerup', send())
-    click(send())
-    expect(sent).toBe(0)
-  })
+  it.each([0, 1, 120, 300, 500, 999])(
+    'a tap at %i ms sends nothing',
+    async (ms) => {
+      await back()
+      await wait(ms)
+      pointer('pointerdown', send())
+      pointer('pointerup', send())
+      click(send())
+      expect(sent).toBe(0)
+    }
+  )
 
   it('a tap at 1,000 ms sends once', async () => {
     await back()
@@ -591,6 +642,137 @@ describe('a press as the sheet comes back', () => {
     expect(sent).toBe(1)
   })
 
+  // Its first keydown was before the return, so only its repeats are heard.
+  it('Enter that was down before sends nothing until it is up and pressed again', async () => {
+    await become(HERE)
+    await open()
+    await wait(1_000)
+    await become(CHECKED)
+    key('keydown', title()!)
+    await wait(500)
+    await become(HERE)
+    for (let n = 0; n < 40; n++) {
+      await wait(50)
+      key('keydown', send(), true)
+      click(send(), 0)
+    }
+    expect(sent).toBe(0)
+    key('keyup', send())
+    await wait(100)
+    key('keydown', send())
+    click(send(), 0)
+    expect(sent).toBe(1)
+  })
+
+  it('Space that was down before sends nothing as it comes up', async () => {
+    await become(HERE)
+    await open()
+    await wait(1_000)
+    await become(CHECKED)
+    key('keydown', title()!, false, ' ')
+    await wait(500)
+    await become(HERE)
+    for (let n = 0; n < 30; n++) {
+      await wait(50)
+      key('keydown', send(), true, ' ')
+    }
+    // Space presses a button when it comes up.
+    key('keyup', send(), false, ' ')
+    click(send(), 0)
+    expect(sent).toBe(0)
+    await wait(400)
+    key('keydown', send(), false, ' ')
+    key('keyup', send(), false, ' ')
+    click(send(), 0)
+    expect(sent).toBe(1)
+  })
+
+  // Where the system repeats no key, nothing is heard of it until it is up.
+  it('Space that was down before and never repeats sends nothing as it comes up', async () => {
+    await become(HERE)
+    await open()
+    await wait(1_000)
+    await become(CHECKED)
+    key('keydown', title()!, false, ' ')
+    await wait(500)
+    await become(HERE)
+    await wait(1_500)
+    key('keyup', send(), false, ' ')
+    click(send(), 0)
+    expect(sent).toBe(0)
+    await wait(400)
+    key('keydown', send(), false, ' ')
+    key('keyup', send(), false, ' ')
+    click(send(), 0)
+    expect(sent).toBe(1)
+  })
+
+  // A screen reader's own keys stay down while the reader moves through the
+  // sheet, and its press on a button comes with neither key nor finger.
+  it.each(['Control', 'Alt', 'CapsLock', 'Tab'])(
+    '%s kept down refuses no assistive press after the second',
+    async (name) => {
+      await back()
+      await wait(500)
+      key('keydown', title()!, false, name)
+      await wait(499)
+      click(send(), 0)
+      expect(sent).toBe(0)
+      await wait(1)
+      click(send(), 0)
+      expect(sent).toBe(1)
+    }
+  )
+
+  it('Control that was down before, and comes up in the second, refuses none after it', async () => {
+    await back()
+    await wait(900)
+    key('keyup', title()!, false, 'Control')
+    await wait(99)
+    click(send(), 0)
+    expect(sent).toBe(0)
+    await wait(1)
+    click(send(), 0)
+    expect(sent).toBe(1)
+  })
+
+  it('a key that came up outside the window does not refuse a later press', async () => {
+    await back()
+    await wait(500)
+    key('keydown', send())
+    click(send(), 0)
+    leaveWindow()
+    await wait(5_000)
+    click(send(), 0)
+    expect(sent).toBe(1)
+  })
+
+  it('a key that is still down when the window has the focus again sends nothing', async () => {
+    await back()
+    await wait(500)
+    key('keydown', send())
+    click(send(), 0)
+    leaveWindow()
+    await wait(5_000)
+    for (let n = 0; n < 20; n++) {
+      key('keydown', send(), true)
+      click(send(), 0)
+      await wait(50)
+    }
+    expect(sent).toBe(0)
+  })
+
+  it('a field that loses the focus lets no key go', async () => {
+    await back()
+    await wait(500)
+    key('keydown', send())
+    click(send(), 0)
+    document.querySelector('input')!.dispatchEvent(new FocusEvent('blur'))
+    await wait(1_000)
+    click(send(), 0)
+    expect(sent).toBe(0)
+  })
+
   it('an assistive press, which has no finger or key, waits the second and then counts', async () => {
     await back()
     await wait(999)
@@ -622,6 +804,56 @@ describe('a press as the sheet comes back', () => {
       click(button('Close')!)
     })
     expect(sheetStack.isOpen('own-sheet')).toBe(false)
+  })
+
+  it.each(PRESSES)(
+    '%s on an action in the footer waits the second too',
+    async (_, press) => {
+      await become(HERE)
+      await open('own-footer')
+      await wait(1_000)
+      await become(CHECKED)
+      await wait(500)
+      await become(HERE)
+      for (const step of [0, 120, 180, 200, 499]) {
+        await wait(step)
+        press(document.querySelector('#pay')!)
+        expect(sent).toBe(0)
+      }
+      await wait(1_001)
+      press(document.querySelector('#pay')!)
+      expect(sent).toBe(1)
+    }
+  )
+
+  // At 0, 120, 300, 500 and 999 ms. The button beside it stays held, also for
+  // the second press of a double tap that began on the way out.
+  describe.each(['own-sheet', 'own-footer'])('a way out in %s', (id) => {
+    it.each(PRESSES)(
+      '%s on it works at once, and opens nothing for the button that sends',
+      async (_, press) => {
+        await become(HERE)
+        await open(id)
+        await wait(1_000)
+        await become(CHECKED)
+        await wait(500)
+        await become(HERE)
+        const sends = () => document.querySelector('#send, #pay')!
+        // A finger lands on the words in the button.
+        const out = () => {
+          const found = button('Not now')!
+          return found.firstElementChild ?? found
+        }
+        let presses = 0
+        for (const step of [0, 120, 180, 200, 499]) {
+          await wait(step)
+          press(out())
+          expect(left).toBe(++presses)
+          press(sends())
+          expect(sent).toBe(0)
+        }
+      }
+    )
   })
 
   it('a sheet that never left holds nothing', async () => {
@@ -731,5 +963,44 @@ describe('whose a sheet is', () => {
     expectNothing()
     await wait(300)
     expect(sheetStack.get()).toEqual([])
+  })
+
+  it('and takes no press for a second when it comes back, in it or beside it', async () => {
+    const { Sheet } = await import('@/system/components/Sheet')
+    registerSheet('own-drawn', ({ open: isOpen, onClose }) =>
+      h(
+        Sheet,
+        { open: isOpen, onClose, title: 'A tip' } as never,
+        h('button', { id: 'drawn', onClick: () => sent++ }, 'Send')
+      )
+    )
+    const drawn = () => document.querySelector('#drawn')!
+    const page = () => document.querySelector('#under')!
+    await become(HERE)
+    await open('own-drawn')
+    // As the reader opened it, it takes presses at once.
+    click(drawn(), 0)
+    expect(sent).toBe(1)
+    await wait(1_000)
+    await become(CHECKED)
+    await wait(500)
+    await become(HERE)
+    for (const step of [0, 120, 180, 200, 499]) {
+      await wait(step)
+      tap(drawn())
+      key('keydown', drawn())
+      click(drawn(), 0)
+      key('keyup', drawn())
+      click(page(), 0)
+      expect([sent, under]).toEqual([1, 0])
+    }
+    await wait(1)
+    key('keydown', drawn())
+    click(drawn(), 0)
+    key('keyup', drawn())
+    expect(sent).toBe(2)
+    await wait(400)
+    tap(drawn())
+    expect(sent).toBe(3)
   })
 })

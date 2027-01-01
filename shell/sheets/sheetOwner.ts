@@ -71,7 +71,8 @@ export function useSheetOwner(
   // Before the browser draws: the sheet leaves in the same frame. The reader
   // did not choose that moment, so a press meant for the sheet, by finger or
   // by key, does nothing on the page under it (system/pressGuard, rule 6). A
-  // sheet that never stood open covered nothing and holds nothing.
+  // sheet that was asked for with nobody here holds nothing. One whose code
+  // was still on its way counts as open.
   const stood = useRef(false)
   useLayoutEffect(() => {
     if (!open) return

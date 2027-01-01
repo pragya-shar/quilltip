@@ -145,7 +145,13 @@ export function ReviewStep({
                 Withdraw first
               </Button>
             ) : (
-              <Button variant="primary" size="l" block onClick={onNotNow}>
+              <Button
+                data-leaves=""
+                variant="primary"
+                size="l"
+                block
+                onClick={onNotNow}
+              >
                 Keep the withdrawal
               </Button>
             )}
@@ -181,7 +187,13 @@ export function ReviewStep({
                 {withQuickTips ? 'Add money only' : againLabel}
               </Button>
             ) : null}
-            <Button variant="quiet" block disabled={busy} onClick={onNotNow}>
+            <Button
+              data-leaves=""
+              variant="quiet"
+              block
+              disabled={busy}
+              onClick={onNotNow}
+            >
               Not now
             </Button>
           </>
