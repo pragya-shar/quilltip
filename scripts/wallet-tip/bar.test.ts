@@ -68,6 +68,7 @@ import {
   WalletTipAction,
 } from '@/components/read/WalletTipAction'
 import { walletTip } from '@/components/read/walletTipStore'
+import { announceWalletTipSent } from '@/lib/walletTip/sent'
 
 const KEY = 'd'.repeat(64)
 const article = {
@@ -342,6 +343,37 @@ describe('a tip from the wallet, in the bar', () => {
     await press()
     expect(note()).toBeNull()
     expect(says()).toBe('Tip Tomás $1 from wallet')
+    expect(requests).toBe(1)
+  })
+
+  it('clears a cancellation for earlier words at the same offsets', async () => {
+    pay = async () => ({ kind: 'cancelled', submissionId: null })
+    draw()
+    await press()
+    draw(line(0))
+    expect(note()).toBe(WORDS.cancelled)
+    draw({ text: 'A wish.', startOffset: 0, endOffset: 7, anchor: 's-1-0' })
+    expect(note()).toBeNull()
+    expect(requests).toBe(1)
+  })
+
+  it('an earlier receipt never takes the anchor of replacement words', async () => {
+    pay = async () => ({ kind: 'cancelled', submissionId: null })
+    draw()
+    await press()
+    const earlier = { text: 'A wish.', startOffset: 0, endOffset: 7 }
+    act(() => {
+      announceWalletTipSent({
+        requestId: 'an-earlier-edition',
+        articleId: 'article-1',
+        amountCents: 100,
+        line: earlier,
+      })
+    })
+    expect(onSent).toHaveBeenCalledTimes(1)
+    expect(onSent.mock.lastCall![0]).toMatchObject({
+      passage: { ...earlier, anchor: null },
+    })
     expect(requests).toBe(1)
   })
 
@@ -886,6 +918,17 @@ describe('a tip that could not be confirmed in time', () => {
       expect(note()).toBeNull()
       expect(says()).toBe(OFFER)
       expect(slot()).toBeNull()
+    })
+
+    it('replacement words still warn the same reader about an unknown result', async () => {
+      draw()
+      await press()
+      await runs(LATE)
+      expect(note()).toBe(THIS)
+      draw({ text: 'A wish.', startOffset: 0, endOffset: 7, anchor: 's-1-0' })
+      expect(note()).toBe(LAST)
+      await onlyKeepsReading(LAST)
+      expect(requests).toBe(1)
     })
 
     it('another line does not put it away', async () => {

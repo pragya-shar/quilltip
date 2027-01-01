@@ -52,8 +52,9 @@ const loadBridge = () => import('@/components/newcomer/live/LiveBridge')
 const LiveBridge = dynamic(loadBridge, { ssr: false })
 
 /** A line's place in the article, the same for the store's copy of it. */
-const placeOf = (line: { startOffset: number; endOffset: number }) =>
-  `${line.startOffset}-${line.endOffset}`
+const placeOf = (
+  line: Pick<ChosenLine, 'startOffset' | 'endOffset' | 'text'>
+) => `${line.startOffset}-${line.endOffset}:${line.text}`
 
 /** The lines first-tip presses were made on, by their place: the line held
  * and handed over is the one the store's tip names, whatever the page draws
