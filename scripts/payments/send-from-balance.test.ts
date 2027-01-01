@@ -361,6 +361,7 @@ describe('how a tip that was sent from Balance ended', () => {
     ['TAB_DAILY_LIMIT', 'not-sent'],
     ['NOT_SENT', 'stopped'],
     ['UNREACHABLE', 'stopped'],
+    ['TAB_READER_CHANGED', 'stopped'],
   ])('%s: %s', (code, outcome) => {
     expect(fromBalanceOutcome({ status: 'failed', code })).toBe(outcome)
   })

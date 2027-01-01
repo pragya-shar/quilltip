@@ -103,7 +103,7 @@ const ROWS: [string[], string, object][] = [
  * nobody can tell any more: nothing is said about a charge. */
 const NO_CLAIM: [string[], string, object][] = [
   [
-    ['NOT_SENT', 'UNREACHABLE'],
+    ['NOT_SENT', 'UNREACHABLE', 'TAB_READER_CHANGED'],
     'This press sent nothing. Check Balance for earlier tips.',
     KEEP,
   ],
@@ -129,7 +129,6 @@ const GENERAL = [
   'TAB_WRITER_REQUIRED',
   'TAB_VOUCHER_INCOMPLETE',
   'TAB_PAGE_REQUIRED',
-  'TAB_READER_CHANGED',
   'TAB_NO_WITHDRAWAL',
   'TAB_ACCEPTOR_MISMATCH',
   'TAB_CONTRACT_MISMATCH',
