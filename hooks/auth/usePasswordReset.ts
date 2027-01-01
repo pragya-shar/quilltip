@@ -203,16 +203,6 @@ export function usePasswordReset() {
               undefined,
               resetSession.subject
             )
-            // The sign-in is gone and has made room: say so to the other tabs
-            // where the clear above found none. Not where a newer sign-in is
-            // stored: the places are its reader's by now.
-            if (
-              endsOwnSession &&
-              move &&
-              activeUrl &&
-              move.storedSubject({ url: activeUrl }) === null
-            )
-              finishSignOutClear()
           } catch {
             // Storage unavailable.
           }
@@ -220,6 +210,17 @@ export function usePasswordReset() {
         // Retire the page's client alongside signOut so no client-side return
         // to /signin reuses a bound client (lib/auth/accountMove.ts).
         session.signedOut()
+        // The sign-in is gone and has made room: say so to the other tabs where
+        // the clear above found none. Not where a newer sign-in is stored: the
+        // places are its reader's by now. After the retirement, which removes
+        // the sign-in from before the reset where no server answered.
+        if (
+          endsOwnSession &&
+          move &&
+          activeUrl &&
+          move.storedSubject({ url: activeUrl }) === null
+        )
+          finishSignOutClear()
         forgetResetEmail()
         return 'done'
       }),

@@ -981,6 +981,15 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       expect(stopped()).toBe(true)
     })
 
+    it('tells them also where no server answers the sign-out', async () => {
+      const { pending, stopped } = await resetWithFullStore()
+      expect(mark()).toBeNull()
+      expect(await pending).toBe('done')
+      expect(storedPair()).toEqual([null, null])
+      expect(mark()).not.toBeNull()
+      expect(stopped()).toBe(true)
+    }, 15_000)
+
     it('leaves the places of a newer sign-in in another tab', async () => {
       const { pending, answer } = await resetWithFullStore()
       limit = Infinity
