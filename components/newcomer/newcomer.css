@@ -62,8 +62,9 @@
    * has left, never fewer than three rows, and the rest of it scrolls in its
    * box. The writer, the amount and the buttons keep their place. Where even
    * that is too much, in large text, the sheet scrolls too: a swipe on the
-   * words goes on to the sheet at their end. */
-  .qt-modal__body:has(> .qt-newcomer > .qt-newcomer__line[data-long]) {
+   * words goes on to the sheet at their end. Between the sheet and this body
+   * may lie elements with no box of their own (shell/sheets/KeptBody). */
+  .qt-modal__body:has(.qt-newcomer > .qt-newcomer__line[data-long]) {
     display: flex;
     flex-direction: column;
     padding-block-end: 0;
