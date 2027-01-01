@@ -116,7 +116,8 @@ export default function FirstTipHandoff({
     if (sent.current?.id === newcomer.id) return
     const line = newcomer.passage
     const sameAsShown = line
-      ? passage?.startOffset === line.startOffset &&
+      ? passage?.text === line.text &&
+        passage.startOffset === line.startOffset &&
         passage?.endOffset === line.endOffset
       : passage === null
     const store = Promise.resolve(firstTip)

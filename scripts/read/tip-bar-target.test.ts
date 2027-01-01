@@ -221,6 +221,19 @@ describe("a press and the controller's target", () => {
     expect(text()).toContain('Nothing sent')
   })
 
+  it('does not pay for old words when an edit leaves both offsets alone', () => {
+    const edited = { ...LINE, text: 'A wish.' }
+    const old = controller({ target: lineTarget(LINE) })
+    const now = controller({ target: lineTarget(edited) })
+    render({ live: live(old), passage: edited })
+    press()
+    expect(old.tip).not.toHaveBeenCalled()
+    render({ live: live(now), passage: edited })
+    expect(old.tip).not.toHaveBeenCalled()
+    expect(now.tip).toHaveBeenCalledTimes(1)
+    expect(targetKey(lineTarget(LINE))).not.toBe(targetKey(lineTarget(edited)))
+  })
+
   it('a controller that names no target never sends for a line', () => {
     const noTarget = controller()
     render({ live: live(noTarget), passage: A })

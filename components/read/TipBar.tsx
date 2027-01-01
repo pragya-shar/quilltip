@@ -304,7 +304,7 @@ const sessionHeld = () =>
 const noStore = () => () => {}
 
 /** A line's place in the text. */
-type Place = { startOffset: number; endOffset: number } | null
+type Place = Pick<ChosenLine, 'startOffset' | 'endOffset' | 'text'> | null
 
 /** A press on the device's button as it was at the tap: the amount and the
  * line its button stated, with what stood at both of its ends, and when and
@@ -324,7 +324,11 @@ const withPage = (made: number | null) => made === null || cameWithPage(made)
 /** Whether two lines (or none) are the same line of the text. */
 function sameLine(a: Place, b: Place) {
   if (!a || !b) return a === b
-  return a.startOffset === b.startOffset && a.endOffset === b.endOffset
+  return (
+    a.text === b.text &&
+    a.startOffset === b.startOffset &&
+    a.endOffset === b.endOffset
+  )
 }
 
 /**
@@ -1862,6 +1866,10 @@ export function TipBar({
   const pausing = paused || pauseMet
   const reads = checking || state.phase === 'checking' || !!live?.heldChoice
   const line = `${passage?.startOffset} ${passage?.endOffset}`
+  // The same place keeps every existing hold, even after an edit.
+  // A press that began on other words cannot pay for the replacement.
+  const shownWords = passage?.text
+  const lastLine = useRef({ line, shownWords })
   // Where a press sends the present amount (`buttonAmount`): the usual
   // button, also over a found receipt, and Try again.
   const sends =
@@ -1896,11 +1904,15 @@ export function TipBar({
     const from = now + SELF_CLOSE_HOLD_MS
     const over = pauseStood.current && !pausing
     const sendsHere = deviceWay === true
-    if (over) walletFrom.current = from
+    const previous = lastLine.current
+    const edited = previous.line === line && previous.shownWords !== shownWords
+    lastLine.current = { line, shownWords }
+    if (over || edited) walletFrom.current = from
     const was = stated.current
     const states = (aligned || painted) && cents !== null
     if (
       over ||
+      edited ||
       (states &&
         was?.line === line &&
         was.cents !== cents &&
@@ -1943,6 +1955,7 @@ export function TipBar({
     pausing,
     reads,
     line,
+    shownWords,
     cents,
     tip.amount?.cents,
     aligned,
@@ -2146,7 +2159,6 @@ export function TipBar({
     // this reader that had no result when it was made.
     const holds = (kept: NonNullable<ReturnType<typeof early.take>>) =>
       sameLine(kept.line, passage) &&
-      kept.line?.text === passage?.text &&
       keptEdition.current === edition &&
       mayStill(kept)
     // A kept press that is not sent: said only where the bar has shown no

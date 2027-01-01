@@ -21,7 +21,6 @@ import {
   type OpenedAccount,
   type PasskeySupport,
   type Prepared,
-  type SaveNo,
   type SaveResult,
 } from './services'
 import type { HeldFirstTip } from './live/heldTip'
@@ -287,6 +286,7 @@ export const DISPOSE_AFTER_MS = 1_000
 const sameTip = (a: TipIntent, b: TipIntent) =>
   a.articleId === b.articleId &&
   a.amount.cents === b.amount.cents &&
+  a.passage?.text === b.passage?.text &&
   a.passage?.startOffset === b.passage?.startOffset &&
   a.passage?.endOffset === b.passage?.endOffset
 

@@ -299,12 +299,13 @@ export function WalletTipAction({
           amount: tipAmount(sent.amountCents),
           passage: !sent.line
             ? null
-            : line?.startOffset === sent.line.startOffset &&
+            : line?.text === sent.line.text &&
+                line.startOffset === sent.line.startOffset &&
                 line.endOffset === sent.line.endOffset
               ? line
               : {
                   ...sent.line,
-                  // The offsets are what mark the line.
+                  // Use the words of the receipt even after an edit.
                   startContainerPath: '',
                   endContainerPath: '',
                   via: 'tap',
@@ -416,7 +417,9 @@ export function WalletTipAction({
   }, [hidden, reader])
   // A failure's words are for the line they were about, until the reader
   // goes on to another or tips another way.
-  const place = `${article.id} ${passage ? `${passage.startOffset}-${passage.endOffset}` : ''}`
+  const place = passage
+    ? `${article.id} ${passage.startOffset}-${passage.endOffset}:${passage.text}`
+    : article.id
   const shownFor = useRef(place)
   useEffect(() => {
     if (shownFor.current === place && !off) return

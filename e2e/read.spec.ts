@@ -310,6 +310,9 @@ const textSize = (page: Page, scale: number) =>
 const chosenTick = (page: Page) =>
   page.locator('.qt-read__tick[data-kind="chosen"]')
 
+/** This article, first in the list of opened ones: the page puts it there. */
+const OPENED_FIRST = `qt_opened=${ARTICLE._id}`
+
 /**
  * Waits until the lines have loaded on this browser's first visit: only then
  * does the page save a place. A scroll made by the test itself before that
@@ -318,7 +321,26 @@ const chosenTick = (page: Page) =>
 async function linesLoaded(page: Page) {
   await expect
     .poll(() => page.evaluate(() => document.cookie))
-    .toContain('qt_opened=')
+    .toContain(OPENED_FIRST)
+}
+
+/**
+ * Before the page comes again on a visit it already has, so that `linesLoaded`
+ * waits for it: another article was opened last. This one stays in the list. A
+ * page that comes back and is not in it writes nothing until its reader reads
+ * on, since somebody may have cleared the list.
+ */
+async function openedAnotherSince(page: Page) {
+  const context = page.context()
+  await context.clearCookies()
+  await context.addCookies([
+    {
+      name: 'qt_opened',
+      value: `anotherarticle0001,${ARTICLE._id}`,
+      domain: new URL(page.url()).hostname,
+      path: '/',
+    },
+  ])
 }
 
 /**
@@ -3093,7 +3115,7 @@ for (const left of [20, 2])
       width: 320,
       height: Math.ceil(line.bottom - line.top + (568 - bar) + 8 + left),
     })
-    await page.context().clearCookies()
+    await openedAnotherSince(page)
     await page.reload()
     await linesLoaded(page)
     await scrollQuiet(page)
@@ -3263,8 +3285,8 @@ const externalPage = (page: Page) =>
     })
   )
 
-/** The page is here again and its line code too (`clearCookies` came before),
- * and the scroll holds. */
+/** The page is here again and its line code too (`openedAnotherSince` came
+ * before), and the scroll holds. */
 async function linesBack(page: Page) {
   await expect(
     page.getByRole('heading', { level: 1, name: TITLE })
@@ -3298,7 +3320,7 @@ for (const way of ['a reload', 'Back and Forward'] as const)
     await readOnFrom(page, LINES.quote)
     const was = await offFromReadingLine(page)
 
-    await page.context().clearCookies()
+    await openedAnotherSince(page)
     if (way === 'a reload') await page.reload()
     else {
       await page.evaluate(() => history.back())
@@ -3474,7 +3496,7 @@ for (const { name, query } of [
       await scrollQuiet(page)
       const end = await scrolledTo(page)
       expect(end).toBeGreaterThan(1000)
-      await page.context().clearCookies()
+      await openedAnotherSince(page)
       if (way === 'Back') {
         await externalPage(page)
         await page.goto('https://example.org/ledgers')
@@ -3522,7 +3544,7 @@ for (const way of ['a reload', 'Back'] as const)
     expect(left).toBeLessThanOrEqual(landed - 100)
     await untouched()
 
-    await page.context().clearCookies()
+    await openedAnotherSince(page)
     if (way === 'Back') {
       await externalPage(page)
       await page.goto('https://example.org/ledgers')
@@ -3551,12 +3573,12 @@ test('two links to one article, read on from both: Back is where the reader was 
   const second = await scrolledTo(page)
   expect(second).toBeGreaterThan(first + 40)
 
-  await page.context().clearCookies()
+  await openedAnotherSince(page)
   await page.goBack()
   await expect(page).toHaveURL(/shared=line/)
   await linesBack(page)
   expect(Math.abs((await scrolledTo(page)) - first)).toBeLessThan(4)
-  await page.context().clearCookies()
+  await openedAnotherSince(page)
   await page.goForward()
   await expect(page).toHaveURL(/#s-3-1$/)
   await linesBack(page)
@@ -3594,13 +3616,13 @@ async function reloadedLate(page: Page) {
       document.body.append(picture)
     })
   )
-  await page.context().clearCookies()
+  await openedAnotherSince(page)
   await page.reload({ waitUntil: 'commit' })
   // Not `linesLoaded`: a busy machine can take longer than its five seconds
   // from the first byte.
   await expect
     .poll(() => page.evaluate(() => document.cookie), { timeout: 15_000 })
-    .toContain('qt_opened=')
+    .toContain(OPENED_FIRST)
   await scrollQuiet(page)
   expect(await page.evaluate(() => document.readyState)).toBe('interactive')
   come()

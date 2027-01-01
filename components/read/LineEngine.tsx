@@ -29,6 +29,8 @@ import {
 } from '@/hooks/read/passageOffsets'
 import {
   FINISHED_AT,
+  OPENED_COOKIE,
+  cookieIds,
   markOpened,
   readPlaces,
   savePlace,
@@ -442,7 +444,7 @@ export function LineEngine({
   kept: (PaintedSpan & { text: string })[]
   /** Kept lines from the server, for `?highlight=`. */
   keptOnServer: (PaintedSpan & { id: string; text: string })[] | undefined
-  tippedHere: PaintedSpan[]
+  tippedHere: TippedLine[]
   tippedBefore: TippedLine[]
   onPassage: (line: ChosenLine | null) => void
   /** A keep resumed after sign-in, for its line and the account that signed in. */
@@ -502,7 +504,16 @@ export function LineEngine({
     () => ({
       clear,
       selectionMatches,
-      keepInView: keepInViewSoon,
+      keepInView(span) {
+        const root = body()
+        if (!root) return
+        if (
+          'text' in span &&
+          textBetween(root, span.startOffset, span.endOffset) !== span.text
+        )
+          return
+        keepInViewSoon(span)
+      },
       holdBand: (span, options) => {
         const root = body()
         return root ? holdBandIn(root, span, options) : null
@@ -531,7 +542,21 @@ export function LineEngine({
   // (`qt_opened`): a page from before a clear or a sign-out that loads again
   // is no new opening (`back`), until the reader reads on (`onSave`).
   useEffect(() => {
-    noteVisit()
+    // Another tab may have erased both cookies but had no room to
+    // advance either counter. A returning visit can refresh an existing
+    // id, never put a missing one back just because the page reloaded.
+    const prior = visit()
+    let back = prior?.back
+    if (prior && !back) {
+      try {
+        if (!cookieIds(document.cookie, OPENED_COOKIE).includes(article.id))
+          back = true
+      } catch {
+        // No way to tell whether the id survived. Wait for the reader.
+        back = true
+      }
+    }
+    noteVisit(back ? { back } : {})
     if (!visit()?.back) markOpened(article.id)
   }, [article.id])
 
@@ -650,11 +675,12 @@ export function LineEngine({
     }
   }, [])
 
-  // Earlier tips are marked only where the text still reads as tipped.
+  // A wallet can report a tip from an earlier edition on this visit too.
   const tipped = useMemo(() => {
-    const root = tippedBefore.length ? body() : null
-    const before = root ? linesStillRead(root, tippedBefore) : []
-    const all = [...before, ...tippedHere]
+    if (!tippedBefore.length && !tippedHere.length) return []
+    const root = body()
+    if (!root) return []
+    const all = linesStillRead(root, [...tippedBefore, ...tippedHere])
     return all.filter(
       (span, index) =>
         all.findIndex(

@@ -106,11 +106,54 @@ it('a page that was open during a sign-out names nothing as it loads again, twic
   await leave()
   clearReadingPlaces()
   expect(opened()).toEqual([])
-  for (const _ of [1, 2]) {
+  for (let pass = 0; pass < 2; pass++) {
     await load()
     expect(opened()).toEqual([])
     await leave()
   }
+})
+
+it.each(['at the title', 'partway through'])(
+  'an automatic reload after the other tab could not write either counter stays clear (%s)',
+  async (where) => {
+    // A fresh browser has no generation counters yet.
+    localStorage.clear()
+    await load()
+    if (where === 'partway through') await readOn(1200)
+    expect(opened()).toEqual(['lamp'])
+    const visits = sessionStorage.getItem(VISITS_KEY)!
+    await leave()
+
+    // Sign out in another tab. Removing items and cookies still works,
+    // but even after removal the counter writes fail.
+    const refuse = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError')
+    })
+    try {
+      clearBrowserReadingAtSignOut()
+    } finally {
+      refuse.mockRestore()
+    }
+    sessionStorage.setItem(VISITS_KEY, visits)
+    emptyHistory()
+
+    await load()
+    emptyHistory()
+    await leave()
+    await load()
+    emptyHistory()
+    await readOn(850)
+    expect(opened()).toEqual(['lamp'])
+    expect(readPlaces().map((p) => p.articleId)).toEqual(['lamp'])
+  }
+)
+
+it('a reload can still bring an article already in the cookie to the front', async () => {
+  await load()
+  await leave()
+  document.cookie = OPENED_COOKIE + '=door,lamp; Path=/'
+  await load()
+  expect(opened()).toEqual(['lamp', 'door'])
 })
 
 it('and names it again once the reader reads on there', async () => {

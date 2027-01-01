@@ -5,6 +5,7 @@ import {
 } from 'convex/server'
 import { getAuthUserId } from './lib/liveSession'
 import { query } from './_generated/server'
+import { accountsOnce } from './lib/enrich'
 import { writtenBy } from './lib/articleCredit'
 
 /** At most this many lines (and article reads) per page. */
@@ -24,11 +25,13 @@ const keptLineValidator = v.object({
 /**
  * The Shelf's "Lines you kept": the caller's own kept lines, newest first,
  * a page at a time. Only the caller's rows (no user argument), only lines
- * not removed, and only lines whose article is still published; each page
- * reads at most KEPT_PAGE_LIMIT lines and one article per line, also over
- * a range the caller names with an end cursor. A page can
- * hold fewer rows than asked when some articles are gone. Signed out: an
- * empty, finished page.
+ * not removed, and only lines whose link opens: the article is still published
+ * and its writer's account is there. The link and the writer are as the
+ * account has them now, never the copies on the article, which can be earlier
+ * ones. Each page reads at most KEPT_PAGE_LIMIT lines, one article per line
+ * and one account per writer, also over a range the caller names with an end
+ * cursor. A page can hold fewer rows than asked when some articles or writers
+ * are gone. Signed out: an empty, finished page.
  */
 export const keptLines = query({
   args: { paginationOpts: paginationOptsValidator },
@@ -54,12 +57,14 @@ export const keptLines = query({
         numItems,
         maximumRowsRead: KEPT_PAGE_LIMIT,
       })
+    const accountOf = accountsOnce(ctx)
     const page = []
     for (const line of result.page) {
       const article = await ctx.db.get(line.articleId)
-      if (!article?.published) continue
-      const username = article.authorUsername.trim()
-      if (!username || !article.slug.trim()) continue
+      if (!article?.published || !article.slug.trim()) continue
+      const account = await accountOf(article.authorId)
+      const username = account?.username.trim()
+      if (!username) continue
       page.push({
         id: line._id,
         text: line.text,
@@ -70,7 +75,7 @@ export const keptLines = query({
         writer: await writtenBy(
           ctx,
           article._id,
-          article.authorName?.trim() || username
+          account?.name?.trim() || username
         ),
         at: line.createdAt,
       })

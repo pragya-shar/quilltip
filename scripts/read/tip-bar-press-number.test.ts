@@ -276,6 +276,72 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('new words at the same place', () => {
+  const show = (text: string) => {
+    const passage = {
+      text,
+      startOffset: 10,
+      endOffset: 17,
+      startContainerPath: 'text.10',
+      endContainerPath: 'text.17',
+      via: 'tap' as const,
+      anchor: null,
+    }
+    const tip = controller({
+      target: {
+        kind: 'passage',
+        articleId: 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as never,
+        passage,
+      },
+    })
+    render({ live: live(tip), passage })
+    return tip
+  }
+
+  it.each(['finger', 'Space'] as const)(
+    '%s held across an edit cannot tip the replacement, even after the hold',
+    (how) => {
+      const old = show('A line.')
+      wait(3000)
+      goesDown(how)
+      wait(30)
+      const current = show('A wish.')
+      wait(1100)
+      comesUp(how)
+      expect(calls(old)).toHaveLength(0)
+      expect(calls(current)).toHaveLength(0)
+      wait(1100)
+      goesDown(how)
+      comesUp(how)
+      expect(calls(current)).toHaveLength(1)
+      expect(calls(old)).toHaveLength(0)
+    }
+  )
+
+  it('holds an immediate click on changed words even at the same price', () => {
+    const old = show('A line.')
+    wait(3000)
+    const current = show('A wish.')
+    wait(80)
+    goesDown('Enter')
+    expect(calls(old)).toHaveLength(0)
+    expect(calls(current)).toHaveLength(0)
+    wait(1100)
+    goesDown('Enter')
+    expect(calls(current)).toHaveLength(1)
+  })
+
+  it('the same words drawn again leave the first press ready', () => {
+    const old = show('A line.')
+    wait(3000)
+    const current = show('A line.')
+    goesDown('finger')
+    comesUp('finger')
+    expect(calls(old)).toHaveLength(0)
+    expect(calls(current)).toHaveLength(1)
+  })
+})
+
 describe('a press on a ready button goes out with the time and the number of its beginning', () => {
   for (const how of HOWS)
     it(`${how}: one tip, with both clocks as it went down and the number the page knew then, also when the balance read brings another number before it comes up`, () => {

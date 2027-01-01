@@ -151,6 +151,14 @@ describe('a press that is ready', () => {
     expect(s.flow.pressNow(ONE)).toBe(true)
     // Another tip's press is not this one: the sheet answers it.
     expect(s.flow.pressNow(tipOf(500))).toBe(false)
+    // An edit can leave both offsets and the price unchanged.
+    const edited = {
+      ...ONE,
+      passage: { ...ONE.passage!, text: 'A wish.' },
+    }
+    expect(s.flow.pressNow(edited)).toBe(false)
+    expect(s.flow.tellsOfAnother(edited)).toBe(true)
+    expect(s.flow.shown(edited)).toEqual(ONE)
     expect(s.services.createPasskey).toHaveBeenCalledTimes(1)
     expect(s.ui.open).not.toHaveBeenCalled()
     s.passkey().made({ passkey: 'made' })

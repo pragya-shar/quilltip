@@ -125,6 +125,38 @@ describe('the pushed header on scroll', () => {
     expect(h.scroll({ ...page, y: 0 })).toBe(true)
   })
 
+  it('stays as the on-screen keyboard goes, through the page’s own scroll down, until the reader’s', () => {
+    const h = onPage()
+    h.input(1)
+    expect(h.scroll({ ...page, y: 900 })).toBe(false)
+    h.settled()
+    h.stay()
+    expect(h.shown()).toBe(true)
+    expect(h.scroll({ ...page, y: 1100 })).toBe(true)
+    // A tap is no scroll: the page's own scroll after it hides nothing.
+    h.interrupt()
+    expect(h.scroll({ ...page, y: 1300 })).toBe(true)
+    h.input(1)
+    expect(h.scroll({ ...page, y: 1340 })).toBe(false)
+  })
+
+  it('does not stay for a flick that still glides down as the keyboard goes', () => {
+    const h = onPage()
+    h.input(0)
+    expect(h.scroll({ ...page, y: 900 })).toBe(false)
+    h.stay()
+    expect(h.shown()).toBe(true)
+    expect(h.scroll({ ...page, y: 940 })).toBe(false)
+  })
+
+  it('stays as the keyboard goes after a finger that shook and scrolled nothing', () => {
+    const h = onPage()
+    h.scroll({ ...page, y: 900 })
+    h.input(0)
+    h.stay()
+    expect(h.scroll({ ...page, y: 1100 })).toBe(true)
+  })
+
   it('ignores a small scroll down, and stays while near the top', () => {
     const h = onPage()
     expect(h.scroll({ ...page, y: 5 })).toBe(true)

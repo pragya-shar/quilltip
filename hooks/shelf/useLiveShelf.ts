@@ -132,14 +132,26 @@ function useYou(signedIn: boolean): YouMark | null | undefined {
 
 /** A page of kept lines at a time (`shelf.keptLines`, at most 50 a page). */
 const KEPT_PAGE = 20
+/** The most the server gives at once, asked while no line has come yet. */
+const KEPT_PAGE_MOST = 50
 
-/** Lines kept on the account, newest first, a page at a time. */
+/**
+ * Lines kept on the account, newest first, a page at a time. The server leaves
+ * out a line whose article no longer opens, so a page can come back empty with
+ * older lines behind it. Such a Shelf is not empty: it still loads, and asks on
+ * by itself until there is a line, or no more to ask.
+ */
 function useKept(signedIn: boolean): KeptView {
   const { results, status, loadMore } = usePaginatedQuery(
     api.shelf.keptLines,
     signedIn ? {} : 'skip',
     { initialNumItems: KEPT_PAGE }
   )
+  const noneYet = results.length === 0 && status !== 'Exhausted'
+  const askOn = signedIn && noneYet && status === 'CanLoadMore'
+  useEffect(() => {
+    if (askOn) loadMore(KEPT_PAGE_MOST)
+  }, [askOn, loadMore])
   return useMemo((): KeptView => {
     if (!signedIn)
       return {
@@ -149,7 +161,7 @@ function useKept(signedIn: boolean): KeptView {
         loadingMore: false,
         loadMore: () => {},
       }
-    if (status === 'LoadingFirstPage') return { status: 'loading' }
+    if (noneYet) return { status: 'loading' }
     return {
       status: 'ready',
       items: results,
@@ -157,7 +169,7 @@ function useKept(signedIn: boolean): KeptView {
       loadingMore: status === 'LoadingMore',
       loadMore: () => loadMore(KEPT_PAGE),
     }
-  }, [results, status, loadMore, signedIn])
+  }, [results, status, noneYet, loadMore, signedIn])
 }
 
 function useRemoveKept() {
