@@ -1875,7 +1875,10 @@ export function PaymentsEngine() {
     if (!pair) return
     const pending = new Map<string, OutboxEntry>()
     for (const entry of unansweredEntries(underWay, session))
-      if (!entry.waiting)
+      if (
+        !entry.waiting &&
+        !(entry.leftover && ENDED.has(jobs[entry.requestId]?.status ?? ''))
+      )
         pending.set(
           targetKey(
             entry.passage
@@ -1896,9 +1899,34 @@ export function PaymentsEngine() {
       let changed = false
       const next = { ...all }
       for (const [id, reg] of Object.entries(registrations)) {
-        const entry = pending.get(targetKey(reg.target))
+        const { target } = reg
+        // Sign-out and account changes erase the words while an earlier
+        // tip may still need an answer. Hold that tip by article and both
+        // offsets. Never attribute its receipt to the words shown now.
+        const entry =
+          pending.get(targetKey(target)) ??
+          (target.kind === 'passage'
+            ? pending.get(
+                targetKey({
+                  ...target,
+                  passage: { ...target.passage, text: '' },
+                })
+              )
+            : undefined)
         const t = all[id]
-        if (!entry || (t && t.phase.phase !== 'idle')) continue
+        if (!entry) continue
+        // An answer for one earlier tip can leave another at this place.
+        // Keep checking without showing a ready button in between.
+        if (t && t.phase.phase !== 'idle') {
+          const prev = t.phase
+          if (
+            prev.phase !== 'checking' ||
+            !prev.earlier ||
+            prev.requestId === entry.requestId ||
+            onJob(prev, jobs[prev.requestId]).phase !== 'idle'
+          )
+            continue
+        }
         const phase = checkingOf(entry)
         phases.current[id] = phase
         next[id] = { phase, chosen: t?.chosen ?? null }
@@ -1906,7 +1934,7 @@ export function PaymentsEngine() {
       }
       return changed ? next : all
     })
-  }, [registrations, underWay, recent, pair, setTipState]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [registrations, underWay, recent, jobs, pair, setTipState]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Job reports move a control from sending or checking to its end. A
   // press refused because the price rose before its prepare ends as the

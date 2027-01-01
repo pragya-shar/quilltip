@@ -358,6 +358,137 @@ describe('the same place in an edited article', () => {
     await until(() => expect(control(id)).toBeUndefined())
   }
 
+  it.each(['sign-out', 'another reader', 'no change'])(
+    'keeps an unanswered tip after %s without putting its words back',
+    async (change) => {
+      const box = createOutbox()
+      const submit = { prepareId: 'p-was', receipt: {}, signature: 'before' }
+      box.put(
+        entry({
+          passage: { text: 'Line B', startOffset: 40, endOffset: 46 },
+          load: 'earlier',
+          submit: submit as never,
+        }),
+        true
+      )
+      if (change === 'sign-out') box.leaveAtSignOut()
+      if (change === 'another reader') box.clearOthers('user-b')
+      const removed = change !== 'no change'
+      expect(entries()[0]?.passage?.text).toBe(removed ? '' : 'Line B')
+      for (const key of ['was', 'prepare:p-was'])
+        server.states.set(key, { state: 'unknown', why: 'not-yet' })
+      await ready()
+      const edited = await show('Line C')
+      await ends('line', 'checking')
+      expect(phase(edited)).toBe(removed ? 'checking' : 'idle')
+      expect(phase('whole')).toBe('idle')
+      const target = atWords('Line C')
+      if (target.kind !== 'passage') throw new Error('expected a passage')
+      for (const other of [
+        { ...target, passage: { ...target.passage, startOffset: 39 } },
+        { ...target, passage: { ...target.passage, endOffset: 47 } },
+        {
+          ...target,
+          articleId: 'jh7777s11fpgcd26ntb8fzy45s8k1jkc' as Id<'articles'>,
+        },
+      ]) {
+        const id = 'read:' + targetKey(other)
+        await act(async () =>
+          paymentsActions.register(id, { target: other, meta })
+        )
+        await until(() => expect(control(id)?.ready).toBe(true))
+        expect(phase(id)).toBe('idle')
+      }
+      await act(async () => control('line').setAmount(200))
+      expect(control('line').amount?.cents).toBe(200)
+      expect(phase('line')).toBe('checking')
+      await press('line')
+      if (removed) await press(edited)
+      expect(server.calls.prepare).toEqual([])
+      expect(server.signed).toEqual([])
+      expect(server.calls.submit).toEqual([])
+      expect(entries()[0]?.passage?.text).toBe(removed ? '' : 'Line B')
+
+      // The earlier receipt belongs in Balance. Neither line was tipped here.
+      const receipt = {
+        receiptId: 'r-was',
+        articleId: ARTICLE,
+        amountCents: 100,
+        passage: { startOffset: 40, endOffset: 46 },
+        writerName: 'A writer',
+        amount: '1',
+      }
+      server.states.set('was', { state: 'accepted', receipt })
+      await says({ session: { recentRequestIds: ['was'] } })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await ends('line', 'idle')
+      expect(phase(edited)).toBe('idle')
+      expect(entries()).toEqual([])
+      expect(server.calls.submit).toEqual([])
+    }
+  )
+
+  it('keeps a second earlier tip on hold when the exact one ends', async () => {
+    const box = createOutbox()
+    const passage = { text: 'Line B', startOffset: 40, endOffset: 46 }
+    for (const requestId of ['removed', 'exact']) {
+      const prepareId = 'p-' + requestId
+      const submit = { prepareId, receipt: {}, signature: 'before' }
+      const old = entry({
+        requestId,
+        passage,
+        load: 'load-' + requestId,
+        submit: submit as never,
+      })
+      box.put(
+        { ...old, press: { ...old.press!, id: 'press-' + requestId } },
+        true
+      )
+      if (requestId === 'removed') box.leaveAtSignOut()
+      for (const key of [requestId, 'prepare:' + prepareId])
+        server.states.set(key, { state: 'unknown', why: 'not-yet' })
+    }
+    await ready()
+    const changed = await show('Line C')
+    const checks = (id: string, requestId: string) =>
+      expect(control(id).state).toMatchObject({
+        phase: 'checking',
+        earlier: true,
+        requestId,
+      })
+    await until(() => checks('line', 'exact'))
+    checks(changed, 'removed')
+    const count = async (requestId: string, recentRequestIds: string[]) => {
+      const receipt = {
+        receiptId: 'r-' + requestId,
+        articleId: ARTICLE,
+        amountCents: 100,
+        passage: { startOffset: 40, endOffset: 46 },
+        writerName: 'A writer',
+        amount: '1',
+      }
+      server.states.set(requestId, { state: 'accepted', receipt })
+      await says({ session: { recentRequestIds } })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+    }
+    await count('exact', ['exact'])
+    await until(() => checks('line', 'removed'))
+    checks(changed, 'removed')
+    await press('line')
+    await press(changed)
+    expect(server.calls.prepare).toEqual([])
+    await count('removed', ['exact', 'removed'])
+    await ends('line', 'idle')
+    await ends(changed, 'idle')
+    expect(server.signed).toEqual([])
+    expect(server.calls.submit).toEqual([])
+    expect(entries()).toEqual([])
+  })
+
   it.each(['sent', 'failed'])(
     'does not attribute a %s tip to different words at identical offsets',
     async (outcome) => {
