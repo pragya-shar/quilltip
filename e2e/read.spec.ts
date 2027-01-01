@@ -4556,6 +4556,27 @@ const savedPlace = (page: Page) =>
     return place ? { when: place.updatedAt, read: place.percent } : null
   })
 
+const textHeight = (page: Page) =>
+  page.evaluate(
+    () => document.getElementById('read-body')!.getBoundingClientRect().height
+  )
+
+/** Waits until the text keeps its height, and gives it. */
+async function textAtRest(page: Page) {
+  let height = 0
+  await expect
+    .poll(
+      async () => {
+        const last = height
+        height = await textHeight(page)
+        return height === last
+      },
+      { intervals: [300] }
+    )
+    .toBe(true)
+  return height
+}
+
 // Find in page, Tab to a link further down, a click on the scroll bar's track:
 // one jump, and no wheel, finger or scroll key before it.
 test('a jump that no input told of is kept as the place, on a page at rest', async ({
@@ -4563,31 +4584,73 @@ test('a jump that no input told of is kept as the place, on a page at rest', asy
 }) => {
   await open(page)
   await linesLoaded(page)
-  const textHeight = () =>
-    page.evaluate(
-      () => document.getElementById('read-body')!.getBoundingClientRect().height
-    )
-  let height = 0
-  await expect
-    .poll(
-      async () => {
-        const last = height
-        height = await textHeight()
-        return height === last
-      },
-      { intervals: [300] }
-    )
-    .toBe(true)
+  const height = await textAtRest(page)
   expect(await savedPlace(page)).toBeNull()
   await pointAt(page, 'Ten to the school')
   await settled(page)
   expect(
-    Math.abs((await textHeight()) - height),
+    Math.abs((await textHeight(page)) - height),
     'the text was at rest as the page jumped'
   ).toBeLessThanOrEqual(1)
   await placeHeld(page)
   expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(400)
   expect(await offFromReadingLine(page)).toBeLessThan(60)
+})
+
+// The same jump in the frame where the text takes a little other room, as a
+// font or a picture that comes late does to it. The jump is far longer than
+// that room, so it is the reader's.
+test('Tab to a link further down is kept as the place, where the text takes other room in that frame', async ({
+  page,
+}) => {
+  await open(page)
+  await linesLoaded(page)
+  const height = await textAtRest(page)
+  expect(await savedPlace(page)).toBeNull()
+  const link = externalLink(page)
+  // The text is the stop before its first link.
+  await page
+    .locator('#read-body')
+    .evaluate((text) => text.focus({ preventScroll: true }))
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  await link.evaluate((stop) => {
+    stop.addEventListener(
+      'focus',
+      () => {
+        document.querySelector<HTMLElement>(
+          '#read-body > p'
+        )!.style.paddingBottom = '12px'
+      },
+      { once: true }
+    )
+    addEventListener(
+      'scroll',
+      () => {
+        const text = document.getElementById('read-body')!
+        text.dataset.jumpedAt = String(text.getBoundingClientRect().height)
+      },
+      { once: true }
+    )
+  })
+  await page.keyboard.press(tabKey(page))
+  await expect(link).toBeFocused()
+  await settled(page)
+  const jumpedAt = await page
+    .locator('#read-body')
+    .evaluate((text) => Number(text.dataset.jumpedAt))
+  expect(
+    Math.round(jumpedAt - height),
+    'the text took its new room before the page said that it had jumped'
+  ).toBe(12)
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(400)
+  await placeHeld(page)
+  const was = await offFromReadingLine(page)
+  await page.reload()
+  await expect(
+    page.getByRole('heading', { level: 1, name: TITLE })
+  ).toBeVisible()
+  await backAtPlace(page, was)
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(400)
 })
 
 test('a reader who scrolls before the lines load, and no more, comes back to that place', async ({

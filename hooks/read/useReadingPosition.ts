@@ -7,6 +7,7 @@ import {
   type ReadingPosition,
 } from '@/lib/articles/readingProgress'
 import { movedFromPut } from '@/components/read/landedBefore'
+import { READ_ON_PX } from '@/components/read/readingInput'
 import { FINISHED_AT } from './readingPlace'
 import { atTop } from './atTop'
 import { ownScroll } from './ownScroll'
@@ -85,7 +86,8 @@ type Options = {
    * and scrolled, before the view's own code has loaded.
    */
   readOn?: () => boolean
-  /** Whether the reader has touched the page: else, a scroll is not theirs. */
+  /** Whether the reader has touched the page: else, a scroll is not theirs.
+   * Left out, they have. */
   touched?: () => boolean
 }
 
@@ -93,12 +95,12 @@ type Options = {
  * Keeps the reader's place in an article and returns them to it on the
  * next open (extracted from the legacy reader). The place is saved while
  * scrolling and on leaving, where the reader scrolled and not the browser as
- * the text was laid out again; on open, the page scrolls back once the body
- * has its height, waits a bounded time for eager images to take their
- * space, and gives up the moment the reader scrolls, taps or presses a
- * scroll key. A reader who read on before this ran stays where they are.
- * That place is saved at once only when there is none to return to: an
- * older one is kept until they scroll again. Nothing is chosen:
+ * the text was laid out again (`noteScroll` tells the two apart). On open,
+ * the page scrolls back once the body has its height, waits a bounded time
+ * for eager images to take their space, and gives up the moment the reader
+ * scrolls, taps or presses a scroll key. A reader who read on before this ran
+ * stays where they are. That place is saved at once only when there is none to
+ * return to: an older one is kept until they scroll again. Nothing is chosen:
  * `onRestored` is where the view shows its quiet margin tick.
  */
 export function useReadingPosition(
@@ -180,9 +182,30 @@ export function useReadingPosition(
     // and in which visit: a link inside the page can begin one of its own.
     let last = 0
     let on: string | undefined
+    // How tall the page is, and how much that has changed since `last`: every
+    // change added up, whichever way it went.
+    let tall = 0
+    let changed = 0
+    const measure = () => {
+      const now = document.documentElement.scrollHeight
+      changed += Math.abs(now - tall)
+      tall = now
+    }
+    /**
+     * Notes where the page is now, and gives whether the reader jumped there:
+     * Tab to a link, find in page, a click on the scroll bar's track. No input
+     * tells of such a jump. Where the page takes other room, the browser
+     * scrolls no further than that room, so a jump goes further: by what
+     * counts as reading on, since lines can move both ways in one change.
+     */
     const noteScroll = () => {
+      measure()
+      const way = Math.abs(window.scrollY - last)
+      const jumped = way >= changed + READ_ON_PX && (touched?.() ?? true)
+      changed = 0
       last = window.scrollY
       on = visit()?.id
+      return jumped
     }
     noteScroll()
     let stay: (() => void) | undefined
@@ -296,7 +319,7 @@ export function useReadingPosition(
     const onScroll = () => {
       if (location.pathname !== path || waitingForReader || !current()) return
       if (moved) letGo()
-      if (!stay) noteScroll()
+      const jumped = !stay && noteScroll()
       if (restoring) return
       if (stay) return stay()
       const entry = visit()
@@ -344,7 +367,7 @@ export function useReadingPosition(
       if (!bounds) return
       const other =
         node === root && Math.abs(bounds.height - (height ?? bounds.height)) > 1
-      if ((relaid || other) && !moved) return
+      if ((relaid || other) && !moved && !jumped) return
       const next = positionIn(id, bounds, window.innerHeight)
       if (!next) return
       staying = fromEnd && next.ratio >= FINISHED_AT
@@ -357,9 +380,10 @@ export function useReadingPosition(
     // Where the text takes other room (a font that came late, a picture), the
     // browser scrolls the page itself, and says so before this observer runs
     // or with the next frame. The place stays as the reader left it, unless
-    // they have scrolled since it was saved. Chromium does this as a page is
-    // left, when the reading font missed its first paint.
+    // they have scrolled or jumped since it was saved. Chromium does this as a
+    // page is left, when the reading font missed its first paint.
     const layout = new ResizeObserver(() => {
+      measure()
       const first = height === undefined
       height = root?.getBoundingClientRect().height
       if (first) return
