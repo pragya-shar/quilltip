@@ -17,7 +17,11 @@ import {
 } from '@/components/payments/PaymentsEngine'
 import { earlierEnds } from '@/lib/payments/earlierEnds'
 import { leftChoiceOf, leftTips } from '@/lib/payments/leftTips'
-import { createOutbox, type OutboxEntry } from '@/lib/payments/outbox'
+import {
+  createOutbox,
+  pageOutbox,
+  type OutboxEntry,
+} from '@/lib/payments/outbox'
 import { pageLoad } from '@/lib/payments/pageLoad'
 import { shellController } from '@/lib/payments/runtime'
 import { paymentsStore } from '@/lib/payments/store'
@@ -31,7 +35,10 @@ import { installWebLocks } from '../browser/webLocks'
 import { freshWebLocks } from './freshLocks'
 import { pressNow } from './pressNow'
 import { browserGives, createLateLocks } from './lateLocks'
+import { refusingStorage } from './refusingStorage'
 import { A, B, tokenNames } from './sessionToken'
+
+const storage = refusingStorage()
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -1249,7 +1256,13 @@ const tapWaits = (down = { at: Date.now(), steady: performance.now() }) =>
 const saysItSentNothing = (id?: string) =>
   expect(control(id).state).toMatchObject({ phase: 'failed', code: 'NOT_SENT' })
 
-describe('a tip on its way as another wallet is linked', () => {
+describe.each([
+  ['', 0],
+  [', and storage refuses once to put it aside', 1],
+])('a tip on its way as another wallet is linked%s', (_storage, nth) => {
+  beforeEach(() => storage.refuse(nth))
+  afterEach(() => storage.refuse(0))
+
   it('goes out once when nothing changes', async () => {
     const held = await pressedAndHeld()
     await act(async () => held.answer())
@@ -1267,7 +1280,7 @@ describe('a tip on its way as another wallet is linked', () => {
     await settles()
     sentNothing()
     saysItSentNothing()
-    expect(entries()).toMatchObject([{ waiting: true }])
+    expect(pageOutbox().list('user-a')).toMatchObject([{ waiting: true }])
   })
 
   it('nor when the server had prepared it for the wallet before', async () => {
@@ -1301,6 +1314,19 @@ describe('a tip on its way as another wallet is linked', () => {
     saysItSentNothing('line')
   })
 
+  it('nor one in line behind it, when only the second is refused', async () => {
+    storage.refuse(2)
+    const held = await pressedAndHeld()
+    await press('line')
+    await says({ session: OTHER_WALLET })
+    await act(async () => held.refuse(refusal('TAB_READER_CHANGED')))
+    await settles()
+    expect(storage.marks.refused).toBe(1)
+    sentNothing()
+    saysItSentNothing()
+    saysItSentNothing('line')
+  })
+
   it('nor once the new wallet has a balance, a while after no wallet was linked', async () => {
     const held = await pressedAndHeld()
     await says({
@@ -1322,6 +1348,22 @@ describe('a tip on its way as another wallet is linked', () => {
     await act(async () => held.refuse(refusal('TAB_READER_CHANGED')))
     await settles()
     sentNothing()
+  })
+
+  it('nor by one that is mounted again after that, and the next press is one tip', async () => {
+    const held = await pressedAndHeld()
+    await says({ session: OTHER_WALLET })
+    await act(async () => held.refuse(refusal('TAB_READER_CHANGED')))
+    await settles()
+    await act(async () => root!.render(null))
+    await draw()
+    await settles()
+    sentNothing()
+    expect(pageOutbox().list('user-a')).toMatchObject([{ waiting: true }])
+    await press()
+    await ends('whole', 'sent')
+    expect(askedFor()).toEqual(['GREADER', 'GOTHER'])
+    expect(server.signed).toHaveLength(1)
   })
 
   it('nor a press that waits for the engine then, and its button says so at once', async () => {

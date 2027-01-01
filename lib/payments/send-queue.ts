@@ -99,6 +99,7 @@ import {
 import {
   NO_ANSWER_MS,
   OUTBOX_TTL_MS,
+  pressOf,
   type Outbox,
   type OutboxEntry,
 } from './outbox'
@@ -303,10 +304,6 @@ export function createSendQueue(
   const away = (): Away | null =>
     bound() ? null : disposed ? 'gone' : (deps.away?.() ?? 'gone')
   const closings = () => deps.closings?.() ?? 0
-  /** One press of a tip: a kept tip that is sent again is another one. */
-  const pressOf = (entry: OutboxEntry) =>
-    entry.press?.id ??
-    `${entry.originId ?? entry.requestId} ${entry.pressedAt ?? entry.createdAt}`
   /** Rule 8: the balance has closed since this press, and its reader is
    * here to hear of it. */
   const shut = (entry: OutboxEntry) =>
