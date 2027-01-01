@@ -2121,6 +2121,45 @@ describe('tipping goes off on the bar while a first tip is under way', () => {
     paymentsStore.setSession(null)
   })
 
+  it('waits for the chosen words before handing over a first tip', async () => {
+    vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
+    paymentsStore.setSession('user-new|s1')
+    reading.value = { auth: 'signed-in', available: null, status: 'ready' }
+    const parts = await import('@/components/read/firstTipParts')
+    parts.pressedOn(LINE)
+    const forLine = (text: string) =>
+      controller({
+        signedOut: null,
+        target: {
+          kind: 'passage',
+          articleId: ARTICLE_ID,
+          passage: { ...LINE, text },
+        } as never,
+      })
+    const old = forLine('A wish.')
+    const current = forLine(LINE.text)
+    try {
+      await act(async () =>
+        firstTipWriter.set({
+          ...opening,
+          phase: 'ready',
+          pressedAt: Date.now(),
+          priceUsd: 0.12,
+          account: 'user-new',
+        })
+      )
+      for (const tip of [old, old, current, current]) {
+        render({ live: live(tip), passage: LINE })
+        await flush()
+        expect(old.tip).not.toHaveBeenCalled()
+      }
+      expect(current.tip).toHaveBeenCalledTimes(1)
+      expect(firstTip.get().phase).toBe('handed')
+    } finally {
+      paymentsStore.setSession(null)
+    }
+  })
+
   it('a tip already taken is never ended by the pause, nor called not sent', async () => {
     vi.spyOn(paymentsStore, 'readSession').mockImplementation(() => {})
     paymentsStore.setSession('user-new|s1')

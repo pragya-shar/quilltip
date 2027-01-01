@@ -35,12 +35,12 @@ const noSession = () => null
  * on a tip that is not this control's, nor shows one reader another's.
  */
 /** The target a tip was sent for, as the bar tells targets apart (as
- * `targetsShown` does): the article, and the line by its offsets. Built
+ * `targetsShown` does): the article, and the line by its words and offsets. Built
  * here, so no payments code beyond the store and its types loads with the
  * page. */
 function heldKeyOf(target: TipTarget): string {
   return target.kind === 'passage'
-    ? `${target.articleId}:${target.passage.startOffset}-${target.passage.endOffset}`
+    ? `${target.articleId}:${target.passage.startOffset}-${target.passage.endOffset}:${target.passage.text}`
     : `${target.articleId}:article`
 }
 

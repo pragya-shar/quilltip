@@ -23,6 +23,7 @@ import { shellController } from '@/lib/payments/runtime'
 import { paymentsStore } from '@/lib/payments/store'
 import { paymentsActions } from '@/lib/payments/storeActions'
 import { saidSavedTips } from '@/lib/payments/saidSavedTips'
+import { targetKey } from '@/lib/payments/target'
 import { NOT_SENT, sendBalanceTip } from '@/lib/payments/tip'
 import { tipNumber } from '@/lib/payments/tipNumber'
 import { tipOffers } from '@/lib/payments/tipOffers'
@@ -337,6 +338,51 @@ afterEach(async () => {
   detach = null
   document.body.innerHTML = ''
   vi.restoreAllMocks()
+})
+
+describe('the same place in an edited article', () => {
+  const atWords = (text: string): TipTarget => ({
+    kind: 'passage',
+    articleId: ARTICLE,
+    passage: { text, startOffset: 40, endOffset: 46 },
+  })
+  const show = async (text: string) => {
+    const target = atWords(text)
+    const id = 'read:' + targetKey(target)
+    await act(async () => paymentsActions.register(id, { target, meta }))
+    await until(() => expect(control(id)?.ready).toBe(true))
+    return id
+  }
+  const hide = async (id: string) => {
+    await act(async () => paymentsActions.unregister(id))
+    await until(() => expect(control(id)).toBeUndefined())
+  }
+
+  it.each(['sent', 'failed'])(
+    'does not attribute a %s tip to different words at identical offsets',
+    async (outcome) => {
+      await ready()
+      await hide('line')
+      const first = await show('Line B')
+      if (outcome === 'failed') {
+        server.prepare = () => Promise.reject(refusal('TAB_DAILY_LIMIT'))
+      }
+      await press(first)
+      await ends(first, outcome)
+      await hide(first)
+
+      // The same article, letters and position bring back the same result.
+      const again = await show('Line B')
+      await ends(again, outcome)
+      await hide(again)
+
+      // The article now says something else at the very same offsets.
+      const edited = await show('Line C')
+      expect(phase(edited)).toBe('idle')
+      expect(server.calls.submit).toHaveLength(outcome === 'sent' ? 1 : 0)
+      expect(server.calls.prepare).toHaveLength(1)
+    }
+  )
 })
 
 describe('the number that a press carries', () => {

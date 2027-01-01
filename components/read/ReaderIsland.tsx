@@ -15,7 +15,7 @@ import { useBalanceReading } from '@/shell/balance'
 import type { KeptLine } from '@/hooks/read/useKeptLines'
 import { showToast } from '@/system/toast'
 import { lazyPart, preloadWhenIdle } from '@/system/lazyPart'
-import { useTippedLines } from '@/hooks/read/tippedLines'
+import { type TippedLine, useTippedLines } from '@/hooks/read/tippedLines'
 import {
   statusAfter,
   type ArticleViewStatus,
@@ -79,7 +79,7 @@ export function ReaderIsland({
 }) {
   // Lines tipped on this visit, marked from the press, and the reader's
   // earlier tips on this article, from the money layer's read.
-  const [tippedHere, setTipped] = useState<PaintedSpan[]>([])
+  const [tippedHere, setTipped] = useState<TippedLine[]>([])
   const tippedBefore = useTippedLines(article.id)
   const signedIn = useBalanceReading().auth === 'signed-in'
   // The reader's kept lines, read live; a failed read keeps none marked.
@@ -201,7 +201,11 @@ export function ReaderIsland({
       if (span) {
         setTipped((list) => [
           ...list,
-          { startOffset: span.startOffset, endOffset: span.endOffset },
+          {
+            text: span.text,
+            startOffset: span.startOffset,
+            endOffset: span.endOffset,
+          },
         ])
         requestAnimationFrame(() => engine.current?.keepInView(span))
       }

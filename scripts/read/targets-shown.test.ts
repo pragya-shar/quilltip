@@ -7,7 +7,7 @@ import type { Id } from '@/convex/_generated/dataModel'
 
 const A = 'k17a8bcd9efgh0jkmnpqrstvwxyz12345' as Id<'articles'>
 const B = 'k27a8bcd9efgh0jkmnpqrstvwxyz12345' as Id<'articles'>
-const line = { startOffset: 10, endOffset: 40 }
+const line = { text: 'x', startOffset: 10, endOffset: 40 }
 const passage = (articleId: Id<'articles'>, start: number, end: number) =>
   ({
     kind: 'passage',
@@ -23,6 +23,9 @@ it('the article, with no line shown', () => {
 
 it('the shown line, by both offsets, on this article', () => {
   expect(targetsShown(passage(A, 10, 40), A, line)).toBe(true)
+  expect(targetsShown(passage(A, 10, 40), A, { ...line, text: 'y' })).toBe(
+    false
+  )
   // A line widened or narrowed at its end is another target.
   expect(targetsShown(passage(A, 10, 25), A, line)).toBe(false)
   expect(targetsShown(passage(A, 5, 40), A, line)).toBe(false)

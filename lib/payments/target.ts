@@ -18,12 +18,12 @@ export function articleIdOf(value: unknown): Id<'articles'> | null {
 }
 
 /**
- * One key per tipped thing: the article id, with the passage's offsets for
- * a line. Two targets with the same key are the same tip target.
+ * In-memory control identity. An edit can change the words at the same
+ * offsets. Keep this key out of URLs, storage, logs and tracking.
  */
 export function targetKey(target: TipTarget): string {
   return target.kind === 'passage'
-    ? `${target.articleId}:${target.passage.startOffset}:${target.passage.endOffset}`
+    ? `${target.articleId}:${target.passage.startOffset}:${target.passage.endOffset}:${target.passage.text}`
     : target.articleId
 }
 

@@ -442,7 +442,7 @@ export function LineEngine({
   kept: (PaintedSpan & { text: string })[]
   /** Kept lines from the server, for `?highlight=`. */
   keptOnServer: (PaintedSpan & { id: string; text: string })[] | undefined
-  tippedHere: PaintedSpan[]
+  tippedHere: TippedLine[]
   tippedBefore: TippedLine[]
   onPassage: (line: ChosenLine | null) => void
   /** A keep resumed after sign-in, for its line and the account that signed in. */
@@ -502,7 +502,16 @@ export function LineEngine({
     () => ({
       clear,
       selectionMatches,
-      keepInView: keepInViewSoon,
+      keepInView(span) {
+        const root = body()
+        if (!root) return
+        if (
+          'text' in span &&
+          textBetween(root, span.startOffset, span.endOffset) !== span.text
+        )
+          return
+        keepInViewSoon(span)
+      },
       holdBand: (span, options) => {
         const root = body()
         return root ? holdBandIn(root, span, options) : null
@@ -650,11 +659,12 @@ export function LineEngine({
     }
   }, [])
 
-  // Earlier tips are marked only where the text still reads as tipped.
+  // A wallet can report a tip from an earlier edition on this visit too.
   const tipped = useMemo(() => {
-    const root = tippedBefore.length ? body() : null
-    const before = root ? linesStillRead(root, tippedBefore) : []
-    const all = [...before, ...tippedHere]
+    if (!tippedBefore.length && !tippedHere.length) return []
+    const root = body()
+    if (!root) return []
+    const all = linesStillRead(root, [...tippedBefore, ...tippedHere])
     return all.filter(
       (span, index) =>
         all.findIndex(
