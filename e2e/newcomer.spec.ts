@@ -2231,6 +2231,46 @@ test.describe('the chosen words in the sheet', () => {
     await expect.poll(() => endIsRead(page)).toBe(true)
   })
 
+  test('on a wide screen the words stand in the face the article has loaded, and the button keeps its place', async ({
+    page,
+    context,
+    browserName,
+  }) => {
+    // This sheet is in the middle: a face that came late would change its
+    // height and move the button.
+    await openWords(page, context, browserName, '?words=twin', {
+      width: 1440,
+      height: 900,
+    })
+    const face = (of: Locator) =>
+      of.evaluate((el) => {
+        const { fontFamily, fontStyle, fontWeight } = getComputedStyle(el)
+        const first = (names: string) =>
+          names.split(',')[0]!.replaceAll(/["']/g, '').trim()
+        return {
+          fontFamily,
+          fontStyle,
+          fontWeight,
+          here: [...document.fonts].some(
+            (font) =>
+              first(font.family) === first(fontFamily) &&
+              font.style === fontStyle &&
+              font.status === 'loaded'
+          ),
+          allHere: document.fonts.check(
+            `${fontStyle} ${fontWeight} 20px ${fontFamily}`,
+            el.textContent ?? ''
+          ),
+        }
+      })
+    const before = await createButton(page).boundingBox()
+    const inSheet = await face(quote(page))
+    expect(inSheet).toMatchObject({ here: true, allHere: true })
+    expect(await face(page.locator('[data-line="4"]'))).toEqual(inSheet)
+    await page.evaluate(() => document.fonts.ready)
+    expect(await settledBox(createButton(page))).toEqual(before)
+  })
+
   test('a line that fits is whole, with no scroll and no keyboard stop', async ({
     page,
     context,
