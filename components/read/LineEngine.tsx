@@ -29,6 +29,8 @@ import {
 } from '@/hooks/read/passageOffsets'
 import {
   FINISHED_AT,
+  OPENED_COOKIE,
+  cookieIds,
   markOpened,
   readPlaces,
   savePlace,
@@ -531,7 +533,21 @@ export function LineEngine({
   // (`qt_opened`): a page from before a clear or a sign-out that loads again
   // is no new opening (`back`), until the reader reads on (`onSave`).
   useEffect(() => {
-    noteVisit()
+    // Another tab may have erased both cookies but had no room to
+    // advance either counter. A returning visit can refresh an existing
+    // id, never put a missing one back just because the page reloaded.
+    const prior = visit()
+    let back = prior?.back
+    if (prior && !back) {
+      try {
+        if (!cookieIds(document.cookie, OPENED_COOKIE).includes(article.id))
+          back = true
+      } catch {
+        // No way to tell whether the id survived. Wait for the reader.
+        back = true
+      }
+    }
+    noteVisit(back ? { back } : {})
     if (!visit()?.back) markOpened(article.id)
   }, [article.id])
 
