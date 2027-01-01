@@ -69,12 +69,16 @@ export function waitingTipFixture(params: URLSearchParams, now: number) {
     waiting: true,
     meta: { articleTitle: 'An article', writerName: 'A writer', href: null },
   }
-  if (answer !== null && session) outbox.put(kept)
+  if (answer !== null && session) {
+    outbox.put(kept)
+    // As the engine does before it shows a balance, so before Send can stand.
+    // A press from before a claim is dropped by it, and says so.
+    paymentsActions.claim(session)
+  }
   /** The press waits for the lock of this page load, until its answer. */
   let unlock: () => void = () => {}
   const take = () => {
     if (!session) return
-    paymentsActions.claim(session)
     if (paymentsActions.takeWaiting(session).length) unlock = reserveTip(kept)
   }
 
