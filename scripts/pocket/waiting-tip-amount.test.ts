@@ -1,8 +1,9 @@
 /**
- * "Send $5" on a tip that waits in Balance, by the figure, the limits and the
- * price as the money layer gives them (`balanceViewOf`): it stands where the
- * tip button would offer the same amount, while the tip can still be sent, and
- * nowhere else.
+ * "Send" on a tip that waits in Balance, by the figure, the limits and the
+ * price as the money layer gives them (`balanceViewOf`): it stands while the
+ * balance covers the tip, the limits allow it and it can still be sent, and
+ * nowhere else. A tip button asks the same of an amount, and then shows only
+ * the four largest: for $5 both always agree, for a smaller tip not.
  */
 import { describe, expect, it } from 'vitest'
 import type { OutboxEntry } from '@/lib/payments/outbox'
@@ -69,7 +70,7 @@ const other = tip({
   waiting: undefined,
 })
 
-/** What stands for the waiting tip, and whether the tip button has its
+/** What stands for the waiting tip, and whether the tip button shows its
  * amount. */
 function stands(from: Session, outbox = [tip()]) {
   const balance = balanceViewOf({
@@ -89,11 +90,11 @@ function stands(from: Session, outbox = [tip()]) {
   }).filter(({ waiting }) => waiting)
   return {
     state: waitingByBalance(balance, item!),
-    offered: balance.amounts.some(({ cents }) => cents === 500),
+    offered: balance.amounts.some(({ cents }) => cents === item!.amount.cents),
   }
 }
 
-it('Send stands where the tip button has the same amount, and nowhere else', () => {
+it('$5, the largest amount there is: Send stands where the tip button shows it, and nowhere else', () => {
   const seen = new Set<string>()
   for (const cents of [0, 1, 499, 500, 501, 2_000])
     for (const today of [0, 1_500, 1_501, 2_000])
@@ -109,6 +110,21 @@ it('Send stands where the tip button has the same amount, and nowhere else', () 
         }
   expect([...seen].sort()).toEqual(['low', 'none', 'over', 'send'])
 })
+
+it.each([
+  [49, { state: 'low', offered: false }],
+  [50, { state: 'send', offered: true }],
+  [499, { state: 'send', offered: true }],
+  // From here on four larger ones fit, and the button shows those.
+  [500, { state: 'send', offered: false }],
+  [2_000, { state: 'send', offered: false }],
+])(
+  '50 cents, with %i there: Send stands while they cover it, also where the tip button shows only larger amounts',
+  (cents, expected) => {
+    const waits = tip({ amountCents: 50, estimate: units(50) })
+    expect(stands(session(cents), [waits])).toEqual(expected)
+  }
+)
 
 it('practice money and the reader’s own are one figure, and only what is above it is not covered', () => {
   const both = (own: number) =>

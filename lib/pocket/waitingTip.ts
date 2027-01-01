@@ -32,7 +32,12 @@ export type WaitingTip = Pick<ActivityItem, 'amount' | 'late'>
 
 /**
  * What the balance says of it: Send stands where a tip button would tip
- * (`balanceStop`) and would offer this amount, and nowhere else.
+ * (`balanceStop`), while the figure covers this tip and the limits allow it,
+ * and nowhere else.
+ *
+ * It asks what a button asks of an amount, and not which ones a button shows:
+ * those are the four largest that fit (`tipChoices`). A tip of 50 cents has
+ * its Send also beside $5, where no button shows 50 cents any more.
  *
  * The figure comes first, before every other reason: the reader sees it on
  * the same page. It is the whole figure, so with practice money beside the

@@ -1074,6 +1074,24 @@ describe('"Send" on a tip that waits for its reader', () => {
       { pressId: asked!.pressId, signature: 'now' },
     ])
   })
+
+  it('sends a tip of 50 cents with its own amount, once, also while only larger ones are on offer', async () => {
+    await begin()
+    createOutbox().put(entry({ waiting: true, amountCents: 50 }), true)
+    await mount()
+    await until(() => expect(control('line')?.ready).toBe(true))
+    await until(() => expect(known()).toBe(at(1)))
+    const onOffer = control('line').amounts.map(({ cents }) => cents)
+    expect(onOffer).toEqual([100, 200, 300, 500])
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      paymentsActions.sendWaiting('was')
+    })
+    await until(() => expect(server.calls.submit).toHaveLength(1))
+    expect(server.calls.prepare).toHaveLength(1)
+    const [asked] = server.calls.prepare
+    expect(asked).toMatchObject({ requestId: 'was', amountCents: 50 })
+  })
 })
 
 describe('a first tip', () => {
