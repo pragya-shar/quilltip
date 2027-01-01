@@ -154,7 +154,7 @@ export type PrepareAnswer =
 
 export type SendQueueDeps = {
   context(): QueueContext
-  outbox: Pick<Outbox, 'list' | 'update' | 'remove'>
+  outbox: Pick<Outbox, 'list' | 'update' | 'remove' | 'takeOver'>
   convex: {
     prepareTip(
       args: Parameters<BalanceTipDeps['prepareTip']>[0] & Partial<PressFields>
@@ -245,12 +245,20 @@ export const MAX_JOB_ERRORS = 3
 /** Refusals that mean "not now", not "not this tip": keep the entry. */
 const KEEP_ON_REFUSAL = new Set(['UNAUTHENTICATED', 'NOT_THIS_READER'])
 
+/** A signer asked for another prepare after saving a voucher. If the
+ * browser will not store the takeover, the page must still remember it
+ * across queue changes. Only the press id is kept here, never the voucher. */
+const awaitingMark = new WeakMap<SendQueueDeps['outbox'], Set<string>>()
+
 export function createSendQueue(
   binding: QueueBinding,
   deps: SendQueueDeps
 ): SendQueue {
   const maxErrors = deps.maxErrors ?? MAX_JOB_ERRORS
   const { rule } = deps
+  const toMark = awaitingMark.get(deps.outbox) ?? new Set<string>()
+  awaitingMark.set(deps.outbox, toMark)
+  const checkOnly = new Error('A saved tip cannot change its request id')
   let tail: Promise<void> = Promise.resolve()
   let disposed = false
   /** The presses that run or wait here: a later one of the same tip can go
@@ -397,7 +405,15 @@ export function createSendQueue(
   })
   const find = (requestId: string) =>
     deps.outbox.list(binding.userId).find((e) => e.requestId === requestId)
-  const mine = (entry: OutboxEntry) => deps.mine?.(entry) ?? true
+  const mine = (entry: OutboxEntry) =>
+    !entry.taken && (deps.mine?.(entry) ?? true)
+  // The pressing load can itself hand a tip to leftovers under the tip
+  // lock. If the mark cannot be saved the next job retries only the mark.
+  const markForCheck = (entry: OutboxEntry) => {
+    const press = pressOf(entry)
+    toMark.add(press)
+    if (deps.outbox.takeOver(entry.requestId)) toMark.delete(press)
+  }
   /** Put aside for its reader's own press since it was queued (rule 4). Never
    * a signed tip that may have left: that one has no such mark. */
   const putAside = (entry: OutboxEntry) => entry.waiting === true
@@ -412,7 +428,13 @@ export function createSendQueue(
   function closedFirst(entry: OutboxEntry): boolean {
     if (!shut(entry)) return false
     const fresh = find(entry.requestId)
-    if (!fresh || !mine(fresh) || putAside(fresh) || mayHaveLeft(fresh))
+    if (
+      !fresh ||
+      !mine(fresh) ||
+      putAside(fresh) ||
+      mayHaveLeft(fresh) ||
+      toMark.has(pressOf(fresh))
+    )
       return false
     if (endUnsent(fresh)) dropPrepare(fresh)
     return true
@@ -455,6 +477,7 @@ export function createSendQueue(
     // Read again under the lock: another tab may have ended or renamed it.
     const fresh = find(entry.requestId)
     if (!fresh || !mine(fresh) || putAside(fresh)) return
+    if (toMark.has(pressOf(fresh))) return markForCheck(fresh)
     if (Date.now() - fresh.createdAt > OUTBOX_TTL_MS) return
     let current = fresh.requestId
     // The tip as its press asks for it now: a fresh prepare renames it.
@@ -744,6 +767,12 @@ export function createSendQueue(
           deps.outbox.update(current, { signBase: base }),
         renameRequest: (from, to) => {
           if (!ours(from)) throw notThisLoad
+          // Only an unsigned request can be replaced. Keep both the
+          // request id and its voucher so the server can answer for it.
+          if (saved) {
+            markForCheck(tip)
+            throw checkOnly
+          }
           // The old voucher belongs to the old request: never resent
           // under the new one.
           const pastIds = [...new Set([...past, from])].filter(
@@ -775,6 +804,11 @@ export function createSendQueue(
         },
       })
     } catch (error) {
+      if (error === checkOnly) {
+        await known()
+        if (hears()) notKnown()
+        return
+      }
       if (error === NOT_THIS_READER) holdIfUnsent()
       const n = (errors.get(errorsOf(fresh)) ?? 0) + 1
       errors.set(errorsOf(fresh), n)

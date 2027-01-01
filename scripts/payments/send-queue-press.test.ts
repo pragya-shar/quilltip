@@ -7,9 +7,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { leftTips } from '@/lib/payments/leftTips'
+import { leftoverKeys, leftoverStep } from '@/lib/payments/leftovers'
 import {
   NO_ANSWER_MS,
   createOutbox,
+  entryFor,
   type OutboxEntry,
 } from '@/lib/payments/outbox'
 import {
@@ -58,6 +60,8 @@ let compares: boolean
 let told: ToldTip[]
 let rule: ReturnType<typeof createPressRule>
 let queue: SendQueue
+let wires: SendQueueDeps
+let writes: boolean
 let outbox: ReturnType<typeof createOutbox>
 /** Storage refuses the next write, and takes those after it. */
 let refusesNext: boolean
@@ -169,11 +173,13 @@ beforeEach(async () => {
     comparesTips: () => compares,
     told: (tip) => told.push(tip) > 0,
   })
+  writes = true
   const data = new Map<string, string>()
   refusesNext = false
   outbox = createOutbox({
     getItem: (key) => data.get(key) ?? null,
     setItem: (key, value) => {
+      if (!writes) throw new Error('Storage refused')
       if (refusesNext) {
         refusesNext = false
         throw new Error('full')
@@ -183,7 +189,7 @@ beforeEach(async () => {
   })
   const ask = <K extends keyof typeof calls>(kind: K, args: object) =>
     calls[kind].push(args as never)
-  queue = createSendQueue(WHO, {
+  wires = {
     outbox,
     rule,
     context: () => ({
@@ -222,7 +228,8 @@ beforeEach(async () => {
     onUntoldSavedTip: (id) => untold.push(id) > 0 && hasSaid,
     report: (id, job) => reports.push([id, job]),
     lock: async (_name, fn) => ({ ran: true, value: await fn() }),
-  })
+  }
+  queue = createSendQueue(WHO, wires)
   tipNumber.took(ME, at(1))
   await run(1_000)
 })
@@ -491,29 +498,124 @@ describe('a press that is no tip any more', () => {
     expect(calls.submit).toHaveLength(1)
   })
 
-  // No path of today saves a voucher and then asks for a prepare once more. If
-  // one ever does, the voucher may have left: the proof of another tip does not
-  // end this one.
-  it('a voucher that was saved stays not known, also if a later prepare is refused with that proof', async () => {
-    const saves: boolean[] = []
-    device = (save, prepareId) => {
-      saves.push(save(prepareId))
-      return { kind: 'retry_prepare', reason: 'unknown_leaf' }
-    }
-    server.prepare = (args, count) => {
-      if (count === 1) return prepared(args)
-      throw refusal('TAB_TIP_CROSSED', {
-        tipRevision: at(7),
-        earlierTipSent: true,
+  // No current signer saves a voucher and then asks to prepare again.
+  // Even if it does, no later prepare can settle that voucher. Its own
+  // request and prepare must still be there to ask about after a reload.
+  it.each([
+    ['TAB_READER_CHANGED', true],
+    ['TAB_TIP_CROSSED', true],
+    ['TAB_TIP_PENDING', true],
+    ['TAB_READER_CHANGED', false],
+  ] as const)(
+    'a saved voucher keeps its id instead of another prepare (%s, can mark it: %s)',
+    async (code, canMark) => {
+      const saves: boolean[] = []
+      device = (save, prepareId) => {
+        saves.push(save(prepareId))
+        writes = canMark
+        return { kind: 'retry_prepare', reason: 'unknown_leaf' }
+      }
+      // A refusal of a new prepare could say nothing about the first
+      // one. No new id may be advertised, whatever that refusal would be.
+      const announced: string[][] = []
+      wires.noteIds = (ids) => {
+        announced.push([...ids])
+        return true
+      }
+      server.prepare = (args, count) => {
+        if (count === 1) return prepared(args)
+        throw refusal(
+          code,
+          code === 'TAB_TIP_CROSSED'
+            ? { tipRevision: at(7), earlierTipSent: true }
+            : {}
+        )
+      }
+      const tip = press()
+      const id = tip.requestId
+      outbox.update(id, { load: 'here' })
+      expect(await done(tip)).toEqual({ status: 'checking' })
+      expect(saves).toEqual([true])
+      expect(calls.prepare).toHaveLength(1)
+      expect(inOutbox()).toEqual([id])
+      const prepareId = `p-${id}`
+      const saved = () => outbox.list('user-a')[0]!
+      expect(saved().submit).toEqual({
+        prepareId,
+        receipt: { clientRef: prepareId },
+        signature: 's',
+      })
+      expect(!!saved().taken).toBe(canMark)
+      expect(announced).toEqual([[id]])
+
+      // An old copy can still be in the poller's hands. If storage refused
+      // the mark, even a new queue on this page retries only the mark.
+      await run(10_000)
+      queue.enqueue(tip)
+      await queue.idle()
+      expect(calls.submit).toEqual([])
+      expect(calls.prepare).toHaveLength(1)
+      expect(!!saved().taken).toBe(canMark)
+      queue.dispose()
+      queue = createSendQueue(WHO, wires)
+      queue.enqueue(saved())
+      await queue.idle()
+      expect(calls.submit).toEqual([])
+      writes = true
+      await run(10_000)
+      queue.enqueue(saved())
+      await queue.idle()
+      const held = saved()
+      expect(held.taken).toBe(true)
+      expect(entryFor(held, ME, 'here').leftover).toBe(true)
+      expect(entryFor(held, ME, 'after-reload').leftover).toBe(true)
+      expect(queue.enqueue(held)).toBe(false)
+      expect(last(tip)).toEqual({ status: 'checking' })
+      expect(calls.prepare).toHaveLength(1)
+      expect(calls.submit).toEqual([])
+      expect(calls.release).toEqual([])
+      expect(saves).toEqual([true])
+
+      const keys = leftoverKeys(held)
+      const row = `prepare:${prepareId}`
+      expect(keys).toEqual([id, row])
+      const closed = (requestId: string) => ({
+        requestId,
+        state: 'closed' as const,
+      })
+      expect(leftoverStep(held, keys, new Map([[id, closed(id)]]))).toEqual({
+        do: 'wait',
+      })
+      expect(
+        leftoverStep(held, keys, new Map(keys.map((key) => [key, closed(key)])))
+      ).toEqual({
+        do: 'end',
+        job: { status: 'failed', code: 'EXPIRED_CONFIRMED' },
+        sameId: false,
+      })
+      const receipt = {
+        receiptId: 'receipt',
+        articleId: tip.articleId,
+        amountCents: tip.amountCents,
+        passage: null,
+        writerName: 'Writer',
+        articleTitle: 'Article',
+      }
+      expect(
+        leftoverStep(
+          held,
+          keys,
+          new Map([
+            [row, { requestId: row, state: 'accepted' as const, receipt }],
+          ])
+        )
+      ).toEqual({
+        do: 'end',
+        job: { status: 'sent', receiptId: 'receipt' },
+        sameId: false,
       })
     }
-    const tip = press()
-    expect(await done(tip)).toEqual({ status: 'checking' })
-    expect(saves).toEqual([true])
-    expect(calls.prepare).toHaveLength(2)
-    expect(calls.submit).toEqual([])
-    expect(inOutbox()).toEqual([calls.prepare[1]!.requestId])
-  })
+  )
 
   it.each([
     { earlierTipSent: true },
