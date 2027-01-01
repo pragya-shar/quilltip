@@ -122,6 +122,8 @@ async function registerArticle(
       splits: opts.splits ?? [],
       totals: opts.totals ?? {},
       status: opts.status ?? 'REGISTERED',
+      // Before every `event-<client_ref>` below.
+      lastEventId: 'event-',
       updatedAt: Date.now(),
     })
   )
@@ -197,7 +199,12 @@ async function applyEvent(
   t: T,
   clientRef: string,
   gross: bigint,
-  opts: { author?: string; highlight?: boolean; totalAfter?: bigint } = {}
+  opts: {
+    author?: string
+    highlight?: boolean
+    totalAfter?: bigint
+    splitCount?: number
+  } = {}
 ) {
   const event: StoredTippedEvent = {
     article_id: ARTICLE_KEY,
@@ -212,18 +219,29 @@ async function applyEvent(
     content_version: 1,
     client_ref: clientRef,
     total_after: (opts.totalAfter ?? gross).toString(),
-    split_count: 0,
+    split_count: opts.splitCount ?? 0,
   }
-  return t.run((ctx) =>
-    applyStoredTippedEvent(ctx, {
-      contractId: CORE,
-      txHash: 'ab'.repeat(32),
-      ledger: 1000,
-      eventId: `event-${clientRef}`,
-      event,
-      now: Date.now(),
+  const at = {
+    contractId: CORE,
+    txHash: 'ab'.repeat(32),
+    ledger: 1000,
+    eventId: `event-${clientRef}`,
+  }
+  return t.run(async (ctx) => {
+    // As the indexer stores it before its handler runs.
+    await ctx.db.insert('chainEvents', {
+      ...at,
+      network: 'TESTNET',
+      chainEpoch: 'testnet-test',
+      ledgerCloseTime: 0,
+      type: 'tipped',
+      topics: ['tipped', event.article_id, event.author],
+      data: event,
+      clientRef,
+      handled: 'done',
     })
-  )
+    return applyStoredTippedEvent(ctx, { ...at, event, now: Date.now() })
+  })
 }
 
 /** A v1 row: verified CONFIRMED by default. */
@@ -406,7 +424,7 @@ describe('authorEarnings for v2 direct and batch tips', () => {
       ],
     })
     const { clientRefs } = await prepare(t, s, [articleItem(s, '1000001', 40)])
-    await applyEvent(t, clientRefs[0]!, BigInt(1_000_001))
+    await applyEvent(t, clientRefs[0]!, BigInt(1_000_001), { splitCount: 2 })
     await sync(t)
     // net = 1,000,001 − 25,000 = 975,001; co-author floor(975,001 × 0.3) = 292,500
     expect(await earningsOf(t, s.coAuthorId)).toMatchObject({
@@ -415,6 +433,41 @@ describe('authorEarnings for v2 direct and batch tips', () => {
     expect(await earningsOf(t, s.authorId)).toMatchObject({
       earnedBaseUnits: { [TOKEN]: '682501' },
     })
+  })
+
+  it('the operator’s count finds the tips that paid co-authors, and says which are credited', async () => {
+    const t = newTest()
+    const s = await seed(t)
+    await registerArticle(t, s, {
+      splits: [
+        { recipient: AUTHOR, bps: 7_000 },
+        { recipient: OTHER_AUTHOR, bps: 3_000 },
+      ],
+    })
+    const pay = async (splitCount: number) => {
+      const item = articleItem(s, '1000001', 40)
+      const { clientRefs } = await prepare(t, s, [item])
+      await applyEvent(t, clientRefs[0]!, BigInt(1_000_001), { splitCount })
+    }
+    const count = () => t.query(internal.tipEarnings.sharedTipsCount, {})
+    await pay(0)
+    await pay(2)
+    const none = { paid: 2, withCoAuthors: 1, credited: 0, splitUnknown: 0 }
+    expect(await count()).toEqual(none)
+    await sync(t)
+    expect(await count()).toEqual({ ...none, credited: 1 })
+    // The stored split has two recipients, and this tip had three.
+    await pay(3)
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await sync(t)
+    expect(await count()).toEqual({
+      paid: 3,
+      withCoAuthors: 2,
+      credited: 1,
+      splitUnknown: 1,
+    })
+    expect(said.mock.calls.flat().join()).toContain('TIP_SPLIT_UNKNOWN')
+    said.mockRestore()
   })
 
   it('unverified and failed v2 rows earn nothing', async () => {
@@ -865,7 +918,7 @@ describe('earnings access and mixed summary', () => {
       ],
     })
     const { clientRefs } = await prepare(t, s, [articleItem(s, '1000001', 40)])
-    await applyEvent(t, clientRefs[0]!, BigInt(1_000_001))
+    await applyEvent(t, clientRefs[0]!, BigInt(1_000_001), { splitCount: 2 })
     await sync(t)
     // net 975,001: the co-author 292,500 and the author 682,501, and the
     // 40 cents in the same proportion of gross.

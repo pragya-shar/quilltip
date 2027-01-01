@@ -32,11 +32,12 @@ function scrolled(inside: Element) {
 }
 
 /**
- * A sheet's body that can leave the page and come back as it was. While it is
- * `away` it goes on running, with its step, its typed words and what it waits
- * for, but no element of it is in the document: nothing to see, to find, to
- * copy or to read out. It leaves in the commit that takes `away`, before the
- * browser draws.
+ * A sheet's body that can leave the page and come back. While it is `away` it
+ * goes on running, with its step and what it waits for, but no element of it
+ * is in the document: nothing to see, to find, to copy or to read out. It
+ * leaves in the commit that takes `away`, before the browser draws. What it
+ * draws only while a live read of the account answers, it takes down itself
+ * meanwhile, and what was typed there goes with it.
  *
  * It is drawn into an element of its own (`content`), which stands in the
  * sheet by a place that React adds and takes away. The place is before the
@@ -45,9 +46,17 @@ function scrolled(inside: Element) {
  */
 export function KeptBody({
   away,
+  checking = away,
+  footer = null,
   children,
 }: {
   away: boolean
+  /** Whether it is away for a check of the sign-in, and not only until its own
+   * reads have answered. */
+  checking?: boolean
+  /** The sheet's place for the body's actions, outside the body. They leave
+   * and come back with it. */
+  footer?: HTMLElement | null
   children: ReactNode
 }) {
   const [content] = useState(boxless)
@@ -77,20 +86,23 @@ export function KeptBody({
   // page body. It stays there when the body comes back, away from a button.
   const checked = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (!away || !left.current.focused) return
+    if (!away) return
+    // An action of the footer has left by now, and its focus with it.
+    const lost = footer !== null && document.activeElement === document.body
+    if (!left.current.focused && !lost) return
     left.current.focused = false
     focusDestination(
       checked.current
         ?.closest('dialog')
         ?.querySelector<HTMLElement>('[data-modal-title]')
     )
-  }, [away])
-  usePressesOnReturn(content, away)
+  }, [away, footer])
+  usePressesOnReturn(content, away, footer)
   return (
     <>
       {away ? (
         <div ref={checked}>
-          <CheckedBody />
+          <CheckedBody checking={checking} />
         </div>
       ) : (
         <div ref={placed} style={{ display: 'contents' }} />

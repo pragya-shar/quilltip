@@ -319,6 +319,7 @@ function bar() {
         amountCents: 100,
         line: null,
         payee: WRITER,
+        reader: null,
       },
       (phase) => {
         last = phase

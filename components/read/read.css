@@ -539,6 +539,22 @@
   .qt-read__dock:has([data-wallet-tip-action='failed']) > .qt-read__top {
     display: none;
   }
+  /* A wallet tip that may have been paid: no other tip beside its warning.
+   * What the bar says of a tip from the balance stays: that it is checked, and
+   * why one was refused, without the button and the amounts of a next one. It
+   * says so in the signed-in part only: while the shell's marker shows the
+   * sign-in link, the whole row goes, whatever the hidden part holds. */
+  :root:not([data-session='held'])
+    .qt-read__dock:has([data-unconfirmed])
+    > .qt-read__dock-row,
+  .qt-read__dock:has([data-unconfirmed])
+    > .qt-read__dock-row:not(:has(.qt-tip__note, [aria-busy='true'])),
+  .qt-read__dock:has([data-unconfirmed])
+    > .qt-read__dock-row
+    .qt-tip__bar:not(:has([aria-busy='true'])),
+  .qt-read__dock:has([data-unconfirmed]) > .qt-read__dock-row .qt-tip__picks {
+    display: none;
+  }
   /* Keep the whole payment outcome visible at narrow widths. */
   .qt-read__off {
     margin: 0;
@@ -950,7 +966,8 @@
   }
   /* At large text on a small screen the fine lines stop growing, so the
    * dock keeps to half of it and the chosen line stays in view. */
-  .qt-read__dock :is(.qt-read__testnet-first, .qt-read__cold) {
+  .qt-read__dock :is(.qt-read__testnet-first, .qt-read__cold),
+  .qt-read__wallet-tip > .qt-read__dock-note {
     font-size: min(
       var(--qt-text-ui-xs),
       max(
@@ -960,6 +977,10 @@
       )
     );
     line-height: 1.35;
+  }
+  /* Over the wallet's button, whose gap is enough. */
+  .qt-read__wallet-tip > .qt-read__dock-note {
+    padding-block-end: 0;
   }
 
   /* A newcomer's bar: who wrote it, one button, what its press is and

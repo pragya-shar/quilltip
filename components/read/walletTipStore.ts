@@ -9,6 +9,7 @@ import {
 } from '@/lib/walletTip/flow'
 import type { WalletRow, WalletTipServices } from '@/lib/walletTip/services'
 import { WORDS } from '@/lib/walletTip/words'
+import { LEFT } from '@/lib/walletTip/pending'
 import { loadWalletTipServices } from './walletTipLoader'
 import type { WalletTipProps } from './walletTip'
 
@@ -68,13 +69,15 @@ export const walletTip = {
    * while a tip is under way does nothing.
    */
   async press(
-    asked: WalletTipProps,
+    ask: WalletTipProps,
     convex: ConvexReactClient | null,
     options: { ask?: boolean } = {}
   ) {
     if (now && !isFinal(now.phase.phase)) return
     drop()
     const mine = turn
+    // Its own, for `settle`.
+    const asked = { ...ask }
     set({ asked, phase: { phase: 'loading' } })
     let services: WalletTipServices
     try {
@@ -94,6 +97,11 @@ export const walletTip = {
         amountCents: asked.amountCents,
         line: asked.line,
         payee: asked.payee,
+        // As it is when the tip is kept: they can leave while the wallet is
+        // being chosen.
+        get reader() {
+          return asked.reader
+        },
       },
       (phase) => {
         if (mine !== turn) return
@@ -104,6 +112,11 @@ export const walletTip = {
       }
     )
     void run.start(options)
+  },
+  /** Who is here now, once the page knows it. Not who pressed: that tip is
+   * nobody's from now on (`LEFT`), as the kept one is (`settleReader`). */
+  settle(here: string | null) {
+    if (now && now.asked.reader !== here) now.asked.reader = LEFT
   },
   /** The wallets to choose from, for the sheet. */
   wallets: async (): Promise<WalletRow[]> => (await loaded)?.wallets() ?? [],

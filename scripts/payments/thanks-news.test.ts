@@ -104,9 +104,11 @@ const lists: [string, (tips: ActivityItem[], thanked: boolean) => ReactNode][] =
     [
       'Balance',
       (items, thanked) => {
-        const { readerActivity, writerActivity } = fakePayments('ready')
+        const { balance, readerActivity, writerActivity } =
+          fakePayments('ready')
         return createElement(ActivitySection, {
           activity: activityLists({ ...readerActivity, items }, writerActivity),
+          balance,
           thanks: {
             reader: {
               of: () => ({

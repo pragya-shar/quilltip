@@ -21,6 +21,9 @@ export type WalletTipRequest = {
    * prepared payee must be this address, or nothing is signed.
    */
   payee: string | null
+  /** The account that is here at the press, null for nobody signed in: what
+   * the tab keeps of the tip is for them alone. */
+  reader: string | null
 }
 
 /** The receipt fields the sheet reads (`walletTips.receipt`). */

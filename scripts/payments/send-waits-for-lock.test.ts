@@ -836,6 +836,8 @@ describe('a tip that waits in Balance for its reader', () => {
       meta,
     }) as OutboxEntry
   const send = () => act(async () => paymentsActions.sendWaiting('kept'))
+  /** The tips whose last press on Send sent nothing. */
+  const missed = () => paymentsStore.get().missedSends
 
   it('goes out under the lock, once, also when Send is pressed again', async () => {
     localStorage.setItem(OUTBOX_KEY, JSON.stringify([kept()]))
@@ -849,6 +851,9 @@ describe('a tip that waits in Balance for its reader', () => {
     await tick(1_000)
     expect(sent()).toHaveLength(1)
     expect(server.under).toEqual([true])
+    // The second press was the first one: it says nothing of its own.
+    await tick(2 * TAP_WAIT_MS)
+    expect(missed()).toEqual({})
   })
 
   it('is one row in Balance all the time, also beside a tip that is pressed then', async () => {
@@ -890,6 +895,8 @@ describe('a tip that waits in Balance for its reader', () => {
     await act(async () => void pageOutbox().takeOver('kept'))
     await runs(20_000)
     expect(server.sends).toEqual([])
+    // It is being checked now, and has no Send to press again.
+    expect(missed()).toEqual({})
   })
 
   it('does not go out under another account of its reader', async () => {
@@ -907,12 +914,18 @@ describe('a tip that waits in Balance for its reader', () => {
     expect(stored()).toEqual([expect.objectContaining({ waiting: true })])
   })
 
-  it('stays there as it was when no lock came', async () => {
+  it('stays there as it was when no lock came, and this is said', async () => {
     locks.late.ms = 60_000
     localStorage.setItem(OUTBOX_KEY, JSON.stringify([kept()]))
     await controls({})
     await send()
-    await tick(2 * TAP_WAIT_MS)
+    await tick(TAP_WAIT_MS - 100)
+    // Pressed again meanwhile: the same press, with no words of its own.
+    await send()
+    expect(missed()).toEqual({})
+    await tick(100)
+    expect(missed()).toEqual({ kept: true })
+    await tick(TAP_WAIT_MS)
     expect(server.sends).toEqual([])
     expect(stored()).toEqual(
       [kept()].map((tip) =>
@@ -924,8 +937,41 @@ describe('a tip that waits in Balance for its reader', () => {
     )
     locks.late.ms = 0
     await send()
+    expect(missed()).toEqual({})
     await tick(500)
     expect(sent()).toHaveLength(1)
+    expect(missed()).toEqual({})
+  })
+
+  it('stays there when another tip comes into this browser meanwhile, and this is said', async () => {
+    localStorage.setItem(OUTBOX_KEY, JSON.stringify([kept()]))
+    await controls({})
+    await send()
+    await tick(100)
+    await act(async () => {
+      const other = { ...kept(), requestId: 'other', load: 'another-load' }
+      pageOutbox().put({ ...other, waiting: undefined }, true)
+    })
+    await tick(1_000)
+    expect(server.sends).toEqual([])
+    expect(missed()).toEqual({ kept: true })
+    await send()
+    await tick(500)
+    expect(sent()).toHaveLength(1)
+    expect(missed()).toEqual({})
+  })
+
+  it('and the page is put away while the press waits for the lock: nothing is said of it', async () => {
+    localStorage.setItem(OUTBOX_KEY, JSON.stringify([kept()]))
+    await controls({})
+    await send()
+    await tick(100)
+    await act(async () => pageLoad.renew(true))
+    expect(missed()).toEqual({})
+    await act(async () => pageLoad.renew())
+    await tick(TAP_WAIT_MS)
+    expect(missed()).toEqual({})
+    expect(server.sends).toEqual([])
   })
 })
 

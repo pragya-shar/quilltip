@@ -30,7 +30,7 @@ export function HeldProblem(props: {
       >
         Try again
       </Button>
-      <Button variant="quiet" block onClick={onCancel}>
+      <Button data-leaves="" variant="quiet" block onClick={onCancel}>
         Cancel
       </Button>
     </>

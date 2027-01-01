@@ -9,11 +9,26 @@
 import type { OutboxEntry } from './outbox'
 
 const reserved = new Set<OutboxEntry>()
+const listeners = new Set<() => void>()
+const changed = () => {
+  for (const listener of listeners) listener()
+}
 
 /** Reserves it. What is returned ends that, and is true the first time only. */
 export function reserveTip(entry: OutboxEntry): () => boolean {
   reserved.add(entry)
-  return () => reserved.delete(entry)
+  changed()
+  return () => {
+    const ended = reserved.delete(entry)
+    if (ended) changed()
+    return ended
+  }
 }
 
 export const reservedTips = (): OutboxEntry[] => [...reserved]
+
+/** After each change, before what the press came to is written or said. */
+export function onReserved(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => void listeners.delete(listener)
+}

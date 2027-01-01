@@ -1,6 +1,10 @@
 import { useLayoutEffect, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { PrivateView, type Visibility } from '../../lib/auth/privateView'
+import {
+  PrivateView,
+  VisiblePair,
+  type Visibility,
+} from '../../lib/auth/privateView'
 
 declare global {
   interface Window {
@@ -11,11 +15,22 @@ declare global {
 }
 
 /** A fixture page whose sign-in can be checked again or end while it is open
- * (components/providers/AuthSessionProvider.tsx does this in the app). */
-export function SignInState({ children }: { children: ReactNode }) {
+ * (components/providers/AuthSessionProvider.tsx does this in the app).
+ * `reader`: its account, for what a sheet keeps of that account's answers. */
+export function SignInState({
+  reader,
+  children,
+}: {
+  reader?: string
+  children: ReactNode
+}) {
   const [view, setView] = useState<Visibility>('current')
   useLayoutEffect(() => {
     window.__signIn = (next) => flushSync(() => setView(next))
   }, [])
-  return <PrivateView.Provider value={view}>{children}</PrivateView.Provider>
+  return (
+    <VisiblePair.Provider value={reader && `${reader}|1`}>
+      <PrivateView.Provider value={view}>{children}</PrivateView.Provider>
+    </VisiblePair.Provider>
+  )
 }

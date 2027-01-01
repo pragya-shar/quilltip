@@ -6,12 +6,17 @@ import {
   type WalletTipPhase,
 } from '@/lib/walletTip/flow'
 import {
+  LEFT,
   OBSERVER_KEY_KEY,
   PENDING_KEY,
   tabObserverKey,
   clearPending,
   holdsBrowser,
+  leaveUnconfirmed,
   readPending,
+  readUnconfirmed,
+  settleReader,
+  settleUnconfirmed,
   writePending,
   type PendingWalletTip,
 } from '@/lib/walletTip/pending'
@@ -52,6 +57,7 @@ const request: WalletTipRequest = {
   amountCents: 100,
   line: null,
   payee: 'GPAYEE',
+  reader: null,
 }
 
 function receipt(
@@ -145,8 +151,8 @@ function harness(opts: {
   }
 }
 
-function run(h: Harness) {
-  return walletTipRun(h.services, request, (phase) => {
+function run(h: Harness, reader: string | null = null) {
+  return walletTipRun(h.services, { ...request, reader }, (phase) => {
     h.phases.push(phase.phase)
     h.emit(phase)
   })
@@ -717,7 +723,7 @@ describe('the server clock and the server’s end', () => {
     h.push(receipt('checking'))
     h.push(null)
     expect(h.last()).toEqual({ phase: 'not-sent', message: WORDS.notSent })
-    expect(readPending(h.store)).toBeNull()
+    expect(h.store.getItem(PENDING_KEY)).toBeNull()
   })
 
   // An older copy of the server's database can lack the row of a tip that
@@ -729,6 +735,164 @@ describe('the server clock and the server’s end', () => {
     h.push(null)
     expect(h.last()).toEqual({ phase: 'not-sent', message: WORDS.unconfirmed })
     expect(readPending(h.store)).toBeNull()
+  })
+
+  it.each([null, 'ann'])(
+    'the row of a sent tip is gone: the tab keeps a note for its reader (%s), as after its time',
+    async (reader) => {
+      const h = harness({ address: 'GREADER', pay: sendingPay })
+      await run(h, reader).start()
+      h.push(receipt('checking', { txHash: 'hash-1' }))
+      h.push(null)
+      expect(readUnconfirmed(h.store)).toEqual({ unconfirmed: true, reader })
+      // Nothing of the tip itself, and nothing follows it any more.
+      expect(h.store.getItem(PENDING_KEY)).not.toContain('hash-1')
+      expect(h.unwatched()).toBe(1)
+      const said = h.phases.length
+      await vi.advanceTimersByTimeAsync(MAX_TIME * 1000 + 20 * 60_000)
+      expect(h.phases).toHaveLength(said)
+      expect(readUnconfirmed(h.store)).toEqual({ unconfirmed: true, reader })
+    }
+  )
+
+  it('so too for a tip that a reload took up with its hash', async () => {
+    const store = memoryStore()
+    const first = harness({
+      address: 'GREADER',
+      store,
+      // On the harness clock: the reload still finds a tip that can land.
+      pay: async (input) => {
+        input.onPrepared('sub-1', MAX_TIME, 1_000)
+        input.onSent('hash-1')
+        return { kind: 'sent', submissionId: 'sub-1', txHash: 'hash-1' }
+      },
+    })
+    const before = run(first)
+    await before.start()
+    before.stop()
+    const h = harness({ address: 'GREADER', store })
+    await run(h).start()
+    h.push(receipt('checking'))
+    h.push(null)
+    expect(h.last()).toEqual({ phase: 'not-sent', message: WORDS.unconfirmed })
+    expect(readUnconfirmed(store)).toEqual({ unconfirmed: true, reader: null })
+    expect(h.payCalls).toEqual([])
+  })
+
+  it.each([
+    ['confirmed', 'sent'],
+    ['failed', 'not-sent'],
+  ] as const)(
+    'its page left a note of it, and hears after all that it is %s: the note goes',
+    async (state, phase) => {
+      const h = harness({ address: 'GREADER', pay: sendingPay })
+      await run(h).start()
+      leaveUnconfirmed(readPending(h.store)!, h.store)
+      expect(readUnconfirmed(h.store)).not.toBeNull()
+      h.push(receipt(state, { txHash: 'hash-1' }))
+      expect(h.last().phase).toBe(phase)
+      expect(h.store.getItem(PENDING_KEY)).toBeNull()
+    }
+  )
+
+  // Also on a page that shows no bar any more: the wallet can still answer.
+  it.each(['stopped', 'followed'])(
+    'its reader left while the wallet was open, and the wallet sends it then: nobody’s, with no note at its end (%s)',
+    async (how) => {
+      let input: PayInput
+      let answer = (_: PayResult) => {}
+      const h = harness({
+        address: 'GREADER',
+        pay: (given) => {
+          input = given
+          given.onPrepared('sub-1', MAX_TIME, 1_000)
+          return new Promise((resolve) => (answer = resolve))
+        },
+      })
+      const mine = run(h, 'ann')
+      void mine.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(readPending(h.store)?.reader).toBe('ann')
+      if (how === 'stopped') mine.stop()
+      settleReader(null, h.store)
+      input!.onSent('hash-1')
+      answer({ kind: 'sent', submissionId: 'sub-1', txHash: 'hash-1' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(readPending(h.store)).toMatchObject({
+        submissionId: 'sub-1',
+        txHash: 'hash-1',
+        reader: LEFT,
+      })
+      if (how === 'stopped') return
+      h.push(receipt('checking', { txHash: 'hash-1' }))
+      h.push(null)
+      expect(h.store.getItem(PENDING_KEY)).toBeNull()
+    }
+  )
+
+  /** Pressed by ann and prepared; the wallet is still open. */
+  async function withTheWallet() {
+    let input: PayInput
+    const h = harness({
+      address: 'GREADER',
+      pay: (given) => {
+        input = given
+        given.onPrepared('sub-1', MAX_TIME, 1_000)
+        return new Promise(() => {})
+      },
+    })
+    void run(h, 'ann').start()
+    await vi.advanceTimersByTimeAsync(0)
+    return { h, sends: () => input.onSent('hash-1') }
+  }
+  /** Then no ledger can take a tip that was not sent. */
+  const OVER = (MAX_TIME + 61) * 1000
+
+  it('its reader signed out after its time, and is back as the wallet answers: nobody’s, with no note at its end', async () => {
+    const { h, sends } = await withTheWallet()
+    settleUnconfirmed(LEFT, OVER, h.store)
+    expect(h.store.getItem(PENDING_KEY)).toBeNull()
+    settleUnconfirmed('ann', OVER, h.store)
+    sends()
+    const kept = readPending(h.store)!
+    expect(kept).toMatchObject({ txHash: 'hash-1', reader: LEFT })
+    leaveUnconfirmed(kept, h.store)
+    expect(h.store.getItem(PENDING_KEY)).toBeNull()
+  })
+
+  it('its time ran out with its reader here, and the wallet answers after that: still theirs', async () => {
+    const { h, sends } = await withTheWallet()
+    settleUnconfirmed('ann', OVER, h.store)
+    expect(readUnconfirmed(h.store)?.reader).toBe('ann')
+    sends()
+    expect(readPending(h.store)).toMatchObject({
+      txHash: 'hash-1',
+      reader: 'ann',
+    })
+  })
+
+  it('a run that was stopped takes no note away: it can be about a later tip', async () => {
+    let answer = (_: PayResult) => {}
+    const h = harness({
+      address: 'GREADER',
+      pay: (input) => {
+        input.onPrepared('sub-1', MAX_TIME, 1_000)
+        return new Promise((resolve) => (answer = resolve))
+      },
+    })
+    const first = run(h)
+    void first.start()
+    await vi.advanceTimersByTimeAsync(0)
+    first.stop()
+    const old = readPending(h.store)!
+    writePending({ ...old, requestId: 'req-later' }, h.store)
+    leaveUnconfirmed(readPending(h.store)!, h.store)
+    answer({ kind: 'cancelled', submissionId: 'sub-1' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(readUnconfirmed(h.store)).toEqual({
+      unconfirmed: true,
+      reader: null,
+    })
   })
 
   it('waits for a receipt it has not read yet', async () => {

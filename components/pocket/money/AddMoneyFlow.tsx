@@ -7,6 +7,7 @@ import { Spinner } from '@/system/components/Spinner'
 import { DoneIcon } from '@/system/icons'
 import { showToast } from '@/system/toast'
 import { sheetStack } from '@/shell/sheetStack'
+import { useKeptAnswer } from '@/shell/sheets/useKeptAnswer'
 import {
   baseUnitsToCents,
   convertedMoney,
@@ -397,11 +398,15 @@ export function AddMoneyFlow({
     }
   }, [step.at, reading, services])
 
+  // The amounts are drawn from the reading as last known, so the one the
+  // reader chose stays while their sign-in is checked. What is prepared,
+  // signed and sent goes by `reading`.
+  const shownReading = useKeptAnswer(reading, reading !== undefined)
   const offer: AmountOffer | null =
-    reading && facts
+    shownReading && facts
       ? amountOffer({
-          priceUsd: reading.priceUsd,
-          balance: reading.confirmed,
+          priceUsd: shownReading.priceUsd,
+          balance: shownReading.confirmed,
           limits: facts.limits,
           spendable: facts.spendable,
           needCents: need?.cents ?? null,
@@ -872,7 +877,7 @@ export function AddMoneyFlow({
   )
 
   // What stopped it, in words, with the balance as it is read now.
-  const price = reading?.priceUsd ?? null
+  const price = shownReading?.priceUsd ?? null
   const problem =
     step.at === 'problem'
       ? failureView(step.failure, {
@@ -917,8 +922,8 @@ export function AddMoneyFlow({
     </Button>
   )
   const network = networkName()
-  const priceAt = reading?.priceAt
-    ? formatUntil(new Date(reading.priceAt))
+  const priceAt = shownReading?.priceAt
+    ? formatUntil(new Date(shownReading.priceAt))
     : null
 
   const quickTipsText = entry === 'balance' ? (outcome?.line ?? null) : null
@@ -990,7 +995,7 @@ export function AddMoneyFlow({
             {LINK_WAITING}
           </p>
         ) : null}
-        <Button variant="quiet" block onClick={leaveLink}>
+        <Button data-leaves="" variant="quiet" block onClick={leaveLink}>
           Cancel
         </Button>
       </div>
@@ -1006,7 +1011,7 @@ export function AddMoneyFlow({
           {keepReading}
         </>
       )
-    else if (reading && !reading.accepting)
+    else if (shownReading && !shownReading.accepting)
       body = (
         <>
           <p className="qt-add__body">
@@ -1220,6 +1225,7 @@ export function AddMoneyFlow({
         <p className="qt-add__fine">{smallestUnitLine(prepared.amount)}</p>
         <p className="qt-add__fine">Don’t see the request? Open your wallet.</p>
         <Button
+          data-leaves=""
           variant="quiet"
           block
           onClick={() => {
@@ -1306,7 +1312,7 @@ export function AddMoneyFlow({
         <Button variant="primary" size="l" block onClick={retry}>
           {label}
         </Button>
-        <Button variant="quiet" block onClick={close}>
+        <Button data-leaves="" variant="quiet" block onClick={close}>
           Cancel
         </Button>
       </>

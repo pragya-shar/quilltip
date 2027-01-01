@@ -5,7 +5,9 @@
  * stand-in sign-in state: once the page knows who is here, everybody else's
  * entries in this browser have none, and the entries themselves stay. A first
  * tip that was stopped before it was signed goes whole: only its own session
- * could press it again.
+ * could press it again. This tab's warning about a wallet tip goes too, and a
+ * wallet tip that can still arrive stays with no account in it, on pages with
+ * no tip bar as well.
  */
 import { act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -60,6 +62,7 @@ afterEach(async () => {
   vi.useRealTimers()
   await reload()
   window.localStorage.clear()
+  window.sessionStorage.clear()
 })
 
 const tip = (pair: string, over: Partial<OutboxEntry> = {}): OutboxEntry => ({
@@ -222,6 +225,66 @@ describe('a first tip that was stopped before it was signed', () => {
       expect(leftTips.has(A, `left-by-${A}`)).toBe(stays)
     }
   )
+})
+
+describe('this tab’s wallet tip', () => {
+  const KEY = 'quilltip.walletTip.v1'
+  const NOTE = { unconfirmed: true, reader: 'user-a' }
+  const TIP = {
+    requestId: 'wallet-tip',
+    observerKey: 'd'.repeat(64),
+    articleId: 'article',
+    submissionId: 'sub-1',
+    txHash: 'hash-1',
+    maxTime: Math.floor(Date.now() / 1000) + 300,
+    clockOffsetMs: 0,
+    line: null,
+    amountCents: 100,
+    startedAt: Date.now(),
+    reader: 'user-a',
+  }
+  const keep = (value: object) =>
+    window.sessionStorage.setItem(KEY, JSON.stringify(value))
+  const kept = () => JSON.parse(window.sessionStorage.getItem(KEY) ?? 'null')
+  const settled = () =>
+    act(async () => {
+      await new Promise((r) => setTimeout(r, 50))
+    })
+
+  it.each([
+    ['nobody', 'signed-out', null, null, { ...TIP, reader: '' }],
+    ['another account', 'signed-in', B, null, { ...TIP, reader: '' }],
+    ['its own reader', 'signed-in', A, NOTE, TIP],
+  ] as const)(
+    'with %s here, alone in the browser',
+    async (_who, says, token, note, tip) => {
+      for (const [before, after] of [
+        [NOTE, note],
+        [TIP, tip],
+      ]) {
+        keep(before!)
+        await page('loading', token)
+        await settled()
+        // Not before the page knows.
+        expect(kept()).toEqual(before)
+        await page(says)
+        await settled()
+        expect(kept()).toEqual(after)
+        await reload()
+      }
+    }
+  )
+
+  // No page with a tip bar was open in between.
+  it('a session that ended, and the same person signed in again: gone', async () => {
+    keep(NOTE)
+    await page('signed-out', null)
+    await settled()
+    await reload()
+    await page('signed-in', A_AGAIN)
+    await settled()
+    expect(kept()).toBeNull()
+  })
 })
 
 describe('the words of a tip stay', () => {

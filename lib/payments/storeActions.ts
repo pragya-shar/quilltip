@@ -11,9 +11,18 @@
  * keeps the single tap-expiry timer map (`tapTimers`) together with
  * `dropLate`, `queueTap`, `unregister` and `takeTap`.
  */
+import { pressAge } from './crossedPress'
 import { clocksNow } from './firstTipRequest'
+import {
+  idsOf,
+  pageOutbox,
+  pressedOn,
+  waitsForReader,
+  type OutboxEntry,
+} from './outbox'
 import { pageLoad } from './pageLoad'
 import { mayBecomeTip } from './pressAfterResult'
+import { reservedTips } from './reservedTips'
 import {
   CLEARED,
   TAP_WAIT_MS,
@@ -25,6 +34,7 @@ import {
   type QueuedTap,
   type TipRegistration,
 } from './store'
+import type { RequestClocks } from './types'
 
 /** The pair the server answered for: `<userId>|<sessionId>`. */
 export function pairOf(userId: string, sessionId: string): string {
@@ -71,7 +81,120 @@ pageLoad.subscribe(() => {
   const { queuedTaps, waitingSends } = paymentsStore.get()
   for (const [id, tap] of Object.entries(queuedTaps))
     dropLate(id, tap.requestId)
+  // Every tip of the last load is only asked about from now on.
   if (waitingSends.length) paymentsStore.set({ waitingSends: [] })
+  forgetMissedSends()
+})
+
+/**
+ * The presses on Send that no engine has taken yet (`waitingSends`), each with
+ * the pair and the clocks of its call and the timer of its limit. One that
+ * leaves the store in any other way than `takeWaiting` sent nothing, and this
+ * is said (`missedSends`): its limit, a balance that takes no tips, a new
+ * session, or everything of a reader cleared.
+ */
+const sends = new Map<
+  string,
+  {
+    pair: string | null
+    called: RequestClocks & { steady: number }
+    timer: ReturnType<typeof setTimeout>
+  }
+>()
+type Missed = PaymentsState['missedSends']
+/** The tips whose last press on Send sent nothing, and whose they are (a user
+ * id). The store says them while that reader is here. While nobody is, they
+ * wait here; with another account they are gone. */
+let missedOf: string | null = null
+let missedTips: Missed = {}
+
+function forgetMissedSends() {
+  if (missedOf === null) return
+  missedOf = null
+  missedTips = {}
+  paymentsStore.set({ missedSends: missedTips })
+}
+
+/** The reader who is here: nobody on a signed-out page. */
+const readerHere = ({ auth, session }: PaymentsState) =>
+  auth === 'signed-out' ? null : readerOf(session)
+
+/** Nothing of a press on Send was written. Said while the tip still waits for
+ * the reader who made it in `pair`, and only to them: read again now, for one
+ * that has ended, or that another page has, has no Send any more. It is said
+ * by the id the tip has now, which can be newer than the press
+ * (`followMissed`). */
+function missSending(requestId: string, pair: string | null) {
+  const current = paymentsStore.get()
+  const reader = readerOf(pair)
+  const here = readerHere(current)
+  if (!pair || !reader || (here !== null && here !== reader)) return
+  const mark = pageLoad.mark()
+  const waits = pageOutbox()
+    .list(reader)
+    .find(
+      (entry) =>
+        idsOf(entry).includes(requestId) &&
+        pressedOn(entry, mark) &&
+        waitsForReader(entry, (here && current.session) || pair)
+    )
+  if (!waits) return
+  missedTips = {
+    ...(missedOf === reader ? missedTips : {}),
+    [waits.requestId]: true,
+  }
+  missedOf = reader
+  if (here) paymentsStore.set({ missedSends: missedTips })
+}
+
+/** A tip that waits can get another id: a prepare from before it was laid back
+ * answers late. What is said of its last press goes with it. */
+function followMissed() {
+  if (missedOf === null) return
+  const next = { ...missedTips }
+  let moved = false
+  for (const entry of pageOutbox().list(missedOf)) {
+    const { requestId } = entry
+    const said = idsOf(entry).filter((id) => id !== requestId && id in next)
+    if (!said.length) continue
+    for (const id of said) delete next[id]
+    next[requestId] = true
+    moved = true
+  }
+  if (!moved) return
+  missedTips = next
+  if (readerHere(paymentsStore.get()) === missedOf)
+    paymentsStore.set({ missedSends: missedTips })
+}
+
+/** A press on Send was written: what was said of an earlier one goes, under
+ * each id that the tip has had. */
+function wroteWaiting(entry: OutboxEntry) {
+  const ids = idsOf(entry)
+  if (missedOf !== entry.userId || !ids.some((id) => id in missedTips)) return
+  missedTips = Object.fromEntries(
+    Object.entries(missedTips).filter(([id]) => !ids.includes(id))
+  )
+  if (readerHere(paymentsStore.get()) === missedOf)
+    paymentsStore.set({ missedSends: missedTips })
+}
+
+const NOTHING_MISSED: Missed = {}
+paymentsStore.subscribe(() => {
+  if (missedOf !== null) {
+    const here = readerHere(paymentsStore.get())
+    const said = here === missedOf ? missedTips : NOTHING_MISSED
+    if (here !== null && here !== missedOf) forgetMissedSends()
+    else if (paymentsStore.get().missedSends !== said)
+      paymentsStore.set({ missedSends: said })
+  }
+  for (const [requestId, { pair, timer }] of sends) {
+    const { waitingSends } = paymentsStore.get()
+    if (waitingSends.some((send) => send.requestId === requestId)) continue
+    clearTimeout(timer)
+    sends.delete(requestId)
+    missSending(requestId, pair)
+  }
 })
 
 /** A signed-out visitor's tip control needs the engine for its amounts. */
@@ -202,22 +325,67 @@ export const paymentsActions = {
     if (readerOf(current.session) !== readerOf(pair)) return
     paymentsStore.set({ missedTaps: { ...current.missedTaps, [id]: why } })
   },
-  /** The reader pressed Send on a tip kept waiting through an account
-   * switch: the engine sends it once, if the session still names them. */
-  sendWaiting(requestId: string) {
-    if (paymentsStore.get().waitingSends.some((w) => w.requestId === requestId))
-      return
+  /**
+   * The reader pressed Send on a tip kept waiting through an account switch:
+   * the engine sends it once, if the session still names them. `down`: when
+   * the finger went down, where the button noted it. Each press ends in one of
+   * two ways: its tip is written to be sent, or `missedSends` names it, until
+   * the next press. One that waits for the engine does so for `TAP_WAIT_MS`,
+   * and one that is taken for its load's lock (publishTip.ts); pressed again
+   * meanwhile, it is the same press.
+   */
+  sendWaiting(requestId: string, down?: RequestClocks) {
+    const same = (tip: { requestId: string }) => tip.requestId === requestId
+    if (sends.has(requestId) || reservedTips().some(same)) return
     // The pair the token names at this press, read now.
     paymentsStore.readSession()
-    const current = paymentsStore.get()
+    const { session: pair, waitingSends, missedSends } = paymentsStore.get()
+    const { [requestId]: _missed, ...missed } = missedSends
+    if (missedOf !== null && missedOf === readerOf(pair)) missedTips = missed
+    const called = clocksNow()
+    sends.set(requestId, {
+      pair,
+      called,
+      timer: setTimeout(() => {
+        const now = paymentsStore.get().waitingSends
+        paymentsStore.set({ waitingSends: now.filter((send) => !same(send)) })
+      }, TAP_WAIT_MS),
+    })
     paymentsStore.set({
       waitingSends: [
-        ...current.waitingSends,
-        { requestId, pair: current.session, down: clocksNow() },
+        ...waitingSends,
+        { requestId, pair, down: down ?? called },
       ],
+      missedSends: missed,
     })
     requestEngine()
   },
+  /**
+   * Takes the presses on Send, for the engine answering for `pair`; null: the
+   * balance takes no tips. Only while the binding holds, only those made in
+   * that pair's session, and none past its limit (a timer can run late in a
+   * hidden tab). The others sent nothing.
+   */
+  takeWaiting(pair: string | null): PaymentsState['waitingSends'] {
+    const may = pair !== null && paymentsActions.bound(pair)
+    const now = clocksNow()
+    const taken = paymentsStore.get().waitingSends.filter((send) => {
+      const kept = sends.get(send.requestId)
+      if (!may || send.pair !== pair || !kept) return false
+      return pressAge(kept.called, now) <= TAP_WAIT_MS
+    })
+    for (const { requestId } of taken) {
+      clearTimeout(sends.get(requestId)!.timer)
+      sends.delete(requestId)
+    }
+    paymentsStore.set({ waitingSends: [] })
+    return taken
+  },
+  /** A press on Send was taken, and nothing of it was written. */
+  missWaiting: missSending,
+  wroteWaiting,
+  /** The outbox changed (`missedSends` names each tip by the id it has now). */
+  followMissed,
   /** The control was pressed again: it no longer says nothing was sent. */
   clearMissed(id: string) {
     const current = paymentsStore.get()

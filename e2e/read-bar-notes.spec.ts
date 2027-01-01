@@ -1,6 +1,9 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { words as newcomerWords } from '../components/newcomer/words'
-import { EARLIER_LOST } from '../components/read/refusalWords'
+import {
+  EARLIER_LOST,
+  PRESS_SENT_NOTHING,
+} from '../components/read/refusalWords'
 import { highFeeWords } from '../lib/payments/highFee'
 import {
   PRICE_PAUSE_AT_PRESS,
@@ -178,6 +181,13 @@ const NOTES: Note[] = [
     query: '&pay=failed&code=EARLIER_TIP_SENT',
     reach: press,
     says: 'Your earlier tip was sent.',
+    ways: [KEEP_READING, WALLET],
+  },
+  {
+    when: 'a press sent nothing, and nothing more is known',
+    query: '&pay=failed&code=NOT_SENT',
+    reach: press,
+    says: PRESS_SENT_NOTHING,
     ways: [KEEP_READING, WALLET],
   },
   {
@@ -1410,7 +1420,7 @@ const BALANCE_FIGURE = [
   // Undecided, not too weak: the scan does not judge a text of symbols only.
   // By the colours in system/tokens.css, "≈" has 7.5 to 1 in light and 9.9 to
   // 1 in dark, where 4.5 is needed.
-  'color-contrast: .qt-balance-caption__open > .qt-money[data-size="s"][data-tone="default"] > .qt-money__figure > .qt-money__digits[aria-hidden="true"] > .qt-money__approx',
+  'color-contrast, not decided (nonBmp): .qt-balance-caption__open > .qt-money[data-size="s"][data-tone="default"] > .qt-money__figure > .qt-money__digits[aria-hidden="true"] > .qt-money__approx',
 ]
 const SCANNED: {
   state: string
@@ -1494,6 +1504,23 @@ const SCANNED: {
     has: /97\.5% goes to Tomás\./,
   },
 ]
+
+test('the scan reports a text that is too weak and one it cannot decide, each with its reason', async ({
+  page,
+}) => {
+  await page.setContent(`<!doctype html><html lang="en"><title>Scan</title>
+    <main style="background: #ffffff">
+      <p id="weak" style="color: #999999">Weak words</p>
+      <p id="shaded" style="color: #111111; background-image:
+        linear-gradient(#ffffff, #eeeeee)">Words on a gradient</p>
+      <p style="color: #111111">Strong words</p>
+    </main></html>`)
+  expect(await contrastScan(page, 'main')).toEqual([
+    'color-contrast, too weak (#999999 on #ffffff; 2.84 of 4.5:1; with main): #weak',
+    // On a gradient the scan names neither colour.
+    'color-contrast, not decided (bgGradient; with #shaded): #shaded',
+  ])
+})
 
 for (const { state, query, reach, part = BAR, has, known = [] } of SCANNED)
   for (const colorScheme of ['light', 'dark'] as const)

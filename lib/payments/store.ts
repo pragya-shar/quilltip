@@ -134,6 +134,10 @@ export type PaymentsState = {
     pair: string | null
     down: RequestClocks
   }[]
+  /** Waiting tips whose last press on Send sent nothing, by request id: said
+   * until the next press (`sendWaiting`, storeActions.ts). It stays through a
+   * new session of their reader, and is never there for anybody else. */
+  missedSends: Record<string, true>
   /** The user and session the server answered for, `<userId>|<sessionId>`,
    * claimed by the engine (`claim`) before it publishes; null when none. */
   owner: string | null
@@ -166,6 +170,7 @@ let state: PaymentsState = {
   registrations: {},
   watches: { reader: 0, writer: 0, earnings: 0 },
   shells: 0,
+  missedSends: {},
   session: null,
   held: null,
 }
@@ -173,6 +178,14 @@ let state: PaymentsState = {
 const listeners = new Set<() => void>()
 let engineWanted: (() => void) | null = null
 let retryLoad: (() => void) | null = null
+
+/** Who is here: a reader's id, or null for nobody. Undefined while the page
+ * does not know: the server's word and the stored token have to agree. */
+export function readerHere(): string | null | undefined {
+  const { auth, session } = state
+  if (auth === 'signed-in') return readerOf(session) ?? undefined
+  return auth === 'signed-out' && session === null ? null : undefined
+}
 
 /** Asks the shell to load the engine (`storeActions.ts` shares the callback). */
 export function requestEngine() {

@@ -35,6 +35,7 @@ import { forgetEngineMemory } from '../../components/payments/PaymentsEngine'
 import { PaymentsShell } from '../../components/payments/PaymentsShell'
 import { LiveTip, type LiveTipValue } from '../../components/read/LiveTip'
 import { ColdFine } from '../../components/read/ColdFine'
+import { PRESS_SENT_NOTHING } from '../../components/read/refusalWords'
 import { TipBar } from '../../components/read/TipBar'
 import { EARLY_PRESS_LIMIT_MS } from '../../hooks/read/useEarlyPress'
 import {
@@ -3221,6 +3222,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
     ['TAB_DAILY_LIMIT', KEEP],
     ['TAB_ABOVE_TIP_MAX', ANOTHER],
     ['TAB_OVER_KEY_LIMIT', ANOTHER],
+    ['NOT_SENT', KEEP],
   ] as const
 
   describe('the button that only leaves is judged by when the press went down', () => {
@@ -3261,6 +3263,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
     const BACK = [
       ['TAB_TIP_PENDING', KEEP],
       ['TAB_GIFT_TOPPING_UP', KEEP],
+      ['NOT_SENT', KEEP],
     ] as const
     // Today's limit is the control: tipping stays closed after the leave.
     for (const [code, words] of [...BACK, LEAVES[2]])
@@ -3377,6 +3380,28 @@ describe('a refusal with a button that only leaves it, and the tip button that c
         expect(server.accepted).toEqual([])
       })
   })
+
+  // The same tip may have gone out by another press, so nothing here sends it
+  // again at once.
+  for (const how of ['finger', 'Space'] as const)
+    it(`NOT_SENT, "${KEEP}" by ${how}: too early it stays, then it leaves, a second quick press sends nothing, and a press after that is one tip`, async () => {
+      await refusedWith('NOT_SENT', KEEP)
+      expect(host.textContent).toContain(PRESS_SENT_NOTHING)
+      expect(host.textContent).not.toMatch(/charged|try again/i)
+      await tick(300)
+      await presses(how)
+      expect(says()).toBe(KEEP)
+      await tick(800)
+      await presses(how)
+      expect(says()).toBe(TIP)
+      await tick(120)
+      await presses(how)
+      expect(await sendsInAll()).toBe(1)
+      expect(server.accepted).toEqual([])
+      await presses(how)
+      expect(await sendsInAll()).toBe(2)
+      expect(server.accepted).toHaveLength(1)
+    })
 
   // So does a button that opens a way to money: a reader whose account
   // was made with a wallet can add money, or set this device up.
@@ -3719,6 +3744,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
 
   // A button that sends again keeps the full second after the result.
   describe('a button that sends again keeps the full second', () => {
+    const TOO_LATE = 'TAB_PREPARE_EXPIRED'
     for (const how of ['finger', 'Space'] as const) {
       for (const [down, up] of [
         [505, 575],
@@ -3726,7 +3752,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
         [990, 1_100],
       ] as const)
         it(`"Try again", ${how} down ${down} ms after the result and up at ${up}: it stays, and nothing is sent`, async () => {
-          await refusedWith('NOT_SENT', AGAIN)
+          await refusedWith(TOO_LATE, AGAIN)
           await tick(down)
           await presses(how, up - down)
           expect(says()).toBe(AGAIN)
@@ -3734,7 +3760,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
         })
 
       it(`"Try again", ${how} down 1,105 ms after the result: the tip is sent again, once`, async () => {
-        await refusedWith('NOT_SENT', AGAIN)
+        await refusedWith(TOO_LATE, AGAIN)
         await tick(1_105)
         await presses(how, 60)
         expect(await sendsInAll()).toBe(2)
@@ -3742,8 +3768,8 @@ describe('a refusal with a button that only leaves it, and the tip button that c
 
       // A tip can wait before it is known that it was not sent (the page
       // waits up to 3 s for its turn to send). The bar says "Sending" from
-      // the press on and takes no press. Then it says that nothing reached
-      // Quilltip, and the button that sends again keeps the full second.
+      // the press on and takes no press. Then it says that this took too
+      // long, and the button that sends again keeps the full second.
       it(`a tip that waits 3 s and then was not sent, pressed again by ${how} in the wait and in the second after it: one request, and the words say that it was not sent`, async () => {
         await settled()
         await press()
@@ -3755,11 +3781,11 @@ describe('a refusal with a button that only leaves it, and the tip button that c
         }
         await tick(1_500)
         expect(says()).toBe('Sending $1')
-        await answers({ kind: 'refused', code: 'NOT_SENT' })
+        await answers({ kind: 'refused', code: TOO_LATE })
         await tick(0)
         expect(says()).toBe(AGAIN)
         expect(host.textContent).toContain(
-          'Your tip did not reach Quilltip. You were not charged.'
+          'Your tip took too long to send. You were not charged.'
         )
         let at = 0
         for (const ms of [0, 300, 999]) {
@@ -3777,7 +3803,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
         await settled()
         await press()
         await tick(3_000)
-        await answers({ kind: 'refused', code: 'NOT_SENT' })
+        await answers({ kind: 'refused', code: TOO_LATE })
         await tick(0)
         expect(says()).toBe(AGAIN)
         await tick(1_105)
@@ -3789,7 +3815,7 @@ describe('a refusal with a button that only leaves it, and the tip button that c
       // It sends through the tip button's own press, so it asks the same
       // question about a tip that ends while it is held.
       it(`"Try again", held by ${how} while a tip of this reader gets its result in another tab: not sent again, and a fresh press sends it once`, async () => {
-        await refusedWith('NOT_SENT', AGAIN)
+        await refusedWith(TOO_LATE, AGAIN)
         const end = inOtherTab(server.user)
         await tick(1_105)
         await goesDown(how)

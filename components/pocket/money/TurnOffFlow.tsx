@@ -505,7 +505,13 @@ export function TurnOffFlow({
           >
             Turn off quick tips
           </AskButton>
-          <Button variant="quiet" block disabled={step.busy} onClick={close}>
+          <Button
+            data-leaves=""
+            variant="quiet"
+            block
+            disabled={step.busy}
+            onClick={close}
+          >
             Not now
           </Button>
         </div>
@@ -544,7 +550,7 @@ export function TurnOffFlow({
           >
             Try again
           </AskButton>
-          <Button variant="quiet" block onClick={close}>
+          <Button data-leaves="" variant="quiet" block onClick={close}>
             Not now
           </Button>
         </div>
@@ -574,7 +580,7 @@ export function TurnOffFlow({
           >
             Confirm in wallet
           </AskButton>
-          <Button variant="quiet" block onClick={close}>
+          <Button data-leaves="" variant="quiet" block onClick={close}>
             Done
           </Button>
         </div>
@@ -628,7 +634,7 @@ export function TurnOffFlow({
         >
           Try again
         </Button>
-        <Button variant="quiet" block onClick={close}>
+        <Button data-leaves="" variant="quiet" block onClick={close}>
           Cancel
         </Button>
       </>

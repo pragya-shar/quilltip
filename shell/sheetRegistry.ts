@@ -13,6 +13,14 @@ import { declaredSheet } from './sheets'
  *
  * The component renders a `Sheet` from the design system with the `open`
  * and `onClose` it is given, so it gets the focus rules and the exit.
+ *
+ * Before a sheet with a button that sends or asks a wallet is registered:
+ * after a sign-in check it takes no press for a second by the page's hold
+ * (./sheets/RegisteredSheet), which is weaker than that of a declared sheet
+ * (./sheets/usePressesOnReturn). It counts a finger from when it came up, it
+ * knows no key that was down before, it lets presses through where the
+ * component draws its `Sheet` in a later commit, it holds Close too, and it
+ * holds the page also when the sheet was closed during the check.
  */
 export type SheetComponentProps<P = unknown> = {
   open: boolean

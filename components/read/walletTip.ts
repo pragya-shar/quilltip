@@ -7,6 +7,8 @@ export type WalletTipProps = {
   writerName: string
   /** The writer's payout address the page was given, or null. */
   payee: string | null
+  /** The account that pressed it, null for nobody signed in. */
+  reader: string | null
   amountCents: number
   /** "$1", in the bar's words. */
   amountDisplay: string

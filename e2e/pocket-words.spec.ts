@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { markSheet, signInBecomes } from './helpers/signInOfASheet'
 
 // The writer's sheet "Words readers tipped" (components/pocket/sheets/
 // TippedWords.tsx): what each sentence earned, the way to the words, and the
@@ -410,3 +411,109 @@ test('by keys a line opens and closes with the focus on it', async ({
   await expect(line.locator('.qt-words__open')).toBeHidden()
   await expect(button).toBeFocused()
 })
+
+// Whoever presses twice on the button that opens a sheet meets its scrim with
+// the second press. Between the two the page can ask again whether the sign-in
+// still stands. The sheet is covered then: for that check, and until its own
+// list has answered again (shell/sheets/useKeptAnswer.ts). The second press
+// closes nothing and opens nothing, and the sheet comes back with the same
+// lines. The place that a line names is asked for again, as at the first time.
+for (const [covered, views, why] of [
+  ['while the sign-in is checked', ['checking'], 'Checking your sign-in.'],
+  ['until its list has answered again', ['checking', 'current'], 'Loading.'],
+] as const)
+  test(`a double press on the button that opens the sheet, covered ${covered}, leaves it open and as it was`, async ({
+    page,
+  }) => {
+    await page.clock.install()
+    await page.goto('/pocket?scenario=ready&role=writer&tipped-read=held')
+    const opener = page.getByRole('button', { name: 'Words readers tipped' })
+    await expect(opener).toBeVisible()
+    // High on the page, where a covered sheet leaves its scrim free at every
+    // width: it is short, at the foot of a phone or in the middle.
+    await opener.evaluate((button) => {
+      button.closest<HTMLElement>('.qt-page')!.style.paddingBottom = '150vh'
+      button.style.scrollMarginTop = '6rem'
+      button.scrollIntoView({ block: 'start', behavior: 'instant' })
+    })
+    const sheet = sheetOf(page)
+    const dialogs = page.locator('dialog[open]')
+    // Once before, so that its code is there and it opens at once.
+    await press(opener)
+    await expect(sheet.locator('.qt-words__line')).not.toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(dialogs).toHaveCount(0)
+
+    // From here the page's clock stands, and each press is at its own time.
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 2_000)
+    const now = () => page.evaluate(() => performance.now())
+    const box = (await opener.boundingBox())!
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+    const pressThere = () =>
+      test.info().project.use.hasTouch
+        ? page.touchscreen.tap(x, y)
+        : page.mouse.click(x, y)
+    const onTheScrim = () =>
+      page.evaluate(
+        ([x, y]) => {
+          const at = document.elementFromPoint(x!, y!)
+          return at !== null && at === at.closest('dialog')
+        },
+        [x, y]
+      )
+
+    await pressThere()
+    const pressed = await now()
+    // Whole, with the place that each of its twin lines asks for.
+    const places = sheet.locator('.qt-words__where:not([aria-busy])')
+    const placed = () =>
+      expect(async () => {
+        await page.clock.runFor(5)
+        expect(await places.count()).toBe(2)
+      }).toPass({ intervals: [20], timeout: 15_000 })
+    await placed()
+    // What stands in a place line is drawn anew with its next answer.
+    const inPlaces = await places.locator('*').count()
+    const was = await markSheet(page)
+    const away = {
+      left: 0,
+      text: '',
+      title: 'Words readers tipped',
+      checked: true,
+      focusInside: true,
+    }
+    expect(await signInBecomes(page, ...views)).toEqual(away)
+    // Still a double press by its time, and the sheet lies over the button.
+    const again = 450 - ((await now()) - pressed)
+    expect(again).toBeGreaterThan(0)
+    await page.clock.runFor(again)
+    expect(await onTheScrim()).toBe(true)
+    await pressThere()
+    for (let step = 0; step < 15; step++) {
+      await page.clock.runFor(100)
+      expect(await dialogs.count()).toBe(1)
+      expect(await page.locator('[data-was-in-the-sheet]').count()).toBe(0)
+      expect(await sheet.locator('[data-sheet-checked]').count()).toBe(1)
+    }
+
+    // The sign-in still stands and the list answers: the same sheet. Covered
+    // for more than a second by now, it says why (shell/sheets/CheckedBody.tsx).
+    expect(await signInBecomes(page, 'current')).toEqual({ ...away, text: why })
+    await page.evaluate(() =>
+      (window as unknown as { answerWords: () => void }).answerWords()
+    )
+    await expect(sheet.locator('[data-sheet-checked]')).toHaveCount(0)
+    await placed()
+    await expect(page.locator('[data-was-in-the-sheet]')).toHaveCount(
+      was.parts - inPlaces
+    )
+    expect(await sheet.locator('.qt-modal__body').textContent()).toBe(was.text)
+
+    // A press of its own there does close it, covered or not.
+    await signInBecomes(page, ...views)
+    await page.clock.runFor(1_000)
+    expect(await onTheScrim()).toBe(true)
+    await pressThere()
+    await page.clock.runFor(1_000)
+    await expect(dialogs).toHaveCount(0)
+  })

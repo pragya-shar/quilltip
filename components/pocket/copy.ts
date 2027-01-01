@@ -1,5 +1,6 @@
 import type { ActivityStatus } from '@/system/components/ActivityRow'
 import type { ActivityItem, BalanceView } from '@/lib/pocket/types'
+import type { WaitingState } from '@/lib/pocket/waitingTip'
 import { NOTHING_LEFT, ONLY_PRACTICE_LEFT } from '@/lib/pocket/withdrawAmount'
 
 /**
@@ -18,6 +19,10 @@ export const KEPT_TITLE = 'A tip from before you signed out'
 /** A tip that is over, and nobody can tell whether it was sent: the same words
  * as the tip bar's (`TIP_LOST_WORDS` in system/money/tipNote.ts). */
 export const LOST_TIP = 'We can’t tell whether this tip was sent.'
+
+/** A press on "Send" that sent nothing. It names no other tip and no charge:
+ * the list that it stands in has the reader's other tips. */
+export const SEND_STOPPED = 'This press sent nothing.'
 
 /** A money sheet with nobody signed in. It never says whether something was
  * sent: an earlier request of the same reader is not known to it. */
@@ -76,26 +81,60 @@ export const CREDIT_WORDS = {
   sample: 'Tips go to Quilltip.',
 } as const
 
-export function rowWords(item: ActivityItem): RowWords {
+const checks = (long: string): RowWords => ({
+  status: 'sending',
+  short: 'Checking your tip',
+  long,
+})
+const waits = (long: string): RowWords => ({
+  status: 'pending',
+  short: 'Waiting for you',
+  long,
+})
+const neverSent = (long: string): RowWords => ({
+  status: 'failed',
+  short: 'Not sent',
+  long,
+})
+
+/**
+ * A tip kept unsent (another sign-in, the same reader signed in again, or a
+ * voucher stopped before it left), by what stands for it now
+ * (`lib/pocket/waitingTip.ts`). All of its words are here. While something of
+ * it is not known, they invite no press. "Not sent" stands only where no press
+ * can have sent it, and says that it does not go out by itself. Nothing is
+ * said about later: not that it can still be paid, and not that it was
+ * cancelled.
+ */
+export const WAITING_TIP: Record<WaitingState, RowWords> = {
+  send: waits('This tip only goes through if you press Send.'),
+  again: waits('That press didn’t send your tip. Press Send to try again.'),
+  asked: checks('You pressed Send. Wait for the result before trying again.'),
+  reading: checks('We’re checking whether you can send this tip.'),
+  closing: neverSent(
+    'You’re withdrawing your testnet balance. This tip won’t be sent automatically.'
+  ),
+  none: neverSent(
+    'You have no testnet balance for tips. This tip won’t be sent automatically.'
+  ),
+  over: neverSent(
+    'You can’t send this tip now. It won’t be sent automatically.'
+  ),
+}
+
+/** `waiting`: what stands for a tip kept unsent. Not given: it waits for its
+ * reader's press, and no more is known here. */
+export function rowWords(
+  item: ActivityItem,
+  waiting: WaitingState | null = null
+): RowWords {
   const reader = item.role === 'reader'
   switch (item.status) {
     case 'sending':
-      // Kept unsent (another sign-in, the same reader signed in again, or
-      // a voucher stopped before it left): it goes only on a press. No
-      // cause is given, and nothing about money.
-      if (item.waiting)
-        return {
-          status: 'pending',
-          short: 'Waiting for you',
-          long: 'Not sent yet. Send it now, or leave it and it is cancelled within a few minutes.',
-        }
+      if (item.waiting) return WAITING_TIP[waiting ?? 'send']
       // Signed and sent, its answer lost: no promise about money either way.
       if (item.checking)
-        return {
-          status: 'sending',
-          short: 'Checking your tip',
-          long: 'Checking your tip. Nothing new is sent for it.',
-        }
+        return checks('Checking your tip. Nothing new is sent for it.')
       return {
         status: 'sending',
         short: 'Sending',
@@ -132,6 +171,9 @@ export function rowWords(item: ActivityItem): RowWords {
           short: LOST_TIP,
           long: LOST_TIP,
         }
+      // Only this press is known to have sent nothing.
+      if (item.stopped)
+        return { status: 'failed', short: 'Not sent', long: SEND_STOPPED }
       // It never left: the server closed its request, or never had it.
       if (item.notSent)
         return {

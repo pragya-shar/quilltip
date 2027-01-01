@@ -373,6 +373,10 @@ describe('read-only path: every runbook command', () => {
     [['chain/tabPairOwners:count', '{}'], '{}'],
     [['earnings:movedWalletsCount'], '{}'],
     [['earnings:movedWalletsCount', '{}'], '{}'],
+    [['tipEarnings:unlistedTipsCount'], '{}'],
+    [['tipEarnings:unlistedTipsCount', '{}'], '{}'],
+    [['tipEarnings:sharedTipsCount'], '{}'],
+    [['tipEarnings:sharedTipsCount', '{}'], '{}'],
     [['chain/tabReconcile:countAccountContracts'], '{}'],
     [['chain/tabReconcile:countAccountContracts', '{}'], '{}'],
     // Email lookup keys: the dry run, page by page.
@@ -411,6 +415,8 @@ describe('read-only path: every runbook command', () => {
       'userFieldLimits:countUserCopiesOverLimit',
       'chain/tabPairOwners:count',
       'earnings:movedWalletsCount',
+      'tipEarnings:unlistedTipsCount',
+      'tipEarnings:sharedTipsCount',
       'chain/tabReconcile:countAccountContracts',
     ])
   })
@@ -474,6 +480,9 @@ describe('read-only path: near misses', () => {
     ['chain/tabPairOwners:count', '{"cursor":null}'],
     ['chain/tabPairOwners:page', '{"cursor":null}'],
     ['earnings:movedWalletsCount', '{"cursor":null}'],
+    ['tipEarnings:unlistedTipsCount', '{"apply":true}'],
+    ['tipEarnings:sharedTipsCount', '{"cursor":null}'],
+    ['tipEarnings:syncV2TipEarnings'],
     ['earnings:mine'],
     ['earnings:registrationRequestsCount'],
     ['chain/tabPairOwners:walletPage', '{"cursor":null}'],
@@ -1083,44 +1092,68 @@ describe('read-only CLI', () => {
     expect(fs.existsSync(destination)).toBe(false)
   })
 
-  it('shows the counts of moved wallets only when all ten are there, and nothing else', async () => {
-    const fn = 'earnings:movedWalletsCount'
-    const counts = {
-      accounts: 9,
-      accountsCollectedAboveSettled: 1,
-      pairs: 12,
-      wallets: 7,
-      walletsOfTwoAccounts: 1,
-      payouts: 4,
-      payoutsWithAnotherAccount: 1,
-      accountsPaidAboveOwnAtWallet: 1,
-      payoutsOfNoAccount: 0,
-      payoutsWithoutRecord: 0,
-    }
-    const run = (response: unknown) =>
-      cli(['run', fn], {
-        capture: {
-          status: 0,
-          stdout: JSON.stringify(response),
-          stderr: 'private-diagnostic',
-        },
+  it.each<[string, Record<string, number>]>([
+    [
+      'earnings:movedWalletsCount',
+      {
+        accounts: 9,
+        accountsCollectedAboveSettled: 1,
+        pairs: 12,
+        wallets: 7,
+        walletsOfTwoAccounts: 1,
+        payouts: 4,
+        payoutsWithAnotherAccount: 1,
+        accountsPaidAboveOwnAtWallet: 1,
+        payoutsOfNoAccount: 0,
+        payoutsWithoutRecord: 0,
+      },
+    ],
+    [
+      'tipEarnings:unlistedTipsCount',
+      {
+        writers: 3,
+        counted: 9,
+        listed: 7,
+        writersShort: 1,
+        missing: 2,
+        writersOver: 0,
+        tipsWithoutRow: 2,
+      },
+    ],
+    [
+      'tipEarnings:sharedTipsCount',
+      { paid: 12, withCoAuthors: 2, credited: 1, splitUnknown: 1 },
+    ],
+  ])(
+    'shows the counts of %s only when all are there, and nothing else',
+    async (fn, counts) => {
+      const run = (response: unknown) =>
+        cli(['run', fn], {
+          capture: {
+            status: 0,
+            stdout: JSON.stringify(response),
+            stderr: 'private-diagnostic',
+          },
+        })
+      const result = await run({
+        ...counts,
+        address: 'private-address',
+        other: 3,
       })
-    const result = await run({
-      ...counts,
-      address: 'private-address',
-      other: 3,
-    })
-    expect(result.code).toBe(0)
-    expect(result.spawned).toEqual([['run', fn, '{}']])
-    expect(result.logged.at(-1)?.counts).toEqual(counts)
-    expect(result.out + JSON.stringify(result.logged)).not.toContain('private-')
-    for (const name of Object.keys(counts)) {
-      const part = await run({ ...counts, [name]: undefined })
-      expect(part.code).toBe(1)
-      expect(part.logged.at(-1)?.errorClass).toBe('incomplete-count')
-      expect(part.logged.at(-1)?.counts).toBeUndefined()
+      expect(result.code).toBe(0)
+      expect(result.spawned).toEqual([['run', fn, '{}']])
+      expect(result.logged.at(-1)?.counts).toEqual(counts)
+      expect(result.out + JSON.stringify(result.logged)).not.toContain(
+        'private-'
+      )
+      for (const name of Object.keys(counts)) {
+        const part = await run({ ...counts, [name]: undefined })
+        expect(part.code).toBe(1)
+        expect(part.logged.at(-1)?.errorClass).toBe('incomplete-count')
+        expect(part.logged.at(-1)?.counts).toBeUndefined()
+      }
     }
-  })
+  )
 
   it('shows the accounts by balance contract as three numbers and nothing else', async () => {
     const fn = 'chain/tabReconcile:countAccountContracts'

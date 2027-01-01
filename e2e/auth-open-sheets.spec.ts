@@ -8,8 +8,8 @@
  *    first account is left in an open sheet, also not while it closes.
  * 2. The sign-in is checked and the check has no answer: the sheet stays and
  *    shows nothing of the account, for as long as that takes. It closes when
- *    the answer is no. When it is yes, the sheet is there as it was, and its
- *    button that sends takes no press for a second.
+ *    the answer is no. When it is yes, the sheet is there as it was, and
+ *    takes no press for a second.
  * 3. An ordinary renewal, a new session of the same account, a look into
  *    another window and a short time offline change nothing.
  *
@@ -17,7 +17,9 @@
  * writes that tip into the browser's storage, in the form in which the app
  * keeps one of its own; no tip is made, signed or sent here. The rest is the
  * app itself: Balance and the Shelf read the tip, draw it and open its
- * receipt.
+ * receipt. The accounts are new and have no balance, so the receipt says that
+ * the tip cannot go out and offers no Send. Send in a receipt that was covered
+ * like this one: e2e/pocket.spec.ts.
  *
  * Runs in the sign-in suite (bun run test:e2e:auth).
  */
@@ -151,7 +153,8 @@ async function prepare(context: BrowserContext) {
       __far: (() => void)[]
     }
     // The page tells its mark to nobody, and a tip that is not from its own
-    // load offers no Send. So every random id of one load is the same here.
+    // load waits for no press. So every random id of one load is the same
+    // here.
     const load = crypto.randomUUID()
     w.__load = load
     Object.defineProperty(crypto, 'randomUUID', { value: () => load })
@@ -391,6 +394,27 @@ const PATHS: Record<From, string> = {
   'the balance sheet': '/',
 }
 
+/** What the receipt of a tip that waits says to a reader with no balance. */
+const NO_BALANCE =
+  'You have no testnet balance for tips. This tip won’t be sent automatically.'
+
+/** The receipt is open and shows its tip, and why that cannot go out. */
+async function expectReceipt(page: Page, words: TipWords) {
+  // Over the balance sheet it is the second one.
+  const receipt = openSheets(page).last()
+  await expect(receipt.getByText(NO_BALANCE, { exact: true })).toBeVisible({
+    timeout: 15_000,
+  })
+  await expect(receipt.locator('[data-modal-title]')).toHaveText('Receipt')
+  await expect(receipt.getByText('Not sent', { exact: true })).toBeVisible()
+  for (const text of [words.writer, words.line, words.title])
+    await expect(receipt.getByText(text)).toBeVisible()
+  await expect(receipt).toContainText(words.amount)
+  await expect(receipt.getByRole('button', { name: /send|tip/i })).toHaveCount(
+    0
+  )
+}
+
 /** Opens the receipt of the waiting tip where a reader opens it. */
 async function openReceipt(page: Page, from: From, words: TipWords) {
   if (from === 'the balance sheet')
@@ -409,12 +433,7 @@ async function openReceipt(page: Page, from: From, words: TipWords) {
           name: new RegExp(`^${words.writer}, .*open receipt$`),
         })
   )
-  const send = openSheets(page).getByRole('button', {
-    name: `Send ${words.amount}`,
-  })
-  await expect(send).toBeVisible({ timeout: 15_000 })
-  await expect(openSheets(page).getByText(words.title)).toBeVisible()
-  return send
+  await expectReceipt(page, words)
 }
 
 /** A page signed in as a new account, with its receipt open and watched. */
@@ -434,7 +453,7 @@ async function readerWithReceipt(
   await refresh.settled(1)
   const words = tipWords()
   const requestId = await putWaitingTip(context, page, tokens, words, tipAt)
-  const send = await openReceipt(page, from, words)
+  await openReceipt(page, from, words)
   await watch.start(
     {
       sheet: Object.values(words),
@@ -443,7 +462,7 @@ async function readerWithReceipt(
     // Balance is a sheet there itself.
     from === 'the balance sheet' ? 'sheet' : 'sheet and page'
   )
-  return { account, words, requestId, send, watch, refresh }
+  return { account, words, requestId, watch, refresh }
 }
 
 /** Holds the page's next request for a new token until `release`, and counts
@@ -725,7 +744,7 @@ test('a check of the sign-in with no answer leaves nothing in the open receipt, 
   expect(watch.moments).toEqual(['sheet and page', 'nothing'])
 })
 
-test('offline while the sign-in is checked: nothing in the open receipt; when it still stands the receipt is back, and Send takes no press for a second', async ({
+test('offline while the sign-in is checked: nothing in the open receipt; when it still stands the receipt is back as it was, and takes no press for a second', async ({
   context,
   page,
 }) => {
@@ -755,17 +774,19 @@ test('offline while the sign-in is checked: nothing in the open receipt; when it
       ({ target }) =>
         w.__downs.push({
           at: performance.now() - w.__backAt,
-          on: (target as Element).closest('button')?.textContent ?? '',
+          on: (target as Element).closest('a, button')?.textContent ?? '',
         }),
       true
     )
   })
-  const send = openSheets(page).getByRole('button', {
-    name: `Send ${words.amount}`,
-  })
-  const box = await restingBox(page, send)
-  const press = () =>
-    page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+  // The one control in this receipt: it leaves for the article.
+  const readMore = openSheets(page).getByRole('link', { name: 'Read more' })
+  const middle = async () => {
+    await readMore.scrollIntoViewIfNeeded()
+    const { x, y, width, height } = await restingBox(page, readMore)
+    return [x + width / 2, y + height / 2] as const
+  }
+  const place = await middle()
 
   await context.setOffline(true)
   await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false)
@@ -773,8 +794,8 @@ test('offline while the sign-in is checked: nothing in the open receipt; when it
   await expectChecked(page, watch.moments, words)
   await page.waitForTimeout(11_000)
   await expectChecked(page, watch.moments, words)
-  // A press where Send stood reaches nothing.
-  await press()
+  // A press where that link stood reaches nothing.
+  await page.touchscreen.tap(...place)
   expect(watch.moments).toEqual(['sheet and page', 'nothing'])
 
   // The network is back, and with it the check's answer: still signed in.
@@ -782,15 +803,22 @@ test('offline while the sign-in is checked: nothing in the open receipt; when it
   await context.setOffline(false)
   await refresh.reached()
   await refresh.release()
-  await page.waitForFunction(
-    () =>
-      [...document.querySelectorAll('dialog[open] button')].some((button) =>
-        button.textContent?.startsWith('Send $')
-      ),
-    undefined,
+  // Where the link stands once the receipt says all that it said: until the
+  // balance is read again its last sentence is another one.
+  const back = await page.waitForFunction(
+    (sentence) => {
+      const sheet = document.querySelector<HTMLElement>('dialog[open]')
+      const link = [...(sheet?.querySelectorAll('a') ?? [])].find(
+        ({ textContent }) => textContent === 'Read more'
+      )
+      if (!link || !sheet!.innerText.includes(sentence)) return null
+      const { x, y, width, height } = link.getBoundingClientRect()
+      return [x + width / 2, y + height / 2] as const
+    },
+    NO_BALANCE,
     { timeout: 15_000 }
   )
-  await press()
+  await page.touchscreen.tap(...(await back.jsonValue())!)
   const downs = () =>
     page.evaluate(
       () =>
@@ -803,14 +831,14 @@ test('offline while the sign-in is checked: nothing in the open receipt; when it
     description: String(Math.round(early!.at)),
   })
   expect(whileChecked!.on).toBe('')
-  expect(early!.on, 'the early press was on Send').toContain(
-    `Send ${words.amount}`
-  )
+  expect(early!.on, 'the early press was on the link').toBe('Read more')
   expect(early!.at).toBeGreaterThanOrEqual(0)
   expect(early!.at, 'the press came inside the second').toBeLessThan(1_000)
   await page.waitForTimeout(1_500)
-  // It sent nothing: the receipt stands, and its tip waits as before.
-  await expect(send).toBeVisible()
+  // It led nowhere: the receipt stands as it was, and its tip waits as before.
+  expect(new URL(page.url()).pathname).toBe('/pocket')
+  await expect(openSheets(page)).toHaveCount(1)
+  await expectReceipt(page, words)
   expect(await storedTip(page, requestId)).toMatchObject({ waiting: true })
   expect(await storedTip(page, requestId)).not.toHaveProperty('pressedAt')
   expect(calls).toEqual([])
@@ -819,17 +847,20 @@ test('offline while the sign-in is checked: nothing in the open receipt; when it
   expect(watch.moments.at(-1)).toBe('sheet and page')
   expect(watch.moments.slice(2)).not.toContain('nothing')
 
-  // The next press is taken, as on any receipt: it closes.
-  await press()
-  expect((await downs())[2]!.on).toContain(`Send ${words.amount}`)
-  await expect(openSheets(page)).toHaveCount(0, { timeout: 5_000 })
+  // The next press is taken: the reader leaves for the article.
+  await page.touchscreen.tap(...(await middle()))
+  await page.waitForURL(({ pathname }) => pathname === words.href, {
+    timeout: 15_000,
+  })
+  await expect(openSheets(page)).toHaveCount(0)
+  expect(calls).toEqual([])
 })
 
 test('a renewal, a new session of the same account, another window and a short time offline leave the open receipt as it is', async ({
   context,
   page,
 }) => {
-  const { account, send, watch, refresh } = await readerWithReceipt(
+  const { account, words, watch, refresh } = await readerWithReceipt(
     context,
     page,
     'Balance'
@@ -882,7 +913,7 @@ test('a renewal, a new session of the same account, another window and a short t
   await page.waitForTimeout(3_000)
   stands('a new session of the same account')
   await expect(placeholder(page)).toHaveCount(0)
-  await expect(send).toBeVisible()
+  await expectReceipt(page, words)
   expect((await watch.report()).load).toBe(load)
 })
 

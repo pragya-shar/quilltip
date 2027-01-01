@@ -109,8 +109,17 @@ const subscribe = (changed: () => void) => {
   listeners.add(changed)
   return () => listeners.delete(changed)
 }
+/** A balance that a tip can go out from. */
+const balance = {
+  ...unwiredSource.useBalance(),
+  status: 'ready' as const,
+  device: 'ready' as const,
+  deviceReady: true,
+  settlement: { enabled: true, expectedWithinMs: 60_000 },
+}
 const source = {
   ...unwiredSource,
+  useBalance: () => balance,
   format: {
     money: (cents: number) => formatMoney(cents),
     token: (base: string) => formatTokenAmount(base),

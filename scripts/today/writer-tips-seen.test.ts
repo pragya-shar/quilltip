@@ -71,6 +71,7 @@ const show = (
     root.render(
       h(ActivitySection, {
         activity: activityLists(reader, writer),
+        balance: views.balance,
         thanks: {
           reader: {
             of: (id) =>

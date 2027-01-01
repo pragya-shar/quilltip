@@ -23,7 +23,6 @@ import { useSayThanks, useThanks } from '../../../hooks/payments/useThanks'
 import { useSupporterNumber } from '../../../hooks/payments/useSupporterNumber'
 import { money } from '../../../lib/payments/money'
 import { paymentsStore } from '../../../lib/payments/store'
-import { paymentsActions } from '../../../lib/payments/storeActions'
 import { tipCounts } from '../../../lib/payments/tipCounts'
 import type {
   ActivityItem,
@@ -65,11 +64,17 @@ import { ElsewherePage } from './ElsewherePage'
 import { TodayStandIn } from './TodayStandIn'
 import { withdrawalFixture } from './withdrawal'
 import { chainView } from './closingSessions'
+import { waitingTipFixture } from './waitingTip'
 import { accountOpeningFixture, withNoBalance } from './accountOpening'
 import { useSentStart } from '@/lib/pocket/sentStart'
 import { useAddedDeposit } from '@/lib/pocket/addedDeposit'
 import { holdReceipts } from './convex-react'
-import { useTippedWords, useWordsPlace, wordsReceipts } from './tippedWords'
+import {
+  readsAnew,
+  useTippedWords,
+  useWordsPlace,
+  wordsReceipts,
+} from './tippedWords'
 import { moneyMoves, movesWent } from './moves'
 import { passkeysFixture } from '../you/passkeys'
 import { PasskeysSourceContext } from '../../../components/you/passkeys/source'
@@ -156,9 +161,9 @@ import { FIRST_PAGE, sentTips, thankedTips, tipAnswers } from '../sentTips'
 //               without a reload
 //   ?open-start with ?open=balance-withdraw: the sheet at its first step,
 //               the start of the withdrawal
-//   ?waiting-tip  the reader's tip that is sending was kept unsent (an
-//               account switch): a $1 tip that goes only on their press;
-//               `window.__sends()` lists the tips a press asked to send
+//   ?waiting-tip=, ?stop=  the reader's tip that is sending was kept unsent,
+//               and goes only on their press (./waitingTip); what lets no tip
+//               go out
 //   ?not-sent   a $1 tip that was under way when its page was left, and was
 //               not sent: told in this list alone, once
 //   ?no-record  the reader's tips that arrived have no public record yet
@@ -203,19 +208,6 @@ if (auth !== 'signed-out' || params.get('held') === 'yes')
 const session = auth === 'signed-in' ? 'person1|session1' : null
 paymentsStore.readSession = () => paymentsStore.setSession(session)
 paymentsStore.set({ auth, session })
-// The tips a press on a receipt's Send asked to send, in order.
-declare global {
-  interface Window {
-    __sends: () => string[]
-  }
-}
-const sends: string[] = []
-const sendWaiting = paymentsActions.sendWaiting
-paymentsActions.sendWaiting = (requestId) => {
-  sends.push(requestId)
-  sendWaiting(requestId)
-}
-window.__sends = () => [...sends]
 const actKind = params.get('act')
 const lateSheet = declaredSheet(params.get('late-sheet') ?? '')
 if (lateSheet) {
@@ -349,21 +341,7 @@ if (params.has('paid') && base.earnings.status === 'ready')
     ...base.earnings,
     collected: money(Number(params.get('paid'))),
   }
-// `?waiting-tip`: see above. Its receipt offers Send.
-if (params.has('waiting-tip'))
-  base.reader = {
-    ...base.reader,
-    items: base.reader.items.map((item) =>
-      item.status === 'sending'
-        ? {
-            ...item,
-            waiting: true as const,
-            requestId: item.requestId ?? 'request-waiting',
-            amount: money(100),
-          }
-        : item
-    ),
-  }
+const waitingTip = waitingTipFixture(params, NOW)
 // `?not-sent`: see above.
 if (params.has('not-sent'))
   base.reader = {
@@ -737,7 +715,8 @@ function useWithClosed(balance: BalanceView): BalanceView {
     [balance, now]
   )
 }
-const useFixtureBalance = () => useWithClosed(useWithOthers(useMoney()))
+const useFixtureBalance = () =>
+  waitingTip.useStop(useWithClosed(useWithOthers(useMoney())))
 const source: PocketSource = {
   useWired: () => !params.has('unwired'),
   format: { money: exactCents, token: tokenAmount },
@@ -753,7 +732,9 @@ const source: PocketSource = {
     }, [base, server, side])
     const held = useSyncExternalStore(subscribeHeld, () => readerHeld)
     const paged = usePaged(merged)
-    return side === 'reader' && held ? LOADING_TIPS : paged
+    const kept = waitingTip.useList(paged)
+    if (side !== 'reader') return paged
+    return held ? LOADING_TIPS : kept
   },
   useAskTip: () => askTip,
   useAddMoney: () => {
@@ -826,7 +807,7 @@ createRoot(document.getElementById('root')!).render(
     >
       <PasskeysSourceContext.Provider value={passkeys}>
         <PocketSourceContext.Provider value={source}>
-          <SignInState>
+          <SignInState reader={readsAnew ? 'writer' : undefined}>
             <AppShell
               beside={
                 <>

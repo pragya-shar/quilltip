@@ -50,7 +50,10 @@ import type { TipController } from '@/hooks/read/payments'
 import { paymentsStore } from '@/lib/payments/store'
 import { formatMoney } from '@/lib/payments/money'
 import { effectiveChoice, tipChoices } from '@/lib/payments/views'
-import { refusalWords } from '@/components/read/refusalWords'
+import {
+  PRESS_SENT_NOTHING,
+  refusalWords,
+} from '@/components/read/refusalWords'
 import { tipOutcome } from '@/components/read/tipOutcome'
 import { useDayLimit } from '@/components/read/dayLimit'
 import { tipStops } from '@/components/read/tipStops'
@@ -579,8 +582,6 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
     'TAB_PRICE_UNAVAILABLE',
     'TAB_CLOSING',
     'STOPPED_key_missing',
-    'UNREACHABLE',
-    'NOT_SENT',
   ])
     it(`${code} is a refusal: "not charged", and Try again is a new tip`, () => {
       const failed = failedAfter(code)
@@ -594,6 +595,21 @@ describe('rule 3: Sent only after acceptance, and true refusals', () => {
       act(() => vi.advanceTimersByTime(DOUBLE_TAP_MS))
       press()
       expect(failed.tip).toHaveBeenCalledTimes(1)
+      expect(sent).toHaveLength(0)
+    })
+
+  // The same tip may have gone out by another press.
+  for (const code of ['UNREACHABLE', 'NOT_SENT'])
+    it(`${code}: only that this press sent nothing, with no word about a charge, and a button that only leaves it`, () => {
+      const failed = failedAfter(code)
+      render({ live: { ...live(failed), refusal: refusal(code) } })
+      expect(text()).toContain(PRESS_SENT_NOTHING)
+      expect(text()).not.toMatch(/charged|try again/i)
+      expect(button()!.textContent).toContain('Keep reading')
+      act(() => vi.advanceTimersByTime(SELF_CLOSE_HOLD_MS))
+      press()
+      expect(failed.reset).toHaveBeenCalled()
+      expect(failed.tip).not.toHaveBeenCalled()
       expect(sent).toHaveLength(0)
     })
 

@@ -7,10 +7,13 @@
  * address belongs to no user. `net` is the recorded on-chain `Tipped.net`
  * (`netBaseUnits`), never a client value.
  *
- * - **Co-author splits.** `Tipped.net` covers every recipient. When the
- *   article's registered splits start with the on-chain author, `net` is
- *   divided with the contract's rule (I-2): each later recipient receives
- *   `floor(net × bps / 10,000)` and the first the remainder.
+ * - **Co-author splits.** `Tipped.net` covers every recipient. It is divided
+ *   with the split that stood at the tip (`chain/tipSplit.ts`) and the
+ *   contract's rule (I-2): each later recipient receives
+ *   `floor(net × bps / 10,000)` and the first the remainder. A tip with
+ *   co-authors waits until the indexer has its event. When the events do not
+ *   say how it was divided, nobody is credited: the row is marked with
+ *   `earningsSkipReason: 'split_unknown'`, and the tip stays paid and counted.
  * - **Idempotency.** A row is handled once; `earningsAppliedAt` marks it.
  * - **Review.** A `MISMATCH` row with `needsReview` (a payment field differs,
  *   or the transaction holds no `Tipped` event) is not credited: its stored
@@ -22,21 +25,22 @@
  *   ownership.
  * - **Cents.** The display figures use the USD amount stored on the row at
  *   prepare (`amountCents`), in proportion to each recipient's share of gross.
- * - **List.** While the wallet tip switch is on, each credit also writes
- *   one `directTipCredits` row for that user, with their share, which the
- *   writer's list of direct tips reads.
+ * - **List.** Each credit also writes one `directTipCredits` row for that
+ *   user, with their share, which the writer's list of direct tips reads. It
+ *   does not ask the wallet tip switch: a tip under way as the switch goes
+ *   off is still paid and credited, and no later run writes its row.
  */
 import {
-  isStellarAddressVerified,
   verifiedStellarAddress,
   walletNetworkPassphrase,
 } from './walletVerification'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { BPS_DENOMINATOR } from './chain/fees'
+import { verifiedHolders } from './chain/payoutWallet'
+import { splitAtTip } from './chain/tipSplit'
 import { creditAuthorEarnings, roundCents } from './authorEarnings'
 import { contractVersionOf } from './tipReads'
-import { walletTipsEnabled } from './chain/tipPrepare'
 
 export type TipTable = 'tips' | 'highlightTips'
 type TipRow = Doc<'tips'> | Doc<'highlightTips'>
@@ -47,6 +51,9 @@ export type ApplyResult =
   | 'already_applied'
   | 'no_amount'
   | 'needs_review'
+  /** Nothing is written: a later sync asks again. */
+  | 'waiting'
+  | 'split_unknown'
 
 const BASE_UNITS = /^[0-9]{1,39}$/
 
@@ -108,13 +115,8 @@ async function userForAddress(
   const network = walletNetworkPassphrase()
   const expected = await ctx.db.get(row.authorId)
   if (verifiedStellarAddress(expected, network) === address) return expected
-  const matches = (
-    await ctx.db
-      .query('users')
-      .withIndex('by_stellar_address', (q) => q.eq('stellarAddress', address))
-      .take(50)
-  ).filter((user) => isStellarAddressVerified(user, network))
-  return matches.length === 1 ? matches[0]! : null
+  const holders = await verifiedHolders(ctx, address, network)
+  return holders.length === 1 ? holders[0]! : null
 }
 
 async function articleTitle(ctx: MutationCtx, row: TipRow): Promise<string> {
@@ -166,8 +168,6 @@ async function creditUser(
     v2EarnedCents: roundCents((earnings.v2EarnedCents ?? 0) + cents),
   })
   // The writer's list of direct tips shows this share, for this writer.
-  // Written only while the wallet tip switch is on: off, nothing reads it.
-  if (!walletTipsEnabled()) return
   await ctx.db.insert('directTipCredits', {
     userId: credit.userId,
     chainEpoch: credit.row.chainEpoch ?? '',
@@ -232,22 +232,21 @@ export async function applyV2TipEarnings(
   const net = parseBaseUnits(row.netBaseUnits)
   const token = row.onChainTokenContractId ?? row.tokenContractId
   const author = row.onChainAuthorAddress
-  const articleKey = row.onChainArticleKey ?? row.chainArticleKey
   if (net === null || net <= BigInt(0) || !token || !author) {
     await mark('no_amount')
     return 'no_amount'
   }
 
-  // Article keys stay the same after a testnet reset: use this epoch's row.
-  const chainArticle = articleKey
-    ? ((
-        await ctx.db
-          .query('chainArticles')
-          .withIndex('by_article_key', (q) => q.eq('articleKey', articleKey))
-          .take(20)
-      ).find((article) => article.chainEpoch === row.chainEpoch) ?? null)
-    : null
-  const shares = recipientShares(net, author, chainArticle?.splits ?? [])
+  const split = await splitAtTip(ctx, row, author)
+  if (split.state === 'waiting') return 'waiting'
+  if (split.state === 'unknown') {
+    console.error(
+      JSON.stringify({ code: 'TIP_SPLIT_UNKNOWN', table, tipId: row._id })
+    )
+    await mark('split_unknown')
+    return 'split_unknown'
+  }
+  const shares = recipientShares(net, author, split.splits)
   const title = await articleTitle(ctx, row)
   for (const { address, share } of shares) {
     if (share <= BigInt(0)) continue
@@ -267,10 +266,13 @@ export async function applyV2TipEarnings(
   return 'credited'
 }
 
-/** Rows read per (table, status) in one sync run. */
+/** Rows handled per (table, status) in one sync run. */
 export const SYNC_BATCH = 50
+/** Rows read for them: tips that wait for their event stay in the range, and
+ * must not keep the ones behind them from their credit. */
+export const SYNC_READ = 200
 
-const SYNC_SOURCES: Array<{
+export const SYNC_SOURCES: Array<{
   table: TipTable
   paidStatus: 'CONFIRMED' | 'MISMATCH'
 }> = [
@@ -307,8 +309,9 @@ export async function hasV2TipsToCredit(ctx: QueryCtx): Promise<boolean> {
  * through the `by_version_status_earnings` index. Handling a row sets
  * `earningsAppliedAt`, which moves it out of the index range, so the next
  * pass starts where this one stopped. No cursor is kept, so a row confirmed
- * late or out of order is still found. Returns true when a source may have
- * more rows.
+ * late or out of order is still found. A tip that waits for its event is left
+ * in the range and looked past. `more` is true when a source may have more
+ * rows to handle now.
  */
 export async function syncV2TipEarningsBatch(
   ctx: MutationCtx,
@@ -317,12 +320,14 @@ export async function syncV2TipEarningsBatch(
   let credited = 0
   let more = false
   for (const source of SYNC_SOURCES) {
-    const rows = await uncredited(ctx.db, source).take(SYNC_BATCH)
-    for (const row of rows) {
+    let handled = 0
+    for (const row of await uncredited(ctx.db, source).take(SYNC_READ)) {
       const result = await applyV2TipEarnings(ctx, source.table, row._id, now)
       if (result === 'credited') credited += 1
+      if (result !== 'waiting') handled += 1
+      if (handled === SYNC_BATCH) break
     }
-    if (rows.length === SYNC_BATCH) more = true
+    if (handled === SYNC_BATCH) more = true
   }
   return { credited, more }
 }

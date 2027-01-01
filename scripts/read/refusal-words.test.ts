@@ -76,7 +76,6 @@ const ROWS: [string[], string, object][] = [
     'The price moved before your tip was sent.',
     AGAIN,
   ],
-  [['NOT_SENT', 'UNREACHABLE'], 'Your tip did not reach Quilltip.', AGAIN],
   [['EXPIRED_CONFIRMED'], 'Not sent.', { again: 'Tip' }],
   [
     [
@@ -103,6 +102,11 @@ const ROWS: [string[], string, object][] = [
 /** An earlier tip decides or was sent, part of one may have been paid, or
  * nobody can tell any more: nothing is said about a charge. */
 const NO_CLAIM: [string[], string, object][] = [
+  [
+    ['NOT_SENT', 'UNREACHABLE'],
+    'This press sent nothing. Check Balance for earlier tips.',
+    KEEP,
+  ],
   [
     ['TAB_FIRST_TIP_HELD', 'HOLD_LIVE'],
     'Your first tip is still on its way.',

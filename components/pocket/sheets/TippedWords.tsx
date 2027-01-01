@@ -6,6 +6,7 @@ import { useMemo, useState } from 'react'
 import { Skeleton } from '@/system/components/Skeleton'
 import { TestnetNote } from '@/system/components/TestnetNote'
 import type { SheetBodyProps } from '@/shell/sheets/types'
+import { useKeptAnswer } from '@/shell/sheets/useKeptAnswer'
 import { useAccount } from '@/lib/auth/account'
 import { useLiveTippedWords } from '@/lib/pocket/liveTippedWords'
 import { usePocketSource } from '@/lib/pocket/source'
@@ -29,7 +30,8 @@ export default function TippedWordsBody({
   const articleId = props?.articleId ?? null
   const source = usePocketSource()
   const useTippedWords = source.useTippedWords ?? useLiveTippedWords
-  const view = useTippedWords(articleId)
+  const live = useTippedWords(articleId)
+  const view = useKeptAnswer(live, live.status !== 'loading', articleId ?? '')
   const signedOut = useAccount() === null
   const { entries } = view
   const articles = useMemo(

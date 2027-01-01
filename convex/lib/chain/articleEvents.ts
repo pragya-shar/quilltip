@@ -100,7 +100,7 @@ function u32Of(value: unknown, field: string): number {
   return n
 }
 
-function splitsOf(value: unknown) {
+export function splitsOf(value: unknown) {
   if (!Array.isArray(value)) throw new EventDecodeError('splits is not a list')
   return value.map((item, i) => {
     const s = (item ?? {}) as Record<string, unknown>

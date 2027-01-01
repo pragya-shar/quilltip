@@ -44,6 +44,7 @@ declare global {
     __you: {
       state: () => backend.YouState
       latency: (ms: number) => void
+      handleAnswer: (ms: number | null) => void
       failNext: (name: string) => void
       failUpload: () => void
       feedbackSent: (n: number) => void
@@ -98,6 +99,7 @@ const passkeys = passkeysFixture(
 window.__you = {
   state: () => backend.current(),
   latency: (ms) => backend.update((s) => void (s.latencyMs = ms)),
+  handleAnswer: (ms) => backend.update((s) => void (s.handleMs = ms)),
   failNext: (name) => backend.update((s) => void (s.failNext = name)),
   failUpload: () => backend.update((s) => void (s.failUpload = true)),
   feedbackSent: (n) => backend.update((s) => void (s.feedbackThisHour = n)),

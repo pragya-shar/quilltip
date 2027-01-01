@@ -98,6 +98,7 @@ export function convexErrorCode(error: unknown): {
   earlierRequestId?: string
   /** The reader's present number (lib/payments/tipNumber.ts). */
   tipRevision?: string
+  earlierTipSent?: true
 } | null {
   if (typeof error !== 'object' || error === null) return null
   let data = (error as { data?: unknown }).data
@@ -109,10 +110,8 @@ export function convexErrorCode(error: unknown): {
     }
   }
   if (typeof data !== 'object' || data === null) return null
-  const { code, message, earlierRequestId, tipRevision } = data as Record<
-    string,
-    unknown
-  >
+  const { code, message, earlierRequestId, tipRevision, earlierTipSent } =
+    data as Record<string, unknown>
   if (typeof code !== 'string') return null
   return {
     code,
@@ -121,6 +120,11 @@ export function convexErrorCode(error: unknown): {
       ? { earlierRequestId }
       : {}),
     ...(typeof tipRevision === 'string' ? { tipRevision } : {}),
+    ...(code === 'TAB_TIP_CROSSED' &&
+    typeof tipRevision === 'string' &&
+    earlierTipSent === true
+      ? { earlierTipSent: true as const }
+      : {}),
   }
 }
 

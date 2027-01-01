@@ -29,8 +29,9 @@
  *
  * Once it knows who is here, or that nobody is, no words of anybody else's
  * tips stay in this browser (lib/payments/outbox.ts, `clearOthers`;
- * lib/payments/leftTips.ts, `keepOnly`): a session can end with no sign-out,
- * and another reader can come in its place.
+ * lib/payments/leftTips.ts, `keepOnly`; lib/walletTip/pending.ts,
+ * `settleReader`): a session can end with no sign-out, and another reader can
+ * come in its place.
  */
 import { useVisibleAuth } from '@/lib/auth/privateView'
 import {
@@ -49,7 +50,7 @@ import {
   tokenAlone,
 } from '@/lib/auth/rejectedToken'
 import { tipsStored } from '@/lib/payments/storedTips'
-import { isTokenKey, paymentsStore, readerOf } from '@/lib/payments/store'
+import { isTokenKey, paymentsStore, readerHere } from '@/lib/payments/store'
 import { PaymentsBoundary } from './PaymentsBoundary'
 
 export const FIRST_RETRY_MS = 5_000
@@ -59,14 +60,6 @@ export const MAX_RETRY_MS = 5 * 60 * 1000
  * answer each attempt itself). */
 export const engineCode = {
   load: () => import('./PaymentsEngine'),
-}
-
-/** Who is here: a reader's id, or null for nobody. Undefined while the page
- * does not know: the server's word and the stored token have to agree. */
-function readerHere(): string | null | undefined {
-  const { auth, session } = paymentsStore.get()
-  if (auth === 'signed-in') return readerOf(session) ?? undefined
-  return auth === 'signed-out' && session === null ? null : undefined
 }
 
 export function PaymentsShell() {
@@ -150,8 +143,9 @@ export function PaymentsShell() {
     void Promise.all([
       import('@/lib/payments/outbox'),
       import('@/lib/payments/leftTips'),
+      import('@/lib/walletTip/pending'),
     ])
-      .then(([{ createOutbox }, { leftTips }]) => {
+      .then(([{ createOutbox }, { leftTips }, { settleReader }]) => {
         // Read again: somebody may have signed in while this loaded, and
         // the words of their own tips stay.
         paymentsStore.readSession()
@@ -159,6 +153,7 @@ export function PaymentsShell() {
         if (now === undefined) return
         createOutbox().clearOthers(now)
         leftTips.keepOnly(paymentsStore.get().session)
+        settleReader(now)
       })
       // Not loaded: at the next load of a page.
       .catch(() => {})
