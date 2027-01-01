@@ -213,6 +213,8 @@ export function useReadingPosition(
     }
     noteScroll()
     let stay: (() => void) | undefined
+    let returnHold: typeof stay
+    let leftBeforeFinish = false
     let holdTimer: ReturnType<typeof setTimeout> | undefined
     // Whether Back closes a sheet with this step: it gives its focus back.
     let closing = false
@@ -301,6 +303,7 @@ export function useReadingPosition(
       holdTimer = setTimeout(letGo, HOLD_MS)
     }
     const letGo = () => {
+      if (restoring && !announced) leftBeforeFinish = true
       stay = undefined
     }
     const onStep = () => {
@@ -397,6 +400,10 @@ export function useReadingPosition(
       measure()
       const first = height === undefined
       height = root?.getBoundingClientRect().height
+      // A font can move the sentence without scrolling the page. Use the
+      // same one correction as for a scroll, only on this return, never
+      // on a step in history or after the reader moved.
+      if (there && stay && stay === returnHold && !moved && !restoring) stay()
       if (first) return
       relaid = true
       cancelAnimationFrame(relaidFrame)
@@ -454,7 +461,7 @@ export function useReadingPosition(
       noteScroll()
       if (announced) return letGo()
       announced = true
-      if (here)
+      if (here && !leftBeforeFinish)
         hold(
           () => Boolean(there?.()),
           () => {
@@ -462,6 +469,7 @@ export function useReadingPosition(
             restore()
           }
         )
+      returnHold = stay
       onRestored?.()
     }
     function cancelRestore() {
@@ -479,6 +487,8 @@ export function useReadingPosition(
       frame = requestAnimationFrame(() => {
         frame = 0
         if (!restoring || !current(true)) return
+        // Focus may have moved before this frame.
+        if (announced && (!stay || stay !== returnHold)) return cancelRestore()
         const node = body()
         const bounds = node?.getBoundingClientRect()
         if (!node || !bounds?.height) return
@@ -499,24 +509,39 @@ export function useReadingPosition(
         // text is as it was. Where the text has moved, and the saved sentence
         // is no longer where it was, its start goes to the line, or as far
         // below it as it began.
-        if (atTop() || !there?.()) {
-          ownScroll()
-          const by = (delta: number) =>
-            window.scrollTo({
-              top: window.scrollY + delta,
-              behavior: 'instant',
-            })
-          by(scrollDeltaFor(position, bounds, window.innerHeight))
+        const by = (delta: number) =>
+          window.scrollTo({
+            top: window.scrollY + delta,
+            behavior: 'instant',
+          })
+        const alignSentence = () => {
           const line = sentence?.()?.getBoundingClientRect()
           if (line?.height && !there?.())
             by(line.top - window.innerHeight * READING_LINE - (gap?.() ?? 0))
+        }
+        if (atTop() || !there?.()) {
+          ownScroll()
+          by(scrollDeltaFor(position, bounds, window.innerHeight))
+          alignSentence()
         }
         // Correct once more when the remaining eager images settle, unless
         // the reader starts scrolling first.
         if (!waiting)
           frame = requestAnimationFrame(() => {
             frame = 0
-            if (current(true)) finish()
+            if (!current(true)) return
+            // A reflow between the two frames can precede even the first
+            // resize notification. Check before placing the margin tick.
+            if (
+              here &&
+              there &&
+              !announced &&
+              !leftBeforeFinish &&
+              !moved &&
+              node.getBoundingClientRect().height !== bounds.height
+            )
+              alignSentence()
+            finish()
           })
       })
     }
