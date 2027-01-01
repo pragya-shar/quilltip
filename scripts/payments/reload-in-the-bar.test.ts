@@ -955,6 +955,100 @@ describe('the bar of the article, as it is drawn', () => {
     }
   )
 
+  it.each([
+    ['finger', false, -100],
+    ['finger', false, 100],
+    ['finger', true, -100],
+    ['finger', true, 100],
+    ['Space', false, -100],
+    ['Space', false, 100],
+    ['Space', true, -100],
+    ['Space', true, 100],
+  ] as const)(
+    '%s held while an earlier tip without words ends cannot tip the new words (sent: %s, lift: %i ms from the guard)',
+    async (how, sent, after) => {
+      server.reachable = false
+      const submit = {
+        prepareId: 'prepared',
+        receipt: {},
+        signature: 'signature',
+      } as unknown as NonNullable<OutboxEntry['submit']>
+      const entry = left({ passage: LINE, ...(sent ? { submit } : {}) })
+      const box = createOutbox()
+      if (sent) box.leaveAtSignOut()
+      else box.clearOthers(null)
+      expect(box.list(server.user)[0]?.passage?.text).toBe('')
+      const edited = { ...LINE, text: 'Line C' }
+      await show(edited)
+      await tick(SELF_CLOSE_HOLD_MS + 100)
+      const on = button()
+      expect(on.textContent).toBe('Checking this tip $1')
+      expect(on.getAttribute('aria-disabled')).toBe('true')
+      const finger = how === 'finger'
+      const pointer = { bubbles: true, isPrimary: true, pointerType: 'touch' }
+      const key = { bubbles: true, key: ' ' }
+      // Match the event's clock to this simulated page, including a long
+      // press that finishes after the guard has ended.
+      const now = (event: Event) =>
+        Object.defineProperty(event, 'timeStamp', { value: performance.now() })
+      const down = () =>
+        act(async () => {
+          on.focus()
+          on.dispatchEvent(
+            now(
+              finger
+                ? new PointerEvent('pointerdown', pointer)
+                : new KeyboardEvent('keydown', key)
+            )
+          )
+        })
+      await down()
+      answer(entry, sent ? receiptOf(entry) : { state: 'open' })
+      if (sent)
+        server.answers.set('prepare:prepared', {
+          requestId: 'prepare:prepared',
+          ...receiptOf(entry),
+        })
+      server.reachable = true
+      await untilNote()
+      const end = sent ? EARLIER_SENT : EARLIER_NOT_SENT
+      expect(note()).toBe(end)
+      // Even a long hold began on Checking. Waiting out the guard
+      // before lifting does not turn it into a new press.
+      await tick(SELF_CLOSE_HOLD_MS + after)
+      expect(button()).toBe(on)
+      expect(on.textContent).toBe('Tip this line $1')
+      const lift = async () => {
+        await act(async () => {
+          on.dispatchEvent(
+            finger
+              ? new PointerEvent('pointerup', pointer)
+              : new KeyboardEvent('keyup', key)
+          )
+          on.dispatchEvent(
+            now(
+              new MouseEvent('click', {
+                bubbles: true,
+                cancelable: true,
+                detail: finger ? 1 : 0,
+              })
+            )
+          )
+        })
+        await tick(100)
+      }
+      await lift()
+      expect(server.sends).toEqual([])
+      expect(note()).toBe(end)
+      await tick(SELF_CLOSE_HOLD_MS + 100)
+      await down()
+      await lift()
+      expect(server.sends).toEqual([
+        { requestId: expect.not.stringContaining('earlier'), passage: edited },
+      ])
+    }
+  )
+
   it.each([0, 120, 300, 600, SELF_CLOSE_HOLD_MS - 100])(
     'a tap meant for "Checking" that lands %i ms after the button came back sends nothing',
     async (after) => {
