@@ -133,14 +133,13 @@ export function usePasswordReset() {
         } finally {
           setSaving(false)
         }
-        const [
-          session,
-          { clearBrowserReadingAtSignOut },
-          { finishSignOutClear },
-        ] = await Promise.all([
+        // The code that clears the reading places loads only where somebody was
+        // signed in. Every wait here keeps the page signed in for longer, and
+        // `SignOutWatch` clears them too once it has seen that.
+        const [session, atPress, reading] = await Promise.all([
           import('@/shell/signOut/session'),
-          import('@/shell/signOut/clearAtPress'),
-          import('@/hooks/read/clearReading'),
+          priorSession === null ? null : import('@/shell/signOut/clearAtPress'),
+          priorSession === null ? null : import('@/hooks/read/clearReading'),
         ])
         const resetSession = session.takeResetSession()
         const activeUrl = clientUrl ?? resetSession?.url ?? null
@@ -150,8 +149,8 @@ export function usePasswordReset() {
           resetSession !== null &&
           activeUrl !== null &&
           resetSession.url === activeUrl
-        // Only where somebody was signed in: a reset that began signed out
-        // leaves the reading places of this browser as they are.
+        // Only where somebody was signed in: for a reset that began signed out
+        // this form clears nothing itself.
         const endsOwnSession =
           priorSession !== null &&
           sameDeployment &&
@@ -167,7 +166,7 @@ export function usePasswordReset() {
         }
         if (endsOwnSession) {
           try {
-            clearBrowserReadingAtSignOut(window.localStorage)
+            atPress?.clearBrowserReadingAtSignOut(window.localStorage)
           } catch {
             // Storage unavailable.
           }
@@ -220,7 +219,7 @@ export function usePasswordReset() {
           activeUrl &&
           move.storedSubject({ url: activeUrl }) === null
         )
-          finishSignOutClear()
+          reading?.finishSignOutClear()
         forgetResetEmail()
         return 'done'
       }),
