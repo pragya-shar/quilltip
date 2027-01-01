@@ -2,6 +2,7 @@
 
 import { useCallback, useRef, useState } from 'react'
 import { useAuthActions } from '@convex-dev/auth/react'
+import { useConvex } from 'convex/react'
 import { SIGN_OUT_SERVER_LIMIT_MS } from '@/shell/signOut/serverLimit'
 import { isMoved, useSignIn } from './useSignIn'
 import {
@@ -49,6 +50,7 @@ const isNetwork = (error: unknown) =>
  * a time.
  */
 export function usePasswordReset() {
+  const convex = useConvex() as { url?: string }
   const signIn = useSignIn()
   const { signOut } = useAuthActions()
   const [pending, setPending] = useState(false)
@@ -100,8 +102,16 @@ export function usePasswordReset() {
     (details: { email: string; code: string; password: string }) =>
       once(async (): Promise<ResetFailure | 'done'> => {
         setSaving(true)
+        const clientUrl =
+          typeof convex.url === 'string' && convex.url ? convex.url : null
         let moved = false
+        let move: typeof import('@/lib/auth/accountMove') | null = null
+        let priorSession: string | null = null
         try {
+          move = await import('@/lib/auth/accountMove')
+          priorSession = clientUrl
+            ? move.storedSubject({ url: clientUrl })
+            : null
           await signIn('password', {
             email: details.email.trim(),
             code: details.code,
@@ -123,12 +133,37 @@ export function usePasswordReset() {
         } finally {
           setSaving(false)
         }
-        const session = await import('@/shell/signOut/session')
+        const [session, { clearBrowserReadingAtSignOut }] = await Promise.all([
+          import('@/shell/signOut/session'),
+          import('@/shell/signOut/clearAtPress'),
+        ])
         const resetSession = session.takeResetSession()
+        const activeUrl = clientUrl ?? resetSession?.url ?? null
+        const currentStored =
+          move && activeUrl ? move.storedSubject({ url: activeUrl }) : null
+        const sameDeployment =
+          resetSession !== null &&
+          activeUrl !== null &&
+          resetSession.url === activeUrl
+        const endsOwnSession =
+          sameDeployment &&
+          currentStored !== null &&
+          (currentStored === resetSession.subject ||
+            (priorSession !== null &&
+              currentStored === priorSession &&
+              priorSession.split('|')[0] ===
+                resetSession.subject.split('|')[0]))
         try {
           session.recordSignOutTurn(window.localStorage)
         } catch {
           // Storage unavailable.
+        }
+        if (endsOwnSession) {
+          try {
+            clearBrowserReadingAtSignOut(window.localStorage)
+          } catch {
+            // Storage unavailable.
+          }
         }
         // End the reset's own session over plain HTTP too so it never stays
         // alive on the server when `retire(gate)` already closed the socket
@@ -171,7 +206,7 @@ export function usePasswordReset() {
         forgetResetEmail()
         return 'done'
       }),
-    [once, signIn, signOut]
+    [convex, once, signIn, signOut]
   )
 
   return { requestCode, setNewPassword, pending, saving }
