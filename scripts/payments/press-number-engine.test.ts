@@ -67,6 +67,8 @@ const server = vi.hoisted(() => ({
     Record<string, unknown>[]
   >,
   signed: [] as string[],
+  /** While set, this browser still reads which key it has. */
+  reads: null as Promise<void> | null,
 }))
 
 /** The server changes its number by one tip's step. */
@@ -199,7 +201,10 @@ const PAGE = { results: [], status: 'Exhausted', loadMore: () => {} }
 vi.mock('@/lib/payments/live/signer', () => ({
   createSigner: (readerAddress: string) => ({
     scope: { tabContractId: 'CTAB', readerAddress },
-    deviceState: async () => ({ state: 'ready', keyId: 1, view: 'ready' }),
+    deviceState: async () => {
+      if (server.reads) await server.reads
+      return { state: 'ready', keyId: 1, view: 'ready' }
+    },
     retireAfterBind: async () => [],
     send: (entry: OutboxEntry, keyId: number, deps: object) =>
       sendBalanceTip(entry, keyId, {
@@ -316,6 +321,7 @@ beforeEach(() => {
   server.states.clear()
   server.calls = { prepare: [], submit: [], release: [], seen: [] }
   server.signed = []
+  server.reads = null
   server.untold = null
   server.lost = 0
   server.word = null
@@ -1186,5 +1192,197 @@ describe('a tip of another load of the page', () => {
         ...{ leftPressId: ['old'], firstPressId: 'old' },
       },
     ])
+  })
+})
+
+const OTHER_WALLET = {
+  accountAddress: 'GOTHER',
+  wallet: { address: 'GOTHER', verifiedAt: 2 },
+}
+/** The wallets that the page asked a prepare for, in order. */
+const askedFor = () =>
+  server.calls.prepare.map(
+    (args) => (args.expectedReader as { readerAddress: string }).readerAddress
+  )
+const passes = (ms: number) =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms))
+  })
+/** The first prepare is held; every later one is answered at once. */
+const heldPrepare = () => {
+  const held: { answer: () => void; refuse: (error: Error) => void }[] = []
+  server.prepare = ((args: Args) => {
+    if (held.length > 0) return prepared(args)
+    return new Promise<object>((resolve, reject) => {
+      held.push({ answer: () => resolve(prepared(args)), refuse: reject })
+    })
+  }) as never
+  return held
+}
+/** A press whose prepare is out. */
+const pressedAndHeld = async () => {
+  await ready()
+  const held = heldPrepare()
+  await press()
+  await until(() => expect(held).toHaveLength(1))
+  return held[0]!
+}
+/** Long enough for the new wallet's key to be read and its tips to run. */
+const settles = async () => {
+  await passes(50)
+  await until(() => expect(control().ready).toBe(true))
+  await passes(50)
+}
+const sentNothing = () => {
+  expect(askedFor()).toEqual(['GREADER'])
+  expect(server.signed).toEqual([])
+  expect(server.calls.submit).toEqual([])
+}
+/** A press that was made while the page could not send yet. */
+const tapWaits = (down = { at: Date.now(), steady: performance.now() }) =>
+  act(async () => {
+    paymentsActions.queueTap('whole', {
+      ...{ pair: A, requestId: 'tap-1', cents: 100, target: WHOLE, meta },
+      ...down,
+    })
+  })
+const saysItSentNothing = (id?: string) =>
+  expect(control(id).state).toMatchObject({ phase: 'failed', code: 'NOT_SENT' })
+
+describe('a tip on its way as another wallet is linked', () => {
+  it('goes out once when nothing changes', async () => {
+    const held = await pressedAndHeld()
+    await act(async () => held.answer())
+    await ends('whole', 'sent')
+    expect([askedFor(), server.signed.length]).toEqual([['GREADER'], 1])
+  })
+
+  it('is never sent from the new wallet by itself: the page hears of that one first, and then the refusal', async () => {
+    const held = await pressedAndHeld()
+    await says({ session: OTHER_WALLET })
+    await settles()
+    sentNothing()
+    saysItSentNothing()
+    await act(async () => held.refuse(refusal('TAB_READER_CHANGED')))
+    await settles()
+    sentNothing()
+    saysItSentNothing()
+    expect(entries()).toMatchObject([{ waiting: true }])
+  })
+
+  it('nor when the server had prepared it for the wallet before', async () => {
+    const held = await pressedAndHeld()
+    await says({ session: OTHER_WALLET })
+    await act(async () => held.answer())
+    await settles()
+    sentNothing()
+    saysItSentNothing()
+  })
+
+  it('nor when the refusal comes first', async () => {
+    const held = await pressedAndHeld()
+    await act(async () => held.refuse(refusal('TAB_READER_CHANGED')))
+    await ends('whole', 'failed')
+    await says({ session: OTHER_WALLET })
+    await settles()
+    sentNothing()
+    expect(control().state).toMatchObject({ phase: 'failed' })
+    expect(entries()).toEqual([])
+  })
+
+  it('nor one in line behind it', async () => {
+    const held = await pressedAndHeld()
+    await press('line')
+    await says({ session: OTHER_WALLET })
+    await act(async () => held.refuse(refusal('TAB_READER_CHANGED')))
+    await settles()
+    sentNothing()
+    saysItSentNothing()
+    saysItSentNothing('line')
+  })
+
+  it('nor once the new wallet has a balance, a while after no wallet was linked', async () => {
+    const held = await pressedAndHeld()
+    await says({
+      session: { accountAddress: null, wallet: null, status: 'none' },
+    })
+    await act(async () => held.refuse(refusal('TAB_READER_CHANGED')))
+    await passes(50)
+    await says({ session: OTHER_WALLET })
+    await settles()
+    sentNothing()
+    expect(control().state.phase).toBe('failed')
+  })
+
+  it('nor by an engine that is mounted again in between', async () => {
+    const held = await pressedAndHeld()
+    await act(async () => root!.render(null))
+    server.session = { ...SESSION, ...OTHER_WALLET }
+    await draw()
+    await act(async () => held.refuse(refusal('TAB_READER_CHANGED')))
+    await settles()
+    sentNothing()
+  })
+
+  it('nor a press that waits for the engine then, and its button says so at once', async () => {
+    await begin()
+    // The page knows the wallet, and not yet whether this browser has its key.
+    let isRead = () => {}
+    server.reads = new Promise((resolve) => (isRead = resolve))
+    await mount()
+    expect(control()?.ready).toBeFalsy()
+    await tapWaits()
+    expect(Object.keys(paymentsStore.get().queuedTaps)).toEqual(['whole'])
+    await says({ session: OTHER_WALLET })
+    // Before this browser knows whether it has a key for the new one either.
+    const { queuedTaps, missedTaps } = paymentsStore.get()
+    expect([queuedTaps, missedTaps]).toEqual([{}, { whole: 'earlier' }])
+    await act(async () => isRead())
+    await settles()
+    expect(server.calls.prepare).toEqual([])
+    expect(paymentsStore.get().missedTaps).toEqual({ whole: 'earlier' })
+  })
+
+  it('but the first wallet that a reader links ends no press', async () => {
+    await begin()
+    server.session = {
+      ...SESSION,
+      ...{ accountAddress: null, wallet: null, status: 'none' },
+    }
+    await mount()
+    await passes(5)
+    const down = { at: Date.now(), steady: performance.now() }
+    await passes(5)
+    await says({ session: OTHER_WALLET })
+    await settles()
+    await tapWaits(down)
+    await ends('whole', 'sent')
+    expect([askedFor(), server.signed.length]).toEqual([['GOTHER'], 1])
+  })
+
+  it('one whose voucher has left is never called unsent, and never signed anew', async () => {
+    await ready()
+    server.submit = () => Promise.reject(new Error('the answer is lost'))
+    await press()
+    await until(() => expect(server.calls.submit).toHaveLength(1))
+    await says({ session: OTHER_WALLET })
+    await settles()
+    expect(phase()).toBe('checking')
+    expect([askedFor(), server.signed.length]).toEqual([['GREADER'], 1])
+    const sent = server.calls.submit.map(({ prepareId }) => prepareId)
+    expect(new Set(sent).size).toBe(1)
+  })
+
+  it('and the next press is one tip, from the new wallet', async () => {
+    const held = await pressedAndHeld()
+    await says({ session: OTHER_WALLET })
+    await act(async () => held.refuse(refusal('TAB_READER_CHANGED')))
+    await settles()
+    await press()
+    await ends('whole', 'sent')
+    await settles()
+    expect(askedFor()).toEqual(['GREADER', 'GOTHER'])
+    expect(server.signed).toHaveLength(1)
+    expect(server.calls.submit).toHaveLength(1)
   })
 })

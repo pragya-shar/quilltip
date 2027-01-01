@@ -4,8 +4,9 @@
  * slept past the end of the session's token, say. Or a reader who asks to
  * withdraw and cancels it. The next press is one tip. A tip that was on its
  * way goes out once, under its own request, or ends as not sent with its
- * prepare closed. Nothing of it goes out for anybody else, or in another
- * session, and the button never stays on "Sending". The real shell, engine,
+ * prepare closed. Nothing of it goes out for anybody else, in another session
+ * or from another wallet that the same reader links meanwhile, and the button
+ * never stays on "Sending". The real shell, engine,
  * queue and tip flow, over a stand-in server that keeps the prepares and
  * accepts each of them once.
  */
@@ -74,6 +75,8 @@ type Row = {
   tip: string
   at: number
   state: 'open' | 'accepted' | 'closed'
+  /** The wallet it was prepared for. */
+  wallet: string
   /** From when the balance lists it, for an accepted one. */
   listed?: number
 }
@@ -81,6 +84,14 @@ const server = vi.hoisted(() => ({
   /** Whose session the page's token names. */
   pair: '',
   status: 'open',
+  /** The wallet linked to the account now, and the one that the page was told
+   * of. Null: the one the reader began with. */
+  wallet: null as string | null,
+  toldWallet: null as string | null,
+  /** How long a prepare is on its way to the server. */
+  reach: 0,
+  /** What happened, in order, each with its wallet. */
+  story: [] as string[],
   rows: new Map<string, Row>(),
   calls: [] as string[],
   /** The prepares whose voucher this browser has. */
@@ -97,7 +108,10 @@ const server = vi.hoisted(() => ({
   /** The same for the question how the tips of this browser ended. */
   lateEnds: 0,
   /** What the page was last told: it changes at a draw, never within one. */
-  told: { pair: '', status: 'open', ids: [] as string[], read: true },
+  told: {
+    ...{ pair: '', status: 'open', ids: [] as string[], read: true },
+    wallet: null as string | null,
+  },
   /** Whether the balance is read: not yet, for a while, once a reader is
    * back after a longer look. */
   read: true,
@@ -132,9 +146,9 @@ vi.mock('convex/react', async () => {
     return {
       userId,
       sessionId,
-      accountAddress: `G${userId}`,
+      accountAddress: server.told.wallet ?? `G${userId}`,
       network: 'testnet',
-      wallet: { address: `G${userId}`, verifiedAt: 1 },
+      wallet: { address: server.told.wallet ?? `G${userId}`, verifiedAt: 1 },
       prices: [{ token: 'xlm', usd: 0.127328, at }],
       ledger: { sequence: 100, closedAt: at },
       settlement: { enabled: true, expectedWithinMs: 75_000 },
@@ -207,12 +221,23 @@ vi.mock('convex/react', async () => {
         highlight?: unknown
         replacesRequestId?: string
         pressId?: string
+        expectedReader?: { readerAddress: string }
       }) => {
         server.calls.push(name)
         if (!server.takesToken) throw refusal('UNAUTHENTICATED')
         const byId = (id: string) =>
           [...server.rows.values()].find(({ prepareId }) => prepareId === id)
         if (name === 'tabs:prepareTip') {
+          const asks = args.expectedReader!.readerAddress
+          server.story.push(`prepare for ${asks}`)
+          if (server.reach) await after(server.reach, null)
+          const wallet = server.wallet ?? `G${server.pair.split('|')[0]}`
+          const otherWallet = async () => {
+            await after(server.late.prepare, null)
+            server.story.push('refused')
+            return refusal('TAB_READER_CHANGED')
+          }
+          if (asks !== wallet) throw await otherWallet()
           if (server.refuses) {
             const { refuses: code, proves } = server
             await after(server.late.prepare, null)
@@ -244,8 +269,10 @@ vi.mock('convex/react', async () => {
             tip,
             at: Date.now(),
             state: 'open' as const,
+            wallet,
           }
           server.rows.set(args.requestId, row)
+          if (row.wallet !== asks) throw await otherWallet()
           await after(server.late.prepare, null)
           // One of a session that ended: its press goes on under a new id.
           if (row.state === 'open' && row.pair !== server.pair)
@@ -264,6 +291,7 @@ vi.mock('convex/react', async () => {
           if (server.submits === 'lost') return new Promise(() => {})
           if (server.submits) throw refusal(server.submits)
           const row = byId(args.prepareId)
+          server.story.push(`submit for ${row?.wallet}`)
           if (row?.state !== 'accepted') {
             if (row?.state !== 'open' || row.pair !== server.pair)
               throw refusal('TAB_PREPARE_EXPIRED')
@@ -392,6 +420,7 @@ vi.mock('@/lib/payments/live/signer', () => ({
               throw refusal('NOT_SENT')
           }
           server.calls.push('sign')
+          server.story.push(`sign for ${readerAddress}`)
           await after(server.late.sign, null)
           server.signed.add(prepareId)
           const submit = { prepareId, receipt: {}, signature: 'signed' }
@@ -454,6 +483,7 @@ const draw = () =>
       pair: server.pair,
       status: server.status,
       read: server.read,
+      wallet: server.toldWallet,
       ids: accepted()
         .filter(([, row]) => row.listed! <= Date.now())
         .map(([requestId]) => requestId),
@@ -589,6 +619,10 @@ beforeEach(() => {
   view = 'current'
   server.pair = A
   server.status = 'open'
+  server.wallet = null
+  server.toldWallet = null
+  server.reach = 0
+  server.story = []
   server.read = true
   server.takesToken = true
   server.refuses = null
@@ -1354,6 +1388,7 @@ describe('a reader who asks to withdraw, and cancels it', () => {
       pair: A,
       tip: JSON.stringify(Object.values(choice)),
       at: Date.now(),
+      wallet: `G${A.split('|')[0]}`,
       state: 'closed',
     })
     await act(async () =>
@@ -1637,6 +1672,10 @@ describe.each([
     })
     return next
   }
+  /** What was asked for, signed or sent. The server may still be asked how an
+   * earlier sending of the tip ended. */
+  const sends = () =>
+    server.calls.filter((name) => name !== 'tabs:checkTipRequests')
   const isKept = (id: string) => {
     expect(stored()).toMatchObject([{ requestId: id, waiting: true }])
     expect(books()).toMatchObject({ signed: 0, accepted: 0 })
@@ -1829,6 +1868,17 @@ describe.each([
       expect(missed()).toEqual({ [id]: true })
     })
 
+    it('and another wallet is linked before the answer: nothing is sent from that one, and it is said', async () => {
+      const id = await inBetween()
+      await send(id)
+      server.wallet = server.toldWallet = 'GNEW'
+      await shows('current', next)
+      await runs(11_000)
+      expect([waits(), sends()]).toEqual([[], []])
+      isKept(id)
+      expect(missed()).toEqual({ [id]: true })
+    })
+
     it('and somebody else comes before the answer: nothing is sent, and nothing is said to them', async () => {
       const id = await inBetween()
       await send(id)
@@ -1840,6 +1890,19 @@ describe.each([
       expect(missed()).toEqual({})
       expect(told()).toEqual([])
     })
+  })
+
+  it('held down as another wallet is linked: nothing is sent, and it is said', async () => {
+    const id = await keeps()
+    const down = { steady: performance.now(), wall: Date.now() }
+    await runs(100)
+    server.wallet = server.toldWallet = 'GNEW'
+    await runs(500)
+    await act(async () => paymentsActions.sendWaiting(id, down))
+    await runs(11_000)
+    expect(sends()).toEqual([])
+    isKept(id)
+    expect(missed()).toEqual({ [id]: true })
   })
 
   it('pressed as the page already names somebody else: nothing is sent, and nothing is said to them or later to its reader', async () => {
@@ -2628,4 +2691,125 @@ it('a tip from before its reader signed in again, sent from Balance and stopped 
   await runs(3_000)
   expect(books()).toMatchObject({ accepted: 1, stored: [] })
   expect(host.textContent).not.toContain(PRESS_SENT_NOTHING)
+})
+
+describe('another wallet is linked in another tab while a tip of the bar is on its way', () => {
+  const NEW = 'GNEW'
+  const OLD = `G${A.split('|')[0]}`
+  const told = async () => {
+    server.toldWallet = NEW
+    server.story.push(`told of ${NEW}`)
+    await draw()
+  }
+  const pressed = async () => {
+    withBar = true
+    await opens()
+    await runs(2_000)
+    await tap()
+    await runs(100)
+    server.wallet = NEW
+  }
+  /** The page stays open for longer than its tips take to run again. */
+  const nothingWent = async (story: string[]) => {
+    await runs(25_000)
+    expect(server.story).toEqual(story)
+    expect(books()).toMatchObject({ signed: 0, accepted: 0 })
+    expect(host.textContent).toContain(PRESS_SENT_NOTHING)
+    expect(host.textContent).not.toMatch(/charged|try again/i)
+    expect(button()!.textContent).toContain('Keep reading')
+  }
+  /** A new press by its reader is one tip, from the wallet that is linked. */
+  const nextIsOneFromTheNew = async () => {
+    server.reach = 0
+    server.story = []
+    await tap()
+    await runs(1_500)
+    expect(server.story).toEqual([])
+    await tap()
+    await runs(3_000)
+    expect(server.story).toEqual([
+      `prepare for ${NEW}`,
+      `sign for ${NEW}`,
+      `submit for ${NEW}`,
+    ])
+    await runs(25_000)
+    expect(server.story).toHaveLength(3)
+    expect(accepted().map(([, { wallet }]) => wallet)).toEqual([NEW])
+  }
+
+  it('the page hears of it before the refusal: that press sends nothing, and the bar says so', async () => {
+    server.reach = 300
+    await pressed()
+    await told()
+    await nothingWent([`prepare for ${OLD}`, `told of ${NEW}`, 'refused'])
+    await nextIsOneFromTheNew()
+  })
+
+  it('the refusal comes first: the same', async () => {
+    server.reach = 300
+    await pressed()
+    await runs(1_000)
+    expect(server.story).toEqual([`prepare for ${OLD}`, 'refused'])
+    await told()
+    await nothingWent([`prepare for ${OLD}`, 'refused', `told of ${NEW}`])
+    await nextIsOneFromTheNew()
+  })
+
+  it('a finger that is down on the button meanwhile sends nothing as it comes up, and the next press is one tip', async () => {
+    withBar = true
+    await opens()
+    await runs(2_000)
+    await act(async () => {
+      button()!.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true })
+      )
+    })
+    await runs(200)
+    server.wallet = NEW
+    await told()
+    await usable()
+    await act(async () => {
+      button()!.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
+      button()!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, detail: 1 })
+      )
+    })
+    await runs(12_000)
+    expect(server.story).toEqual([`told of ${NEW}`])
+    await tap()
+    await runs(3_000)
+    expect(server.story.slice(1)).toEqual([
+      `prepare for ${NEW}`,
+      `sign for ${NEW}`,
+      `submit for ${NEW}`,
+    ])
+  })
+
+  it('the tip had been prepared for the wallet before: that press sends nothing, and the bar says so', async () => {
+    server.late.prepare = 500
+    await pressed()
+    await told()
+    await nothingWent([`prepare for ${OLD}`, `told of ${NEW}`])
+  })
+
+  it('a signed one that may have left is never called unsent: it goes again as it was signed, and the bar says how it ends', async () => {
+    server.submits = 'lost'
+    await pressed()
+    await runs(1_000)
+    await told()
+    server.submits = null
+    for (let second = 0; second < 40; second++) {
+      await runs(1_000)
+      expect(host.textContent).not.toContain(PRESS_SENT_NOTHING)
+      expect(host.textContent).not.toMatch(/charged|try again/i)
+    }
+    expect(server.story).toEqual([
+      `prepare for ${OLD}`,
+      `sign for ${OLD}`,
+      `told of ${NEW}`,
+      `submit for ${OLD}`,
+    ])
+    expect(books()).toMatchObject({ signed: 1, accepted: 1, stored: [] })
+    expect(host.textContent).toContain('Sent $1')
+  })
 })

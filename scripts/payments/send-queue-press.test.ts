@@ -883,3 +883,50 @@ describe('a later press of the same tip has the entry of its id', () => {
     expect(queue.busy()).toBe(false)
   })
 })
+
+describe('a tip put aside for its reader after it was queued', () => {
+  const lineUp = async (over: Partial<OutboxEntry>) => {
+    const held = later<PrepareAnswer>()
+    const first = press()
+    server.prepare = (args) =>
+      args.requestId === first.requestId ? held.promise : prepared(args)
+    await run()
+    const behind = { ...first, requestId: 'behind', originId: undefined }
+    behind.press = { ...first.press, id: 'press-behind' }
+    outbox.put(behind)
+    // The engine hands over the entry as it was before the change.
+    queue.enqueue(behind)
+    outbox.update('behind', over)
+    held.answer(prepared(first))
+    await queue.idle()
+    return first
+  }
+
+  it('is asked for and signed when nothing put it aside', async () => {
+    const first = await lineUp({})
+    expect(calls.prepare.map(({ requestId }) => requestId)).toEqual([
+      first.requestId,
+      'behind',
+    ])
+  })
+
+  it('is never asked for, signed or ended by the queue: it stays for the press of its reader', async () => {
+    const first = await lineUp({ waiting: true })
+    expect(calls.prepare.map(({ requestId }) => requestId)).toEqual([
+      first.requestId,
+    ])
+    expect(signed).toEqual([`p-${first.requestId}`])
+    expect(reports.filter(([id]) => id === 'behind')).toEqual([])
+    expect(
+      outbox.list('user-a').filter(({ requestId }) => requestId === 'behind')
+    ).toMatchObject([{ waiting: true }])
+  })
+
+  it('a signed one that may have left has no such mark, and is sent again as it was signed', async () => {
+    const submit = { prepareId: 'p-behind', receipt: {}, signature: 's' }
+    await lineUp({ submit: submit as never })
+    expect(calls.prepare).toHaveLength(1)
+    expect(calls.submit.map(({ prepareId }) => prepareId)).toContain('p-behind')
+    expect(signed).toHaveLength(1)
+  })
+})
