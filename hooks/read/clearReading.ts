@@ -54,11 +54,42 @@ function noticeSignOut() {
   lastSignOut = stop
 }
 
+// What the account check of this page asks (`stopReadingWhen`).
+let over: (() => boolean) | null = null
+function isOver() {
+  try {
+    return over?.() === true
+  } catch {
+    // No answer: a reader keeps their place.
+    return false
+  }
+}
+
+/**
+ * Ends the reading of every article that is open in this page. In memory only,
+ * so a full store cannot stop it, and nothing that another reader keeps in
+ * this browser changes. An article opened later is a new reading.
+ */
+export function stopReadingHere() {
+  over = null
+  turn++
+}
+
+/**
+ * Has each open article ask `check` before it keeps a place, until the first
+ * yes, which ends the reading as above. A suspended page can wake with its
+ * timer, or go, before it hears that its account has changed.
+ */
+export function stopReadingWhen(check: (() => boolean) | null) {
+  over = check
+}
+
 export function readingStopped() {
   noticeSignOut()
   const opened = turn
   return () => {
     noticeSignOut()
+    if (opened === turn && isOver()) stopReadingHere()
     return opened !== turn
   }
 }
@@ -75,9 +106,10 @@ function advance(key: string, next: number) {
 // A sign-out here found no room for its mark: other tabs do not know of it.
 let untold = false
 
-/** Once more, where the sign-out has made room since (shell/signOut). */
-export function finishSignOutClear() {
-  if (untold) clearReadingPlaces('sign-out')
+/** Once more, where there can be room since (shell/signOut/tellOtherTabs.ts).
+ * True where the other tabs know of the sign-out. */
+export function finishSignOutClear(): boolean {
+  return !untold || clearReadingPlaces('sign-out')
 }
 
 /**
