@@ -19,17 +19,30 @@ import { DoneIcon, FailIcon } from '@/system/icons'
 import type { Money } from '@/hooks/read/payments'
 import { tipAmount } from '@/lib/payments/money'
 import {
+  paymentsStore,
+  readerHere,
+  readerOf,
+  tokenKey,
+} from '@/lib/payments/store'
+import {
   isFinal,
   receiptPhase,
   type WalletTipPhase,
 } from '@/lib/walletTip/flow'
 import {
-  clearPending,
+  clearKnown,
+  clearUnconfirmed,
   holdsBrowser,
+  isOver,
+  leaveUnconfirmed,
   pendingSnapshot,
   readPending,
+  readUnconfirmed,
   releaseAt,
+  settleReader,
+  settleUnconfirmed,
   subscribePending,
+  type KeptWalletTip,
 } from '@/lib/walletTip/pending'
 import { announceWalletTipSent, onWalletTipSent } from '@/lib/walletTip/sent'
 import type { WalletTipReceiptView } from '@/lib/walletTip/services'
@@ -56,6 +69,76 @@ const AMOUNT = { cents: 100, display: '$1' }
  * network has: then the reader goes on, and the action still says it. */
 export const WALLET_HOLD_MS = 20_000
 
+/** Whether this page may read the session token at all. */
+const tokenReadable = () => {
+  try {
+    window.localStorage.getItem(tokenKey() ?? '')
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Who is here, null for nobody; undefined while the page does not know. Where
+ * the browser lets no page read a token, who the server answered for. */
+const whoIsHere = (): string | null | undefined => {
+  const here = readerHere()
+  if (here !== undefined) return here
+  const { auth, session, owner } = paymentsStore.get()
+  return auth === 'signed-in' && !session && owner && !tokenReadable()
+    ? readerOf(owner)
+    : undefined
+}
+
+/** The same, with the token read again. */
+const readerNow = () => {
+  paymentsStore.readSession()
+  return whoIsHere()
+}
+
+/** A run here still has its tip, also past its time: the wallet may answer. */
+const underWay = () => {
+  const run = walletTip.get()
+  return !!run && !isFinal(run.phase.phase)
+}
+
+/** What the tab and this page hold of a wallet tip, for who is here now. */
+const settle = () => {
+  const here = readerNow()
+  // Not known yet: it is not drawn, and nothing of it goes.
+  if (here === undefined) return
+  walletTip.settle(here)
+  if (underWay()) settleReader(here)
+  else settleUnconfirmed(here)
+}
+
+/** How a tip ended, and whose it was. */
+type Ended = { phase: WalletTipPhase; reader: string | null }
+
+/** Whether nobody heard how it ended: said to its own reader alone. */
+const isUnconfirmed = (phase: WalletTipPhase | null) =>
+  !!phase &&
+  'message' in phase &&
+  (phase.message === WORDS.unconfirmed ||
+    phase.message === WORDS.unconfirmedLast)
+
+/**
+ * Nobody heard how `tip` ended, and it may still arrive: its note stays in the
+ * tab, for its own reader. How this page says it to them, on this article.
+ */
+const endedUnconfirmed = (tip: KeptWalletTip, articleId: string): Ended => {
+  leaveUnconfirmed(tip)
+  settle()
+  return {
+    phase: {
+      phase: 'not-sent',
+      message:
+        tip.articleId === articleId ? WORDS.unconfirmed : WORDS.unconfirmedLast,
+    },
+    reader: tip.reader,
+  }
+}
+
 /** The line a wallet tip is under way for; null with the tip over. */
 export type WalletHold = { line: ChosenLine | null } | null
 
@@ -68,7 +151,16 @@ export type WalletHold = { line: ChosenLine | null } | null
  *
  * TipBar loads it after the page, in a row kept for it. No wallet code loads
  * before the press: a tip this tab has open (after a reload, say) is
- * read here with its own key, and no second one starts meanwhile.
+ * read here with its own key, and no second one starts meanwhile. One whose
+ * end nobody heard (its time went over, or it was sent and the server has no
+ * row for it) is said in the same place, on each article and after each load,
+ * before a next one can start, until the reader has read it or is not here any
+ * more (`readUnconfirmed`). While the page does not know who is here, none of
+ * that is said, and no next one starts.
+ *
+ * A visitor can leave a tip that is under way to sign in, and then nobody is
+ * told how it ended: a quiet line says before that to look in the wallet, for
+ * as long as no result is known.
  */
 export function WalletTipAction({
   article,
@@ -116,7 +208,18 @@ export function WalletTipAction({
   const kept = useMemo(() => (stored ? readPending() : null), [stored])
   const open = holdsBrowser(kept, now) ? kept : null
   /** How this tab's kept tip ended, when no run here says it. */
-  const [ended, setEnded] = useState<WalletTipPhase | null>(null)
+  const [ended, setEnded] = useState<Ended | null>(null)
+
+  const reader = useSyncExternalStore(
+    paymentsStore.subscribe,
+    whoIsHere,
+    () => undefined
+  )
+  const noted = useMemo(() => (stored ? readUnconfirmed() : null), [stored])
+  // Before the first frame, at each change of who is here, and as a run here
+  // lets its tip go.
+  const running = !!run && !isFinal(run.phase.phase)
+  useLayoutEffect(settle, [reader, stored, running])
 
   useEffect(() => {
     if (!kept?.submissionId) return
@@ -124,11 +227,11 @@ export function WalletTipAction({
     if (wait <= 0) return
     const timer = setTimeout(() => {
       setNow(Date.now())
-      if (!walletTip.get())
-        setEnded({ phase: 'not-sent', message: WORDS.unconfirmed })
+      if (walletTip.get()) return
+      setEnded(endedUnconfirmed(kept, article.id))
     }, wait + 50)
     return () => clearTimeout(timer)
-  }, [kept])
+  }, [kept, article.id])
 
   // The open tip's receipt, read with this tab's observer key.
   const receipt = useQuery(
@@ -142,30 +245,34 @@ export function WalletTipAction({
   ) as WalletTipReceiptView | null | undefined
   useEffect(() => {
     if (!open || receipt === undefined) return
-    // Deleted by the server once no ledger could take it: nothing was sent.
-    // One the network took can also be missing from an older copy of the
-    // server's database: that proves nothing.
-    if (receipt === null) {
-      if (!walletTip.get())
-        setEnded({
-          phase: 'not-sent',
-          message: open.txHash ? WORDS.unconfirmed : WORDS.notSent,
-        })
-      clearPending(open.requestId)
+    // One the network took can be missing from an older copy of the server's
+    // database: that proves nothing.
+    if (receipt === null && open.txHash) {
+      const over = endedUnconfirmed(open, article.id)
+      if (!walletTip.get()) setEnded(over)
       return
     }
-    const phase = receiptPhase(receipt, open.txHash !== null)
+    // Else it was deleted by the server once no ledger could take it: nothing
+    // was sent.
+    const phase: WalletTipPhase = receipt
+      ? receiptPhase(receipt, open.txHash !== null)
+      : { phase: 'not-sent', message: WORDS.notSent }
     if (!isFinal(phase.phase)) return
-    if (phase.phase === 'sent')
-      announceWalletTipSent({
-        requestId: open.requestId,
-        articleId: open.articleId,
-        amountCents: open.amountCents,
-        line: open.line,
-      })
-    else if (!walletTip.get()) setEnded(phase)
-    clearPending(open.requestId)
-  }, [open, receipt])
+    // What this tab knows goes before what it did not: its time can have run
+    // out a moment ago, with a note, and words here.
+    clearKnown(open.requestId)
+    if (phase.phase !== 'sent') {
+      if (!walletTip.get()) setEnded({ phase, reader: open.reader })
+      return
+    }
+    setEnded(null)
+    announceWalletTipSent({
+      requestId: open.requestId,
+      articleId: open.articleId,
+      amountCents: open.amountCents,
+      line: open.line,
+    })
+  }, [open, receipt, article.id])
   // Sent, and the server has no hash for it (the page went away first): it
   // is told again, once. A run here tells it itself.
   const record = useMutation(api.walletTips.recordSubmitted)
@@ -208,16 +315,32 @@ export function WalletTipAction({
     [article.id, onSent]
   )
 
-  const phase: WalletTipPhase['phase'] | 'idle' =
-    mine?.phase.phase ??
-    (open
-      ? receipt
-        ? receiptPhase(receipt, open.txHash !== null).phase
-        : open.txHash
-          ? 'sending'
-          : 'waiting'
-      : (ended?.phase ?? 'idle'))
-  const stopped = mine ? mine.phase : open ? null : ended
+  // Said until it is read; not while another tip has the bar.
+  const over: Ended | null =
+    ended ??
+    (noted && noted.reader === reader && !off
+      ? {
+          phase: { phase: 'not-sent', message: WORDS.unconfirmedLast },
+          reader,
+        }
+      : null)
+  const end = mine ? mine.phase : open ? null : (over?.phase ?? null)
+  const whose = mine ? mine.asked.reader : (open ?? over)?.reader
+  // A tip that may still arrive is said to its own reader, and to nobody
+  // else who comes to this page.
+  const lost = isUnconfirmed(end)
+  const hidden = lost && whose !== reader
+  const stopped = hidden ? null : end
+  const phase: WalletTipPhase['phase'] | 'idle' = hidden
+    ? 'idle'
+    : (mine?.phase.phase ??
+      (open
+        ? receipt
+          ? receiptPhase(receipt, open.txHash !== null).phase
+          : open.txHash
+            ? 'sending'
+            : 'waiting'
+        : (over?.phase.phase ?? 'idle')))
   const failure = !stopped
     ? null
     : stopped.phase === 'cancelled'
@@ -248,6 +371,15 @@ export function WalletTipAction({
               ? WORDS.waiting
               : WORDS.opening
   const offered = phase === 'idle' && !failure
+  /** The page finds out who is here before it says anything of an earlier tip
+   * with no known end: no next one starts meanwhile. */
+  const waits =
+    reader === undefined && offered && (hidden || !!noted || isOver(kept, now))
+  /** A visitor's tip is with the wallet or the network, with no result. */
+  const checkFirst =
+    reader === null &&
+    whose === null &&
+    (phase === 'approve' || phase === 'sending' || phase === 'waiting')
   const amount =
     offered || (phase === 'sending' && words === WORDS.sending)
       ? AMOUNT.display
@@ -270,11 +402,21 @@ export function WalletTipAction({
 
   const clear = () => {
     setEnded(null)
-    if (failure) walletTip.stop()
+    if (failure || hidden) walletTip.stop()
   }
+  const unconfirmed = lost && !hidden
+  /** Then no other tip is offered beside it. One from the balance that is
+   * under way stays in view until it is over, and so do the words of one that
+   * is checked or was refused (read.css). */
+  const alone = unconfirmed && !off
+  useLayoutEffect(() => {
+    // Somebody else is here, or nobody: it does not come back for its reader.
+    if (hidden && reader !== undefined) clear()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hidden, reader])
   // A failure's words are for the line they were about, until the reader
   // goes on to another or tips another way.
-  const place = passage ? `${passage.startOffset}-${passage.endOffset}` : ''
+  const place = `${article.id} ${passage ? `${passage.startOffset}-${passage.endOffset}` : ''}`
   const shownFor = useRef(place)
   useEffect(() => {
     if (shownFor.current === place && !off) return
@@ -291,7 +433,8 @@ export function WalletTipAction({
     const ours = focusIsOurs(note.current?.closest('.qt-dock'))
     setUnread(!!failure && !ours)
     if (failure && ours) focusDestination(note.current)
-  }, [failure])
+    // `alone`: the button of the other tip, which may have the focus, goes.
+  }, [failure, alone])
 
   // Safari does not focus a pressed button: focus is put on it, so the end
   // of the tip can be read from it.
@@ -300,10 +443,11 @@ export function WalletTipAction({
   // nothing and can be made again (its reason is then the bar's first row).
   const link = quiet && !sent && (phase === 'idle' || way === 'again')
   const press = () => {
-    if (busy || off) return
+    if (busy || off || waits) return
     focusDestination(button.current)
     if (way === 'leave') {
       holdTips(button.current)
+      if (unconfirmed) clearUnconfirmed()
       return clear()
     }
     setEnded(null)
@@ -313,6 +457,9 @@ export function WalletTipAction({
       articleSlug: article.slug,
       writerName: article.writer.firstName || article.writer.name,
       payee: article.writer.payTo,
+      // Not known yet: whom the token names. Who it turns out to be decides
+      // (`settle`).
+      reader: readerNow() ?? readerOf(paymentsStore.get().session),
       amountCents: AMOUNT.cents,
       amountDisplay: AMOUNT.display,
       line: passage && {
@@ -338,6 +485,11 @@ export function WalletTipAction({
           <span>{failure}</span>
         </p>
       ) : null}
+      {checkFirst ? (
+        <p className="qt-read__dock-note" data-check-first="">
+          {WORDS.checkFirst}
+        </p>
+      ) : null}
       <button
         ref={button}
         type="button"
@@ -346,9 +498,10 @@ export function WalletTipAction({
         tabIndex={0}
         data-wallet-tip-action={sent ? 'sent' : failure ? 'failed' : phase}
         data-quiet={link || undefined}
+        data-unconfirmed={alone || undefined}
         data-status={busy ? '' : undefined}
         aria-busy={busy || undefined}
-        aria-disabled={busy || off || undefined}
+        aria-disabled={busy || off || waits || undefined}
         onClick={press}
       >
         {link ? (
@@ -374,7 +527,7 @@ export function WalletTipAction({
             ? failure
             : ''
           : busy
-            ? `${words}${amount ? ` ${amount}` : ''}`
+            ? `${words}${amount ? ` ${amount}` : ''}${checkFirst ? `. ${WORDS.checkFirst}` : ''}`
             : ''}
       </span>
     </div>

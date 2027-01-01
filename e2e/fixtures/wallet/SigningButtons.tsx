@@ -30,6 +30,7 @@ export function SigningButtons() {
         amountCents: 100,
         line: null,
         payee: AUTHOR,
+        reader: null,
       },
       requestId: services.newRequestId(),
       observerKey: services.newObserverKey(),

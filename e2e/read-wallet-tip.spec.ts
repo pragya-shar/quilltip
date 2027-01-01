@@ -10,6 +10,7 @@ import {
 } from './helpers/articleBar'
 import { passkeysOffered } from './helpers/webAuthn'
 import { FONTS, setInAWideFont } from './helpers/wideFont'
+import { PENDING_KEY } from '../lib/walletTip/pending'
 import { SELF_CLOSE_HOLD_MS } from '../system/pressGuard'
 import { WITH_PAGE_MS } from '../components/read/pageShown'
 
@@ -109,8 +110,14 @@ async function fitsWidth(target: Page | Locator) {
     return [...el.querySelectorAll<HTMLElement>('*')]
       .filter((child) => {
         const r = child.getBoundingClientRect()
+        // The mark of a button with no room for it is moved out of sight, before
+        // the start of its place (money.css). In part, or to the other side, it
+        // counts.
+        const nib = child.closest('.qt-tip__nib')?.getBoundingClientRect()
+        const moved = !!nib && r.right <= nib.left
         return (
           r.width > 1 &&
+          !moved &&
           !child.closest('.qt-visually-hidden') &&
           (r.left < -0.5 || r.right > width + 0.5)
         )
@@ -196,6 +203,45 @@ test('with no account: a wallet chosen, one approval, and a way to save after it
     receipt(page).getByRole('button', { name: /Save with a passkey/ })
   ).toBeVisible()
   await expect(mine(page)).toHaveCount(1)
+})
+
+test('with no account: while a wallet tip is under way a quiet line says to look in the wallet, also after a reload, until its result is known', async ({
+  page,
+}) => {
+  await page.addInitScript(passkeysOffered)
+  const first = dock(page).locator('[data-check-first]')
+  await open(page, '&wallet=connected&pay=signed-out')
+  await tapLine(page, LINES.pesos)
+  await chooseAWallet(page)
+  await stands(page, 'sending')
+  /** With no button of its own, whole in the bar, over the tip's state. */
+  const quietly = async () => {
+    await expect(first).toHaveText('Check your wallet before tipping again.')
+    await expect(first).toBeVisible()
+    await expect(
+      dock(page).locator('.qt-read__wallet-tip').getByRole('button')
+    ).toHaveText(['On its way $1'])
+    await expect.poll(() => inTheBar(first)).toBe(true)
+    await expect.poll(() => inTheBar(action(page))).toBe(true)
+    await fitsWidth(dock(page))
+  }
+  await quietly()
+  await page.reload()
+  await stands(page, 'sending')
+  await quietly()
+  await verify(page)
+  await expect(receipt(page)).toContainText('97.5% goes to Tomás.')
+  await expect(first).toHaveCount(0)
+
+  // A reader who is signed in is told how it ended: no such line.
+  await page.evaluate(() => {
+    localStorage.clear()
+    sessionStorage.clear()
+  })
+  await open(page, '&wallet=connected')
+  await tap(page, action(page))
+  await stands(page, 'sending')
+  await expect(first).toHaveCount(0)
 })
 
 test('with no account and no line: a cancelled wallet tip keeps its reason in the bar when the reader reads on', async ({
@@ -305,6 +351,60 @@ for (const [width, height] of [
       expect(await inTheBar(action(page))).toBe(true)
     })
   }
+
+// The quiet line of a visitor's wallet tip under way, where it has the least
+// room: whole, over the button, and in view with it at once.
+for (const [name, width, height, text] of [
+  ['a small phone', 320, 568, 100],
+  ['large text on a small phone', 320, 568, 200],
+  ['a phone at 200% page zoom', 195, 422, 100],
+  ['a phone at 200% page zoom', 201, 357, 100],
+] as const)
+  for (const [font, wide] of FONTS)
+    test(`${name}, ${width} by ${height}, in ${font}: the line that says to look in the wallet is in the bar with the tip under way`, async ({
+      page,
+    }, info) => {
+      test.skip(
+        info.project.name === 'chromium-320',
+        'chromium-390 sets the same sizes'
+      )
+      await page.setViewportSize({ width, height })
+      if (wide) await wideFromTheStart(page)
+      await open(page, '&wallet=connected&pay=signed-out')
+      if (wide) await setInAWideFont(page)
+      await page.evaluate((text) => {
+        document.documentElement.style.fontSize = `${text}%`
+      }, text)
+      await openTheBar(page)
+      // At the foot of a capped bar, by the bar's own scroll. Until the button
+      // has its focus, a frame after the press, WebKit would move the page for
+      // it, and that puts the bar to rest. A bar in the page goes with the page.
+      await expect(async () => {
+        await action(page).evaluate((el) => {
+          const bar = el.closest('.qt-read__dock')!
+          if (bar.hasAttribute('data-in-flow'))
+            el.scrollIntoView({ block: 'nearest' })
+          else bar.scrollTop = bar.scrollHeight
+        })
+        expect(await inTheBar(action(page))).toBe(true)
+      }).toPass({ timeout: 5_000 })
+      await chooseAWallet(page)
+      await stands(page, 'sending')
+      const line = dock(page).locator('[data-check-first]')
+      await expect(line).toHaveText('Check your wallet before tipping again.')
+      // A bar too tall to pin is in the page: it is where the reader reads.
+      if ((await dock(page).getAttribute('data-in-flow')) !== null)
+        await line.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+      await expect.poll(() => inTheBar(line)).toBe(true)
+      await expect.poll(() => inTheBar(action(page))).toBe(true)
+      expect(
+        await line.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+      ).toBe(true)
+      const over = (await line.boundingBox())!
+      const button = (await action(page).boundingBox())!
+      expect(over.y + over.height).toBeLessThanOrEqual(button.y + 0.5)
+      await fitsWidth(dock(page))
+    })
 
 // With larger text there the cap is under half the view, and the receipt
 // is taller than the capped bar: it is held to the bar's height, its top in
@@ -1370,6 +1470,93 @@ test('a reload before the check ends keeps the tip and never sends another', asy
   await page.keyboard.press('Escape')
   await expect(action(page)).toHaveText('Tip Tomás $1 from wallet')
 })
+
+test('a sent tip whose row the server lost: said again after a reload, and "Keep reading" puts it away with no wallet asked', async ({
+  page,
+}) => {
+  await open(page, '&wallet=connected')
+  await tap(page, action(page))
+  await stands(page, 'sending')
+  // An older copy of the server's database: it has no tip at all.
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage))
+      if (key.startsWith('fixture.walletTip.submission.'))
+        localStorage.removeItem(key)
+  })
+  await stands(page, 'failed')
+  await expect(reason(page)).toHaveText(
+    'We couldn’t confirm this tip. Check your wallet before tipping again.'
+  )
+  // The balance offers no second tip beside it either.
+  const only = dock(page).getByRole('button')
+  await expect(only).toHaveText(['Keep reading'])
+
+  await open(page, '&wallet=connected')
+  await stands(page, 'failed')
+  await expect(reason(page)).toHaveText(
+    'We couldn’t confirm your last wallet tip. Check your wallet before tipping again.'
+  )
+  await expect(only).toHaveText(['Keep reading'])
+  await fitsWidth(dock(page))
+  await tap(page, action(page))
+  await stands(page, 'idle')
+  await expect(reason(page)).toHaveCount(0)
+  await expect(action(page)).toHaveText('Tip Tomás $1 from wallet')
+  await expect(page.locator('.qt-read__dock-row')).toBeVisible()
+  await expect(sheet(page)).toHaveCount(0)
+  // Long enough for a wallet to be asked, had the press been a tip.
+  await page.waitForTimeout(500)
+  await stands(page, 'idle')
+  expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+  expect(await prepared(page)).toBe(0)
+
+  await open(page, '&wallet=connected')
+  await stands(page, 'idle')
+  await expect(reason(page)).toHaveCount(0)
+})
+
+for (const [how, pay, phase, buttons] of [
+  ['refused', 'failed', 'failed', ['Keep reading']],
+  [
+    'with no answer yet',
+    'failed-unknown',
+    'checking',
+    [/^Checking/, 'Keep reading'],
+  ],
+] as const)
+  test(`a tip from the balance ${how} still says so beside the warning of a wallet tip, and no second tip is offered`, async ({
+    page,
+  }) => {
+    await open(page, `&wallet=connected&pay=${pay}`)
+    const row = page.locator('.qt-read__dock-row')
+    await tap(page, row.locator('.qt-tip__button'))
+    await expect(row.locator('.qt-tip')).toHaveAttribute('data-phase', phase)
+    // What the tab keeps of a wallet tip whose time ends now, of the reader who
+    // is signed in on this page.
+    await page.evaluate((key) => {
+      const note = { unconfirmed: true, reader: 'u1' }
+      sessionStorage.setItem(key, JSON.stringify(note))
+      dispatchEvent(new StorageEvent('storage', { key }))
+    }, PENDING_KEY)
+    await stands(page, 'failed')
+    await expect(reason(page)).toHaveText(
+      'We couldn’t confirm your last wallet tip. Check your wallet before tipping again.'
+    )
+    const said = row.locator(
+      phase === 'failed' ? '.qt-tip__note' : '.qt-tip__button'
+    )
+    await expect(said).toBeVisible()
+    await expect(dock(page).getByRole('button')).toHaveText([...buttons])
+    await expect(row.locator('.qt-tip__picks')).toBeHidden()
+    await fitsWidth(dock(page))
+    await tap(page, action(page))
+    await expect(reason(page)).toHaveCount(0)
+    await expect(said).toBeVisible()
+    await expect(row.locator('.qt-tip__button')).toBeVisible()
+    await expect(row.locator('.qt-tip')).toHaveAttribute('data-phase', phase)
+    expect(await wallet(page)).toEqual({ approvals: 0, connects: 0 })
+    expect(await prepared(page)).toBe(0)
+  })
 
 test('a second tab is not held by the first tab’s open tip', async ({
   page,

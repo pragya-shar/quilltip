@@ -20,13 +20,22 @@
  *   reload during the wallet's prompt, or a server that never learns the
  *   outcome, cannot block it.
  * - A receipt that goes away after it was read was deleted by the server
- *   as unsent: nothing was sent.
+ *   as unsent: nothing was sent. With a hash known here it was sent, and only
+ *   the row is missing: that proves nothing.
+ * - Where nobody heard the end, in either of these two ways, a note stays in
+ *   the tip's place (`leaveUnconfirmed`) until the reader has put the words
+ *   away, or until this page hears the end after all. None stays of a tip
+ *   whose reader has left.
  * - A sent hash the server has not got is recorded again.
  */
 import {
+  clearKnown,
   clearPending,
   holdsBrowser,
+  leaveUnconfirmed,
+  LEFT,
   readPending,
+  readUnconfirmed,
   releaseAt,
   tabObserverKey,
   writePending,
@@ -151,7 +160,9 @@ export function walletTipRun(
   }
 
   const end = (pending: PendingWalletTip, phase: WalletTipPhase) => {
-    clearPending(pending.requestId, store())
+    // Once it was stopped, a note in the slot can be about a later tip.
+    const clear = stopped ? clearPending : clearKnown
+    clear(pending.requestId, store())
     unfollow()
     if (phase.phase === 'sent')
       announceWalletTipSent({
@@ -163,6 +174,13 @@ export function walletTipRun(
     say(phase)
   }
 
+  /** Nobody heard how it ended, and it may still arrive. */
+  const endUnconfirmed = (pending: PendingWalletTip) => {
+    leaveUnconfirmed(pending, store())
+    unfollow()
+    say({ phase: 'not-sent', message: WORDS.unconfirmed })
+  }
+
   const follow = (pending: PendingWalletTip, sentSeen: boolean) => {
     const submissionId = pending.submissionId
     if (!submissionId) return
@@ -172,17 +190,15 @@ export function walletTipRun(
     unwatch = services.watch(submissionId, pending.observerKey, (receipt) => {
       if (stopped) return
       if (!receipt) {
+        if (!seen) return
         // The server deletes a tip only once no ledger can take it. One the
         // network took can also be missing from an older copy of its
         // database: that proves nothing.
         const kept = readPending(store())
         const sent =
           sentSeen || (kept?.requestId === pending.requestId && kept.txHash)
-        if (seen)
-          end(pending, {
-            phase: 'not-sent',
-            message: sent ? WORDS.unconfirmed : WORDS.notSent,
-          })
+        if (sent) endUnconfirmed(pending)
+        else end(pending, { phase: 'not-sent', message: WORDS.notSent })
         return
       }
       seen = true
@@ -205,7 +221,7 @@ export function walletTipRun(
     const kept = readPending(store())
     const current = kept?.requestId === pending.requestId ? kept : pending
     release = setTimeout(
-      () => end(current, { phase: 'not-sent', message: WORDS.unconfirmed }),
+      () => endUnconfirmed(current),
       Math.max(0, releaseAt(current) - services.now())
     )
   }
@@ -224,11 +240,16 @@ export function walletTipRun(
       line: request.line,
       amountCents: request.amountCents,
       startedAt: services.now(),
+      reader: request.reader,
     }
     writePending(pending, store())
     say({ phase: 'preparing' })
     const keep = (next: Partial<PendingWalletTip>) => {
-      pending = { ...pending, ...next }
+      // It stays its reader's only while the slot names them. They can have
+      // left since (`settleReader`), and a sign-out can have emptied the slot.
+      const there = readPending(store()) ?? readUnconfirmed(store())
+      const reader = there?.reader === pending.reader ? pending.reader : LEFT
+      pending = { ...pending, ...next, reader }
       writePending(pending, store())
     }
     let result

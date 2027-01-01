@@ -70,8 +70,17 @@ export const WORDS = {
    * that it ran and that failed. */
   failedAfterSend:
     'The tip did not go through. Your wallet may have paid a network fee.',
+  /** Nobody heard how it ended. No promise either way: it may have been paid,
+   * and the reader's wallet is what can say so. */
   unconfirmed:
-    'We could not confirm this tip in time. If your wallet sent it, it still arrives.',
+    'We couldn’t confirm this tip. Check your wallet before tipping again.',
+  /** The same where the page cannot say which tip it was: after a reload, on
+   * another article, beside another line. */
+  unconfirmedLast:
+    'We couldn’t confirm your last wallet tip. Check your wallet before tipping again.',
+  /** Beside a visitor's tip that is under way, while no result is known: a
+   * sign-in is one tap away, and after it nobody is told how the tip ended. */
+  checkFirst: 'Check your wallet before tipping again.',
 } as const
 
 /** The one thing that helps after a tip that ended without being sent, or
@@ -84,8 +93,9 @@ const LEAVES: readonly string[] = [
   WORDS.lineLost,
   WORDS.review,
   WORDS.paidElsewhere,
-  // It may still be paid: no second one is offered as the way on.
+  // It may have been paid: no second one is offered as the way on.
   WORDS.unconfirmed,
+  WORDS.unconfirmedLast,
 ]
 
 export function wayAfter(words: string): WalletTipWay {
