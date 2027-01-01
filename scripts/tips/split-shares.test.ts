@@ -913,6 +913,26 @@ describe('the operator’s count of tips divided otherwise than they were paid',
     expect(await count(t)).toEqual(UNTOLD)
   })
 
+  it('a credited tip with no row is not compared, also when nobody proves its wallet today', async () => {
+    const { t, s, tip } = await credited(ALONE)
+    await rowsInstead(t, tip.id, [])
+    expect(await count(t)).toEqual(UNTOLD)
+    // Less is known now, so it must not leave the number.
+    await proves(t, s.authorId)
+    expect(await count(t)).toEqual(UNTOLD)
+  })
+
+  it('a co-author replaced by another with the same share is not proved: the amounts fit', async () => {
+    const { t, s, tip } = await credited()
+    const [author, coauthor] = await listed(t, tip.id)
+    await proves(t, s.readerId, seedAddress(79))
+    await rowsInstead(t, tip.id, [
+      { userId: s.authorId, shareBaseUnits: author!.shareBaseUnits },
+      { userId: s.readerId, shareBaseUnits: coauthor!.shareBaseUnits },
+    ])
+    expect(await count(t)).toEqual(UNTOLD)
+  })
+
   it('where the events do not say the split, only too many rows or too much money prove it', async () => {
     const { t, s, key, tip } = await credited()
     await t.run(async ({ db }) => {
@@ -956,6 +976,17 @@ describe('the operator’s count of tips divided otherwise than they were paid',
     await proves(t, s.coauthorId, seedAddress(78))
     await proves(t, s.authorId, COAUTHOR)
     // The list is right. The author's wallet of today was paid the other share.
+    expect(await count(t)).toEqual(OTHERWISE)
+  })
+
+  it('one person with two wallets in the split who links the second one later: a false alarm', async () => {
+    const { t, s, key } = await world()
+    await proves(t, s.coauthorId)
+    const tip = await signedIn(t, s, key)
+    await read(t, tipped(tip, TWO, { ledger: L + 2 }))
+    await creditedOnce(t)
+    expect(await count(t)).toEqual(RIGHT)
+    await proves(t, s.authorId, COAUTHOR)
     expect(await count(t)).toEqual(OTHERWISE)
   })
 

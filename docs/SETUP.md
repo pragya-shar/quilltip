@@ -372,6 +372,12 @@ decoded token and amounts; only for `field:gross`, `field:token`, `field:fee`,
 `field:tipper`, `field:highlight_id` and `field:ledger`) or `no_credit`, and a
 note.
 
+Before `credit_decoded`, check that the writer and every co-author of the tip
+have an account that proves their wallet. Each share is credited on its own. One
+whose wallet no single account proves is in nobody's earnings, and it stays so:
+the tip is marked as handled and cannot be decided again. The money is not
+affected, because the contract paid each wallet in the tip's own transaction.
+
 **Tab ledger.** `convex/tabs.ts` accepts tab tips (`prepareTip`, `submitTip`)
 and mirrors Tab events through the indexer. Its Convex variables, all testnet:
 

@@ -360,24 +360,30 @@ reports, in one snapshot of the current chain epoch:
 - `dividedOtherwise`: credited tips, with or without co-authors, whose rows in
   the writers' lists are not what the contract paid. The proof is a share that
   nobody was paid, a writer with another writer's share, more rows than writers
-  paid, or more money than the tip. The figures of these writers are wrong. One
-  exception: a writer who has since taken over the wallet of another writer of
-  the same tip.
+  paid, or more money than the tip. The figures of at least one writer of each
+  such tip are wrong. One exception: a writer whose wallet of today was paid
+  another share of the same tip.
 - `notCompared`: credited tips with no such proof, where something cannot be
-  told. **This is not an error by itself.** A co-author who proved their wallet
-  only after the tip was credited has no row, and that is right. The other
-  causes: a writer changed their wallet since, an earlier release wrote no row
-  (see `tipEarnings:unlistedTipsCount`), or the stored events do not say how
-  the tip was divided. A tip is in one of these two numbers at most.
+  told. **This is not an error by itself, and it does not say that the figures
+  are right.** A co-author who proved their wallet only after the tip was
+  credited has no row, and that is right. A co-author who was replaced by
+  another with the same share before the credit is here too, and that is wrong.
+  The other causes: a writer changed their wallet since, two accounts prove the
+  same wallet, the tip has no row at all (see `tipEarnings:unlistedTipsCount`),
+  the stored events do not say how it was divided, or the database was restored
+  and a writer has not signed again. A tip is in one of these two numbers at
+  most.
 - `waiting`: paid tips that the sync has not handled yet, of every epoch. At
   zero the sync has nothing to credit. A tip with co-authors waits until the
   indexer has read past its ledger.
 
 With `dividedOtherwise` and `notCompared` at zero, each row in the writers'
-lists is what the contract paid. They compare the lists, and not the totals.
+lists is what the contract paid. A missing row of a writer whose wallet nobody
+proves today is not found. They compare the lists, and not the totals.
 
 It fails without a count above 2,000 stored tips, 2,000 list rows, 2,000 paid
-tips or 7 MiB read. All seven counts must be there. The contract paid each
+tips or 7 MiB read. With many tips to co-authors a limit of Convex can end it
+first, with other words. All seven counts must be there. The contract paid each
 writer in the tip's own transaction, whatever the count says. Change no row by
 hand because of it.
 

@@ -36,7 +36,7 @@ export const syncV2TipEarnings = internalMutation({
 })
 
 /** The most rows an operator's count reads of each kind: of the list, of
- * `authorEarnings`, of credited tips and of stored events. */
+ * `authorEarnings`, of paid tips and of stored events. */
 export const UNLISTED_ROW_LIMIT = 2_000
 
 /** Ends a count that cannot read everything: a part of an answer would look
@@ -167,7 +167,8 @@ function listedAsPaid(
   const sum = listed.reduce((total, { share }) => total + share, BigInt(0))
   if (sum > tip.net) return false
   if (tip.writers !== undefined && listed.length > tip.writers) return false
-  if (!paid) return null
+  // No row at all says nothing, also when nobody proves the wallets today.
+  if (!paid || listed.length === 0) return null
 
   const shares = [...paid.shares]
   const unlisted = new Map(paid.ofAccount)
@@ -203,7 +204,8 @@ function listedAsPaid(
  * - `notCompared`: credited tips with no such proof, where something cannot be
  *   told: the events do not say the split, a writer has no row, or a writer
  *   with a row proves no wallet today that the tip paid. A writer who proved
- *   the wallet after the credit has no row, and that is right.
+ *   the wallet after the credit has no row, and that is right. A co-author who
+ *   was replaced by another with the same share is here too, and is not.
  * - `waiting`: paid tips of every epoch that the sync has not handled yet. At
  *   zero it has nothing to credit.
  *
