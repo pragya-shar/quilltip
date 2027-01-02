@@ -13,7 +13,10 @@ import type { Doc, Id } from '../../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../../_generated/server'
 import { consumeFixedWindow } from '../fixedWindowLimit'
 import { TIP_MAX_CENTS, TIP_MIN_CENTS } from '../constants'
-import { resolveCanonicalHighlightPassage } from '../tiptapContent'
+import {
+  HighlightTextMismatch,
+  resolveCanonicalHighlightPassage,
+} from '../tiptapContent'
 import { verifiedStellarAddress, walletLinkState } from '../walletVerification'
 import { requireChainV2Enabled, type ChainEnv } from './env'
 import { FEE_BPS } from './fees'
@@ -908,7 +911,8 @@ export function canonicalPassage(
   article: Doc<'articles'>,
   highlight: HighlightInput,
   itemIndex?: number,
-  source?: 'reader'
+  source?: 'reader',
+  onTextMismatch?: () => never
 ) {
   const at = itemIndex === undefined ? {} : { itemIndex }
   if (
@@ -939,7 +943,8 @@ export function canonicalPassage(
       },
       source
     )
-  } catch {
+  } catch (error) {
+    if (error instanceof HighlightTextMismatch) onTextMismatch?.()
     tipError(
       'HIGHLIGHT_INVALID',
       'The highlighted passage does not match the article.',

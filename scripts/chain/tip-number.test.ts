@@ -57,6 +57,7 @@ import { pageOf } from './fixtures/pageCaller'
 import { wholeStore } from './fixtures/wholeStore'
 import {
   HIGHLIGHT,
+  HIGHLIGHT_PREFIX,
   LEDGER,
   PASSPHRASE,
   READER,
@@ -380,6 +381,59 @@ const renew = (w: World) =>
   w.t.run((ctx) =>
     renewRevisions(ctx as never, { now: Date.now(), restored: false })
   )
+
+describe('a line on a page the writer has since changed', () => {
+  const askLine = async (w: World, highlight: typeof HIGHLIGHT) =>
+    w.page.mutation(api.tabs.prepareTip, {
+      requestId: await w.newId(),
+      articleId: w.s.articleId,
+      amountCents: 10,
+      keyId: 0,
+      pressId: newPress(),
+      seenRevision: await w.number(),
+      leftPressId: [],
+      highlight,
+    })
+
+  it('refuses the old words without a write and accepts the new words on a fresh press', async () => {
+    const w = await world()
+    const text = HIGHLIGHT.text.replace('quick', 'quiet')
+    await w.newWords()
+    await w.t.run(({ db }) =>
+      db.patch(w.s.articleId, {
+        content: {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [{ type: 'text', text: HIGHLIGHT_PREFIX + text }],
+            },
+          ],
+        },
+      })
+    )
+    await w.refused('TAB_WORDS_CHANGED', () => w.ask({ kind: 'line' }))
+    await w.refused('INVALID_PREPARE', () =>
+      w.ask({ kind: 'line', press: null })
+    )
+    expect(await askLine(w, { ...HIGHLIGHT, text })).toHaveProperty('prepareId')
+  })
+
+  it('keeps invalid bounds and empty text out of the changed-words answer', async () => {
+    const w = await world()
+    for (const highlight of [
+      { ...HIGHLIGHT, startOffset: -1 },
+      { ...HIGHLIGHT, endOffset: 999 },
+      { ...HIGHLIGHT, text: ' ' },
+      {
+        ...HIGHLIGHT,
+        startContainerPath: 'text.999',
+        endContainerPath: 'text.1000',
+      },
+    ])
+      await w.refused('INVALID_PREPARE', () => askLine(w, highlight))
+  })
+})
 
 describe('the number', () => {
   it('begins with a fixed value, also for a reader without a balance', async () => {

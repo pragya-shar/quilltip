@@ -33,6 +33,8 @@ async function open(
   {
     held = false,
     gap = 0,
+    tall = 40,
+    row = 0,
     visited,
     onSave,
     observe,
@@ -43,6 +45,11 @@ async function open(
     touched?: () => boolean
     held?: boolean
     gap?: number
+    /** How tall the saved sentence is. */
+    tall?: number
+    /** It begins inside a row this tall: the end of the sentence before it
+     * stands in the same row, and is the one on the line there. */
+    row?: number
     visited?: { ratio: number; offset: number }
   } = {}
 ) {
@@ -50,7 +57,7 @@ async function open(
   const body = document.createElement('div')
   body.getBoundingClientRect = () => ({ top: -y, height }) as DOMRect
   const sentence = document.createRange()
-  const box = () => ({ top: sentenceAt + shiftedBy - y, height: 40 })
+  const box = () => ({ top: sentenceAt + shiftedBy - y, height: tall })
   sentence.getBoundingClientRect = () => box() as DOMRect
   const done = vi.fn()
   const told: [top: boolean, still: boolean][] = []
@@ -62,7 +69,7 @@ async function open(
       there: () =>
         gap
           ? Math.abs(box().top - LINE - gap) <= 2
-          : box().top <= LINE && box().top + box().height > LINE,
+          : box().top + row <= LINE && box().top + box().height > LINE,
       held: () => held,
       visited: () => visited,
       onSave,
@@ -488,8 +495,9 @@ describe('the scroll the browser brings back', () => {
 
   it('on a step inside the visit, does not move the reader or their place', async () => {
     const scrolled = await readOn(2000)
+    // Saved by a timer of its own, set just after the one that says "at rest".
+    await vi.waitFor(() => expect(place()?.offset).toBe(0.5))
     const before = place()
-    expect(before?.offset).toBe(0.5)
     step()
     scrollTo(700)
     expect(y).toBe(2000)
@@ -605,7 +613,11 @@ describe('the scroll the browser brings back', () => {
 
       // Reflow can land after scrollTo, but before the next animation
       // frame tells the rest of the reader that the place is back.
-      const betweenFrames = async (input?: string, observe = true) => {
+      const betweenFrames = async (
+        input?: string,
+        observe = true,
+        { brought, taller = 60 }: { brought?: number; taller?: number } = {}
+      ) => {
         const scroll = vi.mocked(window.scrollTo)
         const original = scroll.getMockImplementation()! as (
           o: ScrollToOptions
@@ -614,8 +626,9 @@ describe('the scroll the browser brings back', () => {
           original(to)
           queueMicrotask(() => {
             if (input) window.dispatchEvent(new Event(input))
-            height += 60
+            height += taller
             shiftedBy += 60
+            if (brought !== undefined) y = brought
             if (observe) laidOut()
           })
         }) as typeof window.scrollTo)
@@ -637,6 +650,86 @@ describe('the scroll the browser brings back', () => {
         }
       )
 
+      // A page that loads again gets its old scroll from the browser, which
+      // can be there before the next frame and say nothing after it.
+      it.each([true, false])(
+        'goes to the sentence where the browser also brought its scroll then (resize reported: %s)',
+        async (observe) => {
+          const before = place()
+          await betweenFrames(undefined, observe, { brought: 1500 })
+          expect(y).toBe(1660)
+          expect(place()).toEqual(before)
+        }
+      )
+
+      // The reading font can take a sentence to the next row, and the text
+      // stays as tall: no resize tells of it.
+      describe('where a font moves the sentence and the text stays as tall', () => {
+        const fonts = new EventTarget()
+        const arrives = async (above: number) => {
+          shiftedBy += above
+          fonts.dispatchEvent(new Event('loadingdone'))
+          await frames()
+        }
+        beforeEach(() =>
+          Object.defineProperty(document, 'fonts', {
+            configurable: true,
+            value: fonts,
+          })
+        )
+        afterEach(() => void Reflect.deleteProperty(document, 'fonts'))
+
+        it('goes to it between the frames of the return', async () => {
+          await betweenFrames(undefined, false, { taller: 0 })
+          expect(y).toBe(1660)
+        })
+
+        it('goes to it after the page has come back, twice', async () => {
+          const before = place()
+          await readAgain()
+          await arrives(30)
+          expect(y).toBe(1630)
+          await arrives(-30)
+          expect(y).toBe(1600)
+          expect(place()).toEqual(before)
+        })
+
+        it('goes to it between the frames of a correction', async () => {
+          await readAgain()
+          grow(60)
+          await new Promise((done) => requestAnimationFrame(done))
+          expect(y).toBe(1660)
+          shiftedBy += 30
+          await frames()
+          expect(y).toBe(1690)
+        })
+
+        it.each(['wheel', 'touchmove', 'keydown', 'pointerdown', 'focusin'])(
+          'leaves the page alone after %s',
+          async (input) => {
+            await readAgain()
+            window.dispatchEvent(new Event(input))
+            await arrives(30)
+            expect(y).toBe(1600)
+          }
+        )
+
+        it('leaves the page alone once the hold ends', async () => {
+          await readAgain()
+          await new Promise((done) => setTimeout(done, 1050))
+          await arrives(30)
+          expect(y).toBe(1600)
+        })
+
+        it('hears no font of an article that was left', async () => {
+          await readAgain()
+          await act(async () => root!.unmount())
+          root = null
+          await arrives(30)
+          expect(y).toBe(1600)
+        })
+      })
+
       it('keeps the gap on the very first resize after the return', async () => {
         await open(0, 1600 + LINE + gap, {
           gap,
@@ -657,6 +750,193 @@ describe('the scroll the browser brings back', () => {
         }
       )
 
+      describe('more layout changes during the same return', () => {
+        const afterFirst = async () => {
+          await readAgain()
+          grow(60)
+          await frames()
+          expect(y).toBe(1660)
+        }
+
+        it('keeps the same sentence through a second shift and a smaller font', async () => {
+          const before = place()
+          await afterFirst()
+          grow(60)
+          await frames()
+          expect(y).toBe(1720)
+          height -= 40
+          shiftedBy -= 40
+          laidOut()
+          await frames()
+          expect(y).toBe(1680)
+          window.dispatchEvent(new Event('pagehide'))
+          expect(place()).toEqual(before)
+        })
+
+        it('keeps the gap when the next shift lands between correction frames', async () => {
+          await readAgain()
+          grow(60)
+          await new Promise((done) => requestAnimationFrame(done))
+          grow(60)
+          await frames()
+          expect(y).toBe(1720)
+        })
+
+        it('does not spend a correction on a picture below the reader', async () => {
+          await afterFirst()
+          const calls = vi.mocked(window.scrollTo).mock.calls.length
+          grow(0)
+          await frames()
+          expect(window.scrollTo).toHaveBeenCalledTimes(calls)
+          grow(60)
+          await frames()
+          expect(y).toBe(1720)
+        })
+
+        it.each(['wheel', 'touchmove', 'keydown', 'pointerdown', 'focusin'])(
+          'stops after the first shift on %s',
+          async (input) => {
+            await afterFirst()
+            grow(60)
+            window.dispatchEvent(new Event(input))
+            await frames()
+            expect(y).toBe(1660)
+          }
+        )
+
+        it.each(['before resize', 'after resize', 'with no scroll event'])(
+          'never reverses a scrollbar move %s',
+          async (when) => {
+            await afterFirst()
+            if (when === 'after resize') grow(60)
+            if (when === 'with no scroll event') y = 2080
+            else scrollTo(2080)
+            if (when !== 'after resize') grow(60)
+            await frames()
+            expect(y).toBe(2080)
+          }
+        )
+
+        it('does not reverse a silent scrollbar move after the next shift', async () => {
+          await afterFirst()
+          grow(60)
+          y = 2080
+          await frames()
+          expect(y).toBe(2080)
+        })
+
+        it('ends the hold when the reader had moved at the layout, even back by the next frame', async () => {
+          await afterFirst()
+          y = 2080
+          grow(60)
+          y = 1660
+          await frames()
+          expect(y).toBe(1660)
+        })
+
+        it('never reverses a scrollbar move between the two frames of a correction', async () => {
+          await readAgain()
+          grow(60)
+          await new Promise((done) => requestAnimationFrame(done))
+          expect(y).toBe(1660)
+          y = 2080
+          height += 60
+          shiftedBy += 60
+          await frames()
+          expect(y).toBe(2080)
+        })
+
+        it('keeps the new place of a reader who moved the scrollbar once', async () => {
+          const before = place()
+          await afterFirst()
+          scrollTo(2080)
+          await vi.waitFor(() => expect(place()).not.toEqual(before))
+          expect(y).toBe(2080)
+        })
+
+        it('leaves a place removed between the changes alone', async () => {
+          await afterFirst()
+          grow(60)
+          clearReadingPlaces()
+          await frames()
+          expect(y).toBe(1660)
+        })
+
+        it('does not extend the original deadline on a correction', async () => {
+          await readAgain()
+          await new Promise((done) => setTimeout(done, 400))
+          grow(60)
+          await frames()
+          expect(y).toBe(1660)
+          await new Promise((done) => setTimeout(done, 650))
+          grow(60)
+          await frames()
+          expect(y).toBe(1660)
+        })
+      })
+
+      describe('well inside a long sentence that begins inside a row', () => {
+        const row = 30
+        // Browsers scroll to whole pixels, and a sentence begins anywhere.
+        const begins = 1600 - 45.4
+        const top = () => begins + shiftedBy - y
+        const inside = async () => {
+          vi.mocked(window.scrollTo).mockImplementation(((
+            to: ScrollToOptions
+          ) => {
+            y = Math.round(to.top!)
+          }) as typeof window.scrollTo)
+          await open(0, begins + LINE, {
+            tall: 120,
+            row,
+            visited: { ratio: 0.5, offset: 0.4 },
+          })
+          laidOut()
+          expect(y).toBe(1600)
+        }
+        /** The line is in the sentence, or at its very start. */
+        const held = () => {
+          expect(top()).toBeGreaterThan(-120)
+          expect(top()).toBeLessThanOrEqual(1)
+        }
+
+        it('stays in it through three shifts', async () => {
+          await inside()
+          for (let n = 0; n < 3; n++) {
+            grow(60)
+            await frames()
+            held()
+          }
+        })
+
+        it('does not scroll again once its start is on the line', async () => {
+          await inside()
+          grow(60)
+          await frames()
+          held()
+          const calls = vi.mocked(window.scrollTo).mock.calls.length
+          window.dispatchEvent(new Event('scroll'))
+          laidOut()
+          await frames()
+          expect(window.scrollTo).toHaveBeenCalledTimes(calls)
+        })
+
+        it.each(['wheel', 'keydown', 'a scrollbar'])(
+          'lets the reader go on after the first shift (%s)',
+          async (input) => {
+            await inside()
+            grow(60)
+            await frames()
+            if (input === 'a scrollbar') scrollTo(2080)
+            else window.dispatchEvent(new Event(input))
+            const left = y
+            grow(60)
+            await frames()
+            expect(y).toBe(left)
+          }
+        )
+      })
+
       it('keeps the gap when two lines appear above without scrolling', async () => {
         await readAgain()
         const before = place()
@@ -664,7 +944,7 @@ describe('the scroll the browser brings back', () => {
         await frames()
         expect(y).toBe(1660)
         expect(place()).toEqual(before)
-        // Only one correction. The reader can move on with the scrollbar.
+        // A new scroll is the reader’s, even if the hold has time left.
         scrollTo(2050)
         await frames()
         expect(y).toBe(2050)

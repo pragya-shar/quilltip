@@ -122,6 +122,9 @@ function boundaryPosition(
   return segment.documentStart + offset - segment.textStart
 }
 
+// The selection resolved to text, but the page and the article disagree.
+export class HighlightTextMismatch extends Error {}
+
 export function resolveCanonicalHighlightPassage(
   content: unknown,
   selection: {
@@ -200,7 +203,7 @@ export function resolveCanonicalHighlightPassage(
     highlightText !== selection.highlightText &&
     storedText !== selection.highlightText
   ) {
-    throw new Error(
+    throw new HighlightTextMismatch(
       'Highlight text does not match the selected article passage'
     )
   }

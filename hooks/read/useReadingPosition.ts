@@ -18,7 +18,7 @@ import {
   scrollDeltaFor,
   shouldRestore,
 } from './readingPosition'
-import { pruneVisits, noteVisit, visit } from './visit'
+import { pruneVisits, noteVisit, returnedBack, visit } from './visit'
 import {
   readingGeneration,
   readingWasCleared,
@@ -45,8 +45,9 @@ const SCROLL_KEYS = new Set([
 type Options = {
   /** The article body, as rendered by the server. */
   body: () => HTMLElement | null
-  /** Called once the reader is back at their place. */
-  onRestored?: () => void
+  /** Called once the reader is back at their place, and whether that is the
+   * saved sentence: by now the page can stand elsewhere. */
+  onRestored?: (atPlace: boolean) => void
   /** Called with each place saved, for stores beside this one. */
   onSave?: (position: ReadingPosition) => void
   /**
@@ -215,6 +216,26 @@ export function useReadingPosition(
     let stay: (() => void) | undefined
     let returnHold: typeof stay
     let leftBeforeFinish = false
+    // After the browser's one scroll correction, only a new layout can
+    // move the line again. Even a scrollbar drag with no input wins.
+    let correctedY: number | undefined
+    const leftCorrection = () =>
+      correctedY !== undefined &&
+      stay === returnHold &&
+      window.scrollY !== correctedY
+    /** How far the page is from where the saved sentence begins on the line,
+     * or as far below it as it began. */
+    const fromStart = () => {
+      const line = sentence?.()?.getBoundingClientRect()
+      return line?.height
+        ? line.top - window.innerHeight * READING_LINE - (gap?.() ?? 0)
+        : undefined
+    }
+    /** Whether the page is at the saved sentence. One that begins inside a row
+     * shares it with the end of the sentence before: once its start is on the
+     * line, `there` finds that other one. */
+    const atPlace = () =>
+      Boolean(there?.()) || Math.abs(fromStart() ?? Infinity) <= 1
     let holdTimer: ReturnType<typeof setTimeout> | undefined
     // Whether Back closes a sheet with this step: it gives its focus back.
     let closing = false
@@ -224,7 +245,7 @@ export function useReadingPosition(
     let generation = readingGeneration()
     // A restored page or a closing sheet can scroll itself. Only resume
     // saving when the reader moves the article again after a reset.
-    let waitingForReader = forgotVisit
+    let waitingForReader = forgotVisit || returnedBack(id)
     function discard(all = true) {
       watching = false
       waitingForReader = true
@@ -297,7 +318,7 @@ export function useReadingPosition(
         if (!there()) {
           undone = true
           back()
-        } else if (undone) letGo()
+        } else if (undone && stay !== returnHold) letGo()
       }
       clearTimeout(holdTimer)
       holdTimer = setTimeout(letGo, HOLD_MS)
@@ -327,7 +348,7 @@ export function useReadingPosition(
     let stopTimer: ReturnType<typeof setTimeout> | undefined
     const onScroll = () => {
       if (location.pathname !== path || waitingForReader || !current()) return
-      if (moved) letGo()
+      if (moved || leftCorrection()) letGo()
       const jumped = !stay && noteScroll()
       if (restoring) return
       if (stay) return stay()
@@ -391,6 +412,13 @@ export function useReadingPosition(
       saveTimer = setTimeout(save, 150)
     }
 
+    // A font and a picture can move the sentence in separate frames without
+    // scrolling the page. Keep the original deadline.
+    const follow = () => {
+      if (!there || !stay || stay !== returnHold || moved || restoring) return
+      if (leftCorrection()) letGo()
+      else stay()
+    }
     // Where the text takes other room (a font that came late, a picture), the
     // browser scrolls the page itself, and says so before this observer runs
     // or with the next frame. The place stays as the reader left it, unless
@@ -400,10 +428,7 @@ export function useReadingPosition(
       measure()
       const first = height === undefined
       height = root?.getBoundingClientRect().height
-      // A font can move the sentence without scrolling the page. Use the
-      // same one correction as for a scroll, only on this return, never
-      // on a step in history or after the reader moved.
-      if (there && stay && stay === returnHold && !moved && !restoring) stay()
+      follow()
       if (first) return
       relaid = true
       cancelAnimationFrame(relaidFrame)
@@ -414,6 +439,8 @@ export function useReadingPosition(
     if (root) layout.observe(root)
     const off = new AbortController()
     const passive = { passive: true, signal: off.signal }
+    // A font can move the sentence by a row in a text that stays as tall.
+    document.fonts?.addEventListener('loadingdone', follow, passive)
     const onMove = () => {
       // A sheet can close over this article after replacing the account.
       // No storage or pageshow event fires here. Retire the old gesture
@@ -459,18 +486,23 @@ export function useReadingPosition(
     function finish() {
       restoring = false
       noteScroll()
-      if (announced) return letGo()
+      if (announced) {
+        if (!stay || stay !== returnHold || moved || !atPlace()) return letGo()
+        correctedY = window.scrollY
+        return
+      }
       announced = true
-      if (here && !leftBeforeFinish)
-        hold(
-          () => Boolean(there?.()),
-          () => {
-            restoring = true
-            restore()
-          }
-        )
+      if (!leftBeforeFinish && (here || atPlace())) {
+        hold(atPlace, () => {
+          restoring = true
+          restore()
+        })
+        // The browser brings no scroll back to a first visit: one that comes
+        // with no new layout is the reader's.
+        if (!here) correctedY = window.scrollY
+      }
       returnHold = stay
-      onRestored?.()
+      onRestored?.(atPlace())
     }
     function cancelRestore() {
       if (!restoring) return
@@ -488,6 +520,7 @@ export function useReadingPosition(
         frame = 0
         if (!restoring || !current(true)) return
         // Focus may have moved before this frame.
+        if (leftCorrection()) letGo()
         if (announced && (!stay || stay !== returnHold)) return cancelRestore()
         const node = body()
         const bounds = node?.getBoundingClientRect()
@@ -515,15 +548,16 @@ export function useReadingPosition(
             behavior: 'instant',
           })
         const alignSentence = () => {
-          const line = sentence?.()?.getBoundingClientRect()
-          if (line?.height && !there?.())
-            by(line.top - window.innerHeight * READING_LINE - (gap?.() ?? 0))
+          const delta = fromStart()
+          if (delta !== undefined && !there?.()) by(delta)
         }
         if (atTop() || !there?.()) {
           ownScroll()
           by(scrollDeltaFor(position, bounds, window.innerHeight))
           alignSentence()
         }
+        const placedY = window.scrollY
+        if (correctedY !== undefined) correctedY = placedY
         // Correct once more when the remaining eager images settle, unless
         // the reader starts scrolling first.
         if (!waiting)
@@ -531,14 +565,17 @@ export function useReadingPosition(
             frame = 0
             if (!current(true)) return
             // A reflow between the two frames can precede even the first
-            // resize notification. Check before placing the margin tick.
+            // resize notification, or bring none where the text stays as
+            // tall. Check before placing the margin tick.
+            const still = window.scrollY === placedY
             if (
-              here &&
               there &&
-              !announced &&
+              (announced
+                ? still && stay && stay === returnHold
+                : here || still) &&
               !leftBeforeFinish &&
               !moved &&
-              node.getBoundingClientRect().height !== bounds.height
+              !atPlace()
             )
               alignSentence()
             finish()

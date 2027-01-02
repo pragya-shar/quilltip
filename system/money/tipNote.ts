@@ -20,6 +20,8 @@ export const CHARGE_NOT_CLAIMED: ReadonlySet<string> = new Set([
   'TAB_NOT_ACCEPTED',
   // Only the current press was refused. Another wallet may have paid.
   'TAB_READER_CHANGED',
+  // A different edition tells us nothing about an earlier tip.
+  'WORDS_CHANGED',
   'OUTCOME_LOST',
 ])
 

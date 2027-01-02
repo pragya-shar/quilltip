@@ -3477,6 +3477,28 @@ describe('a refusal with a button that only leaves it, and the tip button that c
     })
     afterEach(() => loads.mockRestore())
 
+    for (const how of ['finger', 'Space'] as const)
+      it(
+        how +
+          ' on changed words only reloads and says nothing about an earlier charge',
+        async () => {
+          await refusedWith('WORDS_CHANGED', 'Reload')
+          const said = document.body.textContent
+          expect(said).toContain(
+            'This page is out of date. Load it again to tip.'
+          )
+          expect(said).not.toMatch(/charged|Try again|did not reach/i)
+          await tick(1_105)
+          expect(loads).not.toHaveBeenCalled()
+          await presses(how)
+          await tick(300)
+          await presses(how)
+          expect(loads).toHaveBeenCalledTimes(1)
+          expect(await sendsInAll()).toBe(1)
+          expect(server.accepted).toEqual([])
+        }
+      )
+
     it('says so, asks the server once, and offers no second try', async () => {
       await refusedWith(CODE, 'Reload')
       const said = document.body.textContent
