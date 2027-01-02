@@ -26,6 +26,7 @@ import {
   readReadingProgress,
   saveReadingProgress,
 } from '@/lib/articles/readingProgress'
+import { LANDED_FIELD } from '@/lib/share/sharedLinePlace'
 
 vi.mock('@/hooks/read/useResumedIntent', () => ({
   useResumedIntent: () => null,
@@ -1118,7 +1119,12 @@ describe('returning load without a valid visit always waits for a gesture regard
       if (hadNamedVisit) {
         history.replaceState({ __NA: true }, '', url)
         noteVisit({ place: { ratio: 0.65, offset: 0.55 } })
-        oldState = history.state
+        oldState = url.includes('#s-')
+          ? {
+              ...(history.state as Record<string, unknown>),
+              [LANDED_FIELD]: 100,
+            }
+          : history.state
       }
       clearBrowserReadingAtSignOut()
       // Next reader opened `lamp` and saved a place at 20%.
@@ -1218,8 +1224,60 @@ describe('returning load without a valid visit always waits for a gesture regard
     expect(openedWrites).toBe(1)
   })
 
+  it('in-app Back onto an old named entry with #s-1-0 and landed mark (navigation type navigate) keeps the next reader’s 20% place until a gesture', async () => {
+    history.replaceState({ __NA: true }, '', '/kim/lamp#s-1-0')
+    noteVisit({ place: { ratio: 0.65, offset: 0.55 } })
+    const oldState = {
+      ...(history.state as Record<string, unknown>),
+      [LANDED_FIELD]: 100,
+    }
+    clearBrowserReadingAtSignOut()
+    markOpened('lamp')
+    savePlace({
+      articleId: 'lamp',
+      href: '/kim/lamp',
+      title: 'The lamp',
+      sentence: 'Next reader line.',
+      percent: 0.2,
+      updatedAt: 200,
+      finished: false,
+    })
+    saveReadingProgress({ id: 'lamp', ratio: 0.2, offset: 0.15 })
+
+    // In-app Back step: document navigation.type is 'navigate' so loadedAgain() is false.
+    history.replaceState(oldState, '', '/kim/lamp#s-1-0')
+    resetDocumentLoad()
+    stubNavigation('navigate')
+
+    await mountTab('lamp', { initialY: 2600 })
+    await autoScroll(2600)
+    await autoScroll(3950)
+    expect(readPlaces()).toHaveLength(1)
+    expect(readPlaces()[0]!.percent).toBe(0.2)
+    expect(readPlaces()[0]!.sentence).toBe('Next reader line.')
+    expect(readPlaces()[0]!.finished).toBe(false)
+    expect(readReadingProgress()).toEqual([
+      { id: 'lamp', ratio: 0.2, offset: 0.15 },
+    ])
+    expect(cookieIds(document.cookie, FINISHED_COOKIE)).toEqual([])
+
+    await readOn(2600)
+    expect(readPlaces()[0]!.percent).toBeGreaterThan(0.5)
+  })
+
+  it('control: a new in-app link (navigate) notes opened and saves on scroll at once', async () => {
+    history.replaceState({ __NA: true }, '', '/kim/lamp')
+    resetDocumentLoad()
+    stubNavigation('navigate')
+
+    await mountTab('lamp')
+    expect(opened()).toEqual(['lamp'])
+    await autoScroll(1400)
+    expect(readPlaces().map((p) => p.articleId)).toEqual(['lamp'])
+  })
+
   it.each(['reload', 'back_forward'] as const)(
-    'valid named visit with blocked cookies on %s keeps kept.back null, returns to the place and draws the tick',
+    'control: valid named visit with blocked cookies on %s returns to the place, draws the tick and does not block onScroll/stay()',
     async (navType) => {
       savePlace({
         articleId: 'lamp',
@@ -1237,14 +1295,48 @@ describe('returning load without a valid visit always waits for a gesture regard
       stubNavigation(navType)
 
       await mountTab('lamp')
-      // Do not set kept.back on a valid named visit, so returnHold/stay() stays active.
-      expect((kept as { back?: string | null }).back).toBeNull()
       expect(moves.length).toBeGreaterThan(0)
       expect(
         document.querySelector(
           `#${READ_MARGIN_ID} .qt-read__tick[data-kind="place"]`
         )
       ).not.toBeNull()
+      // Waiting for a gesture must NOT be set on a valid named visit, so
+      // onScroll still reaches returnHold/stay() when the browser nudges scroll.
+      const before = moves.length
+      await act(async () => {
+        y = 2400
+        window.dispatchEvent(new Event('scroll'))
+        await new Promise((done) => setTimeout(done, 80))
+      })
+      expect(moves.length).toBeGreaterThan(before)
+      expect(y).toBeLessThan(2000)
     }
   )
+
+  it('control: ordinary Back (back_forward) with a valid visit returns to the place and draws the tick at once', async () => {
+    savePlace({
+      articleId: 'lamp',
+      href: '/kim/lamp',
+      title: 'The lamp',
+      sentence: 'She lit the lamp.',
+      percent: 0.5,
+      updatedAt: 100,
+      finished: false,
+    })
+    saveReadingProgress({ id: 'lamp', ratio: 0.5, offset: 0.4 })
+    noteVisit({ place: { ratio: 0.5, offset: 0.4 } })
+    document.cookie = `${OPENED_COOKIE}=door,lamp; Path=/`
+    resetDocumentLoad()
+    stubNavigation('back_forward')
+
+    await mountTab('lamp')
+    expect(opened()).toEqual(['lamp', 'door'])
+    expect(moves.length).toBeGreaterThan(0)
+    expect(
+      document.querySelector(
+        `#${READ_MARGIN_ID} .qt-read__tick[data-kind="place"]`
+      )
+    ).not.toBeNull()
+  })
 })

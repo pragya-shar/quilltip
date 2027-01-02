@@ -548,7 +548,8 @@ export function LineEngine({
   // is no new opening (`back`), until the reader reads on (`onSave`).
   // Returning load whose entry kept no visit (a sign-out reload before
   // hydration, or a `#hash` / skip-link entry with `history.state === null`
-  // where `noteVisit` returns early): hold `markOpened` until the first save.
+  // where `noteVisit` returns early): `waitingOpen` holds `markOpened` until
+  // the first save, and `waitingMove` / `kept.back` holds writes for a gesture.
   const waitingOpen = useRef(false)
   const waitingMove = useRef(false)
   const openChecked = useRef<string | null>(null)
@@ -575,7 +576,7 @@ export function LineEngine({
     }
     noteVisit(back ? { back } : {})
     const deferred = Boolean(back || visit()?.back)
-    const needsGesture = Boolean(again && !prior)
+    const needsGesture = !prior && Boolean(again || visit()?.back)
     waitingOpen.current = deferred
     waitingMove.current = needsGesture
     noteReturnedBack(needsGesture ? article.id : null)

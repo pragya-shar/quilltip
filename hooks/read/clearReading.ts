@@ -172,7 +172,7 @@ export const VISITS_KEY = 'quilltip:reading-visits:v1'
 
 /** The visit this page is on (`visit.ts`), held here so that a sign-out drops
  * it too, along with the document's once-only reload check and any article
- * waiting for a real save before being named opened. */
+ * whose returning load waits for a gesture. */
 export const kept: {
   visit: Visit | null
   loaded?: boolean

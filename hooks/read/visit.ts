@@ -167,10 +167,10 @@ export function loadedAgain(): boolean {
   }
 }
 
-/** Notes (or clears) an article whose returning load awaits a real save. */
+/** Notes (or clears) an article whose returning load waits for a gesture. */
 export function noteReturnedBack(articleId: string | null) {
   kept.back = articleId
 }
 
-/** Whether `articleId` returned cleared on this load and awaits a gesture. */
+/** Whether `articleId` returned without a valid visit and waits for a gesture. */
 export const returnedBack = (articleId: string) => kept.back === articleId
