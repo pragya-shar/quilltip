@@ -148,7 +148,14 @@ export function onJob(
     case 'found':
       return { phase: 'found', receipt: job.receipt }
     case 'unconfirmed':
-      return { phase: 'unconfirmed', amount, requestId }
+      return {
+        phase: 'unconfirmed',
+        amount,
+        requestId,
+        ...(phase.phase === 'checking' && phase.earlier
+          ? { earlier: true as const }
+          : {}),
+      }
     case 'dropped':
       return { phase: 'idle' }
     case 'checking':

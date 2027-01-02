@@ -180,6 +180,8 @@ export type TipPhase =
   | {
       phase: 'unconfirmed'
       amount: Money
+      /** A previous page's tip. Its words might have changed since. */
+      earlier?: true
       /** The request the press sent, as on `failed`. */
       requestId?: string
     }

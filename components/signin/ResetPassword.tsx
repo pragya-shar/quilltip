@@ -177,7 +177,7 @@ export function ResetPassword({
         <p className="qt-signin__status" ref={heading} tabIndex={-1}>
           Your password is changed. Sign in with it.
         </p>
-        {/* A plain link, so a full load: the reset's session leaves no
+        {/* A plain link, so a full load: any signed-in reset leaves no
             client behind it (hooks/auth/usePasswordReset.ts). */}
         <a
           className="qt-button"

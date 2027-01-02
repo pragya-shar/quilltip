@@ -2,8 +2,8 @@
 /**
  * The save rules around a balance tip's signed voucher: a resend is never saved again, so a failed re-save never turns a
  * voucher that left into "not charged"; a refusal made on the device ends
- * the flow instead of renaming a voucher that may be accepted; a rename
- * drops the old voucher; the outbox survives a value it cannot read, and a
+ * the flow instead of renaming a voucher that may be accepted; a saved
+ * voucher keeps its request id; the outbox survives a value it cannot read, and a
  * shared device keeps no old entries; the share code rides inside the
  * signed submit.
  */
@@ -263,10 +263,12 @@ describe('a refusal made on the device ends the flow', () => {
       expect(calls.prepares).toEqual(['req-1'])
     })
 
-  it('a rename drops the old voucher from the entry', async () => {
+  /** A signer that asks for another prepare at once, over a stored tip. */
+  async function askedAgain(stored: OutboxEntry) {
     const outbox = createOutbox(memoryStore())
-    outbox.put(entry({ submit: { signature: 's' } as never }), true)
+    outbox.put(stored, true)
     const reports: Array<[string, JobStatus]> = []
+    const calls = { prepares: 0, submits: 0, renamed: false }
     const queue = createSendQueue(
       { userId: 'u', readerAddress: 'G' },
       {
@@ -276,6 +278,7 @@ describe('a refusal made on the device ends the flow', () => {
             scope: { readerAddress: 'G' },
             send: async (_e, _k, q) => {
               q.renameRequest('req-1', 'fresh')
+              calls.renamed = true
               return new Promise(() => {})
             },
           },
@@ -283,8 +286,8 @@ describe('a refusal made on the device ends the flow', () => {
         }),
         outbox,
         convex: {
-          prepareTip: async () => undefined as never,
-          submitTip: async () => undefined as never,
+          prepareTip: async () => (calls.prepares++, undefined as never),
+          submitTip: async () => (calls.submits++, undefined as never),
         },
         newRequestId: () => 'fresh',
         report: (id, job) => reports.push([id, job]),
@@ -293,9 +296,30 @@ describe('a refusal made on the device ends the flow', () => {
     )
     queue.enqueue(outbox.list('u')[0]!)
     await new Promise((r) => setTimeout(r, 0))
-    const [renamed] = outbox.list('u')
-    expect(renamed).toMatchObject({ requestId: 'fresh', originId: 'req-1' })
-    expect(renamed!.submit).toBeUndefined()
+    return { entries: outbox.list('u'), reports, calls }
+  }
+
+  it('a saved voucher keeps its request id: it is only checked from there', async () => {
+    const submit = { signature: 's' } as never
+    const { entries, reports, calls } = await askedAgain(entry({ submit }))
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({
+      requestId: 'req-1',
+      submit: { signature: 's' },
+      taken: true,
+    })
+    expect(entries[0]!.originId).toBeUndefined()
+    expect(reports.at(-1)).toEqual(['req-1', { status: 'checking' }])
+    expect(calls).toEqual({ prepares: 0, submits: 0, renamed: false })
+  })
+
+  it('a tip without a voucher takes the new request id', async () => {
+    const { entries, calls } = await askedAgain(entry())
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ requestId: 'fresh', originId: 'req-1' })
+    expect(entries[0]!.submit).toBeUndefined()
+    expect(entries[0]!.taken).toBeUndefined()
+    expect(calls.renamed).toBe(true)
   })
 })
 

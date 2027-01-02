@@ -39,8 +39,8 @@ const COMPLETIONS: Record<string, string> = {
   // Sign in and create: SignInForm marks after each (created only on a
   // create's own success).
   'hooks/auth/usePasswordAuth.ts': 'marked by SignInForm',
-  // A reset signs in to set the password, then signs out at once; the
-  // person signs in again through the form.
+  // A reset leaves no session behind: when signed out, its session is ended
+  // before anything is stored; when signed in, it signs out again at once.
   'hooks/auth/usePasswordReset.ts': 'ends signed out',
   // A passkey sign-in: PasskeyChoice hands it to SignInForm, which marks
   // without created. A passkey registration from Write's Publish sheet:

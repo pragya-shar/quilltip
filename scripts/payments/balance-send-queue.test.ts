@@ -748,6 +748,7 @@ describe('a tip is never sent unsaved', () => {
       },
       update: outbox.update,
       remove: outbox.remove,
+      takeOver: outbox.takeOver,
     }
     const reports: Array<[string, JobStatus]> = []
     const signer = signerFor(A, async (e, deps) => {

@@ -16,6 +16,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { ConvexReactClient } from 'convex/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GatedConvexClient } from '@/components/providers/AuthSessionProvider'
+import type { useSignIn as UseSignIn } from '@/hooks/auth/useSignIn'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -419,6 +420,7 @@ async function mountPage(
     await import('@/components/providers/AuthSessionProvider')
   const { ConvexAuthProvider } = await import('@convex-dev/auth/react')
   const { usePasswordReset } = await import('@/hooks/auth/usePasswordReset')
+  const { useSignIn } = await import('@/hooks/auth/useSignIn')
   const move = await import('@/lib/auth/accountMove')
   const { SignOutWatch } = await import('@/shell/SignOutWatch')
 
@@ -429,11 +431,16 @@ async function mountPage(
   clients.push(gate)
 
   const swaps: GatedConvexClient[] = []
-  const seen: { reset: ReturnType<typeof usePasswordReset> | null } = {
+  const seen: {
+    reset: ReturnType<typeof usePasswordReset> | null
+    signIn: ReturnType<typeof UseSignIn> | null
+  } = {
     reset: null,
+    signIn: null,
   }
   function Harness() {
     seen.reset = usePasswordReset()
+    seen.signIn = useSignIn()
     return null
   }
   function App() {
@@ -934,9 +941,11 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       const stored = vi.spyOn(Storage.prototype, 'setItem')
       const { gate, seen } = await mountPage(null, { path: '/signin/reset' })
       seedReaderState('art-prev', 'Prev Article', '/w/art-prev', 180)
+      localStorage.setItem('quilltip:pendingTipIntent', '{"legacy":1}')
       const before = snapshotReaderState()
       const generation = clearReading.readingGeneration()
       expect(before.places).toEqual(['art-prev'])
+      expect(localStorage.getItem('quilltip:pendingTipIntent')).not.toBeNull()
 
       let held: (string | null)[] | null = null
       onSessionEnd = () => {
@@ -961,6 +970,7 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       expect(storedPair()).toEqual([null, null])
       expect(gate.bound).toBeUndefined()
       expect(gate.retired).toBeFalsy()
+      expect(localStorage.getItem('quilltip:pendingTipIntent')).toBeNull()
       expect(snapshotReaderState()).toEqual(before)
       expect(clearReading.readingGeneration()).toBe(generation)
     })
@@ -990,6 +1000,46 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       expect(localStorage.getItem(stateMod.SIGNED_IN_MARKER)).toBeNull()
     })
 
+    it('tells no other tab where the store is full, nor once it has room again', async () => {
+      const { seen } = await mountPage(null, {
+        path: '/signin/reset',
+        watch: true,
+      })
+      seedReaderState('art-prev', 'Prev Article', '/w/art-prev', 180)
+      localStorage.setItem('unrelated', 'x'.repeat(600))
+      const before = snapshotReaderState()
+      const marks = () =>
+        ['quilltip:reading-reset:v1', 'quilltip:reading-sign-out:v1'].map(
+          (key) => localStorage.getItem(key)
+        )
+      const marked = marks()
+      const stopped = clearReading.readingStopped()
+      limit = used()
+      nextAction.push(async () => tokens('userA', 'sA1'))
+      expect(await seen.reset!.setNewPassword(details)).toBe('done')
+
+      // Another tab gives up room and stores a place, and then this page goes:
+      // what a sign-out that could tell nobody would wait for.
+      limit = Infinity
+      localStorage.removeItem('unrelated')
+      await act(async () => {
+        for (const [key, oldValue, newValue] of [
+          ['unrelated', 'x'.repeat(600), null],
+          [clearReading.READING_PLACE_KEY, null, '[]'],
+        ] as const)
+          window.dispatchEvent(
+            new StorageEvent('storage', { key, oldValue, newValue })
+          )
+        window.dispatchEvent(new Event('pagehide'))
+      })
+      await settle()
+      expect(marks()).toEqual(marked)
+      expect(stopped()).toBe(false)
+      expect(snapshotReaderState()).toEqual(before)
+      expect(storedPair()).toEqual([null, null])
+      expect(localStorage.getItem(stateMod.SIGNED_IN_MARKER)).toBeNull()
+    })
+
     it('leaves the sign-in of somebody else alone that another tab stores meanwhile, and their places', async () => {
       const { seen } = await mountPage(null, { path: '/signin/reset' })
       nextAction.push(async () => {
@@ -1002,6 +1052,120 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       expect(storedPair()).toEqual([jwt('userB|sB1'), 'r1|sB1'])
       expect(snapshotReaderState().places).toEqual(['art-b'])
       expect(fetchSignOutBearers).toEqual([jwt('userA|sA1')])
+    })
+
+    it('binds cleanly to another tab’s mid-reset sign-in when a real storage event arrives, without claiming that session as its own', async () => {
+      const { gate, seen } = await mountPage(null, {
+        path: '/signin/reset',
+        watch: true,
+      })
+      let resolveReset!: (value: unknown) => void
+      const resetStarted = new Promise<void>((done) => {
+        nextAction.push(
+          () =>
+            new Promise((resolve) => {
+              resolveReset = resolve
+              done()
+            })
+        )
+      })
+
+      const pending = seen.reset!.setNewPassword(details)
+      await resetStarted
+
+      // Tab 2 signs in as Account B while this guest reset is in flight and
+      // delivers a real StorageEvent so @convex-dev/auth calls setAuth while
+      // signInActionDepth > 0 (checked() holds off until enter() finishes).
+      storeRawSession('userB|sB1')
+      seedReaderState('art-b', 'Article B', '/w/art-b', 90)
+      await act(async () => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: JWT_KEY,
+            oldValue: null,
+            newValue: jwt('userB|sB1'),
+            storageArea: localStorage,
+          })
+        )
+      })
+      await vi.waitFor(() => expect(gate.config).toBeDefined(), {
+        timeout: 5_000,
+      })
+      expect(gate.bound).toBeUndefined()
+      expect(gate.handed).toBeUndefined()
+
+      resolveReset(tokens('userA', 'sA1'))
+      expect(await pending).toBe('done')
+
+      // enter()'s finally block calls gate.setAuth(...gate.config), binding
+      // cleanly to Account B without disturbing Account B's session or places.
+      await vi.waitFor(() => expect(gate.bound).toBe('userB'), {
+        timeout: 5_000,
+      })
+      expect(gate.handed).toBe(jwt('userB|sB1'))
+      expect(storedPair()).toEqual([jwt('userB|sB1'), 'r1|sB1'])
+      expect(snapshotReaderState().places).toEqual(['art-b'])
+      expect(fetchSignOutBearers).toEqual([jwt('userA|sA1')])
+
+      // Because resetStoredNothing was true, enter() must NOT have recorded
+      // Tab 2's session sB1 in gateStoredSession as stored by this page: a
+      // stray non-raw removeItem after retirement is blocked by the guard.
+      gate.retired = true
+      localStorage.removeItem(JWT_KEY)
+      expect(storedPair()).toEqual([jwt('userB|sB1'), 'r1|sB1'])
+    })
+
+    it('a later signed-in reset on the same page after a signed-out reset still signs out and clears reading places', async () => {
+      const { gate, move, seen } = await mountPage(null, {
+        path: '/signin/reset',
+        watch: true,
+      })
+
+      // 1. Signed-out reset sets resetStoredNothing = true and leaves the page
+      //    unbound and unretired.
+      nextAction.push(async () => tokens('userA', 'sA1'))
+      expect(await seen.reset!.setNewPassword(details)).toBe('done')
+      expect(storedPair()).toEqual([null, null])
+      expect(gate.bound).toBeUndefined()
+      expect(gate.retired).toBeFalsy()
+      expect(move.resetLeftSignedOut()).toBe(true)
+
+      // 2. Same unretired page signs in as Account A and reads an article.
+      window.history.replaceState(null, '', '/signin')
+      nextAction.push(async () => tokens('userA', 'sA2'))
+      await act(async () => {
+        await seen.signIn!('password', {
+          email: details.email,
+          password: details.password,
+          flow: 'signIn',
+        })
+      })
+      await vi.waitFor(() => expect(gate.bound).toBe('userA'), {
+        timeout: 5_000,
+      })
+      expect(gate.handed).toBe(jwt('userA|sA2'))
+
+      window.history.replaceState(null, '', '/signin/reset')
+      seedReaderState('art-a', 'Article A', '/w/art-a', 200)
+      const genBefore = clearReading.readingGeneration()
+      expect(snapshotReaderState().places).toEqual(['art-a'])
+
+      // 3. Second reset while signed in must clear resetStoredNothing at entry,
+      //    sign the browser out, retire the client, and clear reading places.
+      nextAction.push(
+        async () => tokens('userA', 'sA3'),
+        async () => null
+      )
+      expect(await seen.reset!.setNewPassword(details)).toBe('done')
+      expect(storedPair()).toEqual([null, null])
+      expect(gate.retired).toBe(true)
+      expect(snapshotReaderState()).toMatchObject({
+        places: [],
+        progress: [],
+        opened: [],
+        finished: [],
+      })
+      expect(clearReading.readingGeneration()).toBeGreaterThan(genBefore)
     })
 
     it('is done also where the server cannot be asked to end its session', async () => {
@@ -1024,12 +1188,13 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
     ['the same account', 'userA', 'sA2'],
     ['another account', 'userB', 'sB1'],
   ])('with a full store, for %s', (_which, user, session) => {
-    async function resetWithFullStore() {
+    async function resetWithFullStore(options: { filler?: boolean } = {}) {
       // The copy of the code from before this line is the other tab: its
       // article is open, and its reader has not moved yet.
       const otherTab = clearReading
       vi.resetModules()
       const { seen } = await mountPage('userA|sA1', { path: '/signin/reset' })
+      if (options.filler) localStorage.setItem('unrelated', 'x'.repeat(600))
       const stopped = otherTab.readingStopped()
       let answer!: () => void
       const asked = new Promise<void>((begun) => {
@@ -1059,6 +1224,31 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       expect(stopped()).toBe(true)
     })
 
+    it('tells other tabs as soon as another tab frees room while the sign-out still waits', async () => {
+      const { pending, answer, stopped } = await resetWithFullStore({
+        filler: true,
+      })
+      expect(mark()).toBeNull()
+      expect(stopped()).toBe(false)
+      const old = localStorage.getItem('unrelated')
+      localStorage.removeItem('unrelated')
+      await act(async () => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: 'unrelated',
+            oldValue: old,
+            newValue: null,
+            storageArea: localStorage,
+          })
+        )
+      })
+      expect(mark()).not.toBeNull()
+      expect(stopped()).toBe(true)
+      answer()
+      expect(await pending).toBe('done')
+      expect(storedPair()).toEqual([null, null])
+    })
+
     it('tells them also where no server answers the sign-out', async () => {
       const { pending, stopped } = await resetWithFullStore()
       expect(mark()).toBeNull()
@@ -1066,6 +1256,226 @@ describe('password reset ending its own session (usePasswordReset.ts)', () => {
       expect(storedPair()).toEqual([null, null])
       expect(mark()).not.toBeNull()
       expect(stopped()).toBe(true)
+    }, 15_000)
+
+    it('leaves a guest’s new reading place untouched when room returns only during the wait for the refresh lock', async () => {
+      const { pending, answer } = await resetWithFullStore()
+      let releaseLock!: () => void
+      const waitLock = new Promise<void>((done) => {
+        releaseLock = done
+      })
+      const lockHeld = navigator.locks.request(
+        '__convexAuthRefreshToken',
+        () => waitLock
+      )
+      try {
+        // Even as signOut() erases the token, no room fits the mark at that
+        // moment; tellOtherTabs stops after that one try so a later guest
+        // reading while waiting on the refresh lock is never wiped.
+        limit = 0
+        answer()
+        await vi.waitFor(() => expect(storedPair()).toEqual([null, null]), {
+          timeout: 5_000,
+        })
+        expect(mark()).toBeNull()
+
+        limit = Infinity
+        seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+        const generation = clearReading.readingGeneration()
+        releaseLock()
+        await lockHeld
+        expect(await pending).toBe('done')
+        expect(snapshotReaderState()).toMatchObject({
+          places: ['guest-book'],
+          progress: ['guest-book'],
+          opened: ['guest-book'],
+          finished: ['guest-book'],
+        })
+        expect(clearReading.readingGeneration()).toBe(generation)
+      } finally {
+        releaseLock()
+        await lockHeld.catch(() => {})
+      }
+    })
+
+    it('leaves a guest’s new reading place untouched when another tab already ended that sign-in before the answer', async () => {
+      const { pending, answer } = await resetWithFullStore()
+      const oldJwt = localStorage.getItem(JWT_KEY)
+      clearRawSession()
+      await act(async () => {
+        window.dispatchEvent(
+          new StorageEvent('storage', {
+            key: JWT_KEY,
+            oldValue: oldJwt,
+            newValue: null,
+            storageArea: localStorage,
+          })
+        )
+      })
+      limit = Infinity
+      seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+      const generation = clearReading.readingGeneration()
+      answer()
+      expect(await pending).toBe('done')
+      expect(snapshotReaderState()).toMatchObject({
+        places: ['guest-book'],
+        progress: ['guest-book'],
+        opened: ['guest-book'],
+        finished: ['guest-book'],
+      })
+      expect(clearReading.readingGeneration()).toBe(generation)
+    })
+
+    it('leaves a guest’s new reading place untouched when another tab ended that sign-in after ten vain tries', async () => {
+      const { pending, answer } = await resetWithFullStore()
+      const heard = (key: string, oldValue: string, newValue: string | null) =>
+        act(async () => {
+          window.dispatchEvent(
+            new StorageEvent('storage', {
+              key,
+              oldValue,
+              newValue,
+              storageArea: localStorage,
+            })
+          )
+        })
+      for (let i = 0; i < 10; i++) await heard('shorter now', 'xx', 'x')
+      expect(mark()).toBeNull()
+      const old = localStorage.getItem(JWT_KEY)!
+      clearRawSession()
+      await heard(JWT_KEY, old, null)
+      limit = Infinity
+      seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+      const generation = clearReading.readingGeneration()
+      answer()
+      expect(await pending).toBe('done')
+      expect(snapshotReaderState()).toMatchObject({
+        places: ['guest-book'],
+        progress: ['guest-book'],
+        opened: ['guest-book'],
+        finished: ['guest-book'],
+      })
+      expect(clearReading.readingGeneration()).toBe(generation)
+    })
+
+    it('leaves a guest’s new reading place untouched when another tab ended that sign-in, this page has not heard of it, and no server answers', async () => {
+      const { pending } = await resetWithFullStore()
+      // No storage event: a page that slept can wake with its timer first.
+      clearRawSession()
+      limit = Infinity
+      seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+      const generation = clearReading.readingGeneration()
+      expect(await pending).toBe('done')
+      expect(snapshotReaderState()).toMatchObject({
+        places: ['guest-book'],
+        progress: ['guest-book'],
+        opened: ['guest-book'],
+        finished: ['guest-book'],
+      })
+      expect(clearReading.readingGeneration()).toBe(generation)
+    }, 15_000)
+
+    it('leaves a guest’s new reading place untouched when another tab ends that sign-in during the wait for the refresh lock, and no server answers', async () => {
+      const { pending } = await resetWithFullStore()
+      const requests = vi.spyOn(navigator.locks, 'request')
+      let releaseLock!: () => void
+      const waitLock = new Promise<void>((done) => {
+        releaseLock = done
+      })
+      const lockHeld = navigator.locks.request(
+        '__convexAuthRefreshToken',
+        () => waitLock
+      )
+      try {
+        // No answer in time: the reset has asked for the lock too, and waits.
+        await vi.waitFor(
+          () =>
+            expect(
+              requests.mock.calls.filter(
+                ([name]) => name === '__convexAuthRefreshToken'
+              )
+            ).toHaveLength(2),
+          { timeout: 8_000 }
+        )
+        expect(storedPair()).not.toEqual([null, null])
+        expect(mark()).toBeNull()
+        // No storage event: this page has not heard of it.
+        clearRawSession()
+        limit = Infinity
+        seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+        const generation = clearReading.readingGeneration()
+        releaseLock()
+        await lockHeld
+        expect(await pending).toBe('done')
+        expect(snapshotReaderState()).toMatchObject({
+          places: ['guest-book'],
+          progress: ['guest-book'],
+          opened: ['guest-book'],
+          finished: ['guest-book'],
+        })
+        expect(clearReading.readingGeneration()).toBe(generation)
+      } finally {
+        releaseLock()
+        await lockHeld.catch(() => {})
+      }
+    }, 15_000)
+
+    it('leaves a guest’s new reading place untouched when another tab ended that sign-in, this page has not heard of it, and the answer comes during the wait for the refresh lock', async () => {
+      const { pending, answer } = await resetWithFullStore()
+      const requests = vi.spyOn(navigator.locks, 'request')
+      let releaseLock!: () => void
+      const waitLock = new Promise<void>((done) => {
+        releaseLock = done
+      })
+      const lockHeld = navigator.locks.request(
+        '__convexAuthRefreshToken',
+        () => waitLock
+      )
+      try {
+        clearRawSession()
+        limit = Infinity
+        seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+        const generation = clearReading.readingGeneration()
+        await vi.waitFor(
+          () =>
+            expect(
+              requests.mock.calls.filter(
+                ([name]) => name === '__convexAuthRefreshToken'
+              )
+            ).toHaveLength(2),
+          { timeout: 8_000 }
+        )
+        answer()
+        await settle()
+        releaseLock()
+        await lockHeld
+        expect(await pending).toBe('done')
+        expect(snapshotReaderState()).toMatchObject({
+          places: ['guest-book'],
+          progress: ['guest-book'],
+          opened: ['guest-book'],
+          finished: ['guest-book'],
+        })
+        expect(clearReading.readingGeneration()).toBe(generation)
+      } finally {
+        releaseLock()
+        await lockHeld.catch(() => {})
+      }
+    }, 15_000)
+
+    it('leaves a guest’s new reading place untouched when the answer comes after the reset has ended', async () => {
+      const { pending, answer } = await resetWithFullStore()
+      limit = 0
+      expect(await pending).toBe('done')
+      expect(storedPair()).toEqual([null, null])
+      expect(mark()).toBeNull()
+      limit = Infinity
+      seedReaderState('guest-book', 'Guest Book', '/w/guest-book', 150)
+      const generation = clearReading.readingGeneration()
+      answer()
+      await settle()
+      expect(snapshotReaderState().places).toEqual(['guest-book'])
+      expect(clearReading.readingGeneration()).toBe(generation)
     }, 15_000)
 
     it('leaves the places of a newer sign-in in another tab', async () => {

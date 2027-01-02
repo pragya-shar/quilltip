@@ -44,7 +44,7 @@ export type TipControlPhase =
    * layer cannot ask about every id it had). No promise either way: the
    * button opens Balance, and no second tip is offered beside it.
    */
-  | { phase: 'unconfirmed'; amount: MoneyValue }
+  | { phase: 'unconfirmed'; amount: MoneyValue; earlier?: true }
   /**
    * A failure. With a `code` (the money layer's `failed` phase passed as
    * is), the control draws it by the code's outcome (`phaseShown`): only a

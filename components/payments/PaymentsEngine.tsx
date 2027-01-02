@@ -83,10 +83,12 @@ import { reservedTips } from '@/lib/payments/reservedTips'
 import type { ActivityView } from '@/lib/payments/types'
 import { tipAmount } from '@/lib/payments/money'
 import {
+  earlierRefusal,
   forgetResults,
   noteResult,
   noteSent,
   noteWalletChange,
+  sendingOf,
 } from '@/lib/payments/pressAfterResult'
 import {
   buildTokenContractId,
@@ -700,7 +702,28 @@ export function PaymentsEngine() {
     userId && session?.accountAddress
       ? `${userId}|${session.accountAddress}`
       : ''
-  const jobs = jobState.key === jobsKey ? jobState.jobs : NO_JOBS
+  // An id that never left can be used again from another tab. Hold the
+  // control from the first render of its new entry, before the next check.
+  const storedJobs = jobState.key === jobsKey ? jobState.jobs : NO_JOBS
+  const jobs = useMemo(() => {
+    let current = storedJobs
+    for (const entry of entries) {
+      if (!entry.leftover) continue
+      for (const id of idsOf(entry)) {
+        if (storedJobs[id]?.status !== 'failed' || !earlierRefusal(entry, id))
+          continue
+        if (current === storedJobs) current = { ...storedJobs }
+        current[id] = { status: 'checking' }
+      }
+    }
+    return current
+  }, [entries, storedJobs])
+  // If the other tab drops its entry first, keep waiting for this send's
+  // answer. Never replace a newer job that arrived between renders.
+  useEffect(() => {
+    if (jobs === storedJobs) return
+    setJobState((state) => (state === jobState ? { ...state, jobs } : state))
+  }, [jobs, storedJobs, jobState, setJobState])
   // What the reader is shown counts a tip from its press on, also while it
   // waits for this load's lock and has no entry yet. For the screen alone:
   // nothing of this list is sent, stored or asked about. Such a press, and its
@@ -1124,7 +1147,7 @@ export function PaymentsEngine() {
   }, [userId, pair, mark, outbox, askInGroups, endEarlier])
   const leftoverKey = entries
     .filter((entry) => entry.leftover)
-    .map((entry) => entry.requestId)
+    .map((entry) => entry.requestId + ':' + sendingOf(entry))
     .join(',')
   // At once for a new one, and when the session lists another accepted tip.
   useEffect(() => {
@@ -1186,13 +1209,24 @@ export function PaymentsEngine() {
       // An early exit only: each job checks the binding again when it
       // starts (the queue's mayStart), which is the guard.
       if (!paymentsActions.bound(pair)) return
-      for (const entry of unansweredEntries(ownEntries, session))
-        if (!entry.waiting) queue.enqueue(entry)
+      for (const entry of unansweredEntries(ownEntries, session)) {
+        if (entry.waiting) continue
+        // A second press changes the outbox before the subscription has
+        // necessarily seen the first receipt. A positive answer already
+        // reached this account. Keep reconciling it without resubmitting.
+        if (
+          entry.submit &&
+          kept.jobs.key === jobsKey &&
+          kept.jobs.jobs[entry.requestId]?.status === 'sent'
+        )
+          continue
+        queue.enqueue(entry)
+      }
     }
     resume()
     const id = window.setInterval(resume, RESUME_EVERY_MS)
     return () => window.clearInterval(id)
-  }, [device, ownEntries, recent, queue, pair]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [device, ownEntries, recent, queue, pair, jobsKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A press on Send for a waiting tip: sent once, now, for its reader.
   const waitingSends = useStoreValue((s) => s.waitingSends)
@@ -1906,42 +1940,46 @@ export function PaymentsEngine() {
   // A tip waiting for its reader's press is not in flight: no hold.
   const pendingFor = useMemo(() => {
     const pending = new Map<string, OutboxEntry>()
-    for (const entry of unansweredEntries(underWay, session))
-      if (
-        !entry.waiting &&
-        !(entry.leftover && ENDED.has(jobs[entry.requestId]?.status ?? ''))
+    const hasEnd = (entry: OutboxEntry) =>
+      ENDED.has(jobs[entry.requestId]?.status ?? '')
+    // Two tips can stand at one place: this page's own, whose answer is
+    // here, and one of another load with none. The open one holds the button.
+    const openFirst = (entry?: OutboxEntry, other?: OutboxEntry) =>
+      other && (!entry || (hasEnd(entry) && !hasEnd(other))) ? other : entry
+    for (const entry of unansweredEntries(underWay, session)) {
+      if (entry.waiting || (entry.leftover && hasEnd(entry))) continue
+      const key = targetKey(
+        entry.passage
+          ? {
+              kind: 'passage',
+              articleId: entry.articleId as Id<'articles'>,
+              passage: entry.passage,
+            }
+          : {
+              kind: 'article',
+              articleId: entry.articleId as Id<'articles'>,
+            }
       )
-        pending.set(
-          targetKey(
-            entry.passage
-              ? {
-                  kind: 'passage',
-                  articleId: entry.articleId as Id<'articles'>,
-                  passage: entry.passage,
-                }
-              : {
-                  kind: 'article',
-                  articleId: entry.articleId as Id<'articles'>,
-                }
-          ),
-          entry
-        )
+      pending.set(key, openFirst(entry, pending.get(key))!)
+    }
     // Sign-out and account changes erase the words while an earlier
     // tip may still need an answer. Hold by article and both offsets.
     // Never attribute its receipt to the words shown now.
     return (target: TipTarget) =>
-      pending.get(targetKey(target)) ??
-      (target.kind === 'passage'
-        ? pending.get(
-            targetKey({
-              ...target,
-              passage: { ...target.passage, text: '' },
-            })
-          )
-        : undefined)
+      openFirst(
+        pending.get(targetKey(target)),
+        target.kind === 'passage'
+          ? pending.get(
+              targetKey({
+                ...target,
+                passage: { ...target.passage, text: '' },
+              })
+            )
+          : undefined
+      )
   }, [underWay, session, jobs])
-  const pendingNow = useRef(pendingFor)
-  pendingNow.current = pendingFor
+  const pendingNow = useRef({ pendingFor, jobs })
+  pendingNow.current = { pendingFor, jobs }
   useEffect(() => {
     if (!pair) return
     setTipState((all) => {
@@ -2085,22 +2123,29 @@ export function PaymentsEngine() {
     })
   }, [online, setTipState])
 
-  // Dismissing this page's answer never clears another load's hold.
-  // Read the latest entry even for a press on an older controller.
+  // Another control on this page can have sent a tip for these words
+  // while this control still showed a result. Wait for its answer too.
+  // An answer can reach the page before its entry leaves the outbox.
   const afterResult = useCallback((target: TipTarget): TipPhase => {
-    const entry = pendingNow.current(target)
-    return entry?.leftover ? checkingOf(entry) : { phase: 'idle' }
+    const latest = pendingNow.current
+    const entry = latest.pendingFor(target)
+    return entry && !ENDED.has(latest.jobs[entry.requestId]?.status ?? '')
+      ? checkingOf(entry)
+      : { phase: 'idle' }
   }, [])
   const heldAtPress = useCallback(
     (id: string, target: TipTarget) => {
       const phase = afterResult(target)
       if (phase.phase !== 'checking') return false
-      // Preserve a receipt or an uncertainty notice until dismissed.
+      // Keep Sent or an uncertainty notice until dismissed. A receipt
+      // found for a different tip already offers a new press.
       // A retryable control, though, must return to Checking immediately.
       const before = phases.current[id]
       if (
         !before ||
-        ['failed', 'idle', 'offline', 'needs-funds'].includes(before.phase)
+        ['failed', 'found', 'idle', 'offline', 'needs-funds'].includes(
+          before.phase
+        )
       ) {
         phases.current[id] = phase
         setTipState((all) => ({

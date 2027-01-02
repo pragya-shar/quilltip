@@ -40,7 +40,6 @@ import {
   clearLegacyTipStorage,
 } from '@/lib/tip/legacyTipStorage'
 import { hasAuthToken } from '../prePaint'
-import { finishSignOutClear } from '@/hooks/read/clearReading'
 import { clearBrowserReadingAtSignOut } from './clearAtPress'
 import {
   SIGN_OUT_SERVER_LIMIT_MS,
@@ -50,6 +49,7 @@ import {
   noteSignedOutThisDevice,
 } from './thisDevice'
 import { noteTipsLeft } from './note'
+import { tellOtherTabs } from './tellOtherTabs'
 import {
   dropSavedTips,
   savedTipsHere,
@@ -203,7 +203,7 @@ async function signOutOnce(
   target?.addEventListener('pagehide', forget)
   forget()
   // In the same task: an article in another tab must not take the room first.
-  finishSignOutClear()
+  const others = tellOtherTabs(() => storedSession(storage))
   try {
     // With the session still held: the server can act on this browser's
     // behalf. Bounded and best effort; never with an expired session.
@@ -214,10 +214,15 @@ async function signOutOnce(
     // Convex Auth erases the stored sign-in only after the server answers.
     // The SDK handles server refusals internally. A rejected call can also
     // mean its local erase failed, so verify the device fallback in that case.
+    // Its erase is told of in the same task, also where the answer comes late:
+    // somebody else can sign in during the wait for the lock.
     let timer: ReturnType<typeof setTimeout> | undefined
     const answered = await Promise.race([
       signOut().then(
-        () => true,
+        () => {
+          others.gone()
+          return true
+        },
         () => false
       ),
       new Promise<false>((resolve) => {
@@ -225,17 +230,19 @@ async function signOutOnce(
       }),
     ])
     clearTimeout(timer)
+    // With no answer nothing is erased here yet, so a sign-in that is gone was
+    // ended in another tab, and a guest can be reading by now.
+    if (!storedSession(storage)) others.stop()
     // Even a resolved SDK call erases outside the refresh lock. Verify
     // the original session is gone before claiming either kind of success.
     const erased = await eraseUnderRefreshLock(
       storage,
       undefined,
       undefined,
-      startedWith
+      startedWith,
+      others.gone
     )
     if (!erased) return 'unverified'
-    // Not where a newer sign-in is stored: the places are its reader's by now.
-    if (storage && !hasAuthToken(storage)) finishSignOutClear()
     signedOutOfSavedTips(storage, tips)
     if (!answered) {
       eraseAgainOnLeave(storage, undefined, startedWith)
@@ -244,6 +251,7 @@ async function signOutOnce(
     await settleSignedOut(storage, run, { unfinished })
     return answered ? 'confirmed' : 'this-device'
   } finally {
+    others.stop()
     forget()
     target?.removeEventListener('pagehide', forget)
     setSigningOut(false)
