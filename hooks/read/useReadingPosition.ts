@@ -222,6 +222,19 @@ export function useReadingPosition(
       correctedY !== undefined &&
       stay === returnHold &&
       window.scrollY !== correctedY
+    /** How far the page is from where the saved sentence begins on the line,
+     * or as far below it as it began. */
+    const fromStart = () => {
+      const line = sentence?.()?.getBoundingClientRect()
+      return line?.height
+        ? line.top - window.innerHeight * READING_LINE - (gap?.() ?? 0)
+        : undefined
+    }
+    /** Whether the page is at the saved sentence. One that begins inside a row
+     * shares it with the end of the sentence before: once its start is on the
+     * line, `there` finds that other one. */
+    const atPlace = () =>
+      Boolean(there?.()) || Math.abs(fromStart() ?? Infinity) <= 1
     let holdTimer: ReturnType<typeof setTimeout> | undefined
     // Whether Back closes a sheet with this step: it gives its focus back.
     let closing = false
@@ -469,19 +482,16 @@ export function useReadingPosition(
       restoring = false
       noteScroll()
       if (announced) {
-        if (!stay || stay !== returnHold || moved || !there?.()) return letGo()
+        if (!stay || stay !== returnHold || moved || !atPlace()) return letGo()
         correctedY = window.scrollY
         return
       }
       announced = true
       if (here && !leftBeforeFinish)
-        hold(
-          () => Boolean(there?.()),
-          () => {
-            restoring = true
-            restore()
-          }
-        )
+        hold(atPlace, () => {
+          restoring = true
+          restore()
+        })
       returnHold = stay
       onRestored?.()
     }
@@ -529,9 +539,8 @@ export function useReadingPosition(
             behavior: 'instant',
           })
         const alignSentence = () => {
-          const line = sentence?.()?.getBoundingClientRect()
-          if (line?.height && !there?.())
-            by(line.top - window.innerHeight * READING_LINE - (gap?.() ?? 0))
+          const delta = fromStart()
+          if (delta !== undefined && !there?.()) by(delta)
         }
         if (atTop() || !there?.()) {
           ownScroll()

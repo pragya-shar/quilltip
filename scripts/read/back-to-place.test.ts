@@ -33,6 +33,8 @@ async function open(
   {
     held = false,
     gap = 0,
+    tall = 40,
+    row = 0,
     visited,
     onSave,
     observe,
@@ -43,6 +45,11 @@ async function open(
     touched?: () => boolean
     held?: boolean
     gap?: number
+    /** How tall the saved sentence is. */
+    tall?: number
+    /** It begins inside a row this tall: the end of the sentence before it
+     * stands in the same row, and is the one on the line there. */
+    row?: number
     visited?: { ratio: number; offset: number }
   } = {}
 ) {
@@ -50,7 +57,7 @@ async function open(
   const body = document.createElement('div')
   body.getBoundingClientRect = () => ({ top: -y, height }) as DOMRect
   const sentence = document.createRange()
-  const box = () => ({ top: sentenceAt + shiftedBy - y, height: 40 })
+  const box = () => ({ top: sentenceAt + shiftedBy - y, height: tall })
   sentence.getBoundingClientRect = () => box() as DOMRect
   const done = vi.fn()
   const told: [top: boolean, still: boolean][] = []
@@ -62,7 +69,7 @@ async function open(
       there: () =>
         gap
           ? Math.abs(box().top - LINE - gap) <= 2
-          : box().top <= LINE && box().top + box().height > LINE,
+          : box().top + row <= LINE && box().top + box().height > LINE,
       held: () => held,
       visited: () => visited,
       onSave,
@@ -781,6 +788,68 @@ describe('the scroll the browser brings back', () => {
           await frames()
           expect(y).toBe(1660)
         })
+      })
+
+      describe('well inside a long sentence that begins inside a row', () => {
+        const row = 30
+        // Browsers scroll to whole pixels, and a sentence begins anywhere.
+        const begins = 1600 - 45.4
+        const top = () => begins + shiftedBy - y
+        const inside = async () => {
+          vi.mocked(window.scrollTo).mockImplementation(((
+            to: ScrollToOptions
+          ) => {
+            y = Math.round(to.top!)
+          }) as typeof window.scrollTo)
+          await open(0, begins + LINE, {
+            tall: 120,
+            row,
+            visited: { ratio: 0.5, offset: 0.4 },
+          })
+          laidOut()
+          expect(y).toBe(1600)
+        }
+        /** The line is in the sentence, or at its very start. */
+        const held = () => {
+          expect(top()).toBeGreaterThan(-120)
+          expect(top()).toBeLessThanOrEqual(1)
+        }
+
+        it('stays in it through three shifts', async () => {
+          await inside()
+          for (let n = 0; n < 3; n++) {
+            grow(60)
+            await frames()
+            held()
+          }
+        })
+
+        it('does not scroll again once its start is on the line', async () => {
+          await inside()
+          grow(60)
+          await frames()
+          held()
+          const calls = vi.mocked(window.scrollTo).mock.calls.length
+          window.dispatchEvent(new Event('scroll'))
+          laidOut()
+          await frames()
+          expect(window.scrollTo).toHaveBeenCalledTimes(calls)
+        })
+
+        it.each(['wheel', 'keydown', 'a scrollbar'])(
+          'lets the reader go on after the first shift (%s)',
+          async (input) => {
+            await inside()
+            grow(60)
+            await frames()
+            if (input === 'a scrollbar') scrollTo(2080)
+            else window.dispatchEvent(new Event(input))
+            const left = y
+            grow(60)
+            await frames()
+            expect(y).toBe(left)
+          }
+        )
       })
 
       it('keeps the gap when two lines appear above without scrolling', async () => {
