@@ -18,7 +18,7 @@ import {
   scrollDeltaFor,
   shouldRestore,
 } from './readingPosition'
-import { pruneVisits, noteVisit, visit } from './visit'
+import { pruneVisits, noteVisit, returnedBack, visit } from './visit'
 import {
   readingGeneration,
   readingWasCleared,
@@ -135,7 +135,7 @@ export function useReadingPosition(
     // browser's own restored scroll as a new move by the reader.
     const entry = visit()
     const forgotVisit = Boolean(
-      (previous || entry?.back || entry?.place) &&
+      (previous || entry?.back || entry?.place || returnedBack(id)) &&
       onSave &&
       !watching &&
       !entry?.alone &&

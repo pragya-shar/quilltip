@@ -50,7 +50,13 @@ import {
   useResumedIntent,
   useResumedIntentWithAccount,
 } from '@/hooks/read/useResumedIntent'
-import { noteVisit, visit } from '@/hooks/read/visit'
+import {
+  loadedAgain,
+  noteReturnedBack,
+  noteVisit,
+  returnedBack,
+  visit,
+} from '@/hooks/read/visit'
 import { takeLiveArrival } from './liveArrival'
 import { holdBandIn, loadMotion, type BandHold } from './bandHold'
 import {
@@ -541,13 +547,24 @@ export function LineEngine({
   // entry takes it along. Today's opening skips what this browser opened
   // (`qt_opened`): a page from before a clear or a sign-out that loads again
   // is no new opening (`back`), until the reader reads on (`onSave`).
+  // Returning load whose entry kept no visit (a sign-out reload before
+  // hydration, or a `#hash` / skip-link entry with `history.state === null`
+  // where `noteVisit` returns early): hold `markOpened` until the first save.
+  const waitingOpen = useRef(false)
+  const openChecked = useRef<string | null>(null)
   useEffect(() => {
+    if (openChecked.current === article.id) {
+      noteReturnedBack(waitingOpen.current ? article.id : null)
+      return () => noteReturnedBack(null)
+    }
+    openChecked.current = article.id
     // Another tab may have erased both cookies but had no room to
     // advance either counter. A returning visit can refresh an existing
     // id, never put a missing one back just because the page reloaded.
+    const again = loadedAgain()
     const prior = visit()
     let back = prior?.back
-    if (prior && !back) {
+    if ((prior || again) && !back) {
       try {
         if (!cookieIds(document.cookie, OPENED_COOKIE).includes(article.id))
           back = true
@@ -557,7 +574,11 @@ export function LineEngine({
       }
     }
     noteVisit(back ? { back } : {})
-    if (!visit()?.back) markOpened(article.id)
+    const deferred = Boolean(back || visit()?.back)
+    waitingOpen.current = deferred
+    noteReturnedBack(deferred ? article.id : null)
+    if (!deferred) markOpened(article.id)
+    return () => noteReturnedBack(null)
   }, [article.id])
 
   // `?live=1` and the publish token are read once and cleared, for every
@@ -832,7 +853,12 @@ export function LineEngine({
         updatedAt: Date.now(),
         finished: position.ratio >= FINISHED_AT,
       })
-      if (visit()?.back) markOpened(article.id)
+      if (returnedBack(article.id) || visit()?.back) {
+        waitingOpen.current = false
+        noteReturnedBack(null)
+        if (visit()?.back) noteVisit({ back: undefined })
+        markOpened(article.id)
+      }
     },
     [article.href, article.id, article.title, noteHere]
   )
