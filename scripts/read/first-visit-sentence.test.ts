@@ -33,7 +33,7 @@ const ARTICLE = { id: 'lamp', href: '/kim/lamp', title: 'The lamp' }
 const COLUMN = 40
 const ROW = 30
 /** What stands below this paragraph. */
-const TAIL = 4000
+let tail = 4000
 
 let y = 0
 /** What stands above this paragraph. */
@@ -43,12 +43,14 @@ let root: Root | null = null
 let meanwhile: (() => void) | undefined
 /** What the page does where its text has taken other room. */
 let laidOut: (() => void)[] = []
+/** The page's fonts, all there: a case can say that one more has come. */
+const fonts = Object.assign(new EventTarget(), { ready: Promise.resolve() })
 
 const line = () => window.innerHeight / 3
 const rowOf = (at: number) => Math.floor(at / COLUMN)
 const rows = rowOf(TEXT.length - 1) + 1
 const rowsOf = (text: string) => Math.ceil(text.length / COLUMN) + 1
-const height = () => room + rows * ROW + TAIL
+const height = () => room + rows * ROW + tail
 const box = (top: number, bottom: number) =>
   ({
     top,
@@ -104,6 +106,8 @@ beforeEach(() => {
   localStorage.clear()
   history.replaceState({ __NA: true }, '', ARTICLE.href)
   room = 1000
+  tail = 4000
+  Object.defineProperty(document, 'fonts', { configurable: true, value: fonts })
   meanwhile = undefined
   laidOut = []
   vi.stubGlobal(
@@ -158,6 +162,7 @@ afterEach(async () => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  Reflect.deleteProperty(document, 'fonts')
 })
 
 const wait = (ms: number) =>
@@ -167,6 +172,12 @@ async function grow(px: number) {
   room += px
   for (const callback of [...laidOut]) callback()
   await wait(60)
+}
+
+/** A font moves the sentence by a row, and the text stays as tall. */
+const moveRow = (by: number) => {
+  room += by
+  tail -= by
 }
 
 /** The reader moves the page by `px`: with an input, or with none at all. */
@@ -305,6 +316,29 @@ describe('an article opened again in a new tab', () => {
       meanwhile = () => void (room += 60)
       await load()
       expect(Math.abs(start())).toBeLessThanOrEqual(1)
+    })
+
+    it('goes to the sentence where a font moved it and the text stayed as tall', async () => {
+      room += 60
+      meanwhile = () => moveRow(ROW)
+      await load()
+      expect(Math.abs(start())).toBeLessThanOrEqual(1)
+      moveRow(-ROW)
+      fonts.dispatchEvent(new Event('loadingdone'))
+      await wait(60)
+      expect(Math.abs(start())).toBeLessThanOrEqual(1)
+      expect(visit()?.place?.at).toBe(AT)
+    })
+
+    it('leaves a reader who moved the scrollbar before that font came', async () => {
+      room += 60
+      await load()
+      await reads('a scrollbar', 300)
+      const left = y
+      moveRow(ROW)
+      fonts.dispatchEvent(new Event('loadingdone'))
+      await wait(60)
+      expect(y).toBe(left)
     })
 
     it('follows it for one second, and a change does not make that longer', async () => {

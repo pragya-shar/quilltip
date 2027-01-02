@@ -613,7 +613,11 @@ describe('the scroll the browser brings back', () => {
 
       // Reflow can land after scrollTo, but before the next animation
       // frame tells the rest of the reader that the place is back.
-      const betweenFrames = async (input?: string, observe = true) => {
+      const betweenFrames = async (
+        input?: string,
+        observe = true,
+        { brought, taller = 60 }: { brought?: number; taller?: number } = {}
+      ) => {
         const scroll = vi.mocked(window.scrollTo)
         const original = scroll.getMockImplementation()! as (
           o: ScrollToOptions
@@ -622,8 +626,9 @@ describe('the scroll the browser brings back', () => {
           original(to)
           queueMicrotask(() => {
             if (input) window.dispatchEvent(new Event(input))
-            height += 60
+            height += taller
             shiftedBy += 60
+            if (brought !== undefined) y = brought
             if (observe) laidOut()
           })
         }) as typeof window.scrollTo)
@@ -644,6 +649,86 @@ describe('the scroll the browser brings back', () => {
           expect(place()).toEqual(before)
         }
       )
+
+      // A page that loads again gets its old scroll from the browser, which
+      // can be there before the next frame and say nothing after it.
+      it.each([true, false])(
+        'goes to the sentence where the browser also brought its scroll then (resize reported: %s)',
+        async (observe) => {
+          const before = place()
+          await betweenFrames(undefined, observe, { brought: 1500 })
+          expect(y).toBe(1660)
+          expect(place()).toEqual(before)
+        }
+      )
+
+      // The reading font can take a sentence to the next row, and the text
+      // stays as tall: no resize tells of it.
+      describe('where a font moves the sentence and the text stays as tall', () => {
+        const fonts = new EventTarget()
+        const arrives = async (above: number) => {
+          shiftedBy += above
+          fonts.dispatchEvent(new Event('loadingdone'))
+          await frames()
+        }
+        beforeEach(() =>
+          Object.defineProperty(document, 'fonts', {
+            configurable: true,
+            value: fonts,
+          })
+        )
+        afterEach(() => void Reflect.deleteProperty(document, 'fonts'))
+
+        it('goes to it between the frames of the return', async () => {
+          await betweenFrames(undefined, false, { taller: 0 })
+          expect(y).toBe(1660)
+        })
+
+        it('goes to it after the page has come back, twice', async () => {
+          const before = place()
+          await readAgain()
+          await arrives(30)
+          expect(y).toBe(1630)
+          await arrives(-30)
+          expect(y).toBe(1600)
+          expect(place()).toEqual(before)
+        })
+
+        it('goes to it between the frames of a correction', async () => {
+          await readAgain()
+          grow(60)
+          await new Promise((done) => requestAnimationFrame(done))
+          expect(y).toBe(1660)
+          shiftedBy += 30
+          await frames()
+          expect(y).toBe(1690)
+        })
+
+        it.each(['wheel', 'touchmove', 'keydown', 'pointerdown', 'focusin'])(
+          'leaves the page alone after %s',
+          async (input) => {
+            await readAgain()
+            window.dispatchEvent(new Event(input))
+            await arrives(30)
+            expect(y).toBe(1600)
+          }
+        )
+
+        it('leaves the page alone once the hold ends', async () => {
+          await readAgain()
+          await new Promise((done) => setTimeout(done, 1050))
+          await arrives(30)
+          expect(y).toBe(1600)
+        })
+
+        it('hears no font of an article that was left', async () => {
+          await readAgain()
+          await act(async () => root!.unmount())
+          root = null
+          await arrives(30)
+          expect(y).toBe(1600)
+        })
+      })
 
       it('keeps the gap on the very first resize after the return', async () => {
         await open(0, 1600 + LINE + gap, {

@@ -412,6 +412,13 @@ export function useReadingPosition(
       saveTimer = setTimeout(save, 150)
     }
 
+    // A font and a picture can move the sentence in separate frames without
+    // scrolling the page. Keep the original deadline.
+    const follow = () => {
+      if (!there || !stay || stay !== returnHold || moved || restoring) return
+      if (leftCorrection()) letGo()
+      else stay()
+    }
     // Where the text takes other room (a font that came late, a picture), the
     // browser scrolls the page itself, and says so before this observer runs
     // or with the next frame. The place stays as the reader left it, unless
@@ -421,12 +428,7 @@ export function useReadingPosition(
       measure()
       const first = height === undefined
       height = root?.getBoundingClientRect().height
-      // A font and a picture can move the sentence in separate frames
-      // without scrolling the page. Keep the original deadline.
-      if (there && stay && stay === returnHold && !moved && !restoring) {
-        if (leftCorrection()) letGo()
-        else stay()
-      }
+      follow()
       if (first) return
       relaid = true
       cancelAnimationFrame(relaidFrame)
@@ -437,6 +439,8 @@ export function useReadingPosition(
     if (root) layout.observe(root)
     const off = new AbortController()
     const passive = { passive: true, signal: off.signal }
+    // A font can move the sentence by a row in a text that stays as tall.
+    document.fonts?.addEventListener('loadingdone', follow, passive)
     const onMove = () => {
       // A sheet can close over this article after replacing the account.
       // No storage or pageshow event fires here. Retire the old gesture
@@ -561,7 +565,8 @@ export function useReadingPosition(
             frame = 0
             if (!current(true)) return
             // A reflow between the two frames can precede even the first
-            // resize notification. Check before placing the margin tick.
+            // resize notification, or bring none where the text stays as
+            // tall. Check before placing the margin tick.
             const still = window.scrollY === placedY
             if (
               there &&
@@ -570,7 +575,7 @@ export function useReadingPosition(
                 : here || still) &&
               !leftBeforeFinish &&
               !moved &&
-              node.getBoundingClientRect().height !== bounds.height
+              !atPlace()
             )
               alignSentence()
             finish()
