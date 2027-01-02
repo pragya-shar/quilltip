@@ -343,7 +343,6 @@ describe('a press that is let go', () => {
   describe('a tip of this reader crossed it', () => {
     const other = () =>
       tipOf({ requestId: 'other', load: 'another-load', createdAt: 1 })
-    beforeEach(() => vi.setSystemTime(new Date('2027-01-01T10:00:00Z')))
 
     it('it came', async () => {
       const pressed = press()

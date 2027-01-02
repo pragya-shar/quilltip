@@ -9,6 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LineEngine } from '@/components/read/LineEngine'
 import { READ_BODY_ID } from '@/components/read/readIds'
+import { stopReadingHere } from '@/hooks/read/clearReading'
 import {
   clearReadingPlaces,
   readPlaces,
@@ -16,6 +17,7 @@ import {
 } from '@/hooks/read/readingPlace'
 import { clearVisits, visit } from '@/hooks/read/visit'
 import { saveReadingProgress } from '@/lib/articles/readingProgress'
+import { VISIT_FIELD } from '@/system/modalHistory'
 
 vi.mock('@/hooks/read/useResumedIntent', () => ({
   useResumedIntent: () => null,
@@ -44,7 +46,23 @@ let meanwhile: (() => void) | undefined
 /** What the page does where its text has taken other room. */
 let laidOut: (() => void)[] = []
 /** The page's fonts, all there: a case can say that one more has come. */
-const fonts = Object.assign(new EventTarget(), { ready: Promise.resolve() })
+const fonts = Object.assign(new EventTarget(), {
+  ready: Promise.resolve(),
+  status: 'loaded',
+})
+/** One more font begins to load. The answer says that it has come, as Safari's
+ * engine does: by `ready` alone, with no event. With `more`, others still load. */
+function beginFont() {
+  let come = () => {}
+  fonts.status = 'loading'
+  fonts.ready = new Promise<void>((resolve) => (come = resolve))
+  fonts.dispatchEvent(new Event('loading'))
+  return async (more = false) => {
+    if (!more) fonts.status = 'loaded'
+    come()
+    await wait(60)
+  }
+}
 
 const line = () => window.innerHeight / 3
 const rowOf = (at: number) => Math.floor(at / COLUMN)
@@ -63,10 +81,20 @@ const box = (top: number, bottom: number) =>
 /** How far below the reading line the saved sentence begins. */
 const start = () => room + rowOf(AT) * ROW - y - line()
 
-async function load() {
-  y = 0
-  document.body.innerHTML = `<div id="${READ_BODY_ID}"><p>${TEXT}</p></div><div id="host"></div>`
+/** `from` is where the browser has the page already, `picture` says whether the
+ * one picture of the article is there. */
+async function load({
+  from = 0,
+  picture,
+}: { from?: number; picture?: () => boolean } = {}) {
+  y = from
+  document.body.innerHTML = `<div id="${READ_BODY_ID}"><p>${TEXT}</p>${picture ? '<img alt="">' : ''}</div><div id="host"></div>`
   const body = document.getElementById(READ_BODY_ID)!
+  if (picture)
+    Object.defineProperty(body.querySelector('img')!, 'complete', {
+      configurable: true,
+      get: picture,
+    })
   body.getBoundingClientRect = () => box(-y, height() - y)
   body.querySelector('p')!.getBoundingClientRect = () =>
     box(room - y, room + rows * ROW - y)
@@ -163,6 +191,8 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   Reflect.deleteProperty(document, 'fonts')
+  fonts.ready = Promise.resolve()
+  fonts.status = 'loaded'
 })
 
 const wait = (ms: number) =>
@@ -184,9 +214,12 @@ const moveRow = (by: number) => {
 const reads = (input: string, px: number) =>
   act(async () => {
     if (input !== 'a scrollbar') {
-      const event = input.startsWith('key')
-        ? new KeyboardEvent(input, { key: 'PageDown' })
-        : new Event(input)
+      const event =
+        input === 'Tab' || input.startsWith('key')
+          ? new KeyboardEvent('keydown', {
+              key: input === 'Tab' ? 'Tab' : 'PageDown',
+            })
+          : new Event(input)
       window.dispatchEvent(event)
     }
     y += px
@@ -339,6 +372,247 @@ describe('an article opened again in a new tab', () => {
       fonts.dispatchEvent(new Event('loadingdone'))
       await wait(60)
       expect(y).toBe(left)
+    })
+
+    describe('in an engine that does not say when a font has come', () => {
+      it('goes to the sentence once the font is there', async () => {
+        room += 60
+        await load()
+        const fontIsThere = beginFont()
+        moveRow(ROW)
+        expect(Math.round(start())).toBe(ROW)
+        await fontIsThere()
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+        expect(visit()?.place?.at).toBe(AT)
+      })
+
+      it('does so for a font that began to load before the page was ready', async () => {
+        room += 60
+        const fontIsThere = beginFont()
+        await load()
+        moveRow(ROW)
+        await fontIsThere()
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+      })
+
+      it('does so for a second font too', async () => {
+        room += 60
+        await load()
+        for (const by of [ROW, -ROW]) {
+          const fontIsThere = beginFont()
+          moveRow(by)
+          await fontIsThere()
+          expect(Math.abs(start())).toBeLessThanOrEqual(1)
+        }
+      })
+
+      it.each(['a scrollbar', 'wheel', 'touchmove', 'keydown', 'pointerdown'])(
+        'leaves a reader who moved while the font was loading (%s)',
+        async (input) => {
+          room += 60
+          await load()
+          const fontIsThere = beginFont()
+          await reads(input, 300)
+          const left = y
+          moveRow(ROW)
+          await fontIsThere()
+          expect(y).toBe(left)
+        }
+      )
+
+      it('leaves the page where a font came after the one second', async () => {
+        room += 60
+        await load()
+        const fontIsThere = beginFont()
+        await wait(1000)
+        const left = y
+        moveRow(ROW)
+        await fontIsThere()
+        expect(y).toBe(left)
+      })
+
+      it('moves nothing once the account of the page has ended', async () => {
+        room += 60
+        await load()
+        const fontIsThere = beginFont()
+        stopReadingHere()
+        const left = y
+        moveRow(ROW)
+        await fontIsThere()
+        expect(y).toBe(left)
+      })
+
+      it('moves nothing once the reader has left the article', async () => {
+        room += 60
+        await load()
+        const fontIsThere = beginFont()
+        await leave()
+        const left = y
+        moveRow(ROW)
+        await fontIsThere()
+        expect(y).toBe(left)
+      })
+    })
+
+    describe('where a font is loading as the page opens', () => {
+      /** The font is there: the text is three rows taller. On a page that is
+       * scrolled already, Safari's engine scrolls along by one of them. */
+      const taller = async (fontIsThere: () => Promise<void>) => {
+        room += 3 * ROW
+        if (y) y += ROW
+        for (const callback of [...laidOut]) callback()
+        await fontIsThere()
+      }
+
+      it('waits for it, and then goes to the sentence', async () => {
+        room += 120
+        const fontIsThere = beginFont()
+        await load()
+        expect(y).toBe(0)
+        await taller(fontIsThere)
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+        expect(visit()?.place?.at).toBe(AT)
+      })
+
+      it('waits for a second one too', async () => {
+        room += 120
+        const first = beginFont()
+        await load()
+        const second = beginFont()
+        await first(true)
+        expect(y).toBe(0)
+        await taller(second)
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+      })
+
+      it('goes there without it after 200 ms', async () => {
+        room += 120
+        beginFont()
+        await load()
+        await wait(90)
+        expect(y).toBe(0)
+        await wait(60)
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+      })
+
+      it('goes there on the next load too, where the browser scrolled in that time', async () => {
+        room += 120
+        await load()
+        await leave()
+        const fontIsThere = beginFont()
+        await load()
+        y = 400
+        window.dispatchEvent(new Event('scroll'))
+        await taller(fontIsThere)
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+      })
+
+      it('does not wait once the page is back at its place', async () => {
+        room += 60
+        await load()
+        beginFont()
+        await grow(60)
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+      })
+
+      it.each(['a scrollbar', 'wheel', 'touchmove', 'keydown', 'pointerdown'])(
+        'leaves a reader who moved in that time where they are (%s)',
+        async (input) => {
+          const fontIsThere = beginFont()
+          await load()
+          await reads(input, 300)
+          await fontIsThere()
+          await wait(200)
+          expect(y).toBe(300)
+        }
+      )
+
+      it('leaves a reader whom Tab moved in that time where they are, on the next load too', async () => {
+        await load()
+        await leave()
+        const fontIsThere = beginFont()
+        await load()
+        await reads('Tab', 300)
+        await fontIsThere()
+        await wait(200)
+        expect(y).toBe(300)
+      })
+
+      it('goes to the sentence where it was at a picture that took too long', async () => {
+        let there = false
+        await load({ picture: () => there })
+        await wait(2000)
+        room += 120
+        const fontIsThere = beginFont()
+        await grow(0)
+        await taller(fontIsThere)
+        there = true
+        await grow(0)
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+      })
+
+      describe('on Back to a visit that the tab knows no more', () => {
+        beforeEach(() => {
+          history.replaceState(
+            { __NA: true, [VISIT_FIELD]: 'forgotten' },
+            '',
+            ARTICLE.href
+          )
+          vi.spyOn(performance, 'getEntriesByType').mockImplementation(
+            (kind) =>
+              (kind === 'navigation'
+                ? [{ type: 'back_forward', name: location.href }]
+                : []) as unknown as PerformanceEntryList
+          )
+          room += 120
+        })
+
+        it('goes to the sentence where the browser scrolled along with the text', async () => {
+          const fontIsThere = beginFont()
+          await load({ from: 1500 })
+          expect(y).toBe(1500)
+          await taller(fontIsThere)
+          expect(Math.abs(start())).toBeLessThanOrEqual(1)
+        })
+
+        it('goes to the sentence where the browser put its own scroll back only then', async () => {
+          const fontIsThere = beginFont()
+          await load()
+          await reads('a scrollbar', 1500)
+          await fontIsThere()
+          expect(Math.abs(start())).toBeLessThanOrEqual(1)
+        })
+
+        it.each(['wheel', 'touchmove', 'keydown', 'pointerdown', 'Tab'])(
+          'leaves a reader who moved in that time where they are (%s)',
+          async (input) => {
+            const fontIsThere = beginFont()
+            await load({ from: 1500 })
+            await reads(input, 300)
+            await fontIsThere()
+            await wait(200)
+            expect(y).toBe(1800)
+          }
+        )
+      })
+
+      it('moves nothing once the reader has left the article in that time', async () => {
+        const fontIsThere = beginFont()
+        await load()
+        await leave()
+        await fontIsThere()
+        await wait(200)
+        expect(y).toBe(0)
+      })
+
+      it('moves nothing once the account of the page has ended in that time', async () => {
+        const fontIsThere = beginFont()
+        await load()
+        stopReadingHere()
+        await fontIsThere()
+        await wait(200)
+        expect(y).toBe(0)
+      })
     })
 
     it('follows it for one second, and a change does not make that longer', async () => {

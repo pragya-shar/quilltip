@@ -30,6 +30,9 @@ import {
 } from './readingPlace'
 
 const IMAGE_LAYOUT_WAIT_MS = 2000
+/** How long the return waits for a font. The reading font comes in the first
+ * 100 ms or not at all (`font-display: optional`). */
+const FONT_WAIT_MS = 200
 /** How long the place holds against a scroll the browser brings back. */
 const HOLD_MS = 1000
 const SCROLL_KEYS = new Set([
@@ -172,6 +175,9 @@ export function useReadingPosition(
     let storable = false
     let imageTimer: ReturnType<typeof setTimeout> | undefined
     let imageWaitExpired = false
+    let fontTimer: ReturnType<typeof setTimeout> | undefined
+    let fontWaitExpired = false
+    let fontWaitFrom: number | undefined
     let restoredWhileWaiting = false
     let announced = false
     let relaid = false
@@ -440,7 +446,15 @@ export function useReadingPosition(
     const off = new AbortController()
     const passive = { passive: true, signal: off.signal }
     // A font can move the sentence by a row in a text that stays as tall.
-    document.fonts?.addEventListener('loadingdone', follow, passive)
+    // Safari's engine says that one begins to load, and not that it has come.
+    const fonts = document.fonts
+    const followFont = () =>
+      void fonts?.ready.then(() => {
+        if (!off.signal.aborted) follow()
+      })
+    fonts?.addEventListener('loading', followFont, passive)
+    fonts?.addEventListener('loadingdone', follow, passive)
+    if (fonts?.status === 'loading') followFont()
     const onMove = () => {
       // A sheet can close over this article after replacing the account.
       // No storage or pageshow event fires here. Retire the old gesture
@@ -482,6 +496,7 @@ export function useReadingPosition(
       root?.removeEventListener('load', restore, true)
       root?.removeEventListener('error', restore, true)
       clearTimeout(imageTimer)
+      clearTimeout(fontTimer)
     }
     function finish() {
       restoring = false
@@ -525,6 +540,35 @@ export function useReadingPosition(
         const node = body()
         const bounds = node?.getBoundingClientRect()
         if (!node || !bounds?.height) return
+        // A font that comes just after the page was put at its place makes the
+        // text taller, and Safari's engine then scrolls along by a part of it.
+        // No scroll tells that from the reader's. So the font comes first.
+        if (
+          !announced &&
+          !fontWaitExpired &&
+          !restoredWhileWaiting &&
+          fonts?.status === 'loading'
+        ) {
+          fontWaitFrom ??= window.scrollY
+          fontTimer ??= setTimeout(() => {
+            fontWaitExpired = true
+            restore()
+          }, FONT_WAIT_MS)
+          void fonts.ready.then(() => {
+            if (!off.signal.aborted) restore()
+          })
+          return
+        }
+        // On a first visit, who moved the page in that time was the reader. On
+        // a return it can be the browser too, unless a key or a tap came first.
+        const from = fontWaitFrom
+        fontWaitFrom = undefined
+        if (
+          from !== undefined &&
+          window.scrollY !== from &&
+          (leftBeforeFinish || (!here && !waitingForReader))
+        )
+          return cancelRestore()
         const waiting = Array.from(node.querySelectorAll('img')).some(
           (img) => img.loading !== 'lazy' && !img.complete
         )
