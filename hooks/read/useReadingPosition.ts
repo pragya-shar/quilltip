@@ -135,7 +135,7 @@ export function useReadingPosition(
     // browser's own restored scroll as a new move by the reader.
     const entry = visit()
     const forgotVisit = Boolean(
-      (previous || entry?.back || entry?.place || returnedBack(id)) &&
+      (previous || entry?.back || entry?.place) &&
       onSave &&
       !watching &&
       !entry?.alone &&
@@ -231,7 +231,7 @@ export function useReadingPosition(
     let generation = readingGeneration()
     // A restored page or a closing sheet can scroll itself. Only resume
     // saving when the reader moves the article again after a reset.
-    let waitingForReader = forgotVisit
+    let waitingForReader = forgotVisit || returnedBack(id)
     function discard(all = true) {
       watching = false
       waitingForReader = true

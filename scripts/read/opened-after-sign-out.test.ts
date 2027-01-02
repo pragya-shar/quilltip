@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LineEngine } from '@/components/read/LineEngine'
 import { READ_BODY_ID, READ_MARGIN_ID } from '@/components/read/readIds'
+import { removePlace } from '@/components/shelf/places'
 import {
   clearReadingPlaces,
   cookieIds,
@@ -931,4 +932,319 @@ describe('returning loads whose history entry kept no visit (H1)', () => {
     expect(moves.length).toBeGreaterThan(0)
     expect(y).toBeGreaterThan(400)
   })
+})
+
+describe('returning load without a valid visit always waits for a gesture regardless of qt_opened (H1 follow-up)', () => {
+  let moves: number[] = []
+  let openedWrites = 0
+
+  function stubNavigation(
+    type: NavigationTimingType,
+    name = window.location.href
+  ) {
+    vi.spyOn(performance, 'getEntriesByType').mockImplementation((kind) =>
+      kind === 'navigation'
+        ? ([{ type, name }] as unknown as PerformanceEntryList)
+        : []
+    )
+  }
+
+  function trackOpenedWrites() {
+    openedWrites = 0
+    Object.defineProperty(document, 'cookie', {
+      configurable: true,
+      get() {
+        return cookieDesc.get!.call(document) as string
+      },
+      set(value: string) {
+        if (
+          value.startsWith(`${OPENED_COOKIE}=`) &&
+          !value.startsWith(`${OPENED_COOKIE}=;`) &&
+          !value.includes('Max-Age=0')
+        ) {
+          openedWrites += 1
+        }
+        cookieDesc.set!.call(document, value)
+      },
+    })
+  }
+
+  function blockCookies() {
+    Object.defineProperty(document, 'cookie', {
+      configurable: true,
+      get: () => '',
+      set: () => {},
+    })
+  }
+
+  async function mountTab(
+    id = 'lamp',
+    {
+      initialY = 0,
+      touchedBeforeMount = false,
+    }: { initialY?: number; touchedBeforeMount?: boolean } = {}
+  ) {
+    y = initialY
+    moves = []
+    vi.spyOn(window, 'scrollTo').mockImplementation(((to: ScrollToOptions) => {
+      if (typeof to?.top === 'number') {
+        y = to.top
+        moves.push(Math.round(y))
+      }
+    }) as typeof window.scrollTo)
+    vi.spyOn(window, 'scrollBy').mockImplementation(((by: ScrollToOptions) => {
+      if (typeof by?.top === 'number') {
+        y = Math.max(0, y + by.top)
+        moves.push(Math.round(y))
+        window.dispatchEvent(new Event('scroll'))
+      }
+    }) as typeof window.scrollBy)
+
+    document.body.innerHTML = `<div id="${READ_MARGIN_ID}"></div><div id="${READ_BODY_ID}"><p id="s-0-0">First line.</p><p id="s-1-0">She lit the lamp. It was late.</p></div><div id="host"></div>`
+    const margin = document.getElementById(READ_MARGIN_ID)!
+    margin.getBoundingClientRect = () =>
+      ({
+        top: 0,
+        bottom: HEIGHT,
+        height: HEIGHT,
+        left: 0,
+        right: 20,
+        width: 20,
+      }) as DOMRect
+    const body = document.getElementById(READ_BODY_ID) as HTMLElement & {
+      qtReadingInputPath?: string
+    }
+    body.getBoundingClientRect = () =>
+      ({
+        top: -y,
+        bottom: HEIGHT - y,
+        height: HEIGHT,
+        left: 0,
+        right: 600,
+        width: 600,
+      }) as DOMRect
+    if (touchedBeforeMount) body.qtReadingInputPath = location.pathname
+    const p0 = document.getElementById('s-0-0')!
+    p0.getBoundingClientRect = () =>
+      ({
+        top: 40 - y,
+        bottom: 80 - y,
+        height: 40,
+        left: 0,
+        right: 600,
+        width: 600,
+      }) as DOMRect
+    const p1 = document.getElementById('s-1-0')!
+    p1.getBoundingClientRect = () =>
+      ({
+        top: 400,
+        bottom: 500,
+        height: 100,
+        left: 0,
+        right: 600,
+        width: 600,
+      }) as DOMRect
+
+    root = createRoot(document.getElementById('host')!)
+    await act(async () =>
+      root!.render(
+        createElement(LineEngine, {
+          article: { id, href: `/kim/${id}`, title: `The ${id}` } as never,
+          locked: false,
+          kept: [],
+          keptOnServer: undefined,
+          tippedHere: [],
+          tippedBefore: [],
+          onPassage: () => {},
+          onKeep: () => {},
+          onResumeCeiling: () => {},
+          onArrival: () => {},
+          api: { current: null },
+        })
+      )
+    )
+    await act(async () => new Promise((done) => setTimeout(done, 80)))
+  }
+
+  async function autoScroll(to: number) {
+    await act(async () => {
+      y = to
+      window.dispatchEvent(new Event('scroll'))
+      window.dispatchEvent(new Event('pagehide'))
+    })
+  }
+
+  it.each(['null-state', 'late-mount'] as const)(
+    'sign-out elsewhere, next reader only opened the article (ID in cookie, no place), sleeping old tab reloads (%s): list stays empty without a gesture, then real move saves',
+    async (mode) => {
+      clearBrowserReadingAtSignOut()
+      // Next reader opened `lamp` (writing qt_opened) without scrolling yet.
+      markOpened('lamp')
+      expect(readPlaces()).toEqual([])
+
+      if (mode === 'null-state')
+        history.replaceState(null, '', '/kim/lamp#content')
+      else history.replaceState({ __NA: true }, '', '/kim/lamp')
+      stubNavigation('reload')
+
+      await mountTab('lamp', { initialY: 1400, touchedBeforeMount: true })
+      await act(async () => new Promise((done) => setTimeout(done, 180)))
+      await autoScroll(1400)
+      await autoScroll(3950)
+      expect(readPlaces()).toEqual([])
+      expect(readReadingProgress()).toEqual([])
+      expect(cookieIds(document.cookie, FINISHED_COOKIE)).toEqual([])
+      expect(opened()).toEqual(['lamp'])
+
+      await readOn(1700)
+      expect(readPlaces().map((p) => p.articleId)).toEqual(['lamp'])
+      expect(readReadingProgress().map((p) => p.id)).toEqual(['lamp'])
+    }
+  )
+
+  it.each([
+    ['null state on #content', false, '/kim/lamp#content'],
+    ['named pre-sign-out entry on #s-1-0', true, '/kim/lamp#s-1-0'],
+    ['null state on ?highlight=kept-1', false, '/kim/lamp?highlight=kept-1'],
+    [
+      'named pre-sign-out entry on ?highlight=kept-1',
+      true,
+      '/kim/lamp?highlight=kept-1',
+    ],
+  ] as const)(
+    'sign-out elsewhere, next reader has a place at 20%, sleeping old tab reloads (%s): 20% place is not overwritten until a real gesture',
+    async (_label, hadNamedVisit, url) => {
+      let oldState: unknown = null
+      if (hadNamedVisit) {
+        history.replaceState({ __NA: true }, '', url)
+        noteVisit({ place: { ratio: 0.65, offset: 0.55 } })
+        oldState = history.state
+      }
+      clearBrowserReadingAtSignOut()
+      // Next reader opened `lamp` and saved a place at 20%.
+      markOpened('lamp')
+      savePlace({
+        articleId: 'lamp',
+        href: '/kim/lamp',
+        title: 'The lamp',
+        sentence: 'Next reader line.',
+        percent: 0.2,
+        updatedAt: 200,
+        finished: false,
+      })
+      saveReadingProgress({ id: 'lamp', ratio: 0.2, offset: 0.15 })
+
+      // Sleeping old tab wakes and reloads on its pre-sign-out entry.
+      history.replaceState(oldState, '', url)
+      resetDocumentLoad()
+      stubNavigation('reload')
+
+      await mountTab('lamp', { initialY: 2600 })
+      await autoScroll(2600)
+      await autoScroll(3950)
+      expect(readPlaces()).toHaveLength(1)
+      expect(readPlaces()[0]!.percent).toBe(0.2)
+      expect(readPlaces()[0]!.sentence).toBe('Next reader line.')
+      expect(readPlaces()[0]!.finished).toBe(false)
+      expect(readReadingProgress()).toEqual([
+        { id: 'lamp', ratio: 0.2, offset: 0.15 },
+      ])
+      expect(cookieIds(document.cookie, FINISHED_COOKIE)).toEqual([])
+
+      // A real gesture updates the place normally.
+      await readOn(2600)
+      expect(readPlaces()[0]!.percent).toBeGreaterThan(0.5)
+    }
+  )
+
+  it.each(['null-state', 'late-mount'] as const)(
+    'no sign-out: place removed on Shelf leaves ID in cookie, reloading an unnamed entry (%s) keeps it removed until a real gesture',
+    async (mode) => {
+      markOpened('lamp')
+      savePlace({
+        articleId: 'lamp',
+        href: '/kim/lamp',
+        title: 'The lamp',
+        sentence: 'She lit the lamp.',
+        percent: 0.5,
+        updatedAt: 100,
+        finished: false,
+      })
+      saveReadingProgress({ id: 'lamp', ratio: 0.5, offset: 0.4 })
+      expect(removePlace('lamp')).not.toBeNull()
+      expect(opened()).toEqual(['lamp'])
+      expect(readPlaces()).toEqual([])
+
+      if (mode === 'null-state')
+        history.replaceState(null, '', '/kim/lamp#content')
+      else history.replaceState({ __NA: true }, '', '/kim/lamp')
+      resetDocumentLoad()
+      stubNavigation('reload')
+
+      await mountTab('lamp', { initialY: 1600 })
+      await autoScroll(1600)
+      await autoScroll(3950)
+      expect(readPlaces()).toEqual([])
+      expect(readReadingProgress()).toEqual([])
+      expect(cookieIds(document.cookie, FINISHED_COOKIE)).toEqual([])
+      expect(opened()).toEqual(['lamp'])
+
+      await readOn(1700)
+      expect(readPlaces().map((p) => p.articleId)).toEqual(['lamp'])
+    }
+  )
+
+  it('reload on null state, clearVisits() runs after mount, then wheel and scroll still names the article once', async () => {
+    clearBrowserReadingAtSignOut()
+    history.replaceState(null, '', '/kim/lamp#content')
+    resetDocumentLoad()
+    stubNavigation('reload')
+    trackOpenedWrites()
+
+    await mountTab('lamp')
+    expect(opened()).toEqual([])
+    expect(openedWrites).toBe(0)
+
+    // Delayed reading-places cleanup clears kept.back after mount.
+    clearVisits()
+    expect((kept as { back?: string | null }).back).toBeNull()
+
+    await readOn(1600)
+    expect(readPlaces().map((p) => p.articleId)).toEqual(['lamp'])
+    expect(opened()).toEqual(['lamp'])
+    expect(openedWrites).toBe(1)
+
+    await readOn(2100)
+    expect(openedWrites).toBe(1)
+  })
+
+  it.each(['reload', 'back_forward'] as const)(
+    'valid named visit with blocked cookies on %s keeps kept.back null, returns to the place and draws the tick',
+    async (navType) => {
+      savePlace({
+        articleId: 'lamp',
+        href: '/kim/lamp',
+        title: 'The lamp',
+        sentence: 'She lit the lamp.',
+        percent: 0.5,
+        updatedAt: 100,
+        finished: false,
+      })
+      saveReadingProgress({ id: 'lamp', ratio: 0.5, offset: 0.4 })
+      noteVisit({ place: { ratio: 0.5, offset: 0.4 } })
+      blockCookies()
+      resetDocumentLoad()
+      stubNavigation(navType)
+
+      await mountTab('lamp')
+      // Do not set kept.back on a valid named visit, so returnHold/stay() stays active.
+      expect((kept as { back?: string | null }).back).toBeNull()
+      expect(moves.length).toBeGreaterThan(0)
+      expect(
+        document.querySelector(
+          `#${READ_MARGIN_ID} .qt-read__tick[data-kind="place"]`
+        )
+      ).not.toBeNull()
+    }
+  )
 })

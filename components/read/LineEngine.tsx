@@ -54,7 +54,6 @@ import {
   loadedAgain,
   noteReturnedBack,
   noteVisit,
-  returnedBack,
   visit,
 } from '@/hooks/read/visit'
 import { takeLiveArrival } from './liveArrival'
@@ -551,10 +550,11 @@ export function LineEngine({
   // hydration, or a `#hash` / skip-link entry with `history.state === null`
   // where `noteVisit` returns early): hold `markOpened` until the first save.
   const waitingOpen = useRef(false)
+  const waitingMove = useRef(false)
   const openChecked = useRef<string | null>(null)
   useEffect(() => {
     if (openChecked.current === article.id) {
-      noteReturnedBack(waitingOpen.current ? article.id : null)
+      noteReturnedBack(waitingMove.current ? article.id : null)
       return () => noteReturnedBack(null)
     }
     openChecked.current = article.id
@@ -575,8 +575,10 @@ export function LineEngine({
     }
     noteVisit(back ? { back } : {})
     const deferred = Boolean(back || visit()?.back)
+    const needsGesture = Boolean(again && !prior)
     waitingOpen.current = deferred
-    noteReturnedBack(deferred ? article.id : null)
+    waitingMove.current = needsGesture
+    noteReturnedBack(needsGesture ? article.id : null)
     if (!deferred) markOpened(article.id)
     return () => noteReturnedBack(null)
   }, [article.id])
@@ -853,9 +855,10 @@ export function LineEngine({
         updatedAt: Date.now(),
         finished: position.ratio >= FINISHED_AT,
       })
-      if (returnedBack(article.id) || visit()?.back) {
+      waitingMove.current = false
+      noteReturnedBack(null)
+      if (waitingOpen.current || visit()?.back) {
         waitingOpen.current = false
-        noteReturnedBack(null)
         if (visit()?.back) noteVisit({ back: undefined })
         markOpened(article.id)
       }
