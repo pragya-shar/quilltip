@@ -66,13 +66,25 @@ function isOver() {
 }
 
 /**
- * Ends the reading of every article that is open in this page. In memory only,
- * so a full store cannot stop it, and nothing that another reader keeps in
- * this browser changes. An article opened later is a new reading.
+ * Ends the reading of every article that is open in this page, and forgets the
+ * visits this page knew. Neither needs room, so a full store cannot stop it.
+ * Nothing that another reader keeps in this browser changes, nor in this tab: a
+ * page from the back/forward cache can find the visits of a later one there. An
+ * article opened later is a new reading.
  */
 export function stopReadingHere() {
   over = null
   turn++
+  kept.visit = null
+  const rows = tabVisits().filter(
+    (row) => kept.known.get(row.id) !== JSON.stringify(row)
+  )
+  try {
+    if (rows.length) sessionStorage.setItem(VISITS_KEY, JSON.stringify(rows))
+    else sessionStorage.removeItem(VISITS_KEY)
+  } catch {
+    // The tab's storage is blocked.
+  }
 }
 
 /**
@@ -170,14 +182,31 @@ export function readingWasCleared(event: StorageEvent) {
 
 export const VISITS_KEY = 'quilltip:reading-visits:v1'
 
+/** All the visits this tab keeps, also those from before a clear. */
+export function tabVisits(): Visit[] {
+  try {
+    const rows: unknown = JSON.parse(sessionStorage.getItem(VISITS_KEY) ?? '[]')
+    return Array.isArray(rows)
+      ? rows.filter((row) => typeof row?.id === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
 /** The visit this page is on (`visit.ts`), held here so that a sign-out drops
  * it too, along with the document's once-only reload check and any article
- * whose returning load waits for a gesture. */
+ * whose returning load waits for a gesture. `known` is each visit as this page
+ * found it in the tab when it loaded, or last noted it. */
 export const kept: {
   visit: Visit | null
+  known: Map<string, string>
   loaded?: boolean
   back?: string | null
-} = { visit: null }
+} = {
+  visit: null,
+  known: new Map(tabVisits().map((row) => [row.id, JSON.stringify(row)])),
+}
 
 /** Forgets every visit in this tab. */
 export function clearVisits() {

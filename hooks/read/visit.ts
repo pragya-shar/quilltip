@@ -1,5 +1,5 @@
 import { VISIT_FIELD } from '@/system/modalHistory'
-import { VISITS_KEY, kept, readingGeneration } from './clearReading'
+import { VISITS_KEY, kept, readingGeneration, tabVisits } from './clearReading'
 
 /**
  * What this tab keeps of one visit to an article: where its address landed,
@@ -70,27 +70,22 @@ const prefix = () => {
 const valid = (id: string, tag: string) =>
   tag ? id.startsWith(tag) : !id.includes('.')
 function stored(): Visit[] {
-  try {
-    const value: unknown = JSON.parse(
-      sessionStorage.getItem(VISITS_KEY) ?? '[]'
-    )
-    const tag = prefix()
-    return Array.isArray(value)
-      ? value.filter(isVisit).filter((row) => valid(row.id, tag))
-      : []
-  } catch {
-    return []
-  }
+  const tag = prefix()
+  return tabVisits().filter(({ id }) => valid(id, tag))
 }
 
-/** The visit this entry belongs to; null before its first note. */
+/** The visit this entry belongs to; null before its first note, and where the
+ * tab keeps nothing of it any more: one of the latest 20 took its room, or its
+ * page ended with the account that read there (`stopReadingHere`). */
 export function visit(): Readonly<Visit> | null {
   const on = onEntry()
   if (on === null) return null
   const last = typeof on === 'string' ? { id: on } : on
   if (!valid(last.id, prefix())) return null
   if (kept.visit?.id !== last.id)
-    kept.visit = stored().find(({ id }) => id === last.id) ?? last
+    kept.visit =
+      stored().find(({ id }) => id === last.id) ??
+      (typeof on === 'string' ? null : on)
   return kept.visit
 }
 
@@ -139,6 +134,7 @@ export function noteVisit(fields: Omit<Visit, 'id'> = {}) {
         )
       )
     )
+    kept.known.set(next.id, JSON.stringify(next))
     if (onEntry() !== next.id) writeEntry(next.id)
   } catch {
     // Storage is blocked: the entry keeps the visit itself.
