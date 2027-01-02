@@ -89,7 +89,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('Shelf reading Undo after session end with both counters refused (U1)', () => {
+describe('Shelf reading Undo after session end with both counters refused', () => {
   it.each(['click', 'ctrl', 'meta'] as const)(
     'after stopReadingHere() (retire) with both counters refused and another reader’s place written within 6 s, %s does not restore the old place',
     (trigger) => {

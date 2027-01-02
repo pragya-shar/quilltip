@@ -425,7 +425,7 @@ it('without a new gesture, closing the sign-in sheet cannot write a place', asyn
   emptyHistory()
 })
 
-describe('returning loads whose history entry kept no visit (H1)', () => {
+describe('returning loads whose history entry kept no visit', () => {
   let moves: number[] = []
   let openedWrites = 0
 
@@ -584,7 +584,7 @@ describe('returning loads whose history entry kept no visit (H1)', () => {
   }
 
   it.each(['reload', 'back_forward'] as const)(
-    'H1b: entry without state (#main skip link), sign-out elsewhere, %s twice and scroll in middle or at end without gesture stay empty, then real move saves and notes once',
+    'an entry without state (#main skip link), sign-out elsewhere, %s twice and scroll in middle or at end without gesture stay empty, then real move saves and notes once',
     async (navType) => {
       seedPlace('lamp')
       markOpened('lamp')
@@ -627,7 +627,7 @@ describe('returning loads whose history entry kept no visit (H1)', () => {
     }
   )
 
-  it('H1b pre-mount input: browser restores scroll and reader presses Enter or taps before LineEngine loads (readOn true), nothing is written', async () => {
+  it('an entry without state after pre-mount input: browser restores scroll and reader presses Enter or taps before LineEngine loads (readOn true), nothing is written', async () => {
     seedPlace('lamp')
     markOpened('lamp')
     clearBrowserReadingAtSignOut()
@@ -681,7 +681,7 @@ describe('returning loads whose history entry kept no visit (H1)', () => {
   })
 
   it.each(['reload', 'back_forward'] as const)(
-    'H1a: late mount with no qtVisit on history.state, sign-out elsewhere, %s writes nothing until a real move, then notes once',
+    'an entry without our name after a late mount, sign-out elsewhere, %s writes nothing until a real move, then notes once',
     async (navType) => {
       seedPlace('lamp')
       markOpened('lamp')
@@ -708,7 +708,7 @@ describe('returning loads whose history entry kept no visit (H1)', () => {
     }
   )
 
-  it('H1a and H1b with no sign-out and no prior cookie yet: wait for a move, then save and note once', async () => {
+  it('entries without our name or without state, with no sign-out and no prior cookie yet: wait for a move, then save and note once', async () => {
     for (const state of [{ __NA: true }, null] as const) {
       resetDocumentLoad()
       clearReadingPlaces()
@@ -748,7 +748,7 @@ describe('returning loads whose history entry kept no visit (H1)', () => {
     expect(readPlaces().map((p) => p.articleId)).toEqual(['lamp'])
   })
 
-  it('with no sign-out, H1a reload with qt_opened present keeps cookie, place and tick', async () => {
+  it('with no sign-out, reloading an entry without our name when qt_opened is present keeps cookie, place and tick', async () => {
     seedPlace('lamp')
     document.cookie = `${OPENED_COOKIE}=door,lamp; Path=/`
     history.replaceState({ __NA: true }, '', '/kim/lamp')
@@ -935,7 +935,7 @@ describe('returning loads whose history entry kept no visit (H1)', () => {
   })
 })
 
-describe('returning load without a valid visit always waits for a gesture regardless of qt_opened (H1 follow-up)', () => {
+describe('returning load without a valid visit always waits for a gesture regardless of qt_opened', () => {
   let moves: number[] = []
   let openedWrites = 0
 
