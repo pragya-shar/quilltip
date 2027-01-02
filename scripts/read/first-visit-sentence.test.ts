@@ -17,6 +17,7 @@ import {
 } from '@/hooks/read/readingPlace'
 import { clearVisits, visit } from '@/hooks/read/visit'
 import { saveReadingProgress } from '@/lib/articles/readingProgress'
+import { VISIT_FIELD } from '@/system/modalHistory'
 
 vi.mock('@/hooks/read/useResumedIntent', () => ({
   useResumedIntent: () => null,
@@ -80,10 +81,20 @@ const box = (top: number, bottom: number) =>
 /** How far below the reading line the saved sentence begins. */
 const start = () => room + rowOf(AT) * ROW - y - line()
 
-async function load() {
-  y = 0
-  document.body.innerHTML = `<div id="${READ_BODY_ID}"><p>${TEXT}</p></div><div id="host"></div>`
+/** `from` is where the browser has the page already, `picture` says whether the
+ * one picture of the article is there. */
+async function load({
+  from = 0,
+  picture,
+}: { from?: number; picture?: () => boolean } = {}) {
+  y = from
+  document.body.innerHTML = `<div id="${READ_BODY_ID}"><p>${TEXT}</p>${picture ? '<img alt="">' : ''}</div><div id="host"></div>`
   const body = document.getElementById(READ_BODY_ID)!
+  if (picture)
+    Object.defineProperty(body.querySelector('img')!, 'complete', {
+      configurable: true,
+      get: picture,
+    })
   body.getBoundingClientRect = () => box(-y, height() - y)
   body.querySelector('p')!.getBoundingClientRect = () =>
     box(room - y, room + rows * ROW - y)
@@ -203,9 +214,12 @@ const moveRow = (by: number) => {
 const reads = (input: string, px: number) =>
   act(async () => {
     if (input !== 'a scrollbar') {
-      const event = input.startsWith('key')
-        ? new KeyboardEvent(input, { key: 'PageDown' })
-        : new Event(input)
+      const event =
+        input === 'Tab' || input.startsWith('key')
+          ? new KeyboardEvent('keydown', {
+              key: input === 'Tab' ? 'Tab' : 'PageDown',
+            })
+          : new Event(input)
       window.dispatchEvent(event)
     }
     y += px
@@ -512,6 +526,75 @@ describe('an article opened again in a new tab', () => {
           expect(y).toBe(300)
         }
       )
+
+      it('leaves a reader whom Tab moved in that time where they are, on the next load too', async () => {
+        await load()
+        await leave()
+        const fontIsThere = beginFont()
+        await load()
+        await reads('Tab', 300)
+        await fontIsThere()
+        await wait(200)
+        expect(y).toBe(300)
+      })
+
+      it('goes to the sentence where it was at a picture that took too long', async () => {
+        let there = false
+        await load({ picture: () => there })
+        await wait(2000)
+        room += 120
+        const fontIsThere = beginFont()
+        await grow(0)
+        await taller(fontIsThere)
+        there = true
+        await grow(0)
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+      })
+
+      describe('on Back to a visit that the tab knows no more', () => {
+        beforeEach(() => {
+          history.replaceState(
+            { __NA: true, [VISIT_FIELD]: 'forgotten' },
+            '',
+            ARTICLE.href
+          )
+          vi.spyOn(performance, 'getEntriesByType').mockImplementation(
+            (kind) =>
+              (kind === 'navigation'
+                ? [{ type: 'back_forward', name: location.href }]
+                : []) as unknown as PerformanceEntryList
+          )
+          room += 120
+        })
+
+        it('goes to the sentence where the browser scrolled along with the text', async () => {
+          const fontIsThere = beginFont()
+          await load({ from: 1500 })
+          expect(y).toBe(1500)
+          await taller(fontIsThere)
+          expect(Math.abs(start())).toBeLessThanOrEqual(1)
+        })
+
+        it('goes to the sentence where the browser put its own scroll back only then', async () => {
+          const fontIsThere = beginFont()
+          await load()
+          await reads('a scrollbar', 1500)
+          await fontIsThere()
+          expect(Math.abs(start())).toBeLessThanOrEqual(1)
+        })
+
+        it.each(['wheel', 'touchmove', 'keydown', 'pointerdown', 'Tab'])(
+          'leaves a reader who moved in that time where they are (%s)',
+          async (input) => {
+            const fontIsThere = beginFont()
+            await load({ from: 1500 })
+            await reads(input, 300)
+            await fontIsThere()
+            await wait(200)
+            expect(y).toBe(1800)
+          }
+        )
+      })
 
       it('moves nothing once the reader has left the article in that time', async () => {
         const fontIsThere = beginFont()

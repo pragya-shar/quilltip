@@ -543,7 +543,12 @@ export function useReadingPosition(
         // A font that comes just after the page was put at its place makes the
         // text taller, and Safari's engine then scrolls along by a part of it.
         // No scroll tells that from the reader's. So the font comes first.
-        if (!announced && !fontWaitExpired && fonts?.status === 'loading') {
+        if (
+          !announced &&
+          !fontWaitExpired &&
+          !restoredWhileWaiting &&
+          fonts?.status === 'loading'
+        ) {
           fontWaitFrom ??= window.scrollY
           fontTimer ??= setTimeout(() => {
             fontWaitExpired = true
@@ -554,10 +559,15 @@ export function useReadingPosition(
           })
           return
         }
-        // On a first visit, who moved the page in that time was the reader.
+        // On a first visit, who moved the page in that time was the reader. On
+        // a return it can be the browser too, unless a key or a tap came first.
         const from = fontWaitFrom
         fontWaitFrom = undefined
-        if (from !== undefined && !here && window.scrollY !== from)
+        if (
+          from !== undefined &&
+          window.scrollY !== from &&
+          (leftBeforeFinish || (!here && !waitingForReader))
+        )
           return cancelRestore()
         const waiting = Array.from(node.querySelectorAll('img')).some(
           (img) => img.loading !== 'lazy' && !img.complete
