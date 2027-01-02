@@ -16,6 +16,8 @@ import type { JobStatus } from './tip-machine'
  * - `NOT_SENT`, `UNREACHABLE`, `TAB_READER_CHANGED`: this press sent nothing.
  *   The same tip may have gone out by another press meanwhile, and
  *   Balance lists that one: no words about a charge, and no second press.
+ * - `WORDS_CHANGED`: the same, where the article no longer has the words of
+ *   this tip. Another press for it would stop in the same way.
  * - The others name another tip of its reader, and nobody knows yet how that
  *   one ends: no words may say that nothing was charged.
  */
@@ -25,6 +27,7 @@ const NOT_BY_ITSELF: Readonly<Record<string, EarlierOutcome>> = {
   NOT_SENT: 'stopped',
   UNREACHABLE: 'stopped',
   TAB_READER_CHANGED: 'stopped',
+  WORDS_CHANGED: 'stopped',
   TAB_TIP_PENDING: 'lost',
   TAB_FIRST_TIP_HELD: 'lost',
   HOLD_LIVE: 'lost',

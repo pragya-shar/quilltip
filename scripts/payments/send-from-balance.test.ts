@@ -434,6 +434,9 @@ describe('how a tip that was sent from Balance ended', () => {
     ['NOT_SENT', 'stopped'],
     ['UNREACHABLE', 'stopped'],
     ['TAB_READER_CHANGED', 'stopped'],
+    ['WORDS_CHANGED', 'stopped'],
+    // The server's own code, after a signature: nobody knows how it ended.
+    ['TAB_WORDS_CHANGED', 'lost'],
   ])('%s: %s', (code, outcome) => {
     expect(fromBalanceOutcome({ status: 'failed', code })).toBe(outcome)
   })
