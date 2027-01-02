@@ -9,6 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LineEngine } from '@/components/read/LineEngine'
 import { READ_BODY_ID } from '@/components/read/readIds'
+import { stopReadingHere } from '@/hooks/read/clearReading'
 import {
   clearReadingPlaces,
   readPlaces,
@@ -44,7 +45,23 @@ let meanwhile: (() => void) | undefined
 /** What the page does where its text has taken other room. */
 let laidOut: (() => void)[] = []
 /** The page's fonts, all there: a case can say that one more has come. */
-const fonts = Object.assign(new EventTarget(), { ready: Promise.resolve() })
+const fonts = Object.assign(new EventTarget(), {
+  ready: Promise.resolve(),
+  status: 'loaded',
+})
+/** One more font begins to load. The answer says that it has come, as Safari's
+ * engine does: by `ready` alone, with no event. */
+function beginFont() {
+  let come = () => {}
+  fonts.status = 'loading'
+  fonts.ready = new Promise<void>((resolve) => (come = resolve))
+  fonts.dispatchEvent(new Event('loading'))
+  return async () => {
+    fonts.status = 'loaded'
+    come()
+    await wait(60)
+  }
+}
 
 const line = () => window.innerHeight / 3
 const rowOf = (at: number) => Math.floor(at / COLUMN)
@@ -163,6 +180,8 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   Reflect.deleteProperty(document, 'fonts')
+  fonts.ready = Promise.resolve()
+  fonts.status = 'loaded'
 })
 
 const wait = (ms: number) =>
@@ -339,6 +358,86 @@ describe('an article opened again in a new tab', () => {
       fonts.dispatchEvent(new Event('loadingdone'))
       await wait(60)
       expect(y).toBe(left)
+    })
+
+    describe('in an engine that does not say when a font has come', () => {
+      it('goes to the sentence once the font is there', async () => {
+        room += 60
+        await load()
+        const fontIsThere = beginFont()
+        moveRow(ROW)
+        expect(Math.round(start())).toBe(ROW)
+        await fontIsThere()
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+        expect(visit()?.place?.at).toBe(AT)
+      })
+
+      it('does so for a font that began to load before the page was ready', async () => {
+        room += 60
+        const fontIsThere = beginFont()
+        await load()
+        moveRow(ROW)
+        await fontIsThere()
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+      })
+
+      it('does so for a second font too', async () => {
+        room += 60
+        await load()
+        for (const by of [ROW, -ROW]) {
+          const fontIsThere = beginFont()
+          moveRow(by)
+          await fontIsThere()
+          expect(Math.abs(start())).toBeLessThanOrEqual(1)
+        }
+      })
+
+      it.each(['a scrollbar', 'wheel', 'touchmove', 'keydown', 'pointerdown'])(
+        'leaves a reader who moved while the font was loading (%s)',
+        async (input) => {
+          room += 60
+          await load()
+          const fontIsThere = beginFont()
+          await reads(input, 300)
+          const left = y
+          moveRow(ROW)
+          await fontIsThere()
+          expect(y).toBe(left)
+        }
+      )
+
+      it('leaves the page where a font came after the one second', async () => {
+        room += 60
+        await load()
+        const fontIsThere = beginFont()
+        await wait(1000)
+        const left = y
+        moveRow(ROW)
+        await fontIsThere()
+        expect(y).toBe(left)
+      })
+
+      it('moves nothing once the account of the page has ended', async () => {
+        room += 60
+        await load()
+        const fontIsThere = beginFont()
+        stopReadingHere()
+        const left = y
+        moveRow(ROW)
+        await fontIsThere()
+        expect(y).toBe(left)
+      })
+
+      it('moves nothing once the reader has left the article', async () => {
+        room += 60
+        await load()
+        const fontIsThere = beginFont()
+        await leave()
+        const left = y
+        moveRow(ROW)
+        await fontIsThere()
+        expect(y).toBe(left)
+      })
     })
 
     it('follows it for one second, and a change does not make that longer', async () => {

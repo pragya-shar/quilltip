@@ -440,7 +440,15 @@ export function useReadingPosition(
     const off = new AbortController()
     const passive = { passive: true, signal: off.signal }
     // A font can move the sentence by a row in a text that stays as tall.
-    document.fonts?.addEventListener('loadingdone', follow, passive)
+    // Safari's engine says that one begins to load, and not that it has come.
+    const fonts = document.fonts
+    const followFont = () =>
+      void fonts?.ready.then(() => {
+        if (!off.signal.aborted) follow()
+      })
+    fonts?.addEventListener('loading', followFont, passive)
+    fonts?.addEventListener('loadingdone', follow, passive)
+    if (fonts?.status === 'loading') followFont()
     const onMove = () => {
       // A sheet can close over this article after replacing the account.
       // No storage or pageshow event fires here. Retire the old gesture
