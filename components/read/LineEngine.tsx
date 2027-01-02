@@ -799,26 +799,45 @@ export function LineEngine({
     },
     []
   )
+  // Back to the saved sentence, not a share of the scroll: the same line
+  // whatever the width, the font or the images above it. This visit's own,
+  // or on a new visit the article's.
+  const savedPlace = useCallback(
+    () =>
+      placeOfVisit() ?? readPlaces().find((p) => p.articleId === article.id),
+    [article.id]
+  )
   // Back at the reader's place: a quiet tick beside that paragraph, and
-  // nothing chosen. From an earlier visit's place, it is this one's too now.
-  const onRestored = useCallback(() => {
-    const root = body()
-    const now =
-      root &&
-      positionIn(article.id, root.getBoundingClientRect(), window.innerHeight)
-    if (now && !placeOfVisit()) noteHere(now)
-    const frame = document.getElementById(READ_MARGIN_ID)
-    if (!root || !frame) return
-    const block = blockAtReadingLine(root)
-    if (!block) return
-    const rect = block.getBoundingClientRect()
-    const origin = frame.getBoundingClientRect()
-    setTick((current) =>
-      current?.kind === 'chosen'
-        ? current
-        : { top: rect.top - origin.top, height: rect.height, kind: 'place' }
-    )
-  }, [article.id, noteHere])
+  // nothing chosen. From an earlier visit's place, it is this one's too now:
+  // the same sentence, which can share its first row with the one before.
+  const onRestored = useCallback(
+    (atPlace: boolean) => {
+      const root = body()
+      const now =
+        root &&
+        positionIn(article.id, root.getBoundingClientRect(), window.innerHeight)
+      if (now && !placeOfVisit()) {
+        const at = atPlace ? savedPlace()?.at : undefined
+        if (at === undefined) noteHere(now)
+        else {
+          const { ratio, offset } = now
+          noteVisit({ place: { ratio, offset, at, gap: gapAbove(root, at) } })
+        }
+      }
+      const frame = document.getElementById(READ_MARGIN_ID)
+      if (!root || !frame) return
+      const block = blockAtReadingLine(root)
+      if (!block) return
+      const rect = block.getBoundingClientRect()
+      const origin = frame.getBoundingClientRect()
+      setTick((current) =>
+        current?.kind === 'chosen'
+          ? current
+          : { top: rect.top - origin.top, height: rect.height, kind: 'place' }
+      )
+    },
+    [article.id, noteHere, savedPlace]
+  )
   // Today's "Your place" reads this: the sentence, the share read, and
   // whether the reader reached the end.
   const onSave = useCallback(
@@ -835,14 +854,6 @@ export function LineEngine({
       if (visit()?.back) markOpened(article.id)
     },
     [article.href, article.id, article.title, noteHere]
-  )
-  // Back to the saved sentence, not a share of the scroll: the same line
-  // whatever the width, the font or the images above it. This visit's own,
-  // or on a new visit the article's.
-  const savedPlace = useCallback(
-    () =>
-      placeOfVisit() ?? readPlaces().find((p) => p.articleId === article.id),
-    [article.id]
   )
   const savedSentence = useCallback(() => {
     const root = body()

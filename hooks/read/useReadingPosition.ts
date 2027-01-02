@@ -45,8 +45,9 @@ const SCROLL_KEYS = new Set([
 type Options = {
   /** The article body, as rendered by the server. */
   body: () => HTMLElement | null
-  /** Called once the reader is back at their place. */
-  onRestored?: () => void
+  /** Called once the reader is back at their place, and whether that is the
+   * saved sentence: by now the page can stand elsewhere. */
+  onRestored?: (atPlace: boolean) => void
   /** Called with each place saved, for stores beside this one. */
   onSave?: (position: ReadingPosition) => void
   /**
@@ -493,7 +494,7 @@ export function useReadingPosition(
           restore()
         })
       returnHold = stay
-      onRestored?.()
+      onRestored?.(atPlace())
     }
     function cancelRestore() {
       if (!restoring) return
