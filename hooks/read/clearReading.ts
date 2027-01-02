@@ -66,13 +66,26 @@ function isOver() {
 }
 
 /**
- * Ends the reading of every article that is open in this page. In memory only,
- * so a full store cannot stop it, and nothing that another reader keeps in
- * this browser changes. An article opened later is a new reading.
+ * Ends the reading of every article that is open in this page, and forgets the
+ * visits this page knew. Neither needs room, so a full store cannot stop it.
+ * Nothing that another reader keeps in this browser changes, nor in this tab: a
+ * page from the back/forward cache can find the visits of a later one there. An
+ * article opened later is a new reading.
  */
 export function stopReadingHere() {
   over = null
   turn++
+  kept.visit = null
+  try {
+    keepVisits(
+      readVisits().filter(
+        (row) => kept.known.get(row.id) !== JSON.stringify(row)
+      )
+    )
+    kept.known.clear()
+  } catch {
+    // The tab refused: another reader's visits may be there, so all stay.
+  }
 }
 
 /**
@@ -170,21 +183,60 @@ export function readingWasCleared(event: StorageEvent) {
 
 export const VISITS_KEY = 'quilltip:reading-visits:v1'
 
+/** All the visits this tab keeps, also those from before a clear. For a page
+ * that writes them back: where the browser refuses the read, this throws, so
+ * that nobody takes the list for an empty one. */
+export function readVisits(): Visit[] {
+  const text = sessionStorage.getItem(VISITS_KEY) ?? '[]'
+  try {
+    const rows: unknown = JSON.parse(text)
+    return Array.isArray(rows)
+      ? rows.filter((row) => typeof row?.id === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
+/** The same for a page that only looks. */
+export function tabVisits(): Visit[] {
+  try {
+    return readVisits()
+  } catch {
+    return []
+  }
+}
+
+/** Writes the visits of this tab. What is no longer among them leaves this
+ * page's memory too. A visit that another page made does not enter it. */
+export function keepVisits(rows: Visit[]) {
+  if (rows.length) sessionStorage.setItem(VISITS_KEY, JSON.stringify(rows))
+  else sessionStorage.removeItem(VISITS_KEY)
+  for (const id of kept.known.keys())
+    if (!rows.some((row) => row.id === id)) kept.known.delete(id)
+}
+
 /** The visit this page is on (`visit.ts`), held here so that a sign-out drops
  * it too, along with the document's once-only reload check and any article
- * whose returning load waits for a gesture. */
+ * whose returning load waits for a gesture. `known` is each visit as this page
+ * found it in the tab when it loaded, or last noted it, while the tab keeps it.
+ */
 export const kept: {
   visit: Visit | null
+  known: Map<string, string>
   loaded?: boolean
   back?: string | null
-} = { visit: null }
+} = {
+  visit: null,
+  known: new Map(tabVisits().map((row) => [row.id, JSON.stringify(row)])),
+}
 
 /** Forgets every visit in this tab. */
 export function clearVisits() {
   kept.visit = null
   kept.back = null
   try {
-    sessionStorage.removeItem(VISITS_KEY)
+    keepVisits([])
   } catch {
     // Storage is blocked; there is nothing to clear then.
   }
