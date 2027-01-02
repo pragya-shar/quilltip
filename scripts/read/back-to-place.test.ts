@@ -657,6 +657,94 @@ describe('the scroll the browser brings back', () => {
         }
       )
 
+      describe('more layout changes during the same return', () => {
+        const afterFirst = async () => {
+          await readAgain()
+          grow(60)
+          await frames()
+          expect(y).toBe(1660)
+        }
+
+        it('keeps the same sentence through a second shift and a smaller font', async () => {
+          const before = place()
+          await afterFirst()
+          grow(60)
+          await frames()
+          expect(y).toBe(1720)
+          height -= 40
+          shiftedBy -= 40
+          laidOut()
+          await frames()
+          expect(y).toBe(1680)
+          window.dispatchEvent(new Event('pagehide'))
+          expect(place()).toEqual(before)
+        })
+
+        it('keeps the gap when the next shift lands between correction frames', async () => {
+          await readAgain()
+          grow(60)
+          await new Promise((done) => requestAnimationFrame(done))
+          grow(60)
+          await frames()
+          expect(y).toBe(1720)
+        })
+
+        it('does not spend a correction on a picture below the reader', async () => {
+          await afterFirst()
+          const calls = vi.mocked(window.scrollTo).mock.calls.length
+          grow(0)
+          await frames()
+          expect(window.scrollTo).toHaveBeenCalledTimes(calls)
+          grow(60)
+          await frames()
+          expect(y).toBe(1720)
+        })
+
+        it.each(['wheel', 'touchmove', 'keydown', 'pointerdown', 'focusin'])(
+          'stops after the first shift on %s',
+          async (input) => {
+            await afterFirst()
+            grow(60)
+            window.dispatchEvent(new Event(input))
+            await frames()
+            expect(y).toBe(1660)
+          }
+        )
+
+        it.each(['before resize', 'after resize', 'with no scroll event'])(
+          'never reverses a scrollbar move %s',
+          async (when) => {
+            await afterFirst()
+            if (when === 'after resize') grow(60)
+            if (when === 'with no scroll event') y = 2080
+            else scrollTo(2080)
+            if (when !== 'after resize') grow(60)
+            await frames()
+            expect(y).toBe(2080)
+          }
+        )
+
+        it('leaves a place removed between the changes alone', async () => {
+          await afterFirst()
+          grow(60)
+          clearReadingPlaces()
+          await frames()
+          expect(y).toBe(1660)
+        })
+
+        it('does not extend the original deadline on a correction', async () => {
+          await readAgain()
+          await new Promise((done) => setTimeout(done, 400))
+          grow(60)
+          await frames()
+          expect(y).toBe(1660)
+          await new Promise((done) => setTimeout(done, 650))
+          grow(60)
+          await frames()
+          expect(y).toBe(1660)
+        })
+      })
+
       it('keeps the gap when two lines appear above without scrolling', async () => {
         await readAgain()
         const before = place()
@@ -664,7 +752,7 @@ describe('the scroll the browser brings back', () => {
         await frames()
         expect(y).toBe(1660)
         expect(place()).toEqual(before)
-        // Only one correction. The reader can move on with the scrollbar.
+        // A new scroll is the reader’s, even if the hold has time left.
         scrollTo(2050)
         await frames()
         expect(y).toBe(2050)

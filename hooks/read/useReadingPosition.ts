@@ -215,6 +215,13 @@ export function useReadingPosition(
     let stay: (() => void) | undefined
     let returnHold: typeof stay
     let leftBeforeFinish = false
+    // After the browser's one scroll correction, only a new layout can
+    // move the line again. Even a scrollbar drag with no input wins.
+    let correctedY: number | undefined
+    const leftCorrection = () =>
+      correctedY !== undefined &&
+      stay === returnHold &&
+      window.scrollY !== correctedY
     let holdTimer: ReturnType<typeof setTimeout> | undefined
     // Whether Back closes a sheet with this step: it gives its focus back.
     let closing = false
@@ -297,7 +304,7 @@ export function useReadingPosition(
         if (!there()) {
           undone = true
           back()
-        } else if (undone) letGo()
+        } else if (undone && stay !== returnHold) letGo()
       }
       clearTimeout(holdTimer)
       holdTimer = setTimeout(letGo, HOLD_MS)
@@ -327,7 +334,7 @@ export function useReadingPosition(
     let stopTimer: ReturnType<typeof setTimeout> | undefined
     const onScroll = () => {
       if (location.pathname !== path || waitingForReader || !current()) return
-      if (moved) letGo()
+      if (moved || leftCorrection()) letGo()
       const jumped = !stay && noteScroll()
       if (restoring) return
       if (stay) return stay()
@@ -400,10 +407,12 @@ export function useReadingPosition(
       measure()
       const first = height === undefined
       height = root?.getBoundingClientRect().height
-      // A font can move the sentence without scrolling the page. Use the
-      // same one correction as for a scroll, only on this return, never
-      // on a step in history or after the reader moved.
-      if (there && stay && stay === returnHold && !moved && !restoring) stay()
+      // A font and a picture can move the sentence in separate frames
+      // without scrolling the page. Keep the original deadline.
+      if (there && stay && stay === returnHold && !moved && !restoring) {
+        if (leftCorrection()) letGo()
+        else stay()
+      }
       if (first) return
       relaid = true
       cancelAnimationFrame(relaidFrame)
@@ -459,7 +468,11 @@ export function useReadingPosition(
     function finish() {
       restoring = false
       noteScroll()
-      if (announced) return letGo()
+      if (announced) {
+        if (!stay || stay !== returnHold || moved || !there?.()) return letGo()
+        correctedY = window.scrollY
+        return
+      }
       announced = true
       if (here && !leftBeforeFinish)
         hold(
@@ -488,6 +501,7 @@ export function useReadingPosition(
         frame = 0
         if (!restoring || !current(true)) return
         // Focus may have moved before this frame.
+        if (leftCorrection()) letGo()
         if (announced && (!stay || stay !== returnHold)) return cancelRestore()
         const node = body()
         const bounds = node?.getBoundingClientRect()
@@ -524,6 +538,8 @@ export function useReadingPosition(
           by(scrollDeltaFor(position, bounds, window.innerHeight))
           alignSentence()
         }
+        const placedY = window.scrollY
+        if (correctedY !== undefined) correctedY = placedY
         // Correct once more when the remaining eager images settle, unless
         // the reader starts scrolling first.
         if (!waiting)
@@ -535,7 +551,8 @@ export function useReadingPosition(
             if (
               here &&
               there &&
-              !announced &&
+              (!announced ||
+                (stay && stay === returnHold && window.scrollY === placedY)) &&
               !leftBeforeFinish &&
               !moved &&
               node.getBoundingClientRect().height !== bounds.height
