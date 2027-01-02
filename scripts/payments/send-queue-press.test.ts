@@ -116,16 +116,25 @@ const before = (requestId: string): AcceptedBefore => ({
 
 /** A press on the button, as the engine makes it. */
 function press(
-  over: { seen?: string | null; waited?: boolean; tooOld?: boolean } = {}
+  over: {
+    seen?: string | null
+    waited?: boolean
+    tooOld?: boolean
+    passage?: Entry['passage']
+  } = {}
 ): Entry {
   const down = { steady: performance.now(), wall: Date.now() }
   const seen =
     over.seen === undefined ? tipNumber.at(ME, performance.now()) : over.seen
-  const { madeAt: _, ...begun } = rule.begin(CHOICE, {
-    ...{ down, seen, waited: over.waited ?? queue.busy() },
-  })
+  const passage = over.passage ?? null
+  const { madeAt: _, ...begun } = rule.begin(
+    { ...CHOICE, highlight: passage },
+    {
+      ...{ down, seen, waited: over.waited ?? queue.busy() },
+    }
+  )
   const entry: Entry = {
-    ...{ userId: 'user-a', articleId: 'a1', passage: null, amountCents: 100 },
+    ...{ userId: 'user-a', articleId: 'a1', passage, amountCents: 100 },
     ...{ estimate: '1', createdAt: Date.now(), meta: {} as never },
     ...(over.tooOld ? { freshUntil: Date.now() } : {}),
     ...begun,
@@ -434,6 +443,53 @@ describe('a press that is no tip any more', () => {
     close.answer(true)
     await run()
     expect(left()).toBeNull()
+  })
+
+  const passage = { text: 'Old words.', startOffset: 0, endOffset: 10 }
+
+  it('offers a reload only for changed words on an unsigned line prepare', async () => {
+    server.prepare = () => {
+      throw refusal('TAB_WORDS_CHANGED')
+    }
+    expect(await done(press({ passage }))).toEqual({
+      status: 'failed',
+      code: 'WORDS_CHANGED',
+    })
+    await run(20_000)
+    expect(calls.prepare).toHaveLength(1)
+    expect(calls.prepare[0]?.highlight).toEqual(passage)
+    expect(signed).toEqual([])
+    expect(calls.submit).toEqual([])
+    expect(inOutbox()).toEqual([])
+  })
+
+  it('keeps an unknown answer for the whole article out of the line reload path', async () => {
+    server.prepare = () => {
+      throw refusal('TAB_WORDS_CHANGED')
+    }
+    expect(await done(press())).toEqual(NOT_SENT_END)
+    expect(signed).toEqual([])
+    expect(calls.submit).toEqual([])
+  })
+
+  it('a words answer after signing leaves the same voucher for checking across a reload', async () => {
+    server.submit = async () => {
+      throw refusal('TAB_WORDS_CHANGED')
+    }
+    const tip = press({ passage })
+    expect(await done(tip)).toEqual({ status: 'checking' })
+    const stored = outbox.list('user-a')[0]!
+    expect(stored.requestId).toBe(tip.requestId)
+    expect(stored.submit?.prepareId).toBe(signed[0])
+    const resumed = entryFor(stored, ME, 'after-reload')
+    expect(resumed.leftover).toBe(true)
+    const keys = leftoverKeys(resumed)
+    expect(keys).toEqual([tip.requestId, 'prepare:' + signed[0]])
+    expect(leftoverStep(resumed, keys, new Map())).toEqual({ do: 'wait' })
+    expect(inOutbox()).toEqual([tip.requestId])
+    expect(calls.prepare).toHaveLength(1)
+    expect(signed).toHaveLength(1)
+    expect(calls.submit).toHaveLength(1)
   })
 
   it('TAB_READER_CHANGED at prepare never signs or retries the stopped press', async () => {

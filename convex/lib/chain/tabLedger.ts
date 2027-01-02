@@ -1583,14 +1583,21 @@ export type SavedQuote = Omit<HeldQuote, 'holdId'> & {
  */
 export async function tipPassage(
   article: Doc<'articles'>,
-  highlight: HighlightInput
+  highlight: HighlightInput,
+  onTextMismatch?: () => never
 ): Promise<{
   passage: ReturnType<typeof canonicalPassage>
   highlightKey: string
 }> {
   let passage: ReturnType<typeof canonicalPassage>
   try {
-    passage = canonicalPassage(article, highlight, undefined, 'reader')
+    passage = canonicalPassage(
+      article,
+      highlight,
+      undefined,
+      'reader',
+      onTextMismatch
+    )
   } catch (error) {
     if (error instanceof ConvexError && error.data.code === 'HIGHLIGHT_INVALID')
       tabError('INVALID_PREPARE', 'Invalid highlight.')
@@ -2721,7 +2728,18 @@ export async function prepareTabTip(
   // for the same selection must not race the first one, even on another key.
   // Read the live window inside this mutation so concurrent inserts conflict.
   const line = args.highlight
-    ? await tipPassage(check.article, args.highlight)
+    ? await tipPassage(
+        check.article,
+        args.highlight,
+        // A reload helps only a new press. Held and saved tips keep their own outcome.
+        press && !signed
+          ? () =>
+              tabError(
+                'TAB_WORDS_CHANGED',
+                'The selected words no longer match the article.'
+              )
+          : undefined
+      )
     : null
   /** The same words of the same article, from the same balance. */
   const isSame = (row: TipRow) =>

@@ -113,6 +113,11 @@ const NO_CLAIM: [string[], string, object][] = [
     KEEP,
   ],
   [['TAB_TIP_PENDING'], 'Checking your earlier tip for this.', KEEP],
+  [
+    ['WORDS_CHANGED'],
+    'This page is out of date. Load it again to tip.',
+    { leave: 'Reload', way: 'reload' },
+  ],
   [['EARLIER_TIP_SENT'], 'Your earlier tip was sent.', KEEP],
   [['TAB_NOT_ACCEPTED'], 'That tip did not complete.', AGAIN],
   [
@@ -163,7 +168,12 @@ const OPEN = [
 /** Answers about the press, not about the tip: the payment code ends that
  * press by itself (lib/payments/send-queue.ts). They have no row, so a tip
  * that was signed goes on being checked and is never called "not charged". */
-const NO_ROW = ['TAB_ANOTHER_PRESS', 'TAB_OLD_ID', 'TAB_TIP_CROSSED']
+const NO_ROW = [
+  'TAB_ANOTHER_PRESS',
+  'TAB_OLD_ID',
+  'TAB_TIP_CROSSED',
+  'TAB_WORDS_CHANGED',
+]
 
 const codesOf = (rows: typeof ROWS) => rows.flatMap(([codes]) => codes)
 const NO_CHARGE = ' You were not charged.'

@@ -89,6 +89,7 @@ import {
   type WalletErrorKind,
 } from '../../lib/stellar/v2/wallet-errors'
 import { ANOTHER_PRESS } from '../../lib/tab-ui/tip-flow'
+import { tipOutcome } from '../../system/money/tipOutcome'
 
 const ROOT = path.join(__dirname, '../..')
 const ALL_PHASES = Object.keys(STATUS_LABEL) as PaymentPhase[]
@@ -910,11 +911,15 @@ describe('Convex tab refusals', () => {
       }
     }
     expect(thrown.size).toBeGreaterThan(20)
-    // The page ends that press itself, as not sent (lib/payments/send-queue.ts).
+    // The page ends these presses itself (lib/payments/send-queue.ts): one
+    // whose tip a newer press has, and one over changed words with nothing
+    // signed. Neither code proves by itself how the tip ended.
+    const pressOnly = [ANOTHER_PRESS, 'TAB_WORDS_CHANGED']
     const unmapped = [...thrown].filter(
-      (code) => !TAB_REFUSAL_CODES.includes(code) && code !== ANOTHER_PRESS
+      (code) => !TAB_REFUSAL_CODES.includes(code)
     )
-    expect(unmapped).toEqual([])
+    expect(unmapped.sort()).toEqual(pressOnly.sort())
+    for (const code of pressOnly) expect(tipOutcome(code)).toBe('unknown')
   })
 })
 

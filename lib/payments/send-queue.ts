@@ -560,6 +560,7 @@ export function createSendQueue(
     // Only a prepare can tell us about an earlier tip for this choice.
     // Its refusal says nothing about a voucher that may have left.
     let earlierTipSent = false
+    let wordsChanged = false
     /** One ask, and what it says of its press now (rule 9). */
     const prepareTip = async (
       args: Parameters<BalanceTipDeps['prepareTip']>[0]
@@ -576,6 +577,8 @@ export function createSendQueue(
           const refusal = convexErrorCode(error)
           rule?.refused(sent, refusal?.tipRevision)
           earlierTipSent = refusal?.earlierTipSent === true
+          wordsChanged =
+            !!args.highlight && refusal?.code === 'TAB_WORDS_CHANGED'
         }
         throw error
       }
@@ -874,6 +877,8 @@ export function createSendQueue(
       if (saved) report({ status: 'checking' })
       else if (outcome.code === 'TAB_TIP_CROSSED' && earlierTipSent)
         finishRefusal('EARLIER_TIP_SENT')
+      else if (outcome.code === 'TAB_WORDS_CHANGED' && wordsChanged)
+        finishRefusal('WORDS_CHANGED')
       else finishRefusal(NOT_SENT)
       return
     }

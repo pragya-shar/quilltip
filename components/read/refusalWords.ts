@@ -144,6 +144,8 @@ function reasonFor(
             }
           : { leave: KEEP_READING }),
       }
+    // The same selection on this page would name the wrong words again.
+    case 'WORDS_CHANGED':
     // The server takes no tip from a page of this release any more.
     case 'TAB_PAGE_OLD':
       return {
