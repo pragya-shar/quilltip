@@ -1,3 +1,4 @@
+import { readingStopped } from '@/hooks/read/clearReading'
 import { readingGeneration } from '@/hooks/read/readingPlace'
 import { dismissToast, showToast, toastStore } from '@/system/toast'
 
@@ -29,9 +30,13 @@ export function offerUndo(input: {
 }) {
   if (pending) dismissToast(pending.toast)
   const generation = input.reading ? readingGeneration() : undefined
+  const stopped = input.reading ? readingStopped() : null
   const undo = () => {
     pending = null
-    if (generation === undefined || generation === readingGeneration())
+    if (
+      !stopped?.() &&
+      (generation === undefined || generation === readingGeneration())
+    )
       input.undo()
   }
   const toast = showToast({

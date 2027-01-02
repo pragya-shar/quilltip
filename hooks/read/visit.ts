@@ -145,3 +145,32 @@ export function noteVisit(fields: Omit<Visit, 'id'> = {}) {
     writeEntry(next)
   }
 }
+
+/**
+ * Whether this document's initial load is a reload or Back/Forward step on the
+ * document's own path. Answered once per document (`kept.loaded`), so later
+ * in-app navigations to another article—or back to the first one—count as new
+ * openings even though the document's `navigation.type` stays `reload`.
+ */
+export function loadedAgain(): boolean {
+  if (kept.loaded) return false
+  kept.loaded = true
+  const nav = performance.getEntriesByType('navigation')[0] as
+    | PerformanceNavigationTiming
+    | undefined
+  if (nav?.type !== 'reload' && nav?.type !== 'back_forward') return false
+  if (!nav.name) return false
+  try {
+    return new URL(nav.name, location.href).pathname === location.pathname
+  } catch {
+    return false
+  }
+}
+
+/** Notes (or clears) an article whose returning load waits for a gesture. */
+export function noteReturnedBack(articleId: string | null) {
+  kept.back = articleId
+}
+
+/** Whether `articleId` returned without a valid visit and waits for a gesture. */
+export const returnedBack = (articleId: string) => kept.back === articleId

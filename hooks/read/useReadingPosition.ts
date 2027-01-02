@@ -18,7 +18,7 @@ import {
   scrollDeltaFor,
   shouldRestore,
 } from './readingPosition'
-import { pruneVisits, noteVisit, visit } from './visit'
+import { pruneVisits, noteVisit, returnedBack, visit } from './visit'
 import {
   readingGeneration,
   readingWasCleared,
@@ -245,7 +245,7 @@ export function useReadingPosition(
     let generation = readingGeneration()
     // A restored page or a closing sheet can scroll itself. Only resume
     // saving when the reader moves the article again after a reset.
-    let waitingForReader = forgotVisit
+    let waitingForReader = forgotVisit || returnedBack(id)
     function discard(all = true) {
       watching = false
       waitingForReader = true
