@@ -488,11 +488,15 @@ export function useReadingPosition(
         return
       }
       announced = true
-      if (here && !leftBeforeFinish)
+      if (!leftBeforeFinish && (here || atPlace())) {
         hold(atPlace, () => {
           restoring = true
           restore()
         })
+        // The browser brings no scroll back to a first visit: one that comes
+        // with no new layout is the reader's.
+        if (!here) correctedY = window.scrollY
+      }
       returnHold = stay
       onRestored?.(atPlace())
     }
@@ -558,11 +562,12 @@ export function useReadingPosition(
             if (!current(true)) return
             // A reflow between the two frames can precede even the first
             // resize notification. Check before placing the margin tick.
+            const still = window.scrollY === placedY
             if (
-              here &&
               there &&
-              (!announced ||
-                (stay && stay === returnHold && window.scrollY === placedY)) &&
+              (announced
+                ? still && stay && stay === returnHold
+                : here || still) &&
               !leftBeforeFinish &&
               !moved &&
               node.getBoundingClientRect().height !== bounds.height

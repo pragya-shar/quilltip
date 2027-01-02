@@ -41,10 +41,13 @@ let room = 1000
 let root: Root | null = null
 /** What a reader does between the page's own scroll and the next frame. */
 let meanwhile: (() => void) | undefined
+/** What the page does where its text has taken other room. */
+let laidOut: (() => void)[] = []
 
 const line = () => window.innerHeight / 3
 const rowOf = (at: number) => Math.floor(at / COLUMN)
 const rows = rowOf(TEXT.length - 1) + 1
+const rowsOf = (text: string) => Math.ceil(text.length / COLUMN) + 1
 const height = () => room + rows * ROW + TAIL
 const box = (top: number, bottom: number) =>
   ({
@@ -102,12 +105,18 @@ beforeEach(() => {
   history.replaceState({ __NA: true }, '', ARTICLE.href)
   room = 1000
   meanwhile = undefined
+  laidOut = []
   vi.stubGlobal(
     'ResizeObserver',
     class {
-      observe() {}
+      constructor(private callback: () => void) {}
+      observe(node: Element) {
+        if (node.id === READ_BODY_ID) laidOut.push(this.callback)
+      }
       unobserve() {}
-      disconnect() {}
+      disconnect() {
+        laidOut = laidOut.filter((callback) => callback !== this.callback)
+      }
     }
   )
   Object.defineProperty(window, 'scrollY', { configurable: true, get: () => y })
@@ -150,6 +159,28 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
+
+const wait = (ms: number) =>
+  act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+/** The text above takes `px` more room. The page itself scrolls nothing. */
+async function grow(px: number) {
+  room += px
+  for (const callback of [...laidOut]) callback()
+  await wait(60)
+}
+
+/** The reader moves the page by `px`: with an input, or with none at all. */
+const reads = (input: string, px: number) =>
+  act(async () => {
+    if (input !== 'a scrollbar') {
+      const event = input.startsWith('key')
+        ? new KeyboardEvent(input, { key: 'PageDown' })
+        : new Event(input)
+      window.dispatchEvent(event)
+    }
+    y += px
+    window.dispatchEvent(new Event('scroll'))
+  })
 
 describe('an article opened again in a new tab', () => {
   it('has the sentence before in the first row of the saved one', () => {
@@ -199,5 +230,93 @@ describe('an article opened again in a new tab', () => {
     })
     expect(visit()?.place?.at).toBe(0)
     expect(readPlaces()[0]?.at).toBe(0)
+  })
+
+  describe('whose text takes more room after the page has come back', () => {
+    it.each([
+      ['its start is at the line', 60],
+      ['the line is inside it', 0],
+    ])('stays at the saved sentence, twice, where %s', async (_, first) => {
+      room += first
+      await load()
+      const kept = readPlaces()
+      for (const px of [60, 60]) {
+        await grow(px)
+        expect(start()).toBeLessThanOrEqual(1)
+        expect(start()).toBeGreaterThan(-rowsOf(SAVED) * ROW)
+      }
+      await wait(1500)
+      expect(visit()?.place?.at).toBe(AT)
+      expect(readPlaces()).toEqual(kept)
+    })
+
+    it.each(['a scrollbar', 'wheel', 'touchmove', 'keydown', 'pointerdown'])(
+      'leaves a reader who moved before the first change where they are (%s)',
+      async (input) => {
+        room += 60
+        await load()
+        await reads(input, 300)
+        const left = y
+        await grow(60)
+        await grow(60)
+        expect(y).toBe(left)
+      }
+    )
+
+    it.each(['a scrollbar', 'wheel', 'touchmove', 'keydown', 'pointerdown'])(
+      'leaves a reader who moved between the two changes where they are (%s)',
+      async (input) => {
+        room += 60
+        await load()
+        await grow(60)
+        expect(Math.abs(start())).toBeLessThanOrEqual(1)
+        await reads(input, 300)
+        const left = y
+        await grow(60)
+        expect(y).toBe(left)
+      }
+    )
+
+    it('leaves a reader who moved the scrollbar before the page had come back', async () => {
+      room += 60
+      meanwhile = () => void (y += 400)
+      await load()
+      const left = y
+      await grow(60)
+      await grow(60)
+      expect(y).toBe(left)
+    })
+
+    it('leaves that reader there where the text changed in the same moment', async () => {
+      room += 60
+      meanwhile = () => {
+        y += 400
+        room += 60
+      }
+      await load()
+      const left = y
+      expect(Math.round(start())).toBe(60 - 400)
+      await grow(60)
+      expect(y).toBe(left)
+    })
+
+    it('goes to the sentence where the text changed in the frame after the scroll', async () => {
+      room += 60
+      meanwhile = () => void (room += 60)
+      await load()
+      expect(Math.abs(start())).toBeLessThanOrEqual(1)
+    })
+
+    it('follows it for one second, and a change does not make that longer', async () => {
+      room += 60
+      await load()
+      await wait(600)
+      await grow(60)
+      expect(Math.abs(start())).toBeLessThanOrEqual(1)
+      await wait(400)
+      const left = y
+      await grow(60)
+      expect(y).toBe(left)
+    })
   })
 })
