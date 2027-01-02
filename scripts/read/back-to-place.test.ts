@@ -725,6 +725,43 @@ describe('the scroll the browser brings back', () => {
           }
         )
 
+        it('does not reverse a silent scrollbar move after the next shift', async () => {
+          await afterFirst()
+          grow(60)
+          y = 2080
+          await frames()
+          expect(y).toBe(2080)
+        })
+
+        it('ends the hold when the reader had moved at the layout, even back by the next frame', async () => {
+          await afterFirst()
+          y = 2080
+          grow(60)
+          y = 1660
+          await frames()
+          expect(y).toBe(1660)
+        })
+
+        it('never reverses a scrollbar move between the two frames of a correction', async () => {
+          await readAgain()
+          grow(60)
+          await new Promise((done) => requestAnimationFrame(done))
+          expect(y).toBe(1660)
+          y = 2080
+          height += 60
+          shiftedBy += 60
+          await frames()
+          expect(y).toBe(2080)
+        })
+
+        it('keeps the new place of a reader who moved the scrollbar once', async () => {
+          const before = place()
+          await afterFirst()
+          scrollTo(2080)
+          await vi.waitFor(() => expect(place()).not.toEqual(before))
+          expect(y).toBe(2080)
+        })
+
         it('leaves a place removed between the changes alone', async () => {
           await afterFirst()
           grow(60)
