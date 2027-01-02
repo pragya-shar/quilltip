@@ -132,6 +132,9 @@ const outcomes = {
   // same choice that was sent. The page has said so or the prepare proved
   // it. The raw TAB_TIP_CROSSED remains unknown after a signed submit.
   EARLIER_TIP_SENT: 'refused',
+  // Only an unsigned prepare can ask for a reload. A raw TAB_WORDS_CHANGED
+  // after signing must leave the saved request open for reconciliation.
+  WORDS_CHANGED: 'refused',
   // The prepare could not be reached: nothing was signed
   // (lib/tab-ui/tip-flow.ts).
   UNREACHABLE: 'refused',

@@ -52,6 +52,17 @@ describe('the outcome of each failure code', () => {
     expect(tipOutcome(code)).toBe('refused')
   })
 
+  it('only the device can end an unsigned press over changed words', () => {
+    expect(tipOutcome('TAB_WORDS_CHANGED')).toBe('unknown')
+    expect(tipOutcome('WORDS_CHANGED')).toBe('refused')
+    const shown = phaseShown(
+      { phase: 'failed', code: 'WORDS_CHANGED', amount: one },
+      tipOutcome
+    )
+    expect(shown).toMatchObject({ phase: 'failed', noChargeClaim: true })
+    expect(tipNote(shown)).not.toMatch(/charged|try again/i)
+  })
+
   it('TAB_READER_CHANGED stops this press without answering for an earlier tip', () => {
     const code = 'TAB_READER_CHANGED'
     expect(tipOutcome(code)).toBe('refused')
