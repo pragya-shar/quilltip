@@ -41,6 +41,8 @@ const jwt = (sub: string) =>
 /** What `localStorage` refuses to write, and to read. */
 let refused: readonly string[] = []
 let unreadable: string | null = null
+/** What the tab refuses to do with its visits. */
+let denied: 'read' | 'remove' | null = null
 
 /** What the browser keeps for every tab, and what it keeps for this one. */
 let lasting = new Map<string, string>()
@@ -60,6 +62,7 @@ function storages(local: typeof lasting, session: typeof ofTab) {
     getItem(key: string) {
       if (this.data === lasting && key === unreadable)
         throw new DOMException('Blocked', 'SecurityError')
+      this.deny('read', key)
       return this.data.get(key) ?? null
     }
     setItem(key: string, value: string) {
@@ -68,7 +71,12 @@ function storages(local: typeof lasting, session: typeof ofTab) {
       this.data.set(key, String(value))
     }
     removeItem(key: string) {
+      this.deny('remove', key)
       this.data.delete(key)
+    }
+    deny(what: typeof denied, key: string) {
+      if (this.data !== lasting && key === VISITS && denied === what)
+        throw new DOMException('Blocked', 'SecurityError')
     }
     clear() {
       this.data.clear()
@@ -152,7 +160,11 @@ type Page = {
   visits: typeof import('@/hooks/read/visit')
   root: Root | null
   listeners: Listener[]
+  /** Its connection asks who is signed in. */
+  ask: () => Promise<unknown>
 }
+/** The visits that a page has in its memory. */
+const known = (page: Page) => [...new Map(page.reading.kept.known).keys()]
 let open: Page[] = []
 let reload: ReturnType<typeof vi.fn<() => void>>
 let y = 0
@@ -197,15 +209,17 @@ async function load(
   ])
   if (account) storeSession(account)
   const gate = new Connection(ADDRESS)
-  await move.checked(
-    gate as never,
-    [async () => localStorage.getItem(TOKEN), () => {}] as never,
-    { forceRefreshToken: false }
-  )
+  const ask = () =>
+    move.checked(
+      gate as never,
+      [async () => localStorage.getItem(TOKEN), () => {}] as never,
+      { forceRefreshToken: false }
+    )
+  await ask()
   expect(gate.bound).toBe(account?.split('|')[0])
   const article = location.pathname.startsWith('/kim/')
   const root = article ? createRoot(document.getElementById('host')!) : null
-  const page = { gate, reading, visits, root, listeners }
+  const page = { gate, reading, visits, root, listeners, ask }
   open.push(page)
   await act(async () =>
     root?.render(
@@ -344,6 +358,16 @@ function visitMore(page: Page) {
     expect(rows().some((row) => row.id === id)).toBe(false)
 }
 
+/** A guest goes on in this tab, on a page of its own, which then goes. Their
+ * place is in the tab only. Gives their visit, the newest. */
+async function guestReads() {
+  history.pushState({ __NA: true }, '', '/kim/gate')
+  const page = await load(null)
+  page.visits.noteVisit({ place: { ratio: 0.4, offset: 0.2 }, alone: true })
+  await close(page)
+  return rows()[0]!
+}
+
 /** The reader takes the page there. */
 const readOn = (to: number) =>
   act(async () => {
@@ -375,6 +399,7 @@ beforeAll(async () => {
 beforeEach(() => {
   refused = []
   unreadable = null
+  denied = null
   lasting = new Map()
   ofTab = new Map()
   define(storages(lasting, ofTab))
@@ -421,6 +446,7 @@ afterEach(async () => {
   try {
     refused = []
     unreadable = null
+    denied = null
     for (const page of [...open]) await close(page)
   } finally {
     vi.restoreAllMocks()
@@ -552,6 +578,77 @@ describe('a page that retires', () => {
     await back()
     expect(old.gate.retired).toBe(true)
     expect(sessionStorage.getItem(VISITS)).toBe(JSON.stringify([theirs]))
+    expect(known(old)).toEqual([])
+  })
+
+  it('has known the visits that the tab keeps and no more, and forgets them all', async () => {
+    const old = await load('userA|s1')
+    await readOn(1300)
+    for (let n = 0; n < 30; n++) {
+      history.pushState({ __NA: true }, '', `/kim/door-${n}`)
+      old.visits.noteVisit({ put: n })
+    }
+    expect(rows()).toHaveLength(20)
+    expect(known(old).sort()).toEqual(
+      rows()
+        .map(({ id }) => id)
+        .sort()
+    )
+    const back = await keepForBack(old)
+    await signOutElsewhere()
+    const newer = await guestReads()
+    expect(rows()).toHaveLength(20)
+
+    await back()
+    expect(old.gate.retired).toBe(true)
+    expect(sessionStorage.getItem(VISITS)).toBe(JSON.stringify([newer]))
+    expect(known(old)).toEqual([])
+  })
+
+  it('leaves every visit where the tab refuses to be read, and still knows its own', async () => {
+    const old = await load('userA|s1')
+    await readOn(1300)
+    const back = await keepForBack(old)
+    await signOutElsewhere()
+    const newer = await guestReads()
+    const before = sessionStorage.getItem(VISITS)
+
+    denied = 'read'
+    await back()
+    denied = null
+    expect(old.gate.retired).toBe(true)
+    expect(sessionStorage.getItem(VISITS)).toBe(before)
+
+    old.reading.stopReadingHere()
+    expect(sessionStorage.getItem(VISITS)).toBe(JSON.stringify([newer]))
+    expect(known(old)).toEqual([])
+  })
+
+  it('after it went on with a new account forgets the visits of that one alone', async () => {
+    const page = await load(null)
+    await readOn(1300)
+    // As a sign-in does where the session before it ended unheard.
+    const { clearBrowserReadingAtSignOut } =
+      await import('@/shell/signOut/clearAtPress')
+    clearBrowserReadingAtSignOut(localStorage, { continuing: true })
+    expect(rows()).toEqual([])
+    expect(known(page)).toEqual([])
+
+    storeSession('userB|s2')
+    await page.ask()
+    expect(page.gate.bound).toBe('userB')
+    await readOn(900)
+    expect(known(page)).toEqual(rows().map(({ id }) => id))
+    expect(known(page)).toHaveLength(1)
+
+    const back = await keepForBack(page)
+    await signOutElsewhere()
+    const newer = await guestReads()
+    expect(rows()).toHaveLength(2)
+    await back()
+    expect(page.gate.retired).toBe(true)
+    expect(sessionStorage.getItem(VISITS)).toBe(JSON.stringify([newer]))
+    expect(known(page)).toEqual([])
   })
 
   it('notes no place for a return that was under way', async () => {
@@ -679,6 +776,64 @@ describe('a page that does not retire keeps its visits', () => {
 
     await loadAgain(page, null)
     expect(Math.round(y)).toBe(1300)
+  })
+})
+
+describe('a tab that refuses to be read', () => {
+  it('keeps its list as a page notes a new visit, which stays on its entry', async () => {
+    const page = await load(null)
+    await readOn(1300)
+    const [first] = rows()
+    const before = sessionStorage.getItem(VISITS)
+    history.pushState({ __NA: true }, '', '/kim/door')
+
+    denied = 'read'
+    page.visits.noteVisit({ put: 700 })
+    denied = null
+    expect(sessionStorage.getItem(VISITS)).toBe(before)
+    expect(page.visits.visit()?.put).toBe(700)
+
+    page.visits.noteVisit({ put: 800 })
+    expect(rows()).toHaveLength(2)
+    expect(rows()[1]).toEqual(first)
+  })
+
+  it('keeps its list as a page drops the visits from before a clear', async () => {
+    const page = await load(null)
+    await readOn(1300)
+    const before = sessionStorage.getItem(VISITS)
+    denied = 'read'
+    page.visits.pruneVisits()
+    denied = null
+    expect(sessionStorage.getItem(VISITS)).toBe(before)
+  })
+})
+
+describe('the memory of a page', () => {
+  it('ends with the list of the tab, and not before', async () => {
+    const page = await load(null)
+    await readOn(1300)
+    expect(known(page)).toHaveLength(1)
+
+    denied = 'remove'
+    page.reading.clearVisits()
+    denied = null
+    expect(rows()).toHaveLength(1)
+    expect(known(page)).toHaveLength(1)
+
+    page.reading.clearVisits()
+    expect(rows()).toEqual([])
+    expect(known(page)).toEqual([])
+  })
+
+  it('keeps nothing from before a clear in another tab', async () => {
+    const page = await load(null)
+    await readOn(1300)
+    expect(known(page)).toHaveLength(1)
+    await signOutElsewhere([])
+    page.visits.pruneVisits()
+    expect(rows()).toEqual([])
+    expect(known(page)).toEqual([])
   })
 })
 
