@@ -34,10 +34,31 @@ vi.mock('@/hooks/read/useResumedIntent', () => ({
 }))
 
 const HEIGHT = 4000
-const cookieDesc = Object.getOwnPropertyDescriptor(
-  Document.prototype,
-  'cookie'
-)!
+const ownCookieDesc = Object.getOwnPropertyDescriptor(document, 'cookie')
+
+function findCookieAccessor(): {
+  get: (this: Document) => string
+  set: (this: Document, value: string) => void
+} {
+  for (
+    let obj: object | null = document;
+    obj;
+    obj = Object.getPrototypeOf(obj)
+  ) {
+    const desc = Object.getOwnPropertyDescriptor(obj, 'cookie')
+    if (typeof desc?.get === 'function' && typeof desc?.set === 'function') {
+      return {
+        get: desc.get as (this: Document) => string,
+        set: desc.set as (this: Document, value: string) => void,
+      }
+    }
+  }
+  throw new Error(
+    'document.cookie getter and setter descriptor not found on prototype chain'
+  )
+}
+
+const cookieAccessor = findCookieAccessor()
 let y = 0
 let root: Root | null = null
 const opened = () => cookieIds(document.cookie, OPENED_COOKIE)
@@ -49,7 +70,11 @@ function resetDocumentLoad() {
 }
 
 function restoreCookies() {
-  delete (document as { cookie?: string }).cookie
+  if (ownCookieDesc) {
+    Object.defineProperty(document, 'cookie', ownCookieDesc)
+  } else {
+    delete (document as { cookie?: string }).cookie
+  }
 }
 
 /** One load of the article's page, in this tab's history entry. */
@@ -445,7 +470,7 @@ describe('returning loads whose history entry kept no visit', () => {
     Object.defineProperty(document, 'cookie', {
       configurable: true,
       get() {
-        return cookieDesc.get!.call(document) as string
+        return cookieAccessor.get.call(document)
       },
       set(value: string) {
         if (
@@ -455,7 +480,7 @@ describe('returning loads whose history entry kept no visit', () => {
         ) {
           openedWrites += 1
         }
-        cookieDesc.set!.call(document, value)
+        cookieAccessor.set.call(document, value)
       },
     })
   }
@@ -955,7 +980,7 @@ describe('returning load without a valid visit always waits for a gesture regard
     Object.defineProperty(document, 'cookie', {
       configurable: true,
       get() {
-        return cookieDesc.get!.call(document) as string
+        return cookieAccessor.get.call(document)
       },
       set(value: string) {
         if (
@@ -965,7 +990,7 @@ describe('returning load without a valid visit always waits for a gesture regard
         ) {
           openedWrites += 1
         }
-        cookieDesc.set!.call(document, value)
+        cookieAccessor.set.call(document, value)
       },
     })
   }
